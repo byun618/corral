@@ -16,7 +16,7 @@ A macOS desktop workspace that gathers AI coding agent sessions (Claude Code, Co
 
 ### worktree 마다 에이전트
 
-레포를 프로젝트로 추가하고 브랜치마다 worktree 를 만들면 왼쪽에 worktree 카드가 선다. 카드를 누르면 가운데가 그 worktree 의 탭·pane 으로 바뀌고, pane 을 나눠 에이전트와 셸을 나란히 띄운다.
+레포를 프로젝트로 추가하고 브랜치마다 worktree 를 만들면 왼쪽에 worktree 카드가 선다. 카드를 누르면 가운데가 그 worktree 의 탭·pane 으로 바뀌고, pane 을 나눠 셸·에이전트를 나란히 띄울 수 있다.
 
 <picture>
   <source type="image/webp" srcset="docs/images/feature-worktrees.webp">
@@ -34,7 +34,7 @@ worktree 카드와 탭의 점이 에이전트 상태를 「작업중」·「입�
 
 ### CLI 로 에이전트 감독
 
-`corral` CLI 로 worktree·pane 을 만들고, `corral orchestration worker-start` 로 워커 에이전트에게 일을 맡기고 `worker_done` 완료 보고를 받는다. `--parent-worktree` 로 만든 worktree 는 사이드바에서 부모 카드 아래로 들여 그려진다.
+`corral` CLI 로 worktree·pane 을 만들고, `corral orchestration worker-start` 로 워커 에이전트에게 일을 맡기고 `worker_done` 완료 보고를 받는다(명령은 [`app/cli/README.md`](app/cli/README.md)). `--parent-worktree` 로 만든 worktree 는 사이드바에서 부모 카드 아래로 들여 그려진다.
 
 <picture>
   <source type="image/webp" srcset="docs/images/feature-orchestration.webp">
@@ -55,10 +55,10 @@ worktree 카드와 탭의 점이 에이전트 상태를 「작업중」·「입�
 - **pane·영역 분할** — `⌘D`·`⌘⇧D` 로 pane 을 오른쪽·아래로 나누고, `⌘⌥D` 로 영역을 나눈다.
 - **커맨드 팔레트·빠른 열기** — `⌘K` 커맨드 팔레트, `⌘P` 파일 빠른 열기.
 - **탐색기·편집기·내용 검색** — 오른쪽 패널의 탐색기(`⌘⇧E`)에서 파일을 편집기 탭으로 열고, `⌘⇧F` 로 worktree 안 내용을 찾는다. Markdown 은 미리보기로 바꿔 본다.
-- **세션 기록** — 지난 Claude Code·Codex 세션을 찾아 탭으로 다시 연다.
+- **세션** — 오른쪽 패널의 **세션** 에서 지난 Claude Code·Codex 세션을 찾아 탭으로 다시 연다.
 - **닫은 탭 다시 열기** — `⌘⇧T`.
 - **단축키 바꾸기** — 설정의 **단축키** 에서 바꾸거나 끄고 기본값으로 되돌린다.
-- **음성 받아쓰기** — `⌘⇧M` 으로 터미널 pane 에 받아쓴다(macOS 26 이상).
+- **음성 받아쓰기** — `⌘⇧M` 으로 터미널 pane 에 한국어로 받아쓴다(macOS 26 이상, 한국어 인식 자산 필요).
 - **모바일 앱** — 같은 Tailscale 망의 Android 폰에서 세션 목록을 보고 에이전트 질문에 답한다([`mobile/README.md`](mobile/README.md)).
 
 지원 에이전트: **Claude Code · Codex · Grok** — 설치된 CLI 를 감지해 새 탭 목록에 보여 준다.

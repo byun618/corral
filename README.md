@@ -34,7 +34,7 @@ worktree 카드와 탭의 점이 에이전트 상태를 「작업중」·「입�
 
 ### CLI 로 에이전트 감독
 
-`corral orchestration` 으로 Run·Task 를 만들고(`run-create`·`task-create`), `worker-start` 로 워커 에이전트를 띄워 맡긴 뒤 워커가 보낸 `worker_done` 완료 보고를 `check` 로 받는다(명령은 [`app/cli/README.md`](app/cli/README.md)). `corral worktree create --parent-worktree` 로 만든 worktree 는 사이드바에서 부모 카드 아래로 들여 그려진다.
+`corral orchestration` 으로 Run·Task 를 만들고(`run-create`·`task-create`), `worker-start` 로 워커 에이전트를 띄워 맡긴 뒤 워커가 보낸 `worker_done` 완료 보고를 `check` 로 받는다(명령은 [`app/cli/README.md`](app/cli/README.md)). worktree 안에서 `corral worktree create` 로 만든 worktree(또는 `--parent-worktree` 로 부모를 준 것)는 사이드바에서 부모 카드 아래로 들여 그려진다.
 
 <picture>
   <source type="image/webp" srcset="docs/images/feature-orchestration.webp">

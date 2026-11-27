@@ -9,7 +9,7 @@ A macOS desktop workspace that gathers AI coding agent sessions (Claude Code, Co
 
 - **바닥 레이어는 [herdr](https://github.com/herdrdev/herdr)** — 터미널(PTY) 소유·세션 영속·에이전트 상태 감지·git worktree 를 herdr 가 맡고, corral 은 그 위의 GUI(Electron + React)다.
 - 여러 worktree 에 흩어진 에이전트 pane 을 한 창에서 보고, 어느 에이전트가 일하는 중·입력을 기다리는 중·끝났는지 상태로 구분한다.
-- `corral` CLI 로 pane 을 만들고 에이전트에게 일을 맡기고 완료 보고를 받는다(조율 세션이 작업 세션을 감독하는 흐름).
+- `corral` CLI 로 터미널을 만들고(`terminal create`) 에이전트에게 일을 맡기고 완료 보고를 받는다(조율 세션이 작업 세션을 감독하는 흐름).
 - 같은 Tailscale 망의 Android 폰에서 세션 목록을 보고 에이전트 질문에 답하는 모바일 앱(`mobile/`)이 있다.
 
 ## 기능
@@ -60,6 +60,9 @@ worktree 카드와 탭의 점이 에이전트 상태를 「작업중」·「입�
 - **단축키 바꾸기** — 설정의 **단축키** 에서 바꾸거나 끄고 기본값으로 되돌린다.
 - **음성 받아쓰기** — `⌘⇧M` 으로 터미널 pane 에 한국어로 받아쓴다(macOS 26 이상, 한국어 인식 자산 필요).
 - **모바일 앱** — 같은 Tailscale 망의 Android 폰에서 세션 목록을 보고 에이전트 질문에 답한다([`mobile/README.md`](mobile/README.md)).
+- **앱을 닫아도 세션 유지** — 앱을 닫아도 터미널·에이전트는 herdr 서버에 남고, 다시 켜면 그 서버에 그대로 붙는다.
+- **상태바 사용량 칩** — 상태바에 로그인된 Claude·Codex·Grok 의 사용률이 칩으로 보이고, 누르면 한도 창마다 사용률과 초기화까지 남은 시간을 본다.
+- **작업 페이지** — 설정의 **작업 연결** 에서 작업 관리 서비스(Jira Cloud)를 연결해야 쓸 수 있고, `⌘I` 나 사이드바 **작업** 으로 열어 보드·상세를 보고 **작업 시작** 으로 그 작업의 worktree 를 만든다.
 
 지원 에이전트: **Claude Code · Codex · Grok** — 설치된 CLI 를 감지해 새 탭 목록에 보여 준다.
 

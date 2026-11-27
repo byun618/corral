@@ -12,6 +12,57 @@ A macOS desktop workspace that gathers AI coding agent sessions (Claude Code, Co
 - `corral` CLI 로 pane 을 만들고 에이전트에게 일을 맡기고 완료 보고를 받는다(조율 세션이 작업 세션을 감독하는 흐름).
 - 같은 Tailscale 망의 Android 폰에서 세션 목록을 보고 에이전트 질문에 답하는 모바일 앱(`mobile/`)이 있다.
 
+## 기능
+
+### worktree 마다 에이전트
+
+레포를 프로젝트로 추가하고 브랜치마다 worktree 를 만들면 왼쪽에 worktree 카드가 선다. 카드를 누르면 가운데가 그 worktree 의 탭·pane 으로 바뀌고, pane 을 나눠 에이전트와 셸을 나란히 띄운다.
+
+<picture>
+  <source type="image/webp" srcset="docs/images/feature-worktrees.webp">
+  <img src="docs/images/feature-worktrees-poster.png" alt="왼쪽 worktree 카드를 차례로 누르면 가운데가 그 worktree 의 터미널 pane 으로 바뀌는 화면">
+</picture>
+
+### 에이전트 상태 한눈에
+
+worktree 카드와 탭의 점이 에이전트 상태를 「작업중」·「입력 대기」·「완료」 로 보여 준다. 어느 worktree 의 에이전트가 끝났는지·답을 기다리는지 창을 뒤지지 않고 안다.
+
+<picture>
+  <source type="image/webp" srcset="docs/images/feature-agent-status.webp">
+  <img src="docs/images/feature-agent-status-poster.png" alt="worktree 카드의 상태 점이 작업중·입력 대기·완료로 바뀌는 화면">
+</picture>
+
+### CLI 로 에이전트 감독
+
+`corral` CLI 로 worktree·pane 을 만들고, `corral orchestration worker-start` 로 워커 에이전트에게 일을 맡기고 `worker_done` 완료 보고를 받는다. `--parent-worktree` 로 만든 worktree 는 사이드바에서 부모 카드 아래로 들여 그려진다.
+
+<picture>
+  <source type="image/webp" srcset="docs/images/feature-orchestration.webp">
+  <img src="docs/images/feature-orchestration-poster.png" alt="터미널 pane 에서 corral worktree create 를 치면 새 worktree 카드가 부모 카드 아래에 생기는 화면">
+</picture>
+
+### 변경 검토
+
+오른쪽 패널의 **소스 제어** 에서 worktree 의 변경 파일을 보고, 파일을 누르면 diff 탭이 열린다. diff 줄에 메모를 달고 모은 메모를 그 worktree 의 에이전트 pane 에 보낸다.
+
+<picture>
+  <source type="image/webp" srcset="docs/images/feature-review.webp">
+  <img src="docs/images/feature-review-poster.png" alt="소스 제어에서 변경 파일을 눌러 diff 탭을 열고 줄에 메모를 다는 화면">
+</picture>
+
+### 그 밖의 기능
+
+- **pane·영역 분할** — `⌘D`·`⌘⇧D` 로 pane 을 오른쪽·아래로 나누고, `⌘⌥D` 로 영역을 나눈다.
+- **커맨드 팔레트·빠른 열기** — `⌘K` 커맨드 팔레트, `⌘P` 파일 빠른 열기.
+- **탐색기·편집기·내용 검색** — 오른쪽 패널의 탐색기(`⌘⇧E`)에서 파일을 편집기 탭으로 열고, `⌘⇧F` 로 worktree 안 내용을 찾는다. Markdown 은 미리보기로 바꿔 본다.
+- **세션 기록** — 지난 Claude Code·Codex 세션을 찾아 탭으로 다시 연다.
+- **닫은 탭 다시 열기** — `⌘⇧T`.
+- **단축키 바꾸기** — 설정의 **단축키** 에서 바꾸거나 끄고 기본값으로 되돌린다.
+- **음성 받아쓰기** — `⌘⇧M` 으로 터미널 pane 에 받아쓴다(macOS 26 이상).
+- **모바일 앱** — 같은 Tailscale 망의 Android 폰에서 세션 목록을 보고 에이전트 질문에 답한다([`mobile/README.md`](mobile/README.md)).
+
+지원 에이전트: **Claude Code · Codex · Grok** — 설치된 CLI 를 감지해 새 탭 목록에 보여 준다.
+
 ## 상태
 
 개인 프로젝트이고 작성자 한 사람의 환경에 맞춰 만든다. 지원 범위는 **Apple Silicon(arm64) macOS** 뿐이고, 앱 서명은 ad-hoc 이며 자동 업데이트는 없다.

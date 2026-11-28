@@ -43,7 +43,7 @@ worktree 카드와 탭의 점이 에이전트 상태를 「작업중」·「입�
 
 ### 변경 검토
 
-오른쪽 패널의 **소스 제어** 에서 worktree 의 변경 파일을 보고, 파일을 누르면 diff 탭이 열린다. diff 줄에 메모를 달고 모은 메모를 그 worktree 의 에이전트 pane 에 보낸다.
+오른쪽 패널의 **소스 제어** 에서 worktree 의 변경 파일을 보고, 파일을 누르면 diff 탭이 열린다. 작업 트리·base 대비 diff 줄에 메모를 달고 모은 메모를 그 worktree 의 에이전트 pane 에 보낸다.
 
 <picture>
   <source type="image/webp" srcset="docs/images/feature-review.webp">
@@ -62,7 +62,7 @@ worktree 카드와 탭의 점이 에이전트 상태를 「작업중」·「입�
 - **모바일 앱** — 같은 Tailscale 망의 Android 폰에서 세션 목록을 보고 에이전트 질문에 답한다([`mobile/README.md`](mobile/README.md)).
 - **앱을 닫아도 세션 유지** — 앱을 닫아도 터미널·에이전트는 herdr 서버에 남고, 다시 켜면 그 서버에 그대로 붙는다.
 - **상태바 사용량 칩** — 상태바에 로그인된 Claude·Codex·Grok 의 사용률이 칩으로 보이고, 누르면 한도 창마다 사용률과 초기화까지 남은 시간을 본다.
-- **작업 페이지** — 설정의 **작업 연결** 에서 작업 관리 서비스(Jira Cloud)를 연결해야 쓸 수 있고, `⌘I` 나 사이드바 **작업** 으로 열어 보드·상세를 보고 **작업 시작** 으로 그 작업의 worktree 를 만든다.
+- **작업 페이지** — 설정의 **작업 연결** 에서 작업 관리 서비스(Jira Cloud)를 연결해야 쓸 수 있고, `⌘I` 나 사이드바 **작업** 으로 열어 보드·상세를 보고 상세의 **시작** 으로 그 작업의 worktree 를 만든다.
 
 지원 에이전트: **Claude Code · Codex · Grok** — 설치된 CLI 를 감지해 새 탭 목록에 보여 준다.
 

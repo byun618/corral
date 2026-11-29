@@ -66,11 +66,14 @@ export function takenMessage(prefix: string): string {
 
 /**
  * 추천 접두사(LIFE-860 C3 · H2) — 이름의 ASCII 영문 낱말에서. 낱말 = 공백·`-`·`_`·`.` 로 자른 덩어리 중 **ASCII 영문자로 시작**하는 것이고,
- * 낱말 안에서는 ASCII 영숫자만 쓴다(`Café` → `CAF`, `3D Printing` → 낱말 `Printing` 하나). 낱말이 둘 이상이면 머리글자, 하나면 앞 4자. 낱말이 없으면 null(지어내지 않는다).
+ * 낱말 안에서는 ASCII 영숫자만 쓴다(`Café` → `CAF`, `3D Printing` → 낱말 `Printing` 하나). 덩어리 앞뒤의 기호(문자·숫자가 아닌 것)는 먼저 뗀다(`(Demo)` → `Demo`, `#1` → `1` 은 숫자 시작이라 빠짐). 낱말이 둘 이상이면 머리글자, 하나면 앞 4자. 낱말이 없으면 null(지어내지 않는다).
  * 예약이거나 이미 쓰는 접두사면 뒤에 2, 3, … 을 붙여 비는 것(10자를 넘지 않게 앞을 줄인다). 결과는 늘 모양 안·예약 아님·`taken` 밖이다.
  */
 export function suggestLocalPrefix({ name, taken }: { name: string; taken: readonly string[] }): string | null {
-  const words = name.split(/[\s\-_.]+/).filter((chunk) => /^[A-Za-z]/.test(chunk)).map((chunk) => chunk.replace(/[^A-Za-z0-9]/g, ''))
+  const words = name.split(/[\s\-_.]+/)
+    .map((chunk) => chunk.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter((chunk) => /^[A-Za-z]/.test(chunk))
+    .map((chunk) => chunk.replace(/[^A-Za-z0-9]/g, ''))
   if (words.length === 0) return null
   const base = (words.length === 1 ? (words[0] ?? '').slice(0, 4) : words.map((word) => word[0] ?? '').join('')).toUpperCase().slice(0, LOCAL_PREFIX_MAX)
   const used = new Set([...RESERVED_LOCAL_PREFIXES, ...taken.map((entry) => entry.toUpperCase())])

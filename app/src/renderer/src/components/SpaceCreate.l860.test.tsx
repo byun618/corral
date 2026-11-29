@@ -260,6 +260,26 @@ describe('C6 진입 ② 작업 페이지 스페이스 메뉴', () => {
     expect(q('[data-tasks-page]')?.getAttribute('data-tasks-space')).toBe('c-token::tk-1')
   })
 
+  it('적용 시점 규칙 — 답이 온 뒤 push 전에 페이지가 닫히면 전환을 버린다(다시 열어도 폼을 연 스페이스 그대로, r2 L)', async () => {
+    state = twoConnections()
+    const props = { repos: [], activeRepoRoot: null, shortcut: '⌘I', yieldKeys: false, onClose: () => {}, onOpenSettings: () => {}, onOpenWorktree: () => {} }
+    act(() => root.render(createElement(TasksPageInPanel, { ...props, open: true })))
+    await settle()
+    click('[data-space-switch]')
+    click('[data-space-create-open="c-free"]')
+    const before = q('[data-tasks-page]')?.getAttribute('data-tasks-space')
+    type({ selector: '[data-space-create-name]', value: 'Gardening' })
+    await submit()
+    const space = SPACE({ key: 'u-gard', name: 'Gardening', keyPrefix: 'GARD' })
+    await resolveCreate(created(space))
+    act(() => root.render(createElement(TasksPageInPanel, { ...props, open: false })))
+    await settle()
+    await push(withSpace(space))
+    act(() => root.render(createElement(TasksPageInPanel, { ...props, open: true })))
+    await settle()
+    expect(q('[data-tasks-page]')?.getAttribute('data-tasks-space'), '닫힌 동안 온 push 로 전환했다').toBe(before)
+  })
+
   it('push 가 답보다 먼저 와도 전환한다', async () => {
     state = twoConnections()
     await openMenu()

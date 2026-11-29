@@ -146,6 +146,19 @@ describe('C2 저장 규칙 — 연산을 거쳐', () => {
     expect((await made(send({ op: 'createSpace', name: 'y'.repeat(200), prefix: 'EDGE' }))).name).toHaveLength(200)
   })
 
+  it('ⓓ 대소문자 무시 유일은 저장된 행 쪽에도 — 소문자로 이미 있는 행(직접 넣음)에 대문자 요청은 rejected (r2 P · COLLATE NOCASE)', async () => {
+    const { send, module, dir, query } = localSetup()
+    module.store()
+    const db = new DatabaseSync(localDbPath(dir), { timeout: 2000 })
+    try {
+      db.prepare('INSERT INTO spaces (id, prefix, name, color, description, next_number, created_at) VALUES (?, ?, ?, NULL, NULL, 1, ?)').run('legacy-space', 'demo', 'Legacy demo', '2026-11-30T00:00:00.000Z')
+    } finally {
+      db.close()
+    }
+    expect(await send({ op: 'createSpace', name: 'Demo', prefix: 'DEMO' })).toMatchObject({ ok: false, error: { kind: 'rejected', message: expect.stringMatching(/이미 쓰고/) } })
+    expect(query('SELECT prefix FROM spaces')).toEqual([{ prefix: 'demo' }])
+  })
+
   it('ⓖ 번호는 스페이스별 — A 에 둘 → A-1·A-2, 그 뒤 B 첫 일감 → B-1', async () => {
     const { send } = localSetup()
     const a = await made(send({ op: 'createSpace', name: 'Alpha', prefix: 'A' }))
@@ -158,7 +171,7 @@ describe('C2 저장 규칙 — 연산을 거쳐', () => {
     expect([await key(a.key), await key(a.key), await key(b.key)]).toEqual(['A-1', 'A-2', 'B-1'])
   })
 
-  it('ⓘ 두 만들기가 같은 접두사로 겹쳐 와도 하나만 성공 — 실서버 런타임의 직렬 키 안에서 둘째는 rejected', async () => {
+  it('ⓘ 두 만들기가 같은 접두사로 겹쳐 와도 하나만 성공 — 실서버 런타임에서 트랜잭션 안 조회·유일 인덱스가 둘째를 rejected 로', async () => {
     const root = tempDir()
     const env = { socket: process.env.CORRAL_RUNTIME_SOCKET, session: process.env.CORRAL_SESSION, backend: process.env.CORRAL_BACKEND_SOCKET, registry: process.env.CORRAL_REGISTRY }
     delete process.env.CORRAL_RUNTIME_SOCKET
@@ -253,6 +266,40 @@ describe('C5 늦은 목록 읽기 — 만들기보다 먼저 시작한 목록이
     deferred[0]?.({ ok: true, result: { op: 'listSpaces', spaces: [], capabilities: LOCAL_CAPABILITIES } })
     await stale
     expect(keys(), '만들기보다 먼저 시작한 목록이 새 스페이스를 지웠다(spacesTicket)').toEqual(['new'])
+  })
+})
+
+describe('C5 이미 목록에 있으면 그대로 — 새 스페이스를 담은 목록이 만들기 답보다 먼저 와도 한 줄 (r2 M)', () => {
+  it('만들기 시작 뒤 시작한 목록 읽기(새 스페이스 있음)가 먼저 오고 만들기 답이 뒤에 와도 요약에 같은 스페이스가 두 번 들지 않는다', async () => {
+    const space: WorkSpace = { key: 'new', name: 'New', color: null, description: null, openCount: 0, role: 'regular', capabilities: {}, keyPrefix: 'NEW' }
+    let lists = 0
+    const pending: { answer: ((outcome: WorkOutcome) => void) | null } = { answer: null }
+    const client: WorkSourceClient = {
+      capabilities: () => LOCAL_CAPABILITIES,
+      close: () => {},
+      call: (call: WorkCall): Promise<WorkOutcome> => {
+        if (call.op === 'listSpaces') {
+          lists += 1
+          return Promise.resolve({ ok: true, result: { op: 'listSpaces', spaces: lists === 1 ? [] : [space], capabilities: LOCAL_CAPABILITIES } })
+        }
+        if (call.op === 'createSpace') return new Promise((resolve) => { pending.answer = resolve })
+        return Promise.resolve({ ok: false, error: { kind: 'unsupported', message: 'x', status: null } })
+      },
+    }
+    const entry: WorkSourceEntry = { descriptor: { id: 'dup-local', name: 'x', mono: 'X', addLabel: '+', formTitle: 'x', accountFields: [], tokenLabel: 't', tokenHint: null, tokenPrefix: null, keyPattern: null, queryPattern: null, credential: 'none' }, create: () => client, defaultConnection: true }
+    const harness = workHarness({ entries: [entry] })
+    const connectionId = harness.store.data.connections[0]?.id ?? ''
+    const keys = () => harness.service.settings().connections[0]?.spaces?.map((entry) => entry.key)
+    await harness.service.request({ requestId: 'a', connectionId, call: { op: 'listSpaces' } })
+    const making = harness.service.request({ requestId: 'b', connectionId, call: { op: 'createSpace', name: 'New', prefix: 'NEW' } })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    await harness.service.request({ requestId: 'c', connectionId, call: { op: 'listSpaces' } })
+    expect(keys()).toEqual(['new'])
+    const resolve = pending.answer
+    if (resolve === null) throw new Error('만들기 요청이 안 갔다')
+    resolve({ ok: true, result: { op: 'createSpace', space } })
+    expect(await making).toMatchObject({ ok: true })
+    expect(keys(), '만들기 답이 이미 목록에 있는 스페이스를 또 붙였다').toEqual(['new'])
   })
 })
 

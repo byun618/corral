@@ -34,6 +34,20 @@ describe('C3 추천 접두사', () => {
     for (const entry of cases) expect(suggestLocalPrefix({ name: entry.name, taken: [] }), entry.name).toBe(entry.expected)
   })
 
+  it('덩어리 앞뒤 기호는 떼고 본다 — 괄호·따옴표로 감싼 낱말도 낱말, 숫자로 시작하면 계속 빠짐 (r2 N)', () => {
+    const cases: { name: string; expected: string | null }[] = [
+      { name: '(Demo)', expected: 'DEMO' },
+      { name: '[Home] Renovation', expected: 'HR' },
+      { name: '"Home" Reno', expected: 'HR' },
+      { name: '#1 Fan Club', expected: 'FC' },
+      { name: 'Home & Garden', expected: 'HG' },
+      { name: 'R&D Lab', expected: 'RL' },
+      { name: '(3D) Printing', expected: 'PRIN' },
+      { name: '3D Printing', expected: 'PRIN' },
+    ]
+    for (const entry of cases) expect(suggestLocalPrefix({ name: entry.name, taken: [] }), entry.name).toBe(entry.expected)
+  })
+
   it('10자 경계 — 머리글자가 10자를 넘으면 자르고, 숫자를 붙일 때도 10자를 넘지 않는다', () => {
     const long = 'a b c d e f g h i j k l'
     expect(suggestLocalPrefix({ name: long, taken: [] })).toBe('ABCDEFGHIJ')

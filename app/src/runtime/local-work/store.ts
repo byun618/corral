@@ -153,7 +153,7 @@ export class LocalWorkStore {
   /**
    * 스페이스 넣기 — 접두사는 대문자로 맞춘 뒤 모양(영대문자 시작, 영숫자 10자까지)·예약(`LIFE`)·전체 유일을 본다. 레포 칸은 없다.
    * 기본 상태·종류를 함께 넣는다. 만들기 연산(`createSpace`, LIFE-860)이 이 함수를 그대로 부른다 — 모양·예약·이름 검사는 폼 사전 검사와 같은 함수
-   * (`localSpaceProblem`), 유일은 트랜잭션 안 DB 조회(경합 — 같은 접두사 두 만들기는 런타임 직렬 키 안에서 둘째가 거절된다).
+   * (`localSpaceProblem`), 유일은 트랜잭션 안 DB 조회 + 스키마 유일 인덱스(`spaces_prefix` NOCASE — 같은 접두사 두 만들기는 하나만 성공하고 둘째는 거절된다).
    */
   insertSpace(input: LocalSpaceInput): LocalSpaceResult {
     const prefix = normalizeLocalPrefix(input.prefix)

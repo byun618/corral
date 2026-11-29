@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { inboxRows, type InboxRow } from './inbox.js'
 import { inboxState, NOW, pane, repo, retained, unreadOf, workerLineage, worktree } from './inbox.fixture.js'
+import { emptyAgentState, recordAgentTransition } from './agent-state.js'
 import { buildAgentRows } from './sidebar-agents.js'
 import type { BlockedReason, PaneRow } from './types.js'
 
@@ -138,5 +139,96 @@ describe('정렬·줄 재료', () => {
       digest: { lifecycle: { state: 'known', tasks: [], taskOverflow: 0, subagents: [{ id: 's', name: '조사', description: null, agentType: null, background: false, startedAt: NOW - 5, status: 'running' }], subagentOverflow: 0 } },
     })
     expect(classify([parent], { unread: { p: NOW - 1 } }).map((row) => row.key)).toEqual(['p'])
+  })
+})
+
+// LIFE-867 — herdr 가 질문 대화상자를 done 으로 보고하는 「가짜 끝남」. 분류는 agentDot 을 따라올 뿐 새 분기가 없다.
+describe('가짜 끝남 — done + 대기 질문 (LIFE-867 C2ⓑ·C4)', () => {
+  const QUESTION = [{ question: '어느 안?', header: '안', options: [], multiSelect: false }]
+  const asking = (spec: Parameters<typeof pane>[2] = {}): PaneRow => pane('p', 'claude', { agentStatus: 'done', digest: { pendingQuestions: QUESTION }, ...spec })
+
+  it('done + 대기 질문 + 안 읽음 → 나를 기다림(질문) 한 줄, 같은 pane 의 끝남 0', () => {
+    const rows = classify([asking()], { unread: { p: NOW - 1000 } })
+    expect(rows).toMatchObject([{ kind: 'waiting', wait: 'question', paneId: 'p' }])
+    expect(rows.filter((row) => row.kind === 'done')).toEqual([])
+  })
+  it('idle + 대기 질문(포커스 중, 장부 없음) → 나를 기다림(질문)', () => {
+    expect(classify([asking({ agentStatus: 'idle', focused: true })])).toMatchObject([{ kind: 'waiting', wait: 'question' }])
+  })
+  // 상태 발행마다 같은 입력으로 받은 함 줄과 사이드바 행 점을 다시 그린다(coding.md — 요청 없이 상태가 오간 장면).
+  const draw = (input: { agentStatus: PaneRow['agentStatus']; pendingQuestions: typeof QUESTION | null; unread: Record<string, number> }) => {
+    const panes = [pane('p', 'claude', { agentStatus: input.agentStatus, digest: { pendingQuestions: input.pendingQuestions } })]
+    const tree = worktree({ path: WT, branch: 'a', panes })
+    const rows = inboxRows({ state: inboxState({ repos: [repo([tree])] }), unread: unreadOf(input.unread) })
+    const sidebar = buildAgentRows({ tabs: tree.workspace?.tabs ?? [], retained: [], lineage: { state: 'ready', entries: [] }, livePaneIds: new Set(['p']), integrations: [], home: '/fx/home', unreadPanes: new Set(Object.keys(input.unread)) })
+    return { rows: rows.map((row) => row.kind), dot: sidebar[0]?.dot }
+  }
+  it('C4 — herdr 는 done 에 머문 채 지문만 바뀐다: 질문 없음(끝남) → 질문 있음(나를 기다림) → 답해서 없음(끝남)', () => {
+    const unread = { p: NOW - 1000 }
+    const steps = [null, QUESTION, null].map((pendingQuestions) => draw({ agentStatus: 'done', pendingQuestions, unread }))
+    expect(steps).toEqual([
+      { rows: ['done'], dot: 'done' },
+      { rows: ['waiting'], dot: 'waiting' },
+      { rows: ['done'], dot: 'done' },
+    ])
+  })
+  it('C4 — 질문이 떠 있는 동안 herdr 가 done → working(답함) → done: 나를 기다림 → 빠짐(판독이 늦어도) → 빠짐', () => {
+    const steps = [
+      { agentStatus: 'done' as const, pendingQuestions: QUESTION },
+      { agentStatus: 'working' as const, pendingQuestions: QUESTION }, // 답한 직후 — 기록 판독(1.5s)이 아직 안 풀었다
+      { agentStatus: 'working' as const, pendingQuestions: null },
+      { agentStatus: 'done' as const, pendingQuestions: null },
+    ].map((step) => draw({ ...step, unread: {} }))
+    expect(steps).toEqual([
+      { rows: ['waiting'], dot: 'waiting' },
+      { rows: [], dot: 'working' },
+      { rows: [], dot: 'working' },
+      { rows: [], dot: 'idle' },
+    ])
+  })
+})
+
+// LIFE-867 C3ⓔ — m1-probe 순서(질문 대기 blocked → 그 claude 만 죽음: unknown·에이전트 없음 → 같은 pane 에서 --resume: idle).
+// 기록 꼬리는 내내 그대로(답 없는 질문)다. 상태 발행마다 전이 기록(recordAgentTransition)을 밟아 다시 그린다 — 요청 없이 상태가 오간다.
+describe('재개된 세션의 남은 질문 — 상태 발행마다 (LIFE-867 C3ⓔ)', () => {
+  const QUESTION = [{ question: '어느 색?', header: null, options: [], multiSelect: false }]
+  const ASKED_AT = NOW - 10_000
+  type Step = { agent: string | null; agentStatus: PaneRow['agentStatus']; at: number }
+  function replay(steps: Step[]): { rows: string[]; dot: string | undefined }[] {
+    let previousStatus: PaneRow['agentStatus'] | null = null
+    let state = emptyAgentState(ASKED_AT - 5_000)
+    return steps.map((step) => {
+      state = recordAgentTransition({ previousStatus, previousState: state, nextStatus: step.agentStatus, blockedReason: null, observedAt: step.at, observedVia: 'event' })
+      previousStatus = step.agentStatus
+      const panes = [pane('p', step.agent, { agentStatus: step.agentStatus, agentState: state, digest: { pendingQuestions: QUESTION, pendingQuestionsAt: ASKED_AT, lastActivityAt: ASKED_AT } })]
+      const tree = worktree({ path: WT, branch: 'a', panes })
+      const rows = inboxRows({ state: inboxState({ repos: [repo([tree])] }), unread: unreadOf({}) })
+      const sidebar = buildAgentRows({ tabs: tree.workspace?.tabs ?? [], retained: [], lineage: { state: 'ready', entries: [] }, livePaneIds: new Set(['p']), integrations: [], home: '/fx/home', unreadPanes: new Set() })
+      return { rows: rows.map((row) => row.kind), dot: sidebar[0]?.dot }
+    })
+  }
+  it('blocked → unknown(에이전트 없음) → idle(재개): 나를 기다림 → 없음 → 없음(거짓 대기 0)', () => {
+    expect(replay([
+      { agent: 'claude', agentStatus: 'working', at: ASKED_AT - 1_000 },
+      { agent: 'claude', agentStatus: 'blocked', at: ASKED_AT + 100 },
+      { agent: null, agentStatus: 'unknown', at: ASKED_AT + 5_000 },
+      { agent: 'claude', agentStatus: 'idle', at: ASKED_AT + 8_000 },
+    ])).toEqual([
+      { rows: [], dot: 'working' },
+      { rows: ['waiting'], dot: 'waiting' },
+      { rows: [], dot: undefined },
+      { rows: [], dot: 'idle' },
+    ])
+  })
+  it('정상 장면 — 대화상자가 떠 있는 채 blocked → done(좁은 폭, 프로세스 그대로): 나를 기다림 유지', () => {
+    expect(replay([
+      { agent: 'claude', agentStatus: 'working', at: ASKED_AT - 1_000 },
+      { agent: 'claude', agentStatus: 'blocked', at: ASKED_AT + 100 },
+      { agent: 'claude', agentStatus: 'done', at: ASKED_AT + 5_000 },
+    ])).toEqual([
+      { rows: [], dot: 'working' },
+      { rows: ['waiting'], dot: 'waiting' },
+      { rows: ['waiting'], dot: 'waiting' },
+    ])
   })
 })

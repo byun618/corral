@@ -103,7 +103,7 @@ export function inboxRows(input: InboxInput): InboxRow[] {
       )
     }
   }
-  return [...waiting.sort(newestFirst), ...done.sort(newestFirst)]
+  return [...waiting.sort(inboxOrder), ...done.sort(inboxOrder)]
 }
 
 function waitOf(input: { node: AgentRowNode; reason: BlockedReason | null }): InboxWait | null {
@@ -128,6 +128,7 @@ function doneRow(input: { base: Omit<RowBase, 'at'>; pane: PaneRow; dot: AgentRo
   return { ...input.base, kind: 'done', result, closed: false, at: entry.at }
 }
 
-function newestFirst(a: InboxRow, b: InboxRow): number {
+/** 줄 정렬 키 — 최신순, 같은 시각이면 key 순. 받은 함 화면이 남긴 줄을 끼울 때도 이 키를 쓴다(r2 V). */
+export function inboxOrder(a: InboxRow, b: InboxRow): number {
   return b.at - a.at || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
 }

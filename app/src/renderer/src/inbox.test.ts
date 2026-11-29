@@ -384,3 +384,19 @@ describe('(r1 I) 패널 자리 — 창 안으로 자른다', () => {
     expect(inboxPanelAnchor({ button: { bottom: 30, left: 120 }, viewport: { width: 300 } })).toEqual({ top: 34, left: 8 })
   })
 })
+
+describe('(r2 V) 같은 시각의 끝남 줄 — 남긴 줄도 분류 정렬과 같은 키(시각 → key)', () => {
+  it('둘 중 앞 줄을 눌러 확인해도 자리 그대로', () => {
+    const world: World = { repos: two([pane('a', 'claude', { agentStatus: 'idle' }), pane('b', 'claude', { agentStatus: 'idle' }), pane('c', 'claude', { agentStatus: 'idle' })]) }
+    const same = (): UnreadModel => ({ ...EMPTY_UNREAD, initialized: true, panes: new Map([['a', { worktreePath: A, at: NOW }], ['b', { worktreePath: A, at: NOW }], ['c', { worktreePath: A, at: NOW - 10 }]]) })
+    const before = view(same(), world)
+    expect(before.map((item) => item.row.paneId)).toEqual(['a', 'b', 'c'])
+    const row = before[0]?.row ?? null
+    const after = view(acknowledgePane(same(), 'a'), world, row)
+    expect(after.map((item) => [item.row.paneId, item.read])).toEqual([
+      ['a', true],
+      ['b', false],
+      ['c', false],
+    ])
+  })
+})

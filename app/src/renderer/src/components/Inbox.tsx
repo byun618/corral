@@ -51,10 +51,14 @@ export function InboxButton({ inbox }: { inbox: Inbox }): React.JSX.Element {
     return () => window.removeEventListener('resize', place)
   }, [open])
 
-  // 열리면 패널로 포커스 — 키보드로 연 사람이 그대로 줄을 고른다. 자리를 다시 잡을 때는 포커스를 다시 가져가지 않는다.
+  // 열리면 패널로 포커스 — 키보드로 연 사람이 그대로 줄을 고른다. **open 이 false → true 로 바뀐 렌더에서만** 세운다(r2 R):
+  // 패널이 열린 채 이 버튼이 새로 마운트되면(⌘B 로 펼침·접힘 머리가 바뀜) 터미널 포커스를 가져가지 않는다. 자리를 다시 잡을 때도 안 가져간다.
   const focusOnOpen = useRef(false)
+  const wasOpen = useRef(open)
   useEffect(() => {
-    focusOnOpen.current = open
+    if (open && !wasOpen.current) focusOnOpen.current = true
+    if (!open) focusOnOpen.current = false
+    wasOpen.current = open
   }, [open])
   useEffect(() => {
     if (!focusOnOpen.current || anchor === null) return

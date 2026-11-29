@@ -108,7 +108,8 @@ export type UnreadLedger = UnreadView & {
 }
 
 export function useUnread(input: {
-  state: AppState | null
+  /** 장부가 읽는 칸 — `AppState` 를 그대로 넘긴다(시험이 상태 전체를 만들지 않아도 되게). */
+  state: Pick<AppState, 'repos' | 'retainedAgents' | 'integrations'> | null
   /** 활성 영역의 선택 pane(창 상태와 무관) — 창이 보이고 포커스면 이것이 「보고 있는」 pane 이다. */
   viewedPaneId: string | null
   /** 활성 worktree 경로. */

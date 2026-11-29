@@ -8,7 +8,7 @@
 //   · 방금 연 줄이 한 번 사라지면 표시를 비운다(`gone`) — 같은 pane 의 다음 줄에 옮겨 붙지 않는다
 // 목록은 상태가 올 때마다 분류를 다시 그려 만든다 — 대기 풀림·pane 닫힘·새 완료가 요청 없이 그 갱신에서 반영된다.
 // 훅(`useInbox`)은 `inboxSnapshot` 을 그리고 `inboxStep` 이 낸 명령을 그대로 실행할 뿐이다 — 전이는 여기서만 정한다(r1 B).
-import { inboxRows, type InboxInput, type InboxResult, type InboxRow, type InboxWait } from '../../shared/inbox.js'
+import { inboxOrder, inboxRows, type InboxInput, type InboxResult, type InboxRow, type InboxWait } from '../../shared/inbox.js'
 
 export type InboxViewRow = {
   row: InboxRow
@@ -37,8 +37,8 @@ export function inboxSnapshot(input: InboxInput & { ui: InboxUi }): { rows: Inbo
   // 확인된 끝남 줄 — 그 pane 이 아직 안 읽음이라고 치고 지금 상태로 다시 분류한다(보존되면 닫힘 줄, 없거나 돌고 있으면 없음).
   const redrawn = inboxRows({ state: input.state, unread: new Map(input.unread).set(opened.paneId, { at: opened.at }) }).find((row) => row.paneId === opened.paneId && row.kind === 'done')
   if (redrawn === undefined) return { rows: view, count, gone: true }
-  // 읽음 표시로 남긴 줄은 끝남 무리의 제 시각 자리에.
-  const at = view.findIndex((item) => item.row.kind === 'done' && item.row.at < redrawn.at)
+  // 읽음 표시로 남긴 줄은 끝남 무리의 제 자리에 — 분류 정렬과 같은 키(시각 → key, r2 V).
+  const at = view.findIndex((item) => item.row.kind === 'done' && inboxOrder(item.row, redrawn) > 0)
   const kept = { row: redrawn, current: true, read: true }
   return { rows: at < 0 ? [...view, kept] : [...view.slice(0, at), kept, ...view.slice(at)], count, gone: false }
 }

@@ -36,6 +36,11 @@ function Harness({ rows, initialOpen = false }: { rows: InboxViewRow[]; initialO
   return createElement(InboxButton, { inbox })
 }
 
+function CountHarness({ count }: { count: number }): React.JSX.Element {
+  const inbox: Inbox = { open: false, rows: [], count, setOpen: () => undefined, ...calls }
+  return createElement(InboxButton, { inbox })
+}
+
 function mount(rows: InboxViewRow[]): HTMLButtonElement {
   act(() => root?.render(createElement(Harness, { rows })))
   const button = document.querySelector<HTMLButtonElement>('[data-inbox-button]')
@@ -96,6 +101,41 @@ describe('받은 함 버튼·패널', () => {
     act(() => root?.render(createElement(Harness, { rows: [{ row: waiting, current: false, read: false }, { row: other, current: false, read: false }], initialOpen: true })))
     expect(document.activeElement).toBe(document.querySelector('[data-inbox-row="e"] .inbox-row-main'))
     act(() => root?.render(createElement(Harness, { rows: [], initialOpen: true })))
+    expect(document.activeElement).toBe(document.querySelector('[data-inbox-panel]'))
+  })
+  it('(r2 Q) 포커스가 패널 밖(터미널 입력 칸)이면 Escape 를 가로채지 않는다 — 패널 그대로, 기본 동작 그대로', () => {
+    const button = mount([{ row: done, current: false, read: false }])
+    act(() => button.click())
+    const term = document.createElement('textarea')
+    term.className = 'xterm-helper-textarea'
+    document.body.append(term)
+    act(() => term.focus())
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    act(() => {
+      term.dispatchEvent(event)
+    })
+    expect(event.defaultPrevented).toBe(false)
+    expect(document.querySelector('[data-inbox-panel]')).not.toBeNull()
+    expect(document.activeElement).toBe(term)
+  })
+  it('(r2 Q) 수가 99 를 넘으면 배지 「99+」, 라벨은 실제 수', () => {
+    act(() => root?.render(createElement(CountHarness, { count: 100 })))
+    expect(document.querySelector('[data-inbox-badge]')?.textContent).toBe('99+')
+    expect(document.querySelector('[data-inbox-button]')?.getAttribute('aria-label')).toBe('받은 함 100건')
+    act(() => root?.render(createElement(CountHarness, { count: 99 })))
+    expect(document.querySelector('[data-inbox-badge]')?.textContent).toBe('99')
+  })
+  it('(r2 R) 패널이 열린 채 새로 마운트돼도 포커스를 가져가지 않는다 — 처음 열 때만', () => {
+    const term = document.createElement('textarea')
+    document.body.append(term)
+    act(() => term.focus())
+    act(() => root?.render(createElement(Harness, { rows: [], initialOpen: true })))
+    expect(document.querySelector('[data-inbox-panel]')).not.toBeNull()
+    expect(document.activeElement).toBe(term)
+    // 닫았다 다시 열면(false → true) 그때는 패널로.
+    const button = document.querySelector<HTMLButtonElement>('[data-inbox-button]')
+    act(() => button?.click())
+    act(() => button?.click())
     expect(document.activeElement).toBe(document.querySelector('[data-inbox-panel]'))
   })
   it('C6ⓓ Escape 로 닫고 포커스는 벨로 · 바깥 누름으로도 닫힌다', () => {

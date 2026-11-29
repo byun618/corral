@@ -401,7 +401,7 @@ describe('r3 — 데우기 시간 상한(AD · C9ⓗ) · 답 모양 읽기(AH)',
     expect(harness.treeEmits.count).toBe(tree + 1)
   })
 
-  it('AH 모르는 결과 op·모르는 오류 분류는 invalid_response — 아는 오류는 칸을 옮겨 그대로', async () => {
+  it('AH 모르는 결과 op(WorkService 의 op 대조)·모르는 오류 분류(오류 갈래 읽기)는 invalid_response — 아는 오류는 칸을 옮겨 그대로', async () => {
     // 데우기(listSpaces)는 따로 실패로 답한다 — 시험 답은 getItem 의 itemId 로 고른다.
     const answers: Record<string, unknown> = {
       op: { outcome: { ok: true, result: { op: 'dropTables' } }, prefixes: [] },

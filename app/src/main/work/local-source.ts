@@ -104,15 +104,14 @@ function readPrefixes(value: unknown): string[] | null {
   return Array.isArray(value) && value.every((entry): entry is string => typeof entry === 'string') ? value : null
 }
 
-const RESULT_OPS: readonly string[] = ['listSpaces', 'listStatuses', 'listItems', 'getItem', 'findByKey', 'listTransitions', 'changeStatus', 'setPlacement', 'setParent', 'reorder', 'updateItem', 'createItem', 'listChildren', 'getCreateMeta', 'listHistory', 'searchItems', 'addRelation', 'removeRelation', 'listComments', 'addComment', 'saveWorkLink', 'removeWorkLink'] satisfies readonly WorkResult['op'][]
 const ERROR_KINDS: readonly WorkErrorKind[] = ['auth', 'forbidden', 'network', 'keychain', 'conflict', 'invalid_response', 'rejected', 'unsupported', 'invalid_request', 'not_connected', 'local_write']
 
 /**
  * 런타임 답의 계약 모양 — 어긋나면 null(main 이 `invalid_response` 로). 연산 대조·쓰기 모양 검사는 WorkService 가 한다.
  * 오류 갈래는 칸을 옮겨 새로 만든다(분류는 목록에서 골라 — 단언 없음).
  * 결과와 충돌의 지금 값(`conflict.current`)은 **신뢰 경계**다(r3 AH): 생산자는 같은 앱의 런타임 로컬 모듈(`runtime/local-work/store.ts` 가 같은 형으로 만든다)이고,
- * 여기서는 결과 `op` 가 계약 목록에 있는지·일감의 id/key 가 글인지까지만 보고 좁힌다 — 22 연산·일감의 깊은 모양 검사기를 따로 두지 않는다
- * (WorkService 가 op 대조·단건 모양을 다시 본다).
+ * 여기서는 결과 `op` 가 글인지·일감의 id/key 가 글인지까지만 보고 좁힌다 — 22 연산·일감의 깊은 모양 검사기를 따로 두지 않는다.
+ * `op` 의 값 검사는 WorkService 가 요청 op 와 대조해 한다(`service.ts` — 다르면 invalid_response). 여기서 계약 op 목록을 또 보면 관측되지 않는 중복이라 두지 않는다(r3 변이 mAH 생존).
  */
 function readOutcome(value: unknown): WorkOutcome | null {
   if (!isRecord(value) || typeof value.ok !== 'boolean') return null
@@ -128,9 +127,9 @@ function readOutcome(value: unknown): WorkOutcome | null {
   return { ok: false, error: error.maybeApplied === true ? { ...read, maybeApplied: true } : read }
 }
 
-/** 신뢰 경계 — 위 주석. `op` 가 계약 목록에 있는 레코드만. */
+/** 신뢰 경계 — 위 주석. `op` 가 글인 레코드만(값 대조는 WorkService). */
 function isLocalResult(value: Record<string, unknown>): value is WorkResult {
-  return typeof value.op === 'string' && RESULT_OPS.includes(value.op)
+  return typeof value.op === 'string'
 }
 
 /** 신뢰 경계 — 위 주석. id·key 가 글인 레코드만. */

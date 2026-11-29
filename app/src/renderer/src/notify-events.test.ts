@@ -243,7 +243,7 @@ describe('N1 상태 표', () => {
   it('닫힌 탭 보존 줄(closed)의 끝남은 사건이 아니다 — 이미 장부에 있던 완료', () => {
     const closedRow: InboxRow = { kind: 'done', result: 'completed', closed: true, key: 'retained:x', paneId: 'x', repoRoot: '/fx/repo', worktreePath: A, worktreeName: 'a', agent: 'claude', title: '가짜', at: T + 5000 }
     // 그 pane 의 사실은 「보통 완료」 모양으로 준다 — 닫힌 줄이라는 것 하나만 막아야 한다(다른 거름이 대신 막지 않게).
-    const facts = new Map([['x', { firstSight: false, turnStart: T + 4000, outcomeAt: null, failure: null }]])
+    const facts = new Map([['x', { firstSight: false, turnStart: T + 4000, turnStartSnapshot: false, outcomeAt: null, failure: null }]])
     const base = { now: T, paneIds: ['p', 'x'], facts, workers: new Set<string>(), ledger: new Map([['x', { at: T + 5000 }]]), watching: null, settings: DEFAULT_SETTINGS }
     const first = notifyStep(EMPTY_NOTIFY, { ...base, rows: [] })
     const next = notifyStep(first.model, { ...base, now: T + 6000, rows: [closedRow] })
@@ -300,6 +300,79 @@ describe('N1 상태 표', () => {
     w.tick(end + 3000)
     w.digest({ paneId: 'p', patch: question })
     expect(w.tick(end + 4500)).toEqual([])
+  })
+
+  it('리뷰 r2 U — 늦은 재료 상한은 3000ms 이고 N10(5초) 안', () => {
+    expect(LATE_MATERIAL_WAIT_MS).toBe(3000)
+    expect(LATE_MATERIAL_WAIT_MS).toBeLessThan(5000)
+  })
+
+  it('리뷰 r2 Q — main 재관측(이력 없음)으로 이미 대기로 알던 pane 이 시각만 바뀌어 다시 옴 → 사건 없음', () => {
+    const w = world()
+    w.move({ paneId: 'p', status: 'blocked', at: T + 1000, reason: 'permission' })
+    expect(brief(w.tick(T + 1010))).toEqual([['input', 'p', 'surface']])
+    w.reseen({ paneId: 'p', status: 'blocked', at: T + 1_200_000 })
+    expect(w.tick(T + 1_200_010)).toEqual([])
+    // 기록은 갱신했다 — 같은 재관측 시각이 또 와도 그대로
+    expect(w.tick(T + 1_200_500)).toEqual([])
+  })
+
+  it('리뷰 r2 Q 반대 — 판정이 대기가 풀린 것을 본 뒤 재관측으로 다시 선 대기 → 입력 필요 1', () => {
+    const w = world()
+    w.move({ paneId: 'p', status: 'blocked', at: T + 1000, reason: 'permission' })
+    expect(brief(w.tick(T + 1010))).toEqual([['input', 'p', 'surface']])
+    w.move({ paneId: 'p', status: 'working', at: T + 20_000 })
+    expect(w.tick(T + 20_010)).toEqual([])
+    w.reseen({ paneId: 'p', status: 'blocked', at: T + 1_200_000 })
+    expect(brief(w.tick(T + 1_200_010))).toEqual([['input', 'p', 'surface']])
+  })
+
+  it('리뷰 r2 R — 턴 시작이 스냅샷 관측이면 그보다 앞선 이번 턴 실패를 지난 턴으로 안 본다 → 실패', () => {
+    const w = world()
+    const seenAt = T + 30_000
+    w.reseen({ paneId: 'p', status: 'working', at: seenAt })
+    expect(w.tick(seenAt + 10)).toEqual([])
+    w.digest({ paneId: 'p', patch: { turnOutcome: { outcome: 'failed', error: 'this turn' }, turnOutcomeAt: seenAt - 1000 } })
+    const end = seenAt + 1000
+    w.move({ paneId: 'p', status: 'idle', at: end })
+    const decided = settle(w, end)
+    expect(brief(decided)).toEqual([['failed', 'p', 'surface']])
+    expect(decided[0]?.event.failure).toBe('this turn')
+  })
+
+  it('리뷰 r2 R 대조 — 스냅샷 관측 뒤에 적힌 실패 → 실패', () => {
+    const w = world()
+    const seenAt = T + 30_000
+    w.reseen({ paneId: 'p', status: 'working', at: seenAt })
+    expect(w.tick(seenAt + 10)).toEqual([])
+    w.digest({ paneId: 'p', patch: { turnOutcome: { outcome: 'failed', error: 'after' }, turnOutcomeAt: seenAt + 500 } })
+    const end = seenAt + 1000
+    w.move({ paneId: 'p', status: 'idle', at: end })
+    expect(brief(settle(w, end))).toEqual([['failed', 'p', 'surface']])
+  })
+
+  it('리뷰 r2 X — working → blocked(권한) → working → idle 한 턴: 턴 시작 = 가장 이른 working 진입', () => {
+    // 실패 — 결과 시각이 권한 대기 뒤·두 번째 working 앞이어도 이번 턴
+    const failed = world()
+    failed.move({ paneId: 'p', status: 'working', at: T + 1000 })
+    expect(failed.tick(T + 1010)).toEqual([])
+    failed.move({ paneId: 'p', status: 'blocked', at: T + 2000, reason: 'permission' })
+    expect(brief(failed.tick(T + 2010))).toEqual([['input', 'p', 'surface']])
+    failed.move({ paneId: 'p', status: 'working', at: T + 10_000 })
+    expect(failed.tick(T + 10_010)).toEqual([])
+    failed.digest({ paneId: 'p', patch: { turnOutcome: { outcome: 'failed', error: 'mid' }, turnOutcomeAt: T + 5000 } })
+    failed.move({ paneId: 'p', status: 'idle', at: T + 11_000 })
+    expect(brief(settle(failed, T + 11_000))).toEqual([['failed', 'p', 'surface']])
+    // 완료 — 결과 기록 없음
+    const completed = world()
+    completed.move({ paneId: 'p', status: 'working', at: T + 1000 })
+    expect(completed.tick(T + 1010)).toEqual([])
+    completed.move({ paneId: 'p', status: 'blocked', at: T + 2000, reason: 'permission' })
+    expect(brief(completed.tick(T + 2010))).toEqual([['input', 'p', 'surface']])
+    completed.move({ paneId: 'p', status: 'working', at: T + 10_000 })
+    expect(completed.tick(T + 10_010)).toEqual([])
+    completed.move({ paneId: 'p', status: 'idle', at: T + 11_000 })
+    expect(brief(settle(completed, T + 11_000))).toEqual([['completed', 'p', 'surface']])
   })
 
   it('S14 입력 필요 → 답함 → 다시 같은 pane 이 입력 필요 → 입력 필요 2(쿨다운 창 밖)', () => {

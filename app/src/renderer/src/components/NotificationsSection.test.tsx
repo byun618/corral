@@ -82,6 +82,10 @@ it('N7② 행 — 전체 · 작업 완료 · 입력 필요 · 포커스 중 억�
   expect(rowIds()).toEqual(['enabled', 'task-complete', 'input-needed', 'suppress-focused', 'dock-badge', 'sound', 'volume', 'macos'])
   expect([...host.querySelectorAll('[data-segment-value]')].map((el) => el.textContent)).toEqual(['OS 기본', '없음', 'Glass', 'Tink', 'Pop', 'Hero'])
   expect(host.querySelector('[data-notify-test]')?.textContent).toBe('테스트 알림')
+  // 리뷰 r2 Z — OS 기본음 + 토스트 대체음에는 음량이 걸린다(`desktop-notify.ts` L)
+  const volume = host.querySelector('[data-settings-notify-row="volume"]')?.textContent ?? ''
+  expect(volume).not.toContain('OS 기본·없음에는 걸리지 않습니다')
+  expect(volume).toContain('대신 재생하는 소리에는 이 음량이 걸립니다')
 })
 
 it('N7② 설정 검색 「알림」 이 이 섹션을 찾는다', () => {

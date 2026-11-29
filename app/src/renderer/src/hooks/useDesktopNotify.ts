@@ -18,7 +18,7 @@ import type { DesktopNotifyEvent } from '../../../shared/desktop-notify.js'
 import type { InboxInput } from '../../../shared/inbox.js'
 import { livePaneIdsOf } from '../../../shared/sidebar-agents.js'
 import { clickPlan } from '../inbox-model.js'
-import { badgeCountOf, decisionLogOf, EMPTY_NOTIFY, nextDeadline, notifyInputOf, notifyRequestOf, notifyStep, shadowStep, TEST_NOTIFY_TEXT, type NotifyEvent, type NotifyModel } from '../notify-events.js'
+import { badgeCountOf, decisionLogOf, EMPTY_NOTIFY, nextDeadline, notifyInputOf, notifyRequestOf, notifyStep, shadowStep, TEST_NOTIFY_ID_PREFIX, TEST_NOTIFY_TEXT, UNKNOWN_NOTIFY_TEXT, type NotifyEvent, type NotifyModel } from '../notify-events.js'
 import { getSettings, useSettings } from '../settings-store.js'
 import { EMPTY_UNREAD, type UnreadModel } from '../unread.js'
 import type { UnreadLedger } from './useUnread.js'
@@ -134,9 +134,11 @@ export function useDesktopNotify(input: {
           case 'unsupported': {
             setLastOutcome({ event: event.event, error: event.event === 'failed' ? event.error : null, at: Date.now() })
             // 대체 토스트 — OS 알림을 못 냈다. 같은 사건은 같은 토스트 하나(id).
+            // 테스트 문구는 `test:` id 만, 보낸 기록이 없는 그 밖의 id 는 일반 문구(이동 없음 — 리뷰 r2 V).
             const entry = sent.current.get(event.id)
-            const text = entry === undefined || entry === null ? TEST_NOTIFY_TEXT : notifyRequestOf({ event: entry, settings: latest.current.settings })
-            toast(text.title, { id: event.id, description: text.body, duration: FALLBACK_TOAST_MS, action: entry === undefined || entry === null ? undefined : { label: '열기', onClick: () => go(event.id) } })
+            const known = entry === undefined || entry === null ? null : entry
+            const text = known !== null ? notifyRequestOf({ event: known, settings: latest.current.settings }) : event.id.startsWith(TEST_NOTIFY_ID_PREFIX) ? TEST_NOTIFY_TEXT : UNKNOWN_NOTIFY_TEXT
+            toast(text.title, { id: event.id, description: text.body, duration: FALLBACK_TOAST_MS, action: known === null ? undefined : { label: '열기', onClick: () => go(event.id) } })
             return
           }
         }
@@ -156,5 +158,5 @@ export function useDesktopNotify(input: {
 /** 테스트 알림 (Q5) — 토글·쿨다운·포커스 억제를 지나지 않고 늘 보낸다. 지금 알림음으로. 실패면 위 대체 토스트(테스트 문구). */
 export function sendTestNotification(): void {
   const settings = getSettings()
-  window.corral.desktopNotify({ id: `test:${Date.now()}`, title: TEST_NOTIFY_TEXT.title, body: TEST_NOTIFY_TEXT.body, sound: settings.notifySound, volume: settings.notifySoundVolume })
+  window.corral.desktopNotify({ id: `${TEST_NOTIFY_ID_PREFIX}${Date.now()}`, title: TEST_NOTIFY_TEXT.title, body: TEST_NOTIFY_TEXT.body, sound: settings.notifySound, volume: settings.notifySoundVolume })
 }

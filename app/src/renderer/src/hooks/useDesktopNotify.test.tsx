@@ -175,6 +175,17 @@ describe('N6① Dock 배지 · N9① 테스트 알림', () => {
     expect(badges).toEqual(['clear', 2, 1, 'clear', 3, 'clear'])
   })
 
+  it('리뷰 r2 V — 대체 토스트: test: id 만 테스트 문구, 보낸 기록이 없는 그 밖의 id 는 일반 문구·이동 없음', () => {
+    sendTestNotification()
+    act(() => emit({ id: `test:${NOW}`, event: 'failed', error: 'x' }))
+    act(() => emit({ id: 'input:gone:1', event: 'unsupported' }))
+    expect(toasts.calls.map((call) => [call.title, call.options.id, call.options.action])).toEqual([
+      ['corral 테스트 알림', `test:${NOW}`, undefined],
+      ['corral 알림', 'input:gone:1', undefined],
+    ])
+    expect(toasts.calls[1]?.options.description).toBe('corral 알림을 OS 가 표시하지 못했습니다.')
+  })
+
   it('테스트 알림 — 「전체」 꺼도 늘 보낸다, 지금 알림음으로', () => {
     changeSettings({ notifyEnabled: false, notifySound: 'pop', notifySoundVolume: 25 })
     sendTestNotification()

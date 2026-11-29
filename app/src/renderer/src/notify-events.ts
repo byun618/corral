@@ -10,11 +10,16 @@
 // # 무엇이 세우고 무엇만 지우나 (coding.md — 상태 표는 01-criteria N1)
 //
 //   세운다 · 끝남 줄의 `at` 이 그 pane 의 마지막으로 본 완료 시각보다 크다 → 그 pane 의 **대기 중 완료**(`pending`)
-//          · 나를 기다림 줄의 `at` 이 그 pane 의 마지막으로 본 대기 시각과 다르다 → 입력 필요 사건(바로)
-//   지운다 · 대기 중 완료는 ① 늦은 재료가 왔다(그 턴의 결과 기록 시각 ≥ 턴 시작) ② 상한(`LATE_MATERIAL_WAIT_MS`)이 지났다 — 이 둘에서 그 줄 결과로 낸다.
+//          · 나를 기다림 줄 — 판정이 그 pane 을 대기로 보고 있지 않던 상태에서 대기로 들어갔다(`at` 이 새것) → 입력 필요 사건(바로)
+//   지운다 · 대기 중 완료는 ① 늦은 재료가 왔다(그 턴의 결과 기록 시각 ≥ 턴 시작) ② 상한(`LATE_MATERIAL_WAIT_MS`)이 지났다 — 이 둘에서 낸다.
+//            상한에서 그 줄 결과가 **지난 턴의 것**(결과 시각 < 턴 시작, 턴 시작이 실제 전이일 때만)이면 완료로 친다(리뷰 r1 D).
+//            턴 시작이 스냅샷 관측(`observedVia: 'snapshot'` — 진입 시각이 아니라 처음 본 시각)이면 지난 턴으로 판정하지 않고 결과를 믿는다(r2 R, `agentDot` 신선도 관례).
 //            ③ 그 pane 이 나를 기다림 줄이 됐다(S5 — claude 질문을 herdr 가 done 으로 보고) ④ 끝남 줄이 사라졌다(다시 돈다·pane 닫힘) — 이 둘에서 버린다.
 //   그대로 · 같은 상태의 재발행·재동기(같은 `at`) — 마지막으로 본 시각이 같아 아무것도 세우지 않는다(S13). 사라졌다 다시 서도 같은 `at` 이면 같다.
-//   처음 · 판정이 처음 본 pane(첫 묶음·재적재·새로 나타난 pane)의 줄은 본 것으로만 적는다(S12). main 이 처음 본 pane 의 done(이력 없음)도 사건이 아니다.
+//          · main 재관측(`link.open` → store 초기화 — 이력 없음)으로 이미 대기로 알던 pane 이 `at` 만 바뀌어 다시 오면 기록만 갱신(r2 Q).
+//            판정이 그 사이 대기가 풀린 것을 봤으면(그 pane 의 마지막 판정이 대기가 아님) 새 대기다.
+//   처음 · 첫 묶음(재시작·재적재)의 줄은 본 것으로만 적는다(S12). 첫 묶음 뒤 처음 보는 pane 은 끝남 줄만 본 것으로 — 곧장 대기면 사건이다(H①).
+//          main 이 처음 본 pane 의 done(이력 없음)도 사건이 아니다.
 //
 // 늦게 오는 재료(00-analysis B3·B4): 실패(`turnOutcome`)·claude 질문(`pendingQuestions`)은 transcript 판독(1.5초 주기)이라 상태 전이보다 늦다.
 // 완료를 곧장 내면 실패를 완료로, 질문 대기를 완료로 낸다 — 그래서 완료는 상한까지 기다린다. 기다림은 상태가 올 때마다 다시 보고,
@@ -22,8 +27,7 @@
 //
 // 걸러 내기(표면으로 안 낸다 — 사유를 로그에 남긴다): 전체 꺼짐 · 그 종류 꺼짐 · 워커 완료 · 보고 있음 · 쿨다운(Q3 — worktree · 5000ms · 종류 무관, 양방향).
 import { inboxRows, workerPaneIds, type InboxInput, type InboxRow, type InboxWait } from '../../shared/inbox.js'
-import { ledgerInputOf } from './hooks/useUnread.js'
-import { ingest, type UnreadModel } from './unread.js'
+import { ingest, ledgerInputOf, type UnreadModel } from './unread.js'
 import type { AppState } from '../../shared/types.js'
 import type { DesktopNotifyRequest, NotifyDecisionLog } from '../../shared/desktop-notify.js'
 import type { Settings } from '../../shared/terminal-settings.js'
@@ -53,7 +57,7 @@ export type NotifyEvent = {
 export type NotifySuppressed = 'disabled' | 'kind_off' | 'worker' | 'watching' | 'cooldown'
 export type NotifyDecision = { event: NotifyEvent; outcome: { kind: 'surface' } | { kind: 'suppressed'; reason: NotifySuppressed } }
 
-type Pending = { paneId: string; at: number; turnStart: number | null; deadline: number }
+type Pending = { paneId: string; at: number; turnStart: number | null; turnStartSnapshot: boolean; deadline: number }
 
 export type NotifyModel = {
   initialized: boolean
@@ -63,12 +67,14 @@ export type NotifyModel = {
   lastDone: ReadonlyMap<string, number>
   /** pane → 마지막으로 본 나를 기다림 줄 시각. */
   lastWait: ReadonlyMap<string, number>
+  /** 마지막 판정에서 나를 기다림 줄이 있던 pane — 판정이 「지금 대기로 알고 있는」 pane(r2 Q). */
+  waiting: ReadonlySet<string>
   pending: ReadonlyMap<string, Pending>
   /** worktree → 마지막으로 표면에 낸 시각 (쿨다운). */
   surfacedAt: ReadonlyMap<string, number>
 }
 
-export const EMPTY_NOTIFY: NotifyModel = { initialized: false, known: new Set(), lastDone: new Map(), lastWait: new Map(), pending: new Map(), surfacedAt: new Map() }
+export const EMPTY_NOTIFY: NotifyModel = { initialized: false, known: new Set(), lastDone: new Map(), lastWait: new Map(), waiting: new Set(), pending: new Map(), surfacedAt: new Map() }
 
 /** 판정이 pane 마다 보는 사실 — 상태 묶음에서 뽑는다(`paneFactsOf`). */
 export type PaneFacts = {
@@ -76,6 +82,8 @@ export type PaneFacts = {
   firstSight: boolean
   /** 지금 끝난 턴이 시작된 시각 — 이력에서 지금 상태 직전의 working/blocked 진입. 모르면 null. */
   turnStart: number | null
+  /** 턴 시작이 스냅샷 관측(처음 본 시각 — 진입 시각이 아니다)이다. 그러면 결과 시각과 견줘 지난 턴으로 판정하지 않는다(r2 R). */
+  turnStartSnapshot: boolean
   /** 그 pane 의 마지막 턴 결과 기록 시각(`digest.turnOutcomeAt`). */
   outcomeAt: number | null
   /** 실패 사유 원문. */
@@ -91,14 +99,17 @@ export function paneFactsOf(state: Pick<AppState, 'repos'>): ReadonlyMap<string,
           const { history } = pane.agentState
           // 이력은 최신순 — 지금 상태 바로 앞에서부터 끊기지 않은 working/blocked 구간의 가장 이른 진입이 턴 시작이다.
           let turnStart: number | null = null
+          let turnStartSnapshot = false
           for (const step of history) {
             if (step.status !== 'working' && step.status !== 'blocked') break
             turnStart = step.observedAt
+            turnStartSnapshot = step.observedVia === 'snapshot'
           }
           const outcome = pane.digest.turnOutcome
           facts.set(pane.paneId, {
             firstSight: history.length === 0,
             turnStart,
+            turnStartSnapshot,
             outcomeAt: pane.digest.turnOutcomeAt,
             failure: outcome !== null && outcome.outcome === 'failed' ? outcome.error : null,
           })
@@ -176,6 +187,8 @@ export function notifyStep(model: NotifyModel, input: NotifyStepInput): { model:
       lastWait.set(row.paneId, row.at)
       // 첫 묶음(재시작·재적재)에 이미 서 있던 대기는 본 것으로만 — 첫 묶음 뒤 새로 나타난 pane 이 곧장 대기면(워커 기동 직후 신뢰 프롬프트 등) 사건이다(S12 대기 정책).
       if (firstBatch) continue
+      // main 재관측 — 이미 대기로 알던 pane 이 이력 없이(처음 본 것으로) 시각만 바뀌어 왔다. 같은 대기다(r2 Q).
+      if (model.waiting.has(row.paneId) && input.facts.get(row.paneId)?.firstSight === true) continue
       raised.push({ id: eventId({ kind: 'input', paneId: row.paneId, at: row.at }), kind: 'input', wait: row.wait, at: row.at, row, failure: null })
       continue
     }
@@ -185,7 +198,7 @@ export function notifyStep(model: NotifyModel, input: NotifyStepInput): { model:
     if (fresh.has(row.paneId) || row.closed) continue
     const facts = input.facts.get(row.paneId)
     if (facts === undefined || facts.firstSight) continue
-    pending.set(row.paneId, { paneId: row.paneId, at: row.at, turnStart: facts.turnStart, deadline: input.now + LATE_MATERIAL_WAIT_MS })
+    pending.set(row.paneId, { paneId: row.paneId, at: row.at, turnStart: facts.turnStart, turnStartSnapshot: facts.turnStartSnapshot, deadline: input.now + LATE_MATERIAL_WAIT_MS })
     justRaised.add(row.paneId)
   }
 
@@ -203,7 +216,7 @@ export function notifyStep(model: NotifyModel, input: NotifyStepInput): { model:
     pending.delete(entry.paneId)
     // 상한까지 이 턴의 결과가 안 왔다 — 줄 결과가 지난 턴의 것(결과 시각 < 이 턴 시작)이면 그 종류를 쓰지 않고 완료로 친다.
     // `agentDot` 의 신선도 규칙은 working 에서만 지난 결과를 거른다 — idle/done 에서는 지난 턴 실패·중단이 그대로 남는다(리뷰 r1 D).
-    const staleOutcome = facts !== undefined && facts.outcomeAt !== null && entry.turnStart !== null && facts.outcomeAt < entry.turnStart
+    const staleOutcome = facts !== undefined && facts.outcomeAt !== null && entry.turnStart !== null && !entry.turnStartSnapshot && facts.outcomeAt < entry.turnStart
     const kind: NotifyKind = staleOutcome ? 'completed' : row.result
     raised.push({ id: eventId({ kind, paneId: row.paneId, at: row.at }), kind, wait: null, at: row.at, row, failure: kind === 'failed' ? (facts?.failure ?? null) : null })
   }
@@ -215,7 +228,7 @@ export function notifyStep(model: NotifyModel, input: NotifyStepInput): { model:
     decisions.push({ event, outcome: reason === null ? { kind: 'surface' } : { kind: 'suppressed', reason } })
   }
   return {
-    model: { initialized: model.initialized || input.paneIds.length > 0, known, lastDone, lastWait, pending, surfacedAt },
+    model: { initialized: model.initialized || input.paneIds.length > 0, known, lastDone, lastWait, waiting: new Set(input.rows.filter((row) => row.kind === 'waiting').map((row) => row.paneId)), pending, surfacedAt },
     decisions,
   }
 }
@@ -283,6 +296,10 @@ function oneLine(text: string): string {
 }
 
 export const TEST_NOTIFY_TEXT = { title: 'corral 테스트 알림', body: '알림이 이렇게 보입니다.' } as const
+/** 테스트 알림 id 접두사 — 대체 토스트가 테스트 문구를 쓰는 것은 이 id 뿐이다(리뷰 r2 V). */
+export const TEST_NOTIFY_ID_PREFIX = 'test:'
+/** 이 렌더러가 보낸 기록이 없는 id(재적재 전 사건 등)의 대체 토스트 — 이동할 곳을 모른다. */
+export const UNKNOWN_NOTIFY_TEXT = { title: 'corral 알림', body: 'corral 알림을 OS 가 표시하지 못했습니다.' } as const
 
 // --- 표면 요청 (N5①·N6①) -------------------------------------------------------------------------------------
 

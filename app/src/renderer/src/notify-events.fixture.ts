@@ -5,9 +5,8 @@ import { inboxRows, type InboxRow } from '../../shared/inbox.js'
 import { inboxState, NOW, pane, repo, worktree } from '../../shared/inbox.fixture.js'
 import { DEFAULT_SETTINGS, type Settings } from '../../shared/terminal-settings.js'
 import type { AgentStatus, BlockedReason, OrchestrationLineage, PaneRow, SessionDigest } from '../../shared/types.js'
-import { ledgerInputOf } from './hooks/useUnread.js'
 import { EMPTY_NOTIFY, notifyInputOf, notifyStep, shadowStep, type NotifyDecision, type NotifyModel } from './notify-events.js'
-import { EMPTY_UNREAD, ingest, type UnreadModel } from './unread.js'
+import { EMPTY_UNREAD, ingest, ledgerInputOf, type UnreadModel } from './unread.js'
 
 export { NOW }
 

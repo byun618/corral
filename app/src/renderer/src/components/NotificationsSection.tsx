@@ -62,7 +62,7 @@ export function NotificationsSection(): React.JSX.Element {
           <div data-settings-notify-row="volume">
             <SettingsRow
               label="음량"
-              description="OS 기본·없음에는 걸리지 않습니다."
+              description="내장음(Glass·Tink·Pop·Hero)에 걸립니다. OS 기본음은 OS 가 정한 음량이고, OS 알림을 못 띄워 앱 안 알림으로 대신할 때 앱이 대신 재생하는 소리에는 이 음량이 걸립니다. 없음은 소리가 나지 않습니다."
               control={
                 <span className="statusbar-settings-control">
                   <SettingsNumberField field="notify-volume" label="음량" value={settings.notifySoundVolume} min={range.min} max={range.max} step={range.step} integer={range.integer} suffix="%" width="sm" onCommit={(next) => updateSettings({ notifySoundVolume: next })} />

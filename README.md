@@ -3,14 +3,68 @@
 AI 코딩 에이전트(Claude Code·Codex·Grok) 세션과 일감을 한 화면에 모아 보는 macOS 데스크톱 워크스페이스.
 A macOS desktop workspace that gathers AI coding agent sessions (Claude Code, Codex, Grok) and their tasks in one place.
 
-![corral — 왼쪽은 프로젝트·worktree 목록, 가운데는 선택한 worktree 의 터미널 pane, 오른쪽은 파일 탐색기](docs/images/corral-screenshot.png)
+![corral — 한 worktree 의 탭을 둘로 나눈 pane 에서 Claude Code 와 Codex 가 동시에 작업중이고, 왼쪽 프로젝트·worktree 목록에 작업중·입력 대기·완료 상태가 함께 보인다](docs/images/corral-screenshot.png)
 
 ## 무엇인가
 
 - **바닥 레이어는 [herdr](https://github.com/herdrdev/herdr)** — 터미널(PTY) 소유·세션 영속·에이전트 상태 감지·git worktree 를 herdr 가 맡고, corral 은 그 위의 GUI(Electron + React)다.
 - 여러 worktree 에 흩어진 에이전트 pane 을 한 창에서 보고, 어느 에이전트가 일하는 중·입력을 기다리는 중·끝났는지 상태로 구분한다.
-- `corral` CLI 로 pane 을 만들고 에이전트에게 일을 맡기고 완료 보고를 받는다(조율 세션이 작업 세션을 감독하는 흐름).
+- `corral` CLI 로 터미널을 만들고(`terminal create`) 에이전트에게 일을 맡기고 완료 보고를 받는다(조율 세션이 작업 세션을 감독하는 흐름).
 - 같은 Tailscale 망의 Android 폰에서 세션 목록을 보고 에이전트 질문에 답하는 모바일 앱(`mobile/`)이 있다.
+
+## 기능
+
+### worktree 마다 에이전트
+
+레포를 프로젝트로 추가하고 브랜치마다 worktree 를 만들면 왼쪽에 worktree 카드가 선다. 카드를 누르면 가운데가 그 worktree 의 탭·pane 으로 바뀌고, pane 을 나눠 셸·에이전트를 나란히 띄울 수 있다.
+
+<picture>
+  <source type="image/webp" srcset="docs/images/feature-worktrees.webp">
+  <img src="docs/images/feature-worktrees-poster.png" alt="왼쪽 worktree 카드를 차례로 누르면 가운데가 그 worktree 의 터미널 pane 으로 바뀌는 화면">
+</picture>
+
+### 에이전트 상태 한눈에
+
+worktree 카드와 탭의 점이 에이전트 상태를 「작업중」·「입력 대기」·「완료」 로 보여 준다. 어느 worktree 의 에이전트가 끝났는지·답을 기다리는지 창을 뒤지지 않고 안다.
+
+<picture>
+  <source type="image/webp" srcset="docs/images/feature-agent-status.webp">
+  <img src="docs/images/feature-agent-status-poster.png" alt="worktree 카드의 상태 점이 작업중·입력 대기·완료로 바뀌는 화면">
+</picture>
+
+### CLI 로 에이전트 감독
+
+`corral orchestration` 으로 Run·Task 를 만들고(`run-create`·`task-create`), `worker-start` 로 워커 에이전트를 띄워 맡긴 뒤 워커가 보낸 `worker_done` 완료 보고를 `check` 로 받는다(명령은 [`app/cli/README.md`](app/cli/README.md)). worktree 안에서 `corral worktree create` 로 만든 worktree(또는 `--parent-worktree` 로 부모를 준 것)는 사이드바에서 부모 카드 아래로 들여 그려진다.
+
+<picture>
+  <source type="image/webp" srcset="docs/images/feature-orchestration.webp">
+  <img src="docs/images/feature-orchestration-poster.png" alt="터미널 pane 에서 corral worktree create 를 치면 새 worktree 카드가 부모 카드 아래에 생기는 화면">
+</picture>
+
+### 변경 검토
+
+오른쪽 패널의 **소스 제어** 에서 worktree 의 변경 파일을 보고, 파일을 누르면 diff 탭이 열린다. 작업 트리·base 대비 diff 줄에 메모를 달고 모은 메모를 그 worktree 의 에이전트 pane 에 보낸다.
+
+<picture>
+  <source type="image/webp" srcset="docs/images/feature-review.webp">
+  <img src="docs/images/feature-review-poster.png" alt="소스 제어에서 변경 파일을 눌러 diff 탭을 열고 줄에 메모를 다는 화면">
+</picture>
+
+### 그 밖의 기능
+
+- **pane·영역 분할** — `⌘D`·`⌘⇧D` 로 pane 을 오른쪽·아래로 나누고, `⌘⌥D` 로 영역을 나눈다.
+- **커맨드 팔레트·빠른 열기** — `⌘K` 커맨드 팔레트, `⌘P` 파일 빠른 열기.
+- **탐색기·편집기·내용 검색** — 오른쪽 패널의 탐색기(`⌘⇧E`)에서 파일을 편집기 탭으로 열고, `⌘⇧F` 로 worktree 안 내용을 찾는다. Markdown 은 미리보기로 바꿔 본다.
+- **세션** — 오른쪽 패널의 **세션** 에서 지난 Claude Code·Codex 세션을 찾아 탭으로 다시 연다.
+- **닫은 탭 다시 열기** — `⌘⇧T`.
+- **단축키 바꾸기** — 설정의 **단축키** 에서 바꾸거나 끄고 기본값으로 되돌린다.
+- **음성 받아쓰기** — `⌘⇧M` 으로 터미널 pane 에 한국어로 받아쓴다(macOS 26 이상, 한국어 인식 자산 필요).
+- **모바일 앱** — 같은 Tailscale 망의 Android 폰에서 세션 목록을 보고 에이전트 질문에 답한다([`mobile/README.md`](mobile/README.md)).
+- **앱을 닫아도 세션 유지** — 앱을 닫아도 터미널·에이전트는 herdr 서버에 남고, 다시 켜면 그 서버에 그대로 붙는다.
+- **상태바 사용량 칩** — 상태바에 로그인된 Claude·Codex·Grok 의 사용률이 칩으로 보이고, 누르면 한도 창마다 사용률과 초기화까지 남은 시간을 본다.
+- **작업 페이지** — 설정의 **작업 연결** 에서 작업 관리 서비스(Jira Cloud)를 연결해야 쓸 수 있고, `⌘I` 나 사이드바 **작업** 으로 열어 보드·상세를 보고 상세의 **시작** 으로 그 작업의 worktree 를 만든다.
+
+지원 에이전트: **Claude Code · Codex · Grok** — 설치된 CLI 를 감지해 새 탭 목록에 보여 준다.
 
 ## 상태
 

@@ -4,6 +4,8 @@
 // no-drag 여백을 둬야 떠 있는 토글이 눌린다(Electron drag 히트테스트는 z-index 형제가 아니라 DOM 순서로 본다, Orca `TabGroupPanel.tsx:255`).
 // Orca 의 Back/Forward(워크트리 내역)는 corral 에 기능이 없어 뺐다(범위 밖). 「c」 마크는 Orca 에 대응이 없어 뺐다(D4).
 import type { Ref } from 'react'
+import type { Inbox } from '../hooks/useInbox.js'
+import { InboxButton } from './Inbox.js'
 import { PanelLeftIcon } from './SidebarIcons.js'
 
 export function SidebarHead({
@@ -13,6 +15,7 @@ export function SidebarHead({
   toggleShortcut,
   onToggle,
   controlsRef,
+  inbox = null,
 }: {
   floating: boolean
   trafficLightPad: boolean
@@ -23,6 +26,8 @@ export function SidebarHead({
   onToggle: () => void
   /** 떠 있는 머리의 컨트롤 줄 폭을 재는 자리 — 탭 줄 no-drag 여백 폭이 된다(Orca `titlebarLeftControlsRef`). */
   controlsRef?: Ref<HTMLDivElement>
+  /** 받은 함 벨 + 수(LIFE-853 Q4 (a)) — 토글 옆. 펼침·접힘 머리 둘 다. 없으면 그리지 않는다(시험). */
+  inbox?: Inbox | null
 }): React.JSX.Element {
   return (
     <div className={`sidebar-head${floating ? ' is-floating' : ''}`} data-sidebar-head={floating ? 'floating' : 'docked'}>
@@ -41,6 +46,7 @@ export function SidebarHead({
         >
           <PanelLeftIcon className="sidebar-head-toggle-icon" />
         </button>
+        {inbox === null ? null : <InboxButton inbox={inbox} />}
       </div>
     </div>
   )

@@ -1,0 +1,96 @@
+// @vitest-environment happy-dom
+// 받은 함 버튼·패널 (LIFE-853) — C6ⓑ 라벨(수 포함) · ⓒ 빈 화면 · ⓓ Escape 로 닫고 벨로 포커스 · 줄 누름·모두 읽음·되돌리기가 훅 함수를 부른다.
+// 실제 창 회차(접힌 머리·캡처)는 최종 관문 몫.
+import { act, createElement, useState } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { InboxRow } from '../../../shared/inbox.js'
+import type { Inbox } from '../hooks/useInbox.js'
+import type { InboxViewRow } from '../inbox-model.js'
+import { InboxButton } from './Inbox.js'
+
+Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+
+const NOW = Date.now()
+const done: InboxRow = { kind: 'done', key: 'd', paneId: 'd', repoRoot: '/fx', worktreePath: '/fx/a', worktreeName: 'a', agent: 'claude', title: '끝난 일', at: NOW - 120_000, result: 'failed', closed: false }
+const waiting: InboxRow = { kind: 'waiting', key: 'q', paneId: 'q', repoRoot: '/fx', worktreePath: '/fx/b', worktreeName: 'b', agent: 'codex', title: '묻는 일', at: NOW - 30_000, wait: 'permission' }
+
+let root: Root | null = null
+let host: HTMLElement | null = null
+beforeEach(() => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root?.unmount())
+  host?.remove()
+  document.body.innerHTML = ''
+})
+
+const calls = { pick: vi.fn(), markAllRead: vi.fn(), markUnread: vi.fn() }
+
+function Harness({ rows }: { rows: InboxViewRow[] }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const inbox: Inbox = { open, rows, count: rows.filter((item) => !item.read).length, setOpen, ...calls }
+  return createElement(InboxButton, { inbox })
+}
+
+function mount(rows: InboxViewRow[]): HTMLButtonElement {
+  act(() => root?.render(createElement(Harness, { rows })))
+  const button = document.querySelector<HTMLButtonElement>('[data-inbox-button]')
+  if (button === null) throw new Error('버튼 없음')
+  return button
+}
+
+describe('받은 함 버튼·패널', () => {
+  it('C6ⓑ 라벨에 수 · 0 이면 수 배지 없음', () => {
+    const button = mount([{ row: waiting, current: false, read: false }, { row: done, current: false, read: false }])
+    expect(button.getAttribute('aria-label')).toBe('받은 함 2건')
+    expect(document.querySelector('[data-inbox-badge]')?.textContent).toBe('2')
+    act(() => root?.render(createElement(Harness, { rows: [] })))
+    expect(button.getAttribute('aria-label')).toBe('받은 함')
+    expect(document.querySelector('[data-inbox-badge]')).toBeNull()
+  })
+  it('C6ⓒ 빈 화면 문구 · 모두 읽음 비활성', () => {
+    const button = mount([])
+    act(() => button.click())
+    expect(document.querySelector('[data-inbox-empty]')?.textContent).toBe('확인할 것이 없습니다')
+    expect(document.querySelector<HTMLButtonElement>('[data-inbox-mark-all]')?.disabled).toBe(true)
+  })
+  it('줄 = 할 일 배지·사유·결과·시각 · 누르면 pick · 모두 읽음', () => {
+    const button = mount([{ row: waiting, current: false, read: false }, { row: done, current: false, read: false }])
+    act(() => button.click())
+    const rows = [...document.querySelectorAll('[data-inbox-row]')]
+    expect(rows.map((row) => row.getAttribute('data-inbox-kind'))).toEqual(['waiting', 'done'])
+    expect(rows[0]?.querySelector('[data-inbox-todo]')?.textContent).toBe('할 일')
+    expect(rows[0]?.textContent).toContain('권한 승인')
+    expect(rows[1]?.textContent).toContain('실패')
+    expect(rows[1]?.textContent).toContain('2분 전')
+    act(() => rows[1]?.querySelector<HTMLButtonElement>('.inbox-row-main')?.click())
+    expect(calls.pick).toHaveBeenCalledWith(done)
+    act(() => document.querySelector<HTMLButtonElement>('[data-inbox-mark-all]')?.click())
+    expect(calls.markAllRead).toHaveBeenCalledTimes(1)
+  })
+  it('방금 연 줄(읽음 표시)에만 「안 읽음으로 표시」', () => {
+    const button = mount([{ row: done, current: true, read: true }])
+    act(() => button.click())
+    const unread = document.querySelectorAll<HTMLButtonElement>('[data-inbox-mark-unread]')
+    expect(unread.length).toBe(1)
+    expect(unread[0]?.textContent).toBe('안 읽음으로 표시')
+    act(() => unread[0]?.click())
+    expect(calls.markUnread).toHaveBeenCalledWith(done)
+  })
+  it('C6ⓓ Escape 로 닫고 포커스는 벨로 · 바깥 누름으로도 닫힌다', () => {
+    const button = mount([{ row: done, current: false, read: false }])
+    act(() => button.click())
+    const panel = document.querySelector<HTMLElement>('[data-inbox-panel]')
+    expect(document.activeElement).toBe(panel)
+    act(() => panel?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+    expect(document.querySelector('[data-inbox-panel]')).toBeNull()
+    expect(document.activeElement).toBe(button)
+    act(() => button.click())
+    act(() => document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+    expect(document.querySelector('[data-inbox-panel]')).toBeNull()
+  })
+})

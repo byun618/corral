@@ -440,6 +440,11 @@ export type WorkSourceDescriptor = {
    * 없으면 null.
    */
   queryPattern: string | null
+  /**
+   * 자격 방식(LIFE-859 ⑤) — `token` = 토큰을 붙여넣어 연결한다(LA·Jira). `none` = 자격 없이 연결한다(로컬): 화면은 토큰 칸·키체인 안내·토큰 꼬리를 그리지 않고,
+   * main 은 금고(키체인)를 부르지 않는다. 칸이 없으면 `token`(이 칸 전의 모양).
+   */
+  credential?: 'token' | 'none'
 }
 
 export type WorkSpaceToggle = { key: string; name: string; color: string | null; openCount: number | null; hidden: boolean; capabilities: WorkSpaceCapabilities }

@@ -162,6 +162,24 @@ export class WorkService {
     this.deps = deps
     this.now = deps.now ?? Date.now
     this.newId = deps.newId ?? randomUUID
+    this.seedDefaults()
+  }
+
+  /**
+   * 기본 연결(LIFE-859 ⑥ · I2) — 자격 없는 출처 중 기본 연결을 두는 출처(로컬)는 처음 한 번 사용자 손 없이 연결을 만든다.
+   * 만든 출처는 `seededSources` 에 남겨, 사용자가 그 연결을 지운 뒤에는 다시 만들지 않는다. 기존 행은 건드리지 않는다(자기 행만 더한다).
+   */
+  private seedDefaults(): void {
+    const data = this.deps.store.get()
+    const seeded = data.seededSources ?? []
+    const pending = this.deps.sources.defaultSources().filter((descriptor) => !seeded.includes(descriptor.id))
+    if (pending.length === 0) return
+    const connections = [...data.connections]
+    for (const descriptor of pending) {
+      if (!connections.some((row) => row.sourceId === descriptor.id)) connections.push(credentialFreeRow({ id: this.newId(), sourceId: descriptor.id, addedAt: this.now() }))
+    }
+    const written = this.deps.store.write({ ...data, connections, seededSources: [...seeded, ...pending.map((descriptor) => descriptor.id)] })
+    log('work.default_connection', { sources: pending.map((descriptor) => descriptor.id), ok: written.ok, error: written.ok ? null : written.error.slice(0, 120) })
   }
 
   /** 이 Mac 의 이름(출처 링크의 `machine`) — 프로세스 동안 같은 값. 못 읽으면 hostname 대체값. */
@@ -202,7 +220,11 @@ export class WorkService {
   }
 
   async addConnection(input: unknown): Promise<WorkConnectionAddResult> {
-    if (!isRecord(input) || !nonEmpty(input.sourceId) || typeof input.token !== 'string') return { ok: false, error: invalid('연결 입력이 잘못됐습니다.') }
+    if (!isRecord(input) || !nonEmpty(input.sourceId)) return { ok: false, error: invalid('연결 입력이 잘못됐습니다.') }
+    // 자격 없는 출처(LIFE-859 ⑤ — 로컬)는 토큰 검사·금고(키체인)를 거치지 않는다.
+    const free = this.deps.sources.get(input.sourceId)
+    if (free !== null && free.descriptor.credential === 'none') return this.addCredentialFree({ entry: free, replaceId: input.replaceId ?? null })
+    if (typeof input.token !== 'string') return { ok: false, error: invalid('연결 입력이 잘못됐습니다.') }
     const replaceId = input.replaceId ?? null
     if (replaceId !== null && !nonEmpty(replaceId)) return { ok: false, error: invalid('바꿀 연결 id 가 잘못됐습니다.') }
     const entry = this.deps.sources.get(input.sourceId)
@@ -290,6 +312,34 @@ export class WorkService {
     return summary === null ? { ok: false, error: invalid('연결 출처가 사라졌습니다.') } : { ok: true, connection: summary }
   }
 
+  /** 자격 없는 연결 추가 — 출처 하나에 연결 하나. 연결 테스트(스페이스 목록)를 지난 뒤에만 쓴다. 금고를 부르지 않는다. */
+  private async addCredentialFree({ entry, replaceId }: { entry: WorkSourceEntry; replaceId: unknown }): Promise<WorkConnectionAddResult> {
+    const sourceId = entry.descriptor.id
+    if (replaceId !== null) return { ok: false, error: invalid('자격이 없는 출처라 바꿀 토큰이 없습니다.') }
+    const already = workError({ kind: 'invalid_request', message: `${entry.descriptor.name} 연결은 이미 있습니다.` })
+    if (this.deps.store.get().connections.some((row) => row.sourceId === sourceId)) return { ok: false, error: already }
+    const client = entry.create({ token: '', account: {} })
+    const tested = await client.call({ op: 'listSpaces' })
+    const fail = (error: WorkError): WorkConnectionAddResult => {
+      client.close()
+      log('work.connection_add', { source: sourceId, replace: false, ok: false, errorKind: error.kind, status: error.status })
+      return { ok: false, error }
+    }
+    if (!tested.ok) return fail(tested.error)
+    if (tested.result.op !== 'listSpaces') return fail(workError({ kind: 'invalid_response', message: '연결 테스트 응답이 스페이스 목록이 아닙니다.' }))
+    const data = this.deps.store.get()
+    if (data.connections.some((row) => row.sourceId === sourceId)) return fail(already)
+    const stored = credentialFreeRow({ id: this.newId(), sourceId, addedAt: this.now() })
+    const written = this.deps.store.write({ ...data, connections: [...data.connections, stored] })
+    if (!written.ok) return fail(workError({ kind: 'local_write', message: `연결을 저장하지 못했습니다 (${written.error.slice(0, 120)}).` }))
+    this.bump(stored.id)
+    this.runtime.set(stored.id, { ...freshRuntime(), settled: { status: 'ok', error: null, checkedAt: this.now() }, settledTicket: this.ticketSeq, authFloor: this.ticketSeq, spacesTicket: this.ticketSeq, spaces: tested.result.spaces, capabilities: tested.result.capabilities, client })
+    log('work.connection_add', { source: sourceId, replace: false, ok: true, spaces: tested.result.spaces.length })
+    this.emit()
+    const summary = this.summaryOf(stored)
+    return summary === null ? { ok: false, error: invalid('연결 출처가 사라졌습니다.') } : { ok: true, connection: summary }
+  }
+
   async testConnection(input: unknown): Promise<WorkActionResult> {
     const id = isRecord(input) && nonEmpty(input.connectionId) ? input.connectionId : null
     if (id === null) return { ok: false, error: invalid('연결 id 가 잘못됐습니다.') }
@@ -303,7 +353,8 @@ export class WorkService {
     const data = this.deps.store.get()
     if (!data.connections.some((row) => row.id === id)) return { ok: false, error: workError({ kind: 'not_connected', message: '없는 연결입니다.' }) }
     const repoDefaults = Object.fromEntries(Object.entries(data.repoDefaults).filter(([, entry]) => entry.connectionId !== id))
-    const written = this.deps.store.write({ connections: data.connections.filter((row) => row.id !== id), repoDefaults })
+    // 다른 칸(기본 연결 표지 등)은 그대로 — 지운 기본 연결이 다시 생기지 않게(LIFE-859 I2).
+    const written = this.deps.store.write({ ...data, connections: data.connections.filter((row) => row.id !== id), repoDefaults })
     if (!written.ok) return { ok: false, error: workError({ kind: 'local_write', message: `연결을 해제하지 못했습니다 (${written.error.slice(0, 120)}).` }) }
     this.bump(id)
     this.runtime.get(id)?.client?.close()
@@ -631,6 +682,12 @@ export class WorkService {
     const current = this.runtime.get(connectionId)
     if (current?.client) return Promise.resolve({ ok: true, client: current.client, fresh: false })
     if (current?.acquiring) return current.acquiring
+    // 자격 없는 출처 — 풀 것이 없다(금고·키체인 0). 곧바로 만든다.
+    if (entry.descriptor.credential === 'none') {
+      const client = entry.create({ token: '', account: {} })
+      this.patchRuntime(connectionId, { client, capabilities: client.capabilities(), acquiring: null })
+      return Promise.resolve({ ok: true, client, fresh: true })
+    }
     const progress = this.beginProgress({ connectionId, pending: this.deps.vault.isOpen(connectionId) ? 'network' : 'keychain' })
     const acquiring: Promise<Acquired> = this.deps.vault.unseal({ connectionId, sealed }).then((opened): Acquired => {
       if (generation !== this.generation(connectionId)) return { ok: false, stale: true }
@@ -817,6 +874,11 @@ function readAccount({ entry, value }: { entry: WorkSourceEntry; value: unknown 
  * 금고에 싸는 글 — 칸이 없는 출처(LA)는 토큰 그대로(이전 판과 같은 암호문 모양), 칸이 있으면 토큰과 칸을 함께 싼 JSON.
  * 칸을 같이 싸는 이유: 이 칸을 모르는 이전 판 앱이 연결 파일을 다시 써 표시용 `account` 가 떨어져도 연결이 돈다(design-notes §1).
  */
+/** 자격 없는 연결 행 — 봉인 글·꼬리는 빈 글, `credential: 'none'`(store 가 이 표지로 빈 봉인을 받는다). */
+function credentialFreeRow({ id, sourceId, addedAt }: { id: string; sourceId: string; addedAt: number }): StoredConnection {
+  return { id, sourceId, addedAt, tokenTail: '', sealed: '', hiddenSpaceKeys: [], account: {}, credential: 'none' }
+}
+
 function sealedText(credentials: WorkCredentials): string {
   return Object.keys(credentials.account).length === 0 ? credentials.token : JSON.stringify({ v: 1, token: credentials.token, account: credentials.account })
 }

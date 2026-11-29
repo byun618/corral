@@ -30,6 +30,10 @@ export type StoredConnection = {
    * (이 칸을 모르는 이전 판 앱이 파일을 다시 쓰면 이 칸만 떨어진다 — 그래도 연결은 돈다, design-notes §1). 없는 행은 빈 객체.
    */
   account: Record<string, string>
+  /**
+   * 자격 없는 출처의 행(LIFE-859 ⑤ — 로컬). 이때 `sealed`·`tokenTail` 은 빈 글이다. 토큰 출처 행에는 이 칸이 없다(전과 같은 바이트 모양).
+   */
+  credential?: 'none'
 }
 
 export type StoredRepoDefault = { connectionId: string; spaceKey: string }
@@ -38,6 +42,10 @@ export type WorkStoreData = {
   connections: StoredConnection[]
   /** 키 = `RepoRecord.id`. */
   repoDefaults: Record<string, StoredRepoDefault>
+  /**
+   * 기본 연결을 이미 한 번 만든 출처 id(LIFE-859 ⑥ · I2) — 사용자가 그 연결을 지워도 다시 만들지 않는 표지. 없으면 빈 목록.
+   */
+  seededSources?: string[]
 }
 
 export type WorkStoreWrite = { ok: true } | { ok: false; error: string }
@@ -49,9 +57,11 @@ function readConnection(value: unknown): StoredConnection | null {
   if (typeof sourceId !== 'string' || sourceId.length === 0) return null
   if (typeof addedAt !== 'number' || !Number.isFinite(addedAt)) return null
   if (typeof tokenTail !== 'string' || tokenTail.length > 4) return null
-  if (typeof sealed !== 'string' || sealed.length === 0) return null
   const hidden = Array.isArray(hiddenSpaceKeys) ? hiddenSpaceKeys.filter((key): key is string => typeof key === 'string') : []
   const account = isRecord(value.account) ? Object.fromEntries(Object.entries(value.account).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) : {}
+  // 자격 없는 행은 봉인 글·꼬리가 비어 있어야 한다 — 토큰 출처 행이 빈 봉인으로 들어오는 길은 그대로 막는다.
+  if (value.credential === 'none') return sealed === '' && tokenTail === '' ? { id, sourceId, addedAt, tokenTail, sealed, hiddenSpaceKeys: hidden, account, credential: 'none' } : null
+  if (typeof sealed !== 'string' || sealed.length === 0) return null
   return { id, sourceId, addedAt, tokenTail, sealed, hiddenSpaceKeys: hidden, account }
 }
 
@@ -78,13 +88,15 @@ export function readWorkStore(value: unknown): WorkStoreData {
     }
     if (!connections.some((existing) => existing.id === connection.id)) connections.push(connection)
   }
-  return { connections, repoDefaults: readRepoDefaults(value.repoDefaults) }
+  const seeded = Array.isArray(value.seededSources) ? value.seededSources.filter((entry): entry is string => typeof entry === 'string') : []
+  return seeded.length === 0 ? { connections, repoDefaults: readRepoDefaults(value.repoDefaults) } : { connections, repoDefaults: readRepoDefaults(value.repoDefaults), seededSources: seeded }
 }
 
 function copy(data: WorkStoreData): WorkStoreData {
   return {
     connections: data.connections.map((connection) => ({ ...connection, hiddenSpaceKeys: [...connection.hiddenSpaceKeys], account: { ...connection.account } })),
     repoDefaults: Object.fromEntries(Object.entries(data.repoDefaults).map(([key, entry]) => [key, { ...entry }])),
+    ...(data.seededSources === undefined ? {} : { seededSources: [...data.seededSources] }),
   }
 }
 

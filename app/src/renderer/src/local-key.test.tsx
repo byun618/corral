@@ -1,0 +1,19 @@
+// LIFE-859 C9ⓒ — 본문 키 링크(MarkdownView)·연결 키 검사(checkRelationKey)가 로컬 키를 알아본다. 예약 접두사(LIFE)는 로컬 키가 아니다.
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { expect, it } from 'vitest'
+import { LOCAL_KEY_PATTERN } from '../../shared/local-work.js'
+import { MarkdownView } from './components/MarkdownView.js'
+import { checkRelationKey } from './task-detail-model.js'
+
+it('본문 키 링크 — DEMO-3 은 링크, LIFE-1 은 로컬 키가 아니다', () => {
+  const html = renderToStaticMarkup(createElement(MarkdownView, { source: 'DEMO-3 먼저, LIFE-1 은 LA. demo-4 도.', keyPattern: LOCAL_KEY_PATTERN, onOpenKey: () => {}, onToggleCheck: () => {} }))
+  const keys = [...html.matchAll(/data-issue-key="([^"]+)"/g)].map((match) => match[1])
+  expect(keys).toEqual(['DEMO-3', 'DEMO-4'])
+})
+
+it('연결 키 검사 — 로컬 키는 통과(대문자로), LIFE 키·모양 밖은 거절', () => {
+  expect(checkRelationKey({ input: 'demo-12', selfKey: 'DEMO-1', keyPattern: LOCAL_KEY_PATTERN })).toEqual({ ok: true, key: 'DEMO-12' })
+  expect(checkRelationKey({ input: 'LIFE-12', selfKey: 'DEMO-1', keyPattern: LOCAL_KEY_PATTERN })).toMatchObject({ ok: false })
+  expect(checkRelationKey({ input: 'not a key', selfKey: 'DEMO-1', keyPattern: LOCAL_KEY_PATTERN })).toMatchObject({ ok: false })
+})

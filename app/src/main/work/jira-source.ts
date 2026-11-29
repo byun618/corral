@@ -88,6 +88,7 @@ export const JIRA_DESCRIPTOR: WorkSourceDescriptor = {
   keyPattern: '[A-Z][A-Z0-9_]+-\\d+',
   // 비교 연산자 · `in (` · `is [not] empty|null` · `order by` (R1-D — `project in (A, B)`·`assignee is EMPTY` 도 질의로). 글자만 있는 검색은 글로.
   queryPattern: '[=~<>]|\\b(?:not\\s+)?in\\s*\\(|\\bis\\s+(?:not\\s+)?(?:empty|null)\\b|\\border\\s+by\\b',
+  credential: 'token',
 }
 
 const ORDER_OFF_NO_SOFTWARE = '이 사이트에는 Jira Software(보드·Rank)가 없어 순서를 바꿀 수 없습니다.'

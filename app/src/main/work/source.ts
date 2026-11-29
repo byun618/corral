@@ -35,6 +35,8 @@ export type WorkSourceEntry = {
   checkAccount?: (account: Record<string, string>) => WorkAccountCheck
   /** 이 자격에서 나오는 비밀 글(토큰 말고 — Jira Basic 헤더 값·이메일). 밖으로 나가는 문구에서 지운다(F2). */
   secretsOf?: (credentials: WorkCredentials) => string[]
+  /** 기본 연결(LIFE-859 ⑥) — 자격 없는 출처만. 처음 한 번 사용자 손 없이 연결을 만든다(`WorkService`). */
+  defaultConnection?: boolean
 }
 
 export class WorkSourceRegistry {
@@ -46,6 +48,11 @@ export class WorkSourceRegistry {
 
   descriptors(): WorkSourceDescriptor[] {
     return [...this.entries.values()].map((entry) => ({ ...entry.descriptor }))
+  }
+
+  /** 기본 연결을 두는 출처 — 자격 없는 출처만 센다(토큰 출처는 사용자 손 없이 연결할 수 없다). */
+  defaultSources(): WorkSourceDescriptor[] {
+    return [...this.entries.values()].filter((entry) => entry.defaultConnection === true && entry.descriptor.credential === 'none').map((entry) => ({ ...entry.descriptor }))
   }
 
   get(sourceId: string): WorkSourceEntry | null {

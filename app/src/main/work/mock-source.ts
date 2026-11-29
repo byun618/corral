@@ -61,6 +61,7 @@ export const MOCK_DESCRIPTOR: WorkSourceDescriptor = {
   tokenPrefix: MOCK_TOKEN_PREFIX,
   keyPattern: '[A-Z][A-Z0-9]*-\\d+',
   queryPattern: null,
+  credential: 'token',
 }
 
 /** 토큰에서 읽는 행동 (LIFE-601) — 격리 실행 전용. 없으면 평시. */

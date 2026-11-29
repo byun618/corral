@@ -137,6 +137,7 @@ import { LA_DEFAULT_MCP_URL, laSourceEntry } from './work/la-source.js'
 import { mockSourceEntry, seedMockDemoState } from './work/mock-source.js'
 import { jiraFixtureBaseFromEnv, jiraSourceEntry } from './work/jira-source.js'
 import { WorkService } from './work/service.js'
+import { localSourceEntry } from './work/local-source.js'
 import { isRecord } from '../shared/json.js'
 import { WorkLinks, linkOf } from './work/links.js'
 import { StartService } from './work/start.js'
@@ -2047,6 +2048,8 @@ app.whenReady().then(async () => {
       laSourceEntry({ url: laUrl, clientVersion: app.getVersion() }),
       // LIFE-605 — Jira Cloud. fixture 주소는 측정 모드(제어 소켓) + 127.0.0.1 일 때만 열린다(평시 앱은 검증한 *.atlassian.net 만).
       jiraSourceEntry(jiraFixture === null ? {} : { baseUrlOf: () => jiraFixture }),
+      // LIFE-859 — 이 Mac 의 로컬 저장소(런타임 모듈). 런타임은 WorkService 뒤에 뜬다 — 지연 getter.
+      localSourceEntry({ invoke: () => runtimeInvoke }),
       ...(mockSource ? [mockSourceEntry({ state: seedMockDemoState() })] : []),
     ]),
     repos: () => {

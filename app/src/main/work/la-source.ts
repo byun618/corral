@@ -109,6 +109,7 @@ export const LA_DESCRIPTOR: WorkSourceDescriptor = {
   tokenPrefix: LA_TOKEN_PREFIX,
   keyPattern: 'LIFE-\\d+',
   queryPattern: null,
+  credential: 'token',
 }
 
 export const LA_CAPABILITIES: WorkCapabilities = {

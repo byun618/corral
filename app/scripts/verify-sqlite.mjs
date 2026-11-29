@@ -1,0 +1,73 @@
+// LIFE-859 C7 — 만든 corral.app 의 실행 파일로 `node:sqlite` 파일 DB 를 열고 쓰고 다시 읽는다. 못 하면 exit 1 — package:mac 이 electron-builder 뒤에 불러 빌드를 멈춘다.
+// 로컬 일감 저장소는 런타임 모듈이 `node:sqlite` 로 연다 — Electron 37.2.0 에서 `require('node:sqlite')` 가 깨졌던 회귀(37.2.3 에서 수정)처럼
+// Electron 판이 오르며 내장 모듈이 빠지면 앱은 빌드되고 로컬 출처만 죽는다. 그 회귀를 출고 전에 멈추는 관문이다.
+//
+// 보는 길: 앱 실행 파일 `Contents/MacOS/<이름>` 을 `ELECTRON_RUN_AS_NODE=1` 로(동봉 CLI `serve` 와 같은 Node 모드) 띄워 임시 폴더에 DB 를 만든다.
+// 창·Dock 없이 끝난다. 사용자 userData 를 건드리지 않는다(임시 폴더만, 끝에 지운다).
+//
+// node scripts/verify-sqlite.mjs <corral.app>          — 번들 안의 실행 파일(Info.plist CFBundleExecutable)
+// node scripts/verify-sqlite.mjs --exec <실행 파일>      — 실행 파일을 바로(양성 대조: SQLite 없는 실행 파일을 주면 exit 1 이어야 한다)
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
+
+const PROBE = `
+const { DatabaseSync } = require('node:sqlite')
+const path = require('node:path')
+const file = path.join(process.argv[process.argv.length - 1], 'probe.sqlite')
+let db = new DatabaseSync(file, { timeout: 500 })
+db.exec('PRAGMA journal_mode=WAL')
+db.exec('CREATE TABLE probe (id TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL) STRICT')
+db.exec('BEGIN IMMEDIATE')
+db.prepare('INSERT INTO probe (id, value) VALUES (?, ?)').run('probe-1', 'ok')
+db.exec('COMMIT')
+db.close()
+db = new DatabaseSync(file)
+const rows = db.prepare('SELECT id, value FROM probe').all()
+const version = db.prepare('SELECT sqlite_version() AS v').get().v
+db.close()
+if (rows.length !== 1 || rows[0].value !== 'ok') { console.error('read-back mismatch'); process.exit(3) }
+console.log(JSON.stringify({ node: process.versions.node, electron: process.versions.electron ?? null, sqlite: version }))
+`
+
+function executableOf(appBundle) {
+  const plist = path.join(appBundle, 'Contents/Info.plist')
+  if (!fs.existsSync(plist)) throw new Error(`Info.plist 없음: ${plist}`)
+  const name = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', plist], { encoding: 'utf8' }).trim()
+  return path.join(appBundle, 'Contents/MacOS', name)
+}
+
+const args = process.argv.slice(2)
+const execIndex = args.indexOf('--exec')
+const target = execIndex >= 0 ? args[execIndex + 1] : args[0]
+if (target === undefined || target.startsWith('--')) {
+  console.error('사용: node scripts/verify-sqlite.mjs <corral.app> | --exec <실행 파일>')
+  process.exit(2)
+}
+let executable
+try {
+  executable = execIndex >= 0 ? path.resolve(target) : executableOf(path.resolve(target))
+} catch (error) {
+  console.error(`verify-sqlite: ${error instanceof Error ? error.message : String(error)}`)
+  process.exit(1)
+}
+if (!fs.existsSync(executable)) {
+  console.error(`verify-sqlite: 실행 파일 없음: ${executable}`)
+  process.exit(1)
+}
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'corral-sqlite-'))
+try {
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+  for (const key of Object.keys(env)) if (key.startsWith('HERDR_')) delete env[key]
+  const result = spawnSync(executable, ['-e', PROBE, dir], { env, encoding: 'utf8', timeout: 30_000 })
+  const out = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim()
+  if (result.status !== 0 || !fs.existsSync(path.join(dir, 'probe.sqlite'))) {
+    console.error(`verify-sqlite: ${executable} 가 node:sqlite 파일 DB 를 열지 못했습니다 (exit ${result.status}, signal ${result.signal ?? 'none'})`)
+    if (out.length > 0) console.error(out.slice(0, 2000))
+    process.exit(1)
+  }
+  console.log(`verify-sqlite: ok ${executable} ${out}`)
+} finally {
+  fs.rmSync(dir, { recursive: true, force: true })
+}

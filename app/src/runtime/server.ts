@@ -11,6 +11,7 @@ import type { WorkspaceDesktop } from './workspace/model.js'
 import { terminalModule, type TerminalDesktop } from './terminal/index.js'
 import { paneRecovery } from './terminal/agent.js'
 import { orchestrationModule, orchestrationStartupSweep } from './orchestration/index.js'
+import { localWorkModule, type LocalWorkOptions } from './local-work/index.js'
 import { isRecord } from '../shared/json.js'
 import { memorySnapshot } from './memory.js'
 import { backendBinding, useBundledBackend } from './backend.js'
@@ -38,6 +39,8 @@ export async function startRuntime(options: {
    * 개발 실행·headless 런타임은 넘기지 않는다.
    */
   bundledBackend?: () => { socket: string; session: string } | null
+  /** 로컬 일감 모듈 설정(LIFE-859) — 시험만 쪽 크기·busy timeout 을 준다. */
+  localWork?: LocalWorkOptions
 }) {
   const directory = path.join(options.userData, 'runtime')
   privateDirectory(directory)
@@ -62,10 +65,13 @@ export async function startRuntime(options: {
   const instanceId = randomUUID()
   fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, instanceId })); fs.closeSync(fd)
   let stopSocket: (() => Promise<void>) | undefined
+  // 로컬 일감 DB 는 이 서버 프로세스만 연다(LIFE-859 C1) — 잠금을 풀기 전에 닫아 다음 주인(serve → 앱 넘김)과 겹치지 않게.
+  const localWork = localWorkModule(options.userData, options.localWork)
   const controller = new AbortController()
   const cleanup = async () => {
     controller.abort()
     await stopSocket?.()
+    localWork.close()
     const owner = readFile<{ instanceId: string } | null>(lock, () => null)
     if (owner?.instanceId === instanceId) fs.unlinkSync(lock)
   }
@@ -108,6 +114,7 @@ export async function startRuntime(options: {
     registry.register(workspaceModule(options.userData, options.workspaceDesktop))
     registry.register(terminalModule(options.userData, options.terminalDesktop))
     registry.register(orchestrationModule(options.userData, { terminalDesktop: options.terminalDesktop }))
+    registry.register(localWork)
     const lanes = new Map<string, Promise<unknown>>()
     // One dispatcher for the socket and for in-process GUI calls (LIFE-478 K1ⓑ·K7ⓒ): same validation,
     // same serial lanes, same command bodies — the GUI never reimplements `worktree set`/`worktree rm`.
@@ -158,6 +165,6 @@ export async function startRuntime(options: {
     /** In-process call for the desktop UI — the same dispatcher the socket uses, without a client. */
     const invoke = (invocation: Invocation, timeoutMs = 60000): Promise<RpcResponse> =>
       dispatch({ version: 1, id: randomUUID(), invocation, timeoutMs }, new AbortController().signal)
-    return { runtimeId, status, close: cleanup, invoke }
+    return { runtimeId, status, close: cleanup, invoke, localWorkOpens: () => localWork.opens() }
   } catch (error) { await cleanup(); throw error }
 }

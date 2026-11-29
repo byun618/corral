@@ -1,0 +1,93 @@
+// 로컬 일감 DB 열기·이전 (LIFE-859 ①②) — `node:sqlite` 를 import 하는 곳은 이 폴더(런타임 로컬 모듈)뿐이다(C1ⓐ).
+//
+// - **쓰는 쪽 하나**: DB 는 런타임 서버 프로세스만 연다 — userData 하나에 런타임은 `owner.json` 잠금으로 하나뿐이다(`server.ts`).
+//   CLI 클라이언트는 이 모듈을 등록하지 않고, 등록해도 첫 실행 전에는 열지 않는다(`index.ts`).
+// - busy timeout 은 `DatabaseSync` 의 `timeout` 으로 **WAL 전환 전에** 건다(기본 0 이면 동시 첫 열기가 곧바로 SQLITE_BUSY).
+// - 쓰기 트랜잭션은 `BEGIN IMMEDIATE` — WAL 의 deferred 트랜잭션은 읽다가 쓰기로 올라갈 때 timeout 과 상관없이 BUSY 가 난다.
+// - `StatementSync.close()` 를 부르지 않는다 — 설치본 Node 24.20.0 에 없다. 문장은 DB 를 닫을 때 같이 정리된다.
+// - 전진 이전만: `PRAGMA user_version` = 적용한 마지막 이전 번호. DB 가 코드보다 새 판이면 **아무것도 쓰지 않고** 열기를 거절한다.
+
+import fs from 'node:fs'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
+import { RuntimeError } from '../contracts.js'
+import { LOCAL_MIGRATIONS, type LocalMigration } from './schema.js'
+
+/** DB 파일 이름 — userData 바로 아래. Chromium 이 같은 폴더에 두는 `*.db` 와 겹치지 않게 `.sqlite`. 옆에 `-wal`·`-shm` 이 생긴다. */
+export const LOCAL_DB_FILE = 'corral-local.sqlite'
+export const LOCAL_BUSY_TIMEOUT_MS = 2000
+
+export type LocalDb = { db: DatabaseSync; file: string; deviceId: string }
+
+export function localDbPath(userData: string): string {
+  return path.join(userData, LOCAL_DB_FILE)
+}
+
+export function openLocalDb({ file, busyTimeoutMs = LOCAL_BUSY_TIMEOUT_MS, migrations = LOCAL_MIGRATIONS }: { file: string; busyTimeoutMs?: number; migrations?: LocalMigration[] }): LocalDb {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const db = new DatabaseSync(file, { timeout: busyTimeoutMs })
+  try {
+    // 판 검사가 먼저 — 새 판 DB 에는 journal 전환도 하지 않는다(쓰기 0).
+    const version = userVersion(db)
+    const latest = migrations.length
+    if (version > latest) throw new RuntimeError('local_store_newer', `로컬 저장소가 이 corral 보다 새 판입니다 (DB v${version} > 코드 v${latest}) — corral 을 업데이트하세요.`)
+    db.exec('PRAGMA journal_mode=WAL')
+    db.exec('PRAGMA foreign_keys=ON')
+    migrate({ db, migrations, from: version })
+    return { db, file, deviceId: ensureDevice(db) }
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+function userVersion(db: DatabaseSync): number {
+  const row = db.prepare('PRAGMA user_version').get()
+  const value = row?.user_version
+  return typeof value === 'number' ? value : 0
+}
+
+/** 이전은 하나씩 자기 트랜잭션에서 — 실패하면 그 판 앞에서 멈추고 앞선 판은 남는다. */
+function migrate({ db, migrations, from }: { db: DatabaseSync; migrations: LocalMigration[]; from: number }): void {
+  for (let index = from; index < migrations.length; index += 1) {
+    const migration = migrations[index]
+    if (migration === undefined) break
+    transaction({ db, run: () => {
+      migration.up(db)
+      db.exec(`PRAGMA user_version = ${index + 1}`)
+    } })
+  }
+}
+
+/** 기기 id — 처음 한 번 만들고 그 뒤로는 같은 값(메타 표). 기기 안 순번은 0 에서 시작한다. */
+function ensureDevice(db: DatabaseSync): string {
+  const row = db.prepare("SELECT value FROM meta WHERE key = 'device_id'").get()
+  if (typeof row?.value === 'string') return row.value
+  const deviceId = randomUUID()
+  transaction({ db, run: () => {
+    db.prepare("INSERT INTO meta (key, value) VALUES ('device_id', ?)").run(deviceId)
+    db.prepare("INSERT INTO meta (key, value) VALUES ('device_seq', '0') ON CONFLICT (key) DO NOTHING").run()
+  } })
+  return deviceId
+}
+
+/** 쓰기 트랜잭션 — `BEGIN IMMEDIATE` 로 쓰기 잠금을 먼저 잡는다. `run` 이 던지면 되돌린다(부분 쓰기 0). */
+export function transaction<T>({ db, run }: { db: DatabaseSync; run: () => T }): T {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const result = run()
+    db.exec('COMMIT')
+    return result
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK')
+    throw error
+  }
+}
+
+/** SQLITE_BUSY·SQLITE_LOCKED — 다른 연결이 잠금을 쥔 채 timeout 이 지났다. */
+export function isBusy(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const code = Reflect.get(error, 'errcode')
+  return code === 5 || code === 6 || /database is locked/i.test(error.message)
+}

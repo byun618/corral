@@ -82,11 +82,13 @@ function ConnectionForm({ source, adding, replacing, onSaving, onDone, onCancel 
     firstInput.current?.focus()
   }, [])
   const trimmed = token.trim()
+  // 자격 없는 출처(LIFE-859 ⑤ — 로컬)는 토큰 칸·키체인 안내가 없고 토큰 없이 저장한다.
+  const tokenless = source.credential === 'none'
   const locked = (field: WorkAccountField): boolean => adding.replaceId !== null && field.fixedOnReplace
   // 접두사가 맞지 않으면 보내지 않는다 — main 도 네트워크 전에 다시 거절한다(C5). 칸 값 검증·정규화(사이트 호스트 등)는 main 이 한다(LIFE-605 C1).
   const prefixWrong = source.tokenPrefix !== null && trimmed.length > 0 && !trimmed.startsWith(source.tokenPrefix)
   const accountReady = source.accountFields.every((field) => (account[field.key] ?? '').trim().length > 0)
-  const ready = trimmed.length > 0 && accountReady && !prefixWrong && !busy
+  const ready = (tokenless || trimmed.length > 0) && accountReady && !prefixWrong && !busy
   // 처음 포커스 = 고칠 수 있는 첫 칸(토큰 바꾸기면 바꿀 수 없는 칸을 건너뛴다).
   const focusKey = source.accountFields.find((field) => !locked(field))?.key ?? null
   const submit = async (): Promise<void> => {
@@ -96,7 +98,7 @@ function ConnectionForm({ source, adding, replacing, onSaving, onDone, onCancel 
     setError(null)
     // 칸 없는 출처(LA)는 전과 같은 입력 — `account` 를 싣지 않는다.
     const sentAccount = Object.fromEntries(source.accountFields.map((field) => [field.key, (account[field.key] ?? '').trim()]))
-    const result = await window.corral.addWorkConnection(source.accountFields.length === 0 ? { sourceId: source.id, token: trimmed, replaceId: adding.replaceId } : { sourceId: source.id, token: trimmed, account: sentAccount, replaceId: adding.replaceId })
+    const result = await window.corral.addWorkConnection(source.accountFields.length === 0 ? { sourceId: source.id, token: tokenless ? '' : trimmed, replaceId: adding.replaceId } : { sourceId: source.id, token: trimmed, account: sentAccount, replaceId: adding.replaceId })
     setBusy(false)
     onSaving(false)
     if (result.ok) {
@@ -136,7 +138,7 @@ function ConnectionForm({ source, adding, replacing, onSaving, onDone, onCancel 
           {locked(field) ? <span className="connection-field-hint" data-connection-account-hint={field.key}>토큰을 바꿀 때는 고칠 수 없습니다 — 다른 {field.label}이면 새 연결로 추가하세요.</span> : field.hint === null ? null : <span className="connection-field-hint" data-connection-account-hint={field.key}>{field.hint}</span>}
         </label>
       ))}
-      <label className="connection-field">
+      {tokenless ? null : <label className="connection-field">
         {source.tokenLabel}
         <input
           ref={focusKey === null ? firstInput : undefined}
@@ -149,13 +151,13 @@ function ConnectionForm({ source, adding, replacing, onSaving, onDone, onCancel 
           onChange={(event) => setToken(event.target.value)}
         />
         {source.tokenHint === null ? null : <span className="connection-field-hint" data-connection-token-hint>{source.tokenHint}</span>}
-      </label>
+      </label>}
       {prefixWrong ? <div className="connection-form-error" data-connection-form-error="prefix">{source.tokenLabel}은 {source.tokenPrefix} 로 시작합니다.</div> : null}
       {error === null ? null : <div className="connection-form-error" data-connection-form-error={error.kind}>{error.message}</div>}
-      <div className="connection-form-hint">저장하면 토큰은 macOS 키체인으로 암호화되고 이 화면에 다시 보이지 않습니다. 바꾸려면 새로 붙여넣습니다.</div>
+      {tokenless ? null : <div className="connection-form-hint">저장하면 토큰은 macOS 키체인으로 암호화되고 이 화면에 다시 보이지 않습니다. 바꾸려면 새로 붙여넣습니다.</div>}
       <div className="connection-form-actions">
         <button type="button" className="connection-btn is-ghost" onClick={onCancel} disabled={busy}>취소</button>
-        <button type="submit" className="connection-btn is-primary" data-connection-save disabled={!ready}>{busy ? '확인 중…' : '연결 테스트 후 저장'}</button>
+        <button type="submit" className="connection-btn is-primary" data-connection-save disabled={!ready}>{busy ? '확인 중…' : tokenless ? '저장' : '연결 테스트 후 저장'}</button>
       </div>
     </form>
   )
@@ -256,6 +258,8 @@ function ConnectionCard({ connection, source, claimAutoTest, onReplaceToken, onR
     if (connection.error !== null && testError !== null) setTestError(null)
   }, [connection.error, testError])
   const shownTestError = testError !== null && testError.generation === connection.generation ? testError.error : null
+  // 자격 없는 연결(LIFE-859 — 로컬)은 토큰 꼬리·「토큰 다시 붙여넣기」 가 없다.
+  const tokenless = source?.credential === 'none'
   const spaces = connection.spaces
   const visibleCount = spaces?.filter((space) => !space.hidden).length ?? 0
   return (
@@ -272,7 +276,8 @@ function ConnectionCard({ connection, source, claimAutoTest, onReplaceToken, onR
           </div>
           <div className="connection-meta">
             {accountLine({ source, connection, shownIn: 'meta' }).map((entry) => <span key={entry.key} data-connection-card-account={entry.key}>{entry.value} · </span>)}
-            {source?.tokenLabel ?? '토큰'} ••••{connection.tokenTail} · {formatDate(connection.addedAt)} 추가 · {formatChecked(connection.checkedAt)}
+            {tokenless ? null : <span data-connection-token-tail>{source?.tokenLabel ?? '토큰'} ••••{connection.tokenTail} · </span>}
+            {formatDate(connection.addedAt)} 추가 · {formatChecked(connection.checkedAt)}
           </div>
         </div>
         <button type="button" className="connection-btn" data-connection-test onClick={() => void test()} disabled={connection.status === 'testing'}>연결 테스트</button>
@@ -286,7 +291,7 @@ function ConnectionCard({ connection, source, claimAutoTest, onReplaceToken, onR
       {connection.error === null ? null : (
         <div className="connection-error" data-connection-error={connection.status}>
           <span className="connection-error-text">{connection.error.message}</span>
-          {connection.error.action === 'replace_token' ? <button type="button" className="connection-link" onClick={onReplaceToken}>토큰 다시 붙여넣기</button> : null}
+          {connection.error.action === 'replace_token' && !tokenless ? <button type="button" className="connection-link" onClick={onReplaceToken}>토큰 다시 붙여넣기</button> : null}
           {connection.error.action === 'retry' ? <button type="button" className="connection-link" onClick={() => void test()}>다시 시도</button> : null}
         </div>
       )}

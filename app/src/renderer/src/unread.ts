@@ -71,7 +71,15 @@ export type PaneObservation = {
 /** 레포 하나의 이번 묶음 — 벨 정리가 스캔 실패(git·herdr 에러)를 「사라짐」으로 읽지 않게(r1 M1). */
 export type RepoScan = { root: string; error: boolean; worktreePaths: readonly string[] }
 
-export type PaneUnread = { worktreePath: string; at: number }
+export type PaneUnread = {
+  worktreePath: string
+  at: number
+  /**
+   * 「안 읽음으로 표시」 로 되돌린 시각 (LIFE-853 받은 함 — pane 되돌리기). 그 순간 이미 보고 있던 pane 이면 그 보기로는 확인하지 않는다 —
+   * 되돌리자마자 자동 확인이 지우지 않게(`markUnread` 가 벨만 켜는 것과 같은 결). 그 pane 을 떠났다 다시 보거나 입력하면 확인된다.
+   */
+  markedAt?: number
+}
 
 export type UnreadModel = {
   /** 첫 묶음을 받았나 — 렌더러 재적재 뒤 지나간 전이를 다시 세지 않는다. */
@@ -103,8 +111,12 @@ export const EMPTY_UNREAD: UnreadModel = {
   present: new Map(),
 }
 
-/** 지금 보고 있는 pane 과 그 시작 시각. 창이 숨었거나 앱이 포커스가 아니면 null. */
-export type Watched = { paneId: string; since: number } | null
+/**
+ * 지금 보고 있는 pane 과 그 시작 시각. 창이 숨었거나 앱이 포커스가 아니면 null.
+ * `selectedSince` = 그 pane 이 선택된 시각(창 포커스와 무관 — 창을 잃었다 돌아와도 안 바뀐다). 되돌린 항목의 확인만 이것을 본다(LIFE-853 r1 D).
+ * 없으면 `since` 와 같다.
+ */
+export type Watched = { paneId: string; since: number; selectedSince?: number } | null
 
 const FINISHED: readonly AgentStatus[] = ['idle', 'done']
 const RUNNING: readonly AgentStatus[] = ['working', 'blocked']
@@ -270,13 +282,35 @@ export function acknowledgeWatched(model: UnreadModel, watched: Watched): Unread
   }
   const entry = model.panes.get(watched.paneId)
   if (entry === undefined) return model
+  // 되돌린 순간 이미 그 pane 을 고르고 있었다 — 그 선택이 이어지는 동안은 확인하지 않는다(LIFE-853). 창 포커스만 잃었다 돌아온 것은
+  // 같은 선택이다(r1 D). 다른 pane 으로 갔다 돌아와 선택 시각이 되돌린 뒤가 되면 확인한다. 완료의 「보고 있었나」 판정(`since`)은 그대로다.
+  if (entry.markedAt !== undefined && (watched.selectedSince ?? watched.since) <= entry.markedAt) return model
+  return acknowledgePane(model, watched.paneId)
+}
+
+/**
+ * pane 하나를 확인한다 (LIFE-853 받은 함 줄 누름·모두 읽음) — 보고 있음 자동 확인과 같은 결과: 그 pane 만 지우고, 그 worktree 에
+ * 다른 안 읽음 pane 이 남지 않았을 때만 벨도 끈다. 같은 worktree 의 다른 pane 은 그대로다.
+ */
+export function acknowledgePane(model: UnreadModel, paneId: string): UnreadModel {
+  const entry = model.panes.get(paneId)
+  if (entry === undefined) return model
   const panes = new Map(model.panes)
-  panes.delete(watched.paneId)
+  panes.delete(paneId)
   const othersLeft = [...panes.values()].some((other) => other.worktreePath === entry.worktreePath)
   if (othersLeft) return { ...model, panes }
   const worktrees = new Set(model.worktrees)
   worktrees.delete(entry.worktreePath)
   return { ...model, panes, worktrees }
+}
+
+/**
+ * pane 을 다시 안 읽음으로 (LIFE-853 Q2 (a) — 받은 함의 방금 연 줄에서) — 그 pane 안 읽음(원래 완료 시각 `at`)과 그 worktree 벨을 켠다.
+ * `now` 는 되돌린 시각 — 지금 보고 있는 pane 이어도 곧장 자동 확인되지 않게 남긴다(`acknowledgeWatched`).
+ */
+export function markPaneUnread(model: UnreadModel, input: { paneId: string; worktreePath: string; at: number; now: number }): UnreadModel {
+  const panes = new Map(model.panes).set(input.paneId, { worktreePath: input.worktreePath, at: input.at, markedAt: input.now })
+  return { ...model, panes, worktrees: new Set(model.worktrees).add(input.worktreePath) }
 }
 
 /** Mark Read (메뉴·벨) — 벨을 끄고 그 worktree 의 pane 안 읽음을 전부 확인한다(K6ⓒ). */

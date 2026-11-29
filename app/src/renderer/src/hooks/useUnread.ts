@@ -10,7 +10,7 @@
 // G8: 이 훅은 herdr 를 부르지 않는다 — 확인은 corral 의 장부일 뿐 `pane.focus`·`tab.focus` 를 늘리거나 줄이지 않는다.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppState, PaneRow, UiPrefs } from '../../../shared/types.js'
-import { acknowledgeInput, EMPTY_UNREAD, ingest, markRead, markUnread, type PaneObservation, type UnreadModel, type Watched } from '../unread.js'
+import { acknowledgeInput, acknowledgePane, EMPTY_UNREAD, ingest, markPaneUnread, markRead, markUnread, type PaneObservation, type PaneUnread, type UnreadModel, type Watched } from '../unread.js'
 
 function readAttention(): boolean {
   return document.visibilityState === 'visible' && document.hasFocus()
@@ -97,13 +97,24 @@ export type UnreadView = {
   toggle: (path: string) => void
 }
 
+/** 받은 함(LIFE-853)이 더 쓰는 것 — 사이드바는 `UnreadView` 만 받는다. */
+export type UnreadLedger = UnreadView & {
+  /** pane 항목 — 받은 함 「끝남」 줄의 재료(LIFE-853). `panes` 와 같은 집합이다. */
+  entries: ReadonlyMap<string, PaneUnread>
+  /** pane 하나 확인 — 받은 함 줄 누름·모두 읽음(LIFE-853). */
+  acknowledgePane: (paneId: string) => void
+  /** pane 을 다시 안 읽음으로 — 받은 함 방금 연 줄(LIFE-853 Q2 (a)). `at` = 원래 완료 시각. */
+  markPaneUnread: (input: { paneId: string; worktreePath: string; at: number }) => void
+}
+
 export function useUnread(input: {
-  state: AppState | null
+  /** 장부가 읽는 칸 — `AppState` 를 그대로 넘긴다(시험이 상태 전체를 만들지 않아도 되게). */
+  state: Pick<AppState, 'repos' | 'retainedAgents' | 'integrations'> | null
   /** 활성 영역의 선택 pane(창 상태와 무관) — 창이 보이고 포커스면 이것이 「보고 있는」 pane 이다. */
   viewedPaneId: string | null
   /** 활성 worktree 경로. */
   activeWorktree: string | null
-}): UnreadView {
+}): UnreadLedger {
   const [attentive, setAttentive] = useState(readAttention)
   useEffect(() => {
     const update = (): void => setAttentive(readAttention())
@@ -122,10 +133,13 @@ export function useUnread(input: {
     document.documentElement.dataset['windowAttention'] = attentive ? 'watched' : 'away'
   }, [attentive])
 
+  // 선택된 pane 과 그 선택 시각 — 창 상태와 무관하게 선택이 바뀔 때만 움직인다(LIFE-853 r1 D — 되돌린 항목의 확인 조건).
+  const selectRef = useRef<{ paneId: string | null; since: number }>({ paneId: null, since: 0 })
+  if (selectRef.current.paneId !== input.viewedPaneId) selectRef.current = { paneId: input.viewedPaneId, since: Date.now() }
   // 보고 있는 pane 과 그 시작 시각 — pane 이나 창 상태가 바뀔 때만 시각이 움직인다.
   const target = attentive ? input.viewedPaneId : null
   const watchRef = useRef<Watched>(null)
-  if ((watchRef.current?.paneId ?? null) !== target) watchRef.current = target === null ? null : { paneId: target, since: Date.now() }
+  if ((watchRef.current?.paneId ?? null) !== target) watchRef.current = target === null ? null : { paneId: target, since: Date.now(), selectedSince: selectRef.current.since }
   const watched = watchRef.current
 
   const [model, setModel] = useState<UnreadModel>(EMPTY_UNREAD)
@@ -217,6 +231,8 @@ export function useUnread(input: {
   const read = useCallback((path: string) => apply('read', path), [apply])
   const unread = useCallback((path: string) => apply('unread', path), [apply])
   const toggle = useCallback((path: string) => apply(modelRef.current.worktrees.has(path) ? 'read' : 'unread', path), [apply])
+  const ackPane = useCallback((paneId: string) => setModel((prev) => acknowledgePane(prev, paneId)), [])
+  const unreadPane = useCallback((target: { paneId: string; worktreePath: string; at: number }) => setModel((prev) => markPaneUnread(prev, { ...target, now: Date.now() })), [])
   const panes = useMemo(() => new Set(model.panes.keys()), [model.panes])
-  return { panes, worktrees: model.worktrees, markRead: read, markUnread: unread, toggle }
+  return { panes, worktrees: model.worktrees, markRead: read, markUnread: unread, toggle, entries: model.panes, acknowledgePane: ackPane, markPaneUnread: unreadPane }
 }

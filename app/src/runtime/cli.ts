@@ -3,9 +3,9 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { CommandRegistry, foundationSpecs, validateFoundation } from './registry.js'
-import { RuntimeError, stringFlag, WAITING_COMMANDS, type Invocation, type RpcResponse } from './contracts.js'
+import { RuntimeError, RUNTIME_START_HINT, stringFlag, WAITING_COMMANDS, type Invocation, type RpcResponse } from './contracts.js'
 import { defaultUserData, privateDirectory } from './storage.js'
-import { localCall, request, RUNTIME_START_HINT, socketPath } from './transport.js'
+import { localCall, request, socketPath } from './transport.js'
 import { workspaceModule } from './workspace/index.js'
 import { terminalModule, MAX_INPUT } from './terminal/index.js'
 import { orchestrationModule } from './orchestration/index.js'
@@ -138,7 +138,7 @@ export async function runCli(argv: string[]): Promise<void> {
     if (inv.command === 'mcp') {
       // stdout 은 MCP 메시지 몫이다 — 이 갈래는 print 를 부르지 않는다. 도구 호출마다 런타임에 새로 붙는다(앱이 꺼져 있어도 서버는 뜬다).
       const endpoint = socketPath(userData)
-      await serveMcp({ input: process.stdin, output: process.stdout, log: process.stderr, version: CORRAL_VERSION, cwd: process.cwd(), signal: controller.signal, call: invocation => localCall(endpoint, request(invocation, undefined, 10000), undefined, controller.signal) })
+      await serveMcp({ input: process.stdin, output: process.stdout, log: process.stderr, version: CORRAL_VERSION, cwd: process.cwd(), signal: controller.signal, call: (invocation, signal) => localCall(endpoint, request(invocation, undefined, 10000), undefined, AbortSignal.any([controller.signal, signal])) })
       return
     }
     if (inv.command === 'serve') {

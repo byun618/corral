@@ -10,6 +10,11 @@
 // 문장 간 값 흐름은 추적하지 않는다. type 자리에서 허용된 값을 다른 식에서 `method` 로 쓰는 꼴(`method: msg.type` ·
 // `method: CLIENT_TYPES[2]`)은 잡지 못한다. 대조 묶음에 「알려진 미검출」 칸으로 남겨 두었다(`scripts/boundary-probes/boundary-probes.mjs` knownMiss).
 //
+// 알려진 한계(LIFE-861 fix1 A2): ④의 MCP 면제(`src/runtime/mcp/` 의 옛 판 메서드 `ping`)는 **그 파일 한 장**만 본다 — 면제받는 파일은 import 가
+// 허용 목록(`MCP_SAFE_SPECIFIERS`·`MCP_SAFE_FILES` — 소켓·프로세스·네트워크를 열 수 없는 모듈)뿐이고 동적 적재(`import()`·`require`·`getBuiltinModule`·
+// `process.binding`·`eval`·`Function`)가 없을 때만이다. 허용 목록 파일 자신이 허용 밖을 import 하면 검사기가 멈춘다(exit 2). 그래도 잡지 못하는 꼴:
+// 면제 파일이 내보낸 어휘 값(`MCP_LEGACY_METHODS`)을 **다른 파일**이 리터럴 없이 받아 herdr 로 보내는 문장 간·파일 간 값 흐름 — knownMiss 칸.
+//
 // 무효 조건(샘플링 금지)을 지키려고 `src/**` 의 .ts/.tsx 를 **한 파일도 빼지 않고** 읽는다.
 // 읽은 파일 목록을 결과에 그대로 실어서, 덮은 범위가 결과만 보고 확인되게 한다.
 
@@ -86,12 +91,27 @@ if (!MOBILE_TYPES.has('ping') || MOBILE_TYPES.size < 3) {
 
 /**
  * LIFE-861 — `corral mcp`(stdio MCP 서버, `src/runtime/mcp/`)는 옛 판 MCP 의 `ping`(2025-11-25 basic/utilities/ping)을 **JSON-RPC method 로** 받는다.
- * herdr 와 다른 프로토콜인데 이름이 herdr 메서드 지문과 겹친다. 그래서 ④ 를 둔다: `src/runtime/mcp/` 안이고, 그 파일이 어댑터도 `node:net` 도
- * import 하지 않으며(stdio 서버 — herdr 소켓에 닿을 수단이 없다), 토큰이 MCP 옛 판 메서드 어휘(`runtime/mcp/index.ts` 의 `MCP_LEGACY_METHODS` 에서 파생)일 때만.
- * 모바일 면제(③)와 달리 method 자리도 면제한다 — 그 자리가 MCP 메서드 자리이기 때문이다. 어휘는 손으로 적지 않는다.
+ * herdr 와 다른 프로토콜인데 이름이 herdr 메서드 지문과 겹친다. 그래서 ④ 를 둔다: `src/runtime/mcp/` 안이고, 토큰이 MCP 옛 판 메서드 어휘
+ * (`runtime/mcp/index.ts` 의 `MCP_LEGACY_METHODS` 에서 파생 — 손으로 적지 않는다)이며, 그 파일이 **허용 목록 밖을 import 하지 않고 동적 적재도 없을 때만**.
+ * 허용 목록은 소켓·자식 프로세스·네트워크를 열 수 없는 모듈이다(fix1 A2 — 거부 목록 `node:net` 만으로는 `../transport.js`·`node:http` socketPath·
+ * 계산된 `import()`·`child_process`·같은 폴더 다른 파일 경유가 열려 있었다). 그래서 그 파일 안에는 herdr 에 닿을 수단이 없다 — 남는 구멍은 머리말의 knownMiss.
+ * 모바일 면제(③)와 달리 method 자리도 면제한다 — 그 자리가 MCP 메서드 자리이기 때문이다.
  */
 const MCP_DIR = path.join(SRC, 'runtime/mcp')
+/** 면제 파일이 쓸 수 있는 내장 지정자 — 스트림 타입·줄 읽기뿐(어느 것도 소켓·프로세스를 열지 않는다). */
+const MCP_SAFE_SPECIFIERS = new Set(['node:stream', 'node:readline'])
+/** 면제 파일이 import 할 수 있는 src 파일 — 순수 모양·검증 모듈. 이 파일들 자신도 이 목록 밖을 import 하면 안 된다(아래에서 확인, 어기면 exit 2). */
+const MCP_SAFE_FILES = new Set(['shared/json.ts', 'shared/work.ts', 'runtime/contracts.ts'].map((file) => path.join(SRC, file)))
+/** 동적 적재 — 지정자를 정적으로 볼 수 없으니 면제하지 않는다. */
+const DYNAMIC_LOAD = /\bimport\s*\(|\brequire\s*\(|getBuiltinModule|process\s*\.\s*(?:_linkedBinding|binding|dlopen)|\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(/
 const MCP_METHODS = derivedList({ file: 'runtime/mcp/index.ts', block: /export const MCP_LEGACY_METHODS[^=]*=\s*\[([^\]]*)\]/, item: /'([a-z_/]+)'/g })
+for (const file of MCP_SAFE_FILES) {
+  const own = importSpecifiers(stripComments(fs.readFileSync(file, 'utf8'))).filter((specifier) => !MCP_SAFE_SPECIFIERS.has(specifier) && !MCP_SAFE_FILES.has(resolveSpecifier(file, specifier)))
+  if (own.length > 0) {
+    console.error(`MCP 면제 허용 목록 파일 ${path.relative(SRC, file)} 이 허용 밖을 import 한다: ${own.join(', ')}`)
+    process.exit(2)
+  }
+}
 if (!MCP_METHODS.has('ping')) {
   console.error(`지문 파생 실패: MCP 옛 판 메서드 어휘 ${[...MCP_METHODS].join(',') || '(없음)'}`)
   process.exit(2)
@@ -256,10 +276,10 @@ function mobileTypePosition({ literal }) {
  * fix3 (R3-claude-01) — 토큰이 **더 긴 글자 노드 안**(오류 메시지·JSON 픽스처·테스트 제목·템플릿 문장)이면 글이다.
  * envelope 글자 규칙(`"method":"…"`)에 안 걸렸으면 ①을 준다.
  */
-function methodExemption({ source, index, name, zone, importsMainLog, sourceFile, file, importsAdapter, importsNet }) {
+function methodExemption({ source, index, name, zone, importsMainLog, sourceFile, file, importsAdapter, mcpSafe }) {
   const before = source.slice(Math.max(0, index - 80), index)
   // ④ MCP 옛 판 메서드(LIFE-861) — 위 MCP_DIR 주석.
-  if (zone === 'main' && inside(file, MCP_DIR) && !importsAdapter && !importsNet && MCP_METHODS.has(name)) return 'mcp-protocol'
+  if (zone === 'main' && inside(file, MCP_DIR) && mcpSafe && MCP_METHODS.has(name)) return 'mcp-protocol'
   // ③ 모바일 어휘(LIFE-577) — fix1 R1-A5: 「mobile 폴더 + 어댑터 import 없음」 만으로는 와이어를 모른다는 근거가 아니다.
   // ① 과 같은 판정으로 좁힌다: envelope 글자(`"method":"ping"`)가 아니고, 글자 노드 **그 자체**(긴 문장 안이 아님)이며,
   // 같은 식 안에서 `method` 자리와 묶이지 않은 값(`{type:'ping'}`·`message.type === 'ping'`·`case 'ping'` 의 switch 대상이 type)만.
@@ -456,7 +476,8 @@ for (const file of files) {
   if (!isAdapter) {
     const importsMainLog = resolved.some(({ target }) => target === MAIN_LOG)
     const importsAdapter = resolved.some(({ target }) => target !== null && inside(target, ADAPTER))
-    const importsNet = specifiers.some((specifier) => specifier === 'node:net' || specifier === 'net')
+    // ④ MCP 면제 자격 — 모든 import 가 허용 목록 안이고 동적 적재가 없다(fix1 A2).
+    const mcpSafe = !DYNAMIC_LOAD.test(source) && resolved.every(({ specifier, target }) => MCP_SAFE_SPECIFIERS.has(specifier) || (target !== null && MCP_SAFE_FILES.has(target)))
     // 주석을 벗긴 원문을 파싱한다 — 토큰 위치(index)가 그 원문 기준이다. 액션 id 토큰이 있는 파일만 실제로 파싱한다.
     let parsed = null
     const sourceFile = () => (parsed ??= ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS))
@@ -464,7 +485,7 @@ for (const file of files) {
       for (const match of source.matchAll(pattern)) {
         codeTokens.add(match[0])
         const name = match[0].replace(/^['"`]|\\?['"`]$/g, '')
-        const reason = kind === 'method' ? methodExemption({ source, index: match.index, name, zone, importsMainLog, sourceFile, file, importsAdapter, importsNet }) : null
+        const reason = kind === 'method' ? methodExemption({ source, index: match.index, name, zone, importsMainLog, sourceFile, file, importsAdapter, mcpSafe }) : null
         if (reason === null) wire.push({ kind, token: match[0] })
         else exempt.add(`${reason}\t${match[0]}`)
       }

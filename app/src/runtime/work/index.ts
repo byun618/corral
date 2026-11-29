@@ -37,12 +37,12 @@ export const WORK_SPECS: CommandSpec[] = [
   spec({ name: 'get', summary: 'Show one local item with body, relations and work links', usage: '<KEY|ID>', positional: true, examples: ['corral work get DEMO-1 --json'] }),
   spec({ name: 'create', summary: 'Create a local item', usage: '--space KEY --title VALUE [--kind KEY] [--body VALUE | --stdin] [--status KEY | --category todo|in_progress|done] [--priority highest|high|medium|low|lowest] [--parent KEY|ID] [--backlog]', flags: ['space', 'title', 'kind', 'body', 'stdin', 'status', 'category', 'priority', 'parent', 'backlog'], booleans: ['backlog'],
     examples: ['corral work create --space <space key> --title "Write the notes" --json', 'corral work create --space <space key> --kind epic --title "Parent"', 'corral work create --space <space key> --title "Child" --parent DEMO-1'],
-    notes: ['--kind defaults to task. A child needs a parent whose kind allows it (epic → task|bug).', RETRY_NOTE] }),
+    notes: ['--kind defaults to task. A child needs a parent whose kind allows it (epic → task|bug). An item cannot be created in a done status (--category done is refused).', RETRY_NOTE] }),
   spec({ name: 'update', summary: 'Change title, body, priority or due date of a local item', usage: '<KEY|ID> [--title VALUE] [--body VALUE | --stdin] [--priority VALUE|none] [--due ISO-UTC|none] [--if-version VALUE]', positional: true, flags: ['title', 'body', 'stdin', 'priority', 'due', 'if-version'],
     examples: ['corral work update DEMO-1 --title "New title" --priority high --json'], notes: ['--if-version refuses the write when the item changed since that version.', RETRY_NOTE] }),
   spec({ name: 'status', summary: 'Move a local item to another status', usage: '<KEY|ID> (--to KEY | --to-label LABEL | --to-category todo|in_progress|done) [--resolution completed|cancelled] [--if-version VALUE]', positional: true, flags: ['to', 'to-label', 'to-category', 'resolution', 'if-version'],
-    examples: ['corral work status DEMO-1 --to done --json'], notes: ['Status keys come from `corral work statuses`. A done status records the resolution (default completed).', RETRY_NOTE] }),
-  spec({ name: 'comment', summary: 'Add a comment to a local item', usage: '<KEY|ID> (--body VALUE | --stdin)', positional: true, flags: ['body', 'stdin'], examples: ['corral work comment DEMO-1 --body "Looks good" --json'], notes: [RETRY_NOTE] }),
+    examples: ['corral work status DEMO-1 --to done --json'], notes: ['Status keys come from `corral work statuses`. A done status records the resolution (default completed); --resolution with a status that is not done is refused.', 'Any move is applied, backward and same-status included (there is no forward-only guard).', RETRY_NOTE] }),
+  spec({ name: 'comment', summary: 'Add a comment to a local item', usage: '<KEY|ID> (--body VALUE | --stdin)', positional: true, flags: ['body', 'stdin'], examples: ['corral work comment DEMO-1 --body "Looks good" --json'], notes: ['A comment that is empty or only whitespace is refused.', RETRY_NOTE] }),
   spec({ name: 'comments', summary: 'List comments of a local item', usage: '<KEY|ID>', positional: true, examples: ['corral work comments DEMO-1 --json'] }),
 ]
 
@@ -86,6 +86,7 @@ export function validateWork(inv: Invocation): void {
       return
     case 'work comment':
       exactlyOne({ inv, names: ['body', 'stdin'] })
+      if (typeof inv.flags.body === 'string' && inv.flags.body.trim().length === 0) reject('work comment --body must not be empty or only whitespace')
       return
   }
 }
@@ -99,6 +100,17 @@ function refused(error: WorkError): never {
   throw new RuntimeError(`work_${error.kind}`, error.message, error.conflict === undefined ? undefined : { current: error.conflict.current }, undefined, error.kind === 'local_write' ? undefined : 'not_started')
 }
 
+/** 계약 손검증이 거절한 연산 → 그 연산에 맞는 안내(r1 A10). */
+function invalidMessage(op: unknown): string {
+  const prefix = 'The work contract refused this input'
+  switch (op) {
+    case 'createItem': return `${prefix} — check for an empty title or a title/body over the length limit.`
+    case 'updateItem': return `${prefix} — check for an empty title, a title/body over the length limit or a due date that is not UTC ISO (2026-01-31T00:00:00Z).`
+    case 'addComment': return `${prefix} — a comment must be 1..65536 characters.`
+    default: return `${prefix} — check the key, id or cursor.`
+  }
+}
+
 function text(inv: Invocation, name: string): string | undefined {
   const value = inv.flags[name]
   return typeof value === 'string' ? value : undefined
@@ -109,7 +121,7 @@ export function workModule(answer?: WorkAnswer): CommandModule {
   const run = (raw: Record<string, unknown>): ReturnType<WorkAnswer> => {
     if (answer === undefined) throw new RuntimeError('client_command', 'work commands execute in the corral runtime')
     const call = readWorkCall(raw)
-    if (call === null) throw new RuntimeError('work_invalid_request', 'The work contract refused this input — check for an empty title, length limits or a due date that is not UTC ISO (2026-01-31T00:00:00Z).', undefined, undefined, 'not_started')
+    if (call === null) throw new RuntimeError('work_invalid_request', invalidMessage(raw.op), undefined, undefined, 'not_started')
     return answer({ call, writeId: null })
   }
   const ask = (raw: Record<string, unknown>): WorkResult => {
@@ -129,21 +141,25 @@ export function workModule(answer?: WorkAnswer): CommandModule {
       if (found.op === 'findByKey' && found.item !== null) return found.item
       return notFound(`No local item ${ref}`)
     }
-    // 로컬 `getItem` 의 거절은 「없는 작업」 하나뿐이다(store.ts decide).
+    // 「없는 작업」은 계약 `rejected` 로 온다 — 그것만 not_found 다. 저장소 오류(`local_write` 등)는 키 경로처럼 그 kind 그대로(r1 A4).
     const outcome = run({ op: 'getItem', itemId: ref })
-    if (!outcome.ok || outcome.result.op !== 'getItem') return notFound(`No local item ${ref}`)
+    if (!outcome.ok) return outcome.error.kind === 'rejected' ? notFound(`No local item ${ref}`) : refused(outcome.error)
+    if (outcome.result.op !== 'getItem') return notFound(`No local item ${ref}`)
     return outcome.result.item
   }
   const statuses = (spaceKey: string): WorkStatus[] => {
     const listed = ask({ op: 'listStatuses', spaceKey })
     return listed.op === 'listStatuses' ? listed.statuses : []
   }
-  /** 이름·분류로 고른 상태 → 키. 없으면 그 값 그대로 넘겨 계약이 「없는 상태」로 거절하게 한다. */
-  const statusKey = ({ spaceKey, label, category }: { spaceKey: string; label?: string; category?: string }): string => {
+  /** 키·이름·분류로 고른 상태. 없으면 null — 부르는 쪽이 그 값을 계약에 넘겨 「없는 상태」로 거절하게 한다. */
+  const findStatus = ({ spaceKey, key, label, category }: { spaceKey: string; key?: string; label?: string; category?: string }): WorkStatus | null => {
     const all = statuses(spaceKey)
-    const found = label !== undefined ? all.find((status) => status.label === label) : [...all].sort((a, b) => a.order - b.order).find((status) => status.category === category)
-    return found?.key ?? label ?? category ?? ''
+    if (key !== undefined) return all.find((status) => status.key === key) ?? null
+    if (label !== undefined) return all.find((status) => status.label === label) ?? null
+    return [...all].sort((a, b) => a.order - b.order).find((status) => status.category === category) ?? null
   }
+  const statusKey = ({ spaceKey, label, category }: { spaceKey: string; label?: string; category?: string }): string =>
+    findStatus({ spaceKey, label, category })?.key ?? label ?? category ?? ''
   const body = (inv: Invocation): string | undefined => inv.flags.stdin === true ? inv.stdin ?? '' : text(inv, 'body')
   return {
     specs: WORK_SPECS,
@@ -183,11 +199,19 @@ export function workModule(answer?: WorkAnswer): CommandModule {
           const target = item(ref)
           const label = text(inv, 'to-label')
           const category = text(inv, 'to-category')
-          const key = label === undefined && category === undefined ? text(inv, 'to') ?? '' : statusKey({ spaceKey: target.spaceKey, label, category })
-          return ask({ op: 'changeStatus', itemId: target.id, statusKey: key, ifVersion: text(inv, 'if-version') ?? null, resolution: text(inv, 'resolution') ?? null })
+          const to = text(inv, 'to')
+          const found = findStatus({ spaceKey: target.spaceKey, key: to, label, category })
+          const resolution = text(inv, 'resolution')
+          // 갈래는 완료 분류로 갈 때만 뜻이 있다 — 다른 상태로 가며 준 갈래를 조용히 버리지 않고 거절한다(r1 A9d).
+          if (resolution !== undefined && found !== null && found.category !== 'done') throw new RuntimeError('invalid_argument', `--resolution applies only when moving to a done status; ${found.key} is ${found.category}`, undefined, undefined, 'not_started')
+          return ask({ op: 'changeStatus', itemId: target.id, statusKey: found?.key ?? to ?? label ?? category ?? '', ifVersion: text(inv, 'if-version') ?? null, resolution: resolution ?? null })
         }
-        case 'work comment':
-          return ask({ op: 'addComment', itemId: item(ref).id, body: body(inv) ?? '' })
+        case 'work comment': {
+          const comment = body(inv) ?? ''
+          // 공백만 든 코멘트는 거절 — LA `issue_comment_add` 와 같은 뜻(r1 A9a). `--body` 는 연결 전에도 본다(validateWork).
+          if (comment.trim().length === 0) throw new RuntimeError('invalid_argument', 'Comment body must not be empty or only whitespace', undefined, undefined, 'not_started')
+          return ask({ op: 'addComment', itemId: item(ref).id, body: comment })
+        }
       }
       throw new RuntimeError('invalid_argument', `Unknown work command ${inv.command}`)
     },

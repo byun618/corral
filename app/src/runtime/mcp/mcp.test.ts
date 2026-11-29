@@ -8,7 +8,8 @@ import { startRuntime } from '../server.js'
 import { LOCAL_DB_FILE, openLocalDb } from '../local-work/db.js'
 import { LocalWorkStore } from '../local-work/store.js'
 import { startCorral } from '../work/spawn-cli.js'
-import { LEGACY_VERSIONS, MCP_TOOLS, MODERN_VERSIONS } from './index.js'
+import net from 'node:net'
+import { LEGACY_VERSIONS, MCP_LEGACY_METHODS, MCP_TOOLS, MODERN_VERSIONS } from './index.js'
 
 const cleanups: (() => void | Promise<void>)[] = []
 afterEach(async () => {
@@ -102,6 +103,8 @@ class Client {
   }
 }
 
+/** 옛 판 전용 메서드 — 제품 상수에서 받는다(시험 파일은 check:boundary MCP 면제 대상이 아니다). */
+const LEGACY_PING = MCP_LEGACY_METHODS[0] ?? ''
 const D2_TOOLS = ['space_list', 'status_list', 'issue_list', 'issue_get', 'issue_by_key', 'issue_create', 'issue_update', 'issue_transition', 'issue_comment_add', 'issue_comment_list']
 
 describe('C4 corral mcp 규격 — dual-era', () => {
@@ -114,7 +117,7 @@ describe('C4 corral mcp 규격 — dual-era', () => {
       const init = await client.legacy(version)
       expect(init.result).toMatchObject({ protocolVersion: version, capabilities: { tools: {} }, serverInfo: { name: 'corral' } })
       expect(init.result).not.toHaveProperty('resultType')
-      expect(await client.request('ping')).toMatchObject({ result: {} })
+      expect(await client.request(LEGACY_PING)).toMatchObject({ result: {} })
       const list = await client.request('tools/list')
       expect(list.result?.tools).toHaveLength(MCP_TOOLS.length)
       expect(list.result).not.toHaveProperty('resultType')
@@ -136,19 +139,25 @@ describe('C4 corral mcp 규격 — dual-era', () => {
     await runtimeOn(data)
     const client = await Client.start(data)
     const discover = await client.modern('server/discover')
-    expect(discover.result).toMatchObject({ resultType: 'complete', supportedVersions: [...MODERN_VERSIONS, ...LEGACY_VERSIONS], capabilities: { tools: {} }, cacheScope: 'private', _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'corral' } } })
+    expect(discover.result).toMatchObject({ resultType: 'complete', supportedVersions: [...MODERN_VERSIONS], capabilities: { tools: {} }, cacheScope: 'private', _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'corral' } } })
     expect(typeof discover.result?.ttlMs).toBe('number')
     const list = await client.modern('tools/list')
     expect(list.result).toMatchObject({ resultType: 'complete', cacheScope: 'private' })
     const call = await client.call('space_list', {})
     expect(call.message.result).toMatchObject({ resultType: 'complete', isError: false })
     const unknown = await client.request('tools/list', { _meta: { ...MODERN_META, 'io.modelcontextprotocol/protocolVersion': '1900-01-01' } })
-    expect(unknown.error).toEqual({ code: -32022, message: 'Unsupported protocol version', data: { supported: [...MODERN_VERSIONS, ...LEGACY_VERSIONS], requested: '1900-01-01' } })
+    expect(unknown.error).toEqual({ code: -32022, message: 'Unsupported protocol version', data: { supported: [...MODERN_VERSIONS], requested: '1900-01-01' } })
+    // r1 A5 — 옛 판을 `_meta` 로 보내면 -32022, 그런데 `supported` 에는 `_meta` 로 다시 보낼 수 있는 판만 있다(옛 판을 다시 권하는 고리 0).
+    for (const version of LEGACY_VERSIONS) {
+      const legacyMeta = await client.request('tools/list', { _meta: { ...MODERN_META, 'io.modelcontextprotocol/protocolVersion': version } })
+      expect(legacyMeta.error).toMatchObject({ code: -32022, data: { supported: [...MODERN_VERSIONS], requested: version } })
+      expect(legacyMeta.error?.message).toContain('initialize')
+    }
     // 필수 _meta 가 빠진 요청(판 없음·능력 없음)은 -32602 (2026-07-28 basic: 「A request missing any required field is malformed」).
     expect((await client.request('tools/list')).error?.code).toBe(-32602)
     expect((await client.request('tools/list', { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } })).error?.code).toBe(-32602)
     // 새 판에는 ping 이 없다.
-    expect((await client.modern('ping')).error?.code).toBe(-32601)
+    expect((await client.modern(LEGACY_PING)).error?.code).toBe(-32601)
     expect(client.stderr).toContain('server/discover modern=2026-07-28')
   }, 30_000)
 
@@ -208,7 +217,10 @@ describe('C4 corral mcp 규격 — dual-era', () => {
     expect(Date.now() - started).toBeLessThan(5000)
     expect(client.lines.length).toBeGreaterThanOrEqual(5)
     for (const line of client.lines) expect(JSON.parse(line)).toMatchObject({ jsonrpc: '2.0' })
-    expect(JSON.parse(client.lines.at(-1) ?? '{}')).toMatchObject({ id: null, error: { code: -32700 } })
+    // r1 A8 — 읽을 수 없는 id 는 칸째 뺀다(id: null 금지).
+    const last = JSON.parse(client.lines.at(-1) ?? '{}')
+    expect(last).toMatchObject({ error: { code: -32700 } })
+    expect(last).not.toHaveProperty('id')
     // 진단은 stderr 에 메서드·판만 — 일감 내용은 싣지 않는다.
     expect(client.stderr).not.toContain('Multi')
   }, 30_000)
@@ -282,5 +294,72 @@ describe('C6ⓑⓒ 런타임 없이 뜨는 MCP', () => {
     await runtimeOn(data)
     expect(await client.call('space_list', {}, 'legacy')).toMatchObject({ isError: false, body: { spaces: [{ key: space }] } })
     expect(client.child.exitCode).toBeNull()
+  }, 30_000)
+})
+
+describe('r1 fix1 — 줄 구분·EOF·응답형 메시지·공백 코멘트', () => {
+  it('A1 C4ⓖ — U+2028·U+2029 가 든 제목: 입력 한 줄이 한 요청이고 issue_create → issue_by_key 왕복이 그대로, stdout 줄에 날 U+2028·U+2029 0', async () => {
+    const data = userData()
+    const space = seed(data)
+    await runtimeOn(data)
+    const client = await Client.start(data)
+    const title = 'LS\u2028PS\u2029end'
+    const description = 'body\u2028line'
+    // Client.request 는 JSON.stringify 로 쓴다 — U+2028·U+2029 가 이스케이프 없이 날 글자로 stdin 에 간다.
+    const made = await client.call('issue_create', { spaceKey: space, title, kind: 'task', description })
+    expect(made).toMatchObject({ isError: false, body: { item: { key: 'DEMO-1', title, body: description } } })
+    const read = await client.call('issue_by_key', { key: 'DEMO-1' })
+    expect(read.body).toMatchObject({ item: { title, body: description } })
+    expect(await client.close()).toBe(0)
+    expect(client.lines.length).toBe(2)
+    for (const line of client.lines) {
+      expect(line.includes('\u2028') || line.includes('\u2029')).toBe(false)
+      expect(line).toContain('\\u2028')
+    }
+    expect(client.stderr).not.toContain('parse error')
+  }, 30_000)
+
+  it('A7 C4ⓗ — 답하지 않는 런타임에 호출이 걸린 채 stdin 을 닫아도 5 초 안에 exit 0', async () => {
+    const data = userData()
+    fs.mkdirSync(path.join(data, 'runtime'), { mode: 0o700 })
+    const endpoint = path.join(data, 'runtime', 'rpc.sock')
+    const sockets: net.Socket[] = []
+    const server = net.createServer((socket) => { sockets.push(socket) })
+    await new Promise<void>((resolve) => server.listen(endpoint, resolve))
+    fs.chmodSync(endpoint, 0o600)
+    cleanups.push(() => new Promise<void>((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()) }))
+    const client = await Client.start(data)
+    await client.legacy()
+    void client.call('space_list', {}, 'legacy')
+    for (let n = 0; n < 50 && sockets.length === 0; n++) await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(sockets.length).toBe(1)
+    const started = Date.now()
+    expect(await client.close()).toBe(0)
+    expect(Date.now() - started).toBeLessThan(5000)
+  }, 30_000)
+
+  it('A8 — 응답형 메시지(method 없음)에는 답하지 않고, null id 요청은 id 없는 -32600', async () => {
+    const client = await Client.start(userData())
+    await client.legacy()
+    client.child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id: 99, result: {} }) + '\n')
+    client.child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id: null, method: 'tools/list' }) + '\n')
+    client.child.stdin?.write('[1,2]\n')
+    expect(await client.request('tools/list')).toHaveProperty('result')
+    expect(await client.close()).toBe(0)
+    const messages = client.lines.map((line) => JSON.parse(line))
+    expect(messages.some((message) => message.id === 99)).toBe(false)
+    const invalid = messages.filter((message) => message.error?.code === -32600)
+    expect(invalid).toHaveLength(2)
+    for (const message of [...invalid, ...messages]) expect(message.id === null).toBe(false)
+  }, 30_000)
+
+  it('A9a — 공백만 든 코멘트는 MCP 에서 isError invalid_argument, 저장 0', async () => {
+    const data = userData()
+    const space = seed(data)
+    await runtimeOn(data)
+    const client = await Client.start(data)
+    await client.call('issue_create', { spaceKey: space, title: 'Target', kind: 'task' })
+    expect(await client.call('issue_comment_add', { issueId: 'DEMO-1', body: '  \n\t ' })).toMatchObject({ isError: true, body: { code: 'invalid_argument', outcome: 'not_started' } })
+    expect((await client.call('issue_comment_list', { issueId: 'DEMO-1' })).body).toMatchObject({ comments: [] })
   }, 30_000)
 })

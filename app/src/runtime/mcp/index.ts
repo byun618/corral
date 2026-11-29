@@ -3,16 +3,17 @@
 // - dual-era (규격 2026-07-28 basic/versioning): 요청 `params._meta["io.modelcontextprotocol/protocolVersion"]` 가 있으면 그 요청을 2026-07-28 로
 //   상태 없이 답하고, `initialize` 가 오면 이 프로세스를 협상한 옛 판(2025-11-25 이하)으로 답한다. 두 판을 같은 프로세스에서 같이 받을 수 있다(MAY).
 // - stdout 에는 JSON-RPC 메시지 줄만 쓴다(basic/transports/stdio). 진단은 stderr 에 메서드·판만 — 요청·결과 본문은 쓰지 않는다.
+//   줄은 `\n` 으로만 가른다(입력·출력 모두) — U+2028·U+2029 는 개행이 아니다(readline 은 그 둘에서도 자른다 — r1 A1). 출력은 그 둘을 `\u2028`·`\u2029` 로 써서
+//   줄 단위로 읽는 어떤 클라이언트도 깨지지 않게 한다(JSON 문자열 안에서만 나오므로 뜻은 같다).
 // - 도구 호출마다 런타임 소켓의 `work …` 명령을 새로 부른다 — 이 프로세스는 DB 를 열지 않고, 런타임이 없으면 서버는 뜬 채 호출마다 `isError` 로 답한다.
 // - 오류 갈래 (server/tools Error Handling · schema InvalidParamsError): 모르는 도구·`arguments` 가 객체가 아닌 요청 = JSON-RPC -32602,
 //   도구 인자 검증 실패·실행 실패(없는 키·충돌·런타임 없음) = `isError: true` 결과.
 
-import readline from 'node:readline'
 import type { Readable, Writable } from 'node:stream'
 import { isRecord } from '../../shared/json.js'
 import { WORK_PRIORITIES, WORK_RESOLUTIONS } from '../../shared/work.js'
 import { RuntimeError, type Flags, type Invocation, type RpcResponse } from '../contracts.js'
-import { RUNTIME_START_HINT } from '../transport.js'
+import { RUNTIME_START_HINT } from '../contracts.js'
 
 export const MODERN_VERSIONS = ['2026-07-28']
 /** 옛 판에만 있는 메서드(2026-07-28 changelog 가 없앴다) — `scripts/check-boundary.mjs` 가 이 목록으로 herdr 지문과 가른다. */
@@ -27,7 +28,7 @@ const LIST_TTL_MS = 300_000
 const INSTRUCTIONS = 'Local corral work items (spaces, items, statuses, comments). Needs the corral app (`corral open`) or a headless runtime (`corral serve`) running. Writes are not idempotent: after an unknown outcome check with issue_by_key/issue_list before resending.'
 
 type Args = Record<string, string | boolean | null>
-type Field = { name: string; type: 'string' | 'boolean'; nullable?: boolean; values?: readonly string[]; required?: boolean; minLength?: number; description: string }
+type Field = { name: string; type: 'string' | 'boolean'; nullable?: boolean; values?: readonly string[]; required?: boolean; minLength?: number; nonBlank?: boolean; description: string }
 type Mapped = { command: string; flags: Flags; args: string[] } | { problem: string }
 type Tool = { name: string; description: string; fields: Field[]; map(args: Args): Mapped }
 
@@ -93,7 +94,7 @@ export const MCP_TOOLS: Tool[] = [
       if ((args.toStatusLabel === undefined) === (args.toCategoryKey === undefined)) return { problem: 'Give exactly one of toStatusLabel or toCategoryKey.' }
       return { command: 'work status', args: [item], flags: flags({ 'to-label': str(args, 'toStatusLabel'), 'to-category': str(args, 'toCategoryKey'), resolution: str(args, 'resolution'), 'if-version': str(args, 'ifVersion') }) }
     } },
-  { name: 'issue_comment_add', description: 'Add a comment to a local item. Not idempotent.', fields: [issueId, { name: 'body', type: 'string', required: true, minLength: 1, description: 'Comment text.' }],
+  { name: 'issue_comment_add', description: 'Add a comment to a local item. Not idempotent.', fields: [issueId, { name: 'body', type: 'string', required: true, minLength: 1, nonBlank: true, description: 'Comment text (not only whitespace).' }],
     map: (args) => ({ command: 'work comment', flags: flags({ body: str(args, 'body') }), args: [str(args, 'issueId') ?? ''] }) },
   { name: 'issue_comment_list', description: 'List comments of a local item, oldest first.', fields: [issueId], map: (args) => ({ command: 'work comments', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
 ]
@@ -118,6 +119,7 @@ function readArgs(tool: Tool, raw: Record<string, unknown>): Args | string {
     if (value === null && field.nullable) { args[name] = null; continue }
     if (field.type === 'boolean' ? typeof value !== 'boolean' : typeof value !== 'string') return `${name} must be a ${field.type}${field.nullable ? ' or null' : ''}.`
     if (typeof value === 'string' && field.minLength !== undefined && value.length < field.minLength) return `${name} must not be empty.`
+    if (typeof value === 'string' && field.nonBlank && value.trim().length === 0) return `${name} must not be only whitespace.`
     if (typeof value === 'string' && field.values !== undefined && !field.values.includes(value)) return `${name} must be one of ${field.values.join(', ')}.`
     if (typeof value === 'string' || typeof value === 'boolean') args[name] = value
   }
@@ -134,9 +136,9 @@ export type McpOptions = {
   log: Writable
   version: string
   /** 런타임 한 번 부르기 — 연결은 호출마다 새로. 던지면 그 오류를 도구 오류로 답한다. */
-  call: (invocation: Invocation) => Promise<RpcResponse>
+  call: (invocation: Invocation, signal: AbortSignal) => Promise<RpcResponse>
   cwd: string
-  /** 끊으면 stdin 읽기를 멈추고 돌아간다(SIGINT·SIGTERM). */
+  /** 끊으면 stdin 읽기를 멈추고 진행 중 호출도 끊고 돌아간다(SIGINT·SIGTERM). */
   signal?: AbortSignal
 }
 
@@ -144,9 +146,16 @@ export async function serveMcp(options: McpOptions): Promise<void> {
   const serverInfo = { name: 'corral', version: options.version }
   let legacy: string | null = null
   const pending = new Set<Promise<void>>()
-  const send = (message: Outgoing) => { options.output.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n') }
+  // stdin 이 닫히거나 신호가 오면 진행 중 호출을 끊는다 — 답할 곳이 없으니 기다리지 않는다(C4ⓗ — r1 A7).
+  const stop = new AbortController()
+  let closed = false
+  const send = (message: Outgoing) => {
+    if (closed) return
+    options.output.write(JSON.stringify({ jsonrpc: '2.0', ...message }).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029') + '\n')
+  }
   const note = (line: string) => { options.log.write(`corral mcp: ${line}\n`) }
-  const fail = (id: unknown, code: number, message: string, data?: unknown) => send({ id, error: data === undefined ? { code, message } : { code, message, data } })
+  /** 오류 답 — 읽을 수 없는 id(문자열·정수가 아님)는 칸째 뺀다(2026-07-28 basic: id 는 null 이 될 수 없다 — r1 A8). */
+  const fail = (id: unknown, code: number, message: string, data?: unknown) => send({ ...(readableId(id) ? { id } : {}), error: data === undefined ? { code, message } : { code, message, data } })
 
   /** 요청의 판 — 새 판 `_meta` 가 있으면 그 판(모르면 -32022), 없고 이 프로세스가 옛 판을 협상했으면 그 판, 둘 다 아니면 -32602. */
   const eraOf = (id: unknown, params: Record<string, unknown>): Era | null => {
@@ -154,7 +163,8 @@ export async function serveMcp(options: McpOptions): Promise<void> {
     const requested = meta?.[META_VERSION]
     if (requested !== undefined) {
       if (typeof requested !== 'string') { fail(id, INVALID_PARAMS, `${META_VERSION} must be a string`); return null }
-      if (!MODERN_VERSIONS.includes(requested)) { fail(id, UNSUPPORTED_VERSION, 'Unsupported protocol version', { supported: [...MODERN_VERSIONS, ...LEGACY_VERSIONS], requested }); return null }
+      // 옛 판은 `_meta` 로 받지 않는다(initialize 로만) — 그래서 `supported` 에는 `_meta` 로 다시 보낼 수 있는 판만 둔다(재시도 고리 방지 — r1 A5).
+      if (!MODERN_VERSIONS.includes(requested)) { fail(id, UNSUPPORTED_VERSION, LEGACY_VERSIONS.includes(requested) ? `Unsupported protocol version in _meta; ${requested} is served only after initialize` : 'Unsupported protocol version', { supported: [...MODERN_VERSIONS], requested }); return null }
       if (!isRecord(meta?.[META_CAPABILITIES])) { fail(id, INVALID_PARAMS, `Missing _meta ${META_CAPABILITIES}`); return null }
       return { modern: true, version: requested }
     }
@@ -180,7 +190,7 @@ export async function serveMcp(options: McpOptions): Promise<void> {
     if ('problem' in mapped) return toolError({ code: 'invalid_argument', message: mapped.problem, outcome: 'not_started' })
     let response: RpcResponse
     try {
-      response = await options.call({ ...mapped, cwd: options.cwd })
+      response = await options.call({ ...mapped, cwd: options.cwd }, stop.signal)
     } catch (error) {
       const code = error instanceof RuntimeError ? error.code : 'operation_failed'
       const message = error instanceof Error ? error.message : String(error)
@@ -194,7 +204,9 @@ export async function serveMcp(options: McpOptions): Promise<void> {
   const handle = async (message: Record<string, unknown>): Promise<void> => {
     const { id, method } = message
     const params = isRecord(message.params) ? message.params : {}
-    if (typeof method !== 'string') { if (id !== undefined) fail(id, INVALID_REQUEST, 'Invalid request'); return }
+    // method 가 없으면 응답 모양이다 — 이 서버는 요청을 보내지 않으니 받을 응답이 없다. 답하지 않고 버린다(r1 A8).
+    if (method === undefined && ('result' in message || 'error' in message)) { note('response ignored'); return }
+    if (typeof method !== 'string' || (id !== undefined && !readableId(id))) { fail(id, INVALID_REQUEST, 'Invalid request'); return }
     // 알림(id 없음) — 답하지 않는다(schema: 「The receiver MUST NOT send a response」).
     if (id === undefined) { note(`notification ${method}`); return }
     if (method === 'initialize') {
@@ -217,7 +229,7 @@ export async function serveMcp(options: McpOptions): Promise<void> {
       note(`server/discover ${era === null ? 'refused' : era.modern ? `modern=${era.version}` : `legacy=${era.version}`}`)
       if (era === null) return
       if (!era.modern) { fail(id, INVALID_PARAMS, `server/discover needs _meta ${META_VERSION}`); return }
-      send({ id, result: { ...result(era, { supportedVersions: [...MODERN_VERSIONS, ...LEGACY_VERSIONS], capabilities: { tools: {} }, instructions: INSTRUCTIONS }, true) } })
+      send({ id, result: { ...result(era, { supportedVersions: [...MODERN_VERSIONS], capabilities: { tools: {} }, instructions: INSTRUCTIONS }, true) } })
       return
     }
     if (method === 'tools/list' || method === 'tools/call') {
@@ -238,20 +250,54 @@ export async function serveMcp(options: McpOptions): Promise<void> {
     fail(id, METHOD_NOT_FOUND, `Method not found: ${method}`)
   }
 
-  const lines = readline.createInterface({ input: options.input, crlfDelay: Infinity })
-  options.signal?.addEventListener('abort', () => lines.close(), { once: true })
-  for await (const line of lines) {
-    if (line.trim().length === 0) continue
+  const accept = (line: string) => {
+    if (line.trim().length === 0) return
     let message: unknown
-    try { message = JSON.parse(line) } catch { note('parse error'); fail(null, PARSE_ERROR, 'Parse error'); continue }
-    if (!isRecord(message) || message.jsonrpc !== '2.0') { note('invalid message'); fail(isRecord(message) ? message.id ?? null : null, INVALID_REQUEST, 'Invalid request'); continue }
+    try { message = JSON.parse(line) } catch { note('parse error'); fail(undefined, PARSE_ERROR, 'Parse error'); return }
+    if (!isRecord(message) || message.jsonrpc !== '2.0') { note('invalid message'); fail(isRecord(message) ? message.id : undefined, INVALID_REQUEST, 'Invalid request'); return }
     const task: Promise<void> = handle(message).catch((error: unknown) => {
       note(`internal error ${error instanceof Error ? error.name : 'unknown'}`)
-      if (isRecord(message) && message.id !== undefined) fail(message.id, -32603, 'Internal error')
+      fail(message.id, -32603, 'Internal error')
     }).finally(() => { pending.delete(task) })
     pending.add(task)
   }
-  // stdin 이 닫혔다 — 진행 중인 호출만 끝내고 돌아간다(stdio: 「SHOULD exit promptly when their standard input is closed」).
-  await Promise.allSettled([...pending])
+  for await (const line of lines({ input: options.input, signal: options.signal })) accept(line)
+  // stdin 이 닫혔다 — 진행 중 호출을 끊고(답할 곳이 없다) 곧 돌아간다(stdio: 「SHOULD exit promptly when their standard input is closed」).
+  closed = true
+  stop.abort()
+  await Promise.race([Promise.allSettled([...pending]), new Promise((resolve) => setTimeout(resolve, EOF_GRACE_MS).unref())])
   note('stdin closed')
+}
+
+const EOF_GRACE_MS = 1000
+
+function readableId(id: unknown): boolean {
+  return typeof id === 'string' || (typeof id === 'number' && Number.isInteger(id))
+}
+
+/** stdin 을 `\n` 으로만 자른 줄 — 끝 `\r` 하나는 뗀다. 신호가 오면 멈춘다. 마지막 줄에 `\n` 이 없어도 낸다. */
+async function* lines({ input, signal }: { input: Readable; signal?: AbortSignal }): AsyncGenerator<string> {
+  const decoder = new TextDecoder('utf-8')
+  let buffer = ''
+  const stopped = new Promise<'stopped'>((resolve) => {
+    if (signal?.aborted) resolve('stopped')
+    signal?.addEventListener('abort', () => resolve('stopped'), { once: true })
+  })
+  const iterator = input[Symbol.asyncIterator]()
+  for (;;) {
+    const next = await Promise.race([iterator.next(), stopped])
+    if (next === 'stopped') { input.destroy(); break }
+    if (next.done) break
+    const chunk: unknown = next.value
+    buffer += typeof chunk === 'string' ? chunk : chunk instanceof Uint8Array ? decoder.decode(chunk, { stream: true }) : ''
+    let end = buffer.indexOf('\n')
+    while (end >= 0) {
+      const line = buffer.slice(0, end)
+      buffer = buffer.slice(end + 1)
+      yield line.endsWith('\r') ? line.slice(0, -1) : line
+      end = buffer.indexOf('\n')
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer.length > 0) yield buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer
 }

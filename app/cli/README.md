@@ -499,6 +499,8 @@ corral work comment DEMO-2 --body "Done for this release"
 corral work comments DEMO-2 --json
 ```
 
+`work status` applies any move, backward and same-status included (there is no forward-only guard); `--resolution` is only for a move to a done status and is refused otherwise. `work create` cannot start an item in a done status. A comment that is empty or only whitespace is refused.
+
 Failures exit 1 and change nothing: `not_found` for a key, id or space that does not exist; `work_conflict` when `--if-version` is stale (`resources.current` carries the item as it is now); `work_rejected` or `work_invalid_request` when the work contract refuses the input (an unknown status key, an empty title); `invalid_argument` for an unknown or missing flag, before connecting.
 
 <!-- doc-run: work-fail -->
@@ -526,6 +528,7 @@ claude mcp add corral -- corral mcp
 
 or for one session, a `--mcp-config` file:
 
+<!-- doc-extract: mcp-config -->
 ```json
 { "mcpServers": { "corral": { "command": "corral", "args": ["mcp"] } } }
 ```
@@ -545,7 +548,7 @@ Tools (inputs follow the life-assistant `issue_*` tools of the same name; result
 | `issue_comment_add` | `issueId`, `body` |
 | `issue_comment_list` | `issueId` |
 
-An argument the tool does not take (for example life-assistant's `goalId` or `q`) is refused, not ignored. Failures of a call — a missing key, a stale `ifVersion`, the contract refusing input, an argument that does not fit the tool — come back as a tool result with `isError: true` whose text is `{ code, message, outcome }`, the same codes as the CLI. An unknown tool or a `tools/call` without an `arguments` object is a JSON-RPC error.
+An argument the tool does not take (for example life-assistant's `goalId` or `q`) is refused, not ignored. Same-named inputs can still behave differently from life-assistant: `issue_transition` applies any move, backward and same-status included (there is no `forwardOnly`), and `resolution` is accepted only for a done target; `issue_create` with `categoryKey: "done"` is refused (a local item cannot start done); `issue_comment_add` refuses a body that is only whitespace. Failures of a call — a missing key, a stale `ifVersion`, the contract refusing input, an argument that does not fit the tool — come back as a tool result with `isError: true` whose text is `{ code, message, outcome }`, the same codes as the CLI. An unknown tool or a `tools/call` without an `arguments` object is a JSON-RPC error.
 
 **When the app is not running** the server still starts; every tool call answers `isError: true` with `runtime_unavailable` and the `corral open` / `corral serve` hint. Each call connects anew, so starting the app makes the next call work without restarting the client. **Retries** follow the CLI rule: after `outcome: "unknown"` look the item up with `issue_by_key` or `issue_list` before creating or changing it again.
 

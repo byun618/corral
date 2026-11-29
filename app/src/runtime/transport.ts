@@ -4,8 +4,6 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { type RpcRequest, type RpcResponse, RuntimeError } from './contracts.js';
 export const MAX_REQUEST = 512 * 1024, MAX_RESPONSE = 4 * 1024 * 1024;
-/** LIFE-861 ③: 런타임에 닿지 못했을 때(`runtime_unavailable`) CLI·`corral mcp` 가 덧붙이는 안내 — 자동으로 띄우지 않는다. */
-export const RUNTIME_START_HINT = 'corral is not running: start the app with `corral open` or a headless runtime with `corral serve`, then retry';
 export function socketPath(userData: string): string { return process.env.CORRAL_RUNTIME_SOCKET ?? path.join(userData, 'runtime', 'rpc.sock'); }
 export function request(command: RpcRequest['invocation'], expectedRuntimeId?: string, timeoutMs = Number(command.flags['timeout-ms'] ?? 10000)): RpcRequest { return { version: 1, id: randomUUID(), invocation: command, expectedRuntimeId, timeoutMs }; }
 export function validateRequest(value: unknown): RpcRequest {

@@ -1,5 +1,5 @@
 // LIFE-861 C1·C2·C3ⓑ·C6ⓐ·C7·C8 — 실제 CLI 진입점(자식 프로세스)으로 `corral work …` 를 격리 런타임에 친다.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -9,6 +9,7 @@ import { startRuntime } from '../server.js'
 import { LOCAL_WORK_COMMAND } from '../../shared/local-work.js'
 import { LOCAL_DB_FILE, openLocalDb } from '../local-work/db.js'
 import { LocalWorkStore } from '../local-work/store.js'
+import { localWorkModule } from '../local-work/index.js'
 import { jsonOf, runCorral } from './spawn-cli.js'
 import { WORK_NOT_FOUND, workModule, type WorkAnswer } from './index.js'
 import type { WorkCall } from '../../shared/work.js'
@@ -17,6 +18,7 @@ import { cliCommands } from '../cli.js'
 
 const cleanups: (() => void | Promise<void>)[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const cleanup of cleanups.reverse()) await cleanup()
   cleanups.length = 0
 })
@@ -336,4 +338,89 @@ describe('스페이스 이름 — id, 그리고 keyPrefix 칸이 있는 출처�
     expect((await run({ spaces, space: '7' })).outcome).toMatchObject({ code: WORK_NOT_FOUND })
     expect(await run({ spaces, space: 'id-demo' })).toEqual({ outcome: 'ok', statusesFor: ['id-demo'] })
   })
+})
+
+const WORK_COMMANDS = ['work spaces', 'work statuses', 'work list', 'work get', 'work comments', 'work create', 'work update', 'work status', 'work comment']
+const WRITE_COMMANDS = ['work create', 'work update', 'work status', 'work comment']
+const invocationOf = (command: string) => ({ command, flags: {}, args: [], cwd: '/' })
+
+describe('r1 fix1 A3 — 같은 lane · 쓰기 표지', () => {
+  it('C3ⓑ 새 명령 모듈의 serialKey 가 work local 모듈의 serialKey 와 같다(명령마다)', () => {
+    const data = userData()
+    const local = localWorkModule(data)
+    cleanups.push(() => local.close())
+    const lane = local.serialKey?.(invocationOf(LOCAL_WORK_COMMAND))
+    expect(lane).toBe('local-work')
+    const module = workModule(() => ({ ok: false, error: { kind: 'unsupported', message: 'x', status: null } }))
+    for (const command of WORK_COMMANDS) expect(module.serialKey?.(invocationOf(command)), command).toBe(lane)
+  })
+
+  it('C8 isMutation 표 — 쓰기 네 명령만 true, 읽기 다섯은 false', () => {
+    const module = workModule()
+    expect(Object.fromEntries(WORK_COMMANDS.map((command) => [command, module.isMutation?.(invocationOf(command)) === true]))).toEqual(Object.fromEntries(WORK_COMMANDS.map((command) => [command, WRITE_COMMANDS.includes(command)])))
+  })
+
+  it('C8 쓰기 중 저장소가 예기치 않게 던지면 outcome unknown, 읽기는 not_started', async () => {
+    const data = userData()
+    const space = seed({ data })
+    const runtime = await runtimeOn(data)
+    const invoke = (command: string, flags: Record<string, string>, args: string[] = []) => runtime.invoke({ command, flags, args, cwd: '/' })
+    expect((await invoke('work create', { space, title: 'Before' })).ok).toBe(true)
+    vi.spyOn(LocalWorkStore.prototype, 'answer').mockImplementation(() => { throw new Error('injected store failure') })
+    const writes: [string, Record<string, string>, string[]][] = [['work create', { space, title: 'x' }, []], ['work comment', { body: 'x' }, ['DEMO-1']], ['work update', { title: 'x' }, ['DEMO-1']], ['work status', { to: 'done' }, ['DEMO-1']]]
+    for (const [command, flags, args] of writes) {
+      expect(await invoke(command, flags, args), command).toMatchObject({ ok: false, _meta: { outcome: 'unknown' } })
+    }
+    const reads: [string, Record<string, string>, string[]][] = [['work spaces', {}, []], ['work get', {}, ['DEMO-1']], ['work list', { space }, []]]
+    for (const [command, flags, args] of reads) {
+      expect(await invoke(command, flags, args), command).toMatchObject({ ok: false, _meta: { outcome: 'not_started' } })
+    }
+  }, 30_000)
+})
+
+describe('r1 fix1 A4 — id 경로도 저장소 오류를 그 kind 로', () => {
+  const context = { runtimeId: 'rt', instanceId: 'in', userData: '/nonexistent', signal: new AbortController().signal, remote: false, deadlineAt: Date.now() + 10_000 }
+  const failing = (kind: 'local_write' | 'rejected'): WorkAnswer => ({ call }) => (call.op === 'getItem' || call.op === 'findByKey' ? { ok: false, error: { kind, message: `${kind} injected`, status: null } } : { ok: false, error: { kind: 'unsupported', message: 'x', status: null } })
+  it('getItem 이 local_write 로 실패하면 work_local_write(키 경로와 같다), rejected 만 not_found', async () => {
+    for (const ref of ['5f0c0c0e-0000-4000-8000-000000000001', 'DEMO-1']) {
+      await expect(workModule(failing('local_write')).execute({ command: 'work get', flags: {}, args: [ref], cwd: '/' }, context), ref).rejects.toMatchObject({ code: 'work_local_write' })
+    }
+    await expect(workModule(failing('rejected')).execute({ command: 'work get', flags: {}, args: ['5f0c0c0e-0000-4000-8000-000000000001'], cwd: '/' }, context)).rejects.toMatchObject({ code: WORK_NOT_FOUND })
+  })
+})
+
+describe('r1 fix1 A9·A10 — 같은 이름 칸의 뜻 · 오류 문구', () => {
+  it('A9a 공백만 코멘트 → invalid_argument(연결 전 --body · 서버 쪽 --stdin), 저장 0 · A9d done 아닌 이동의 --resolution → invalid_argument, 이동 0', async () => {
+    const data = userData()
+    const space = seed({ data })
+    await runtimeOn(data)
+    await ok(data, 'work', 'create', '--space', space, '--title', 'Target')
+    const blank = await corral(data, 'work', 'comment', 'DEMO-1', '--body', '   ', '--json')
+    expect(blank.code).toBe(1)
+    expect(jsonOf(blank)).toMatchObject({ error: { code: 'invalid_argument' }, _meta: { runtimeId: 'unknown', outcome: 'not_started' } })
+    const piped = await runCorral({ args: ['work', 'comment', 'DEMO-1', '--stdin', '--json'], userData: data, input: ' \n\t' })
+    expect(piped.code).toBe(1)
+    expect(jsonOf(piped)).toMatchObject({ error: { code: 'invalid_argument' }, _meta: { outcome: 'not_started' } })
+    expect(await ok(data, 'work', 'comments', 'DEMO-1')).toMatchObject({ comments: [] })
+    for (const args of [['--to', 'todo', '--resolution', 'cancelled'], ['--to-category', 'in_progress', '--resolution', 'completed']]) {
+      const run = await corral(data, 'work', 'status', 'DEMO-1', ...args, '--json')
+      expect(run.code, args.join(' ')).toBe(1)
+      expect(jsonOf(run)).toMatchObject({ error: { code: 'invalid_argument' }, _meta: { outcome: 'not_started' } })
+    }
+    expect(itemOf(await ok(data, 'work', 'get', 'DEMO-1'))).toMatchObject({ statusKey: 'todo', version: '1' })
+    expect(itemOf(await ok(data, 'work', 'status', 'DEMO-1', '--to', 'done', '--resolution', 'cancelled'))).toMatchObject({ statusKey: 'done', resolution: 'cancelled' })
+  }, 60_000)
+
+  it('A10 계약 손검증 거절 문구는 연산에 맞다 — 코멘트에 제목·마감 이야기를 하지 않는다', async () => {
+    const data = userData()
+    const space = seed({ data })
+    await runtimeOn(data)
+    await ok(data, 'work', 'create', '--space', space, '--title', 'Target')
+    const long = await corral(data, 'work', 'comment', 'DEMO-1', '--body', 'x'.repeat(65_537), '--json')
+    expect(jsonOf(long)).toMatchObject({ error: { code: 'work_invalid_request' } })
+    expect(jsonOf(long).error?.message).toContain('comment')
+    expect(jsonOf(long).error?.message).not.toMatch(/title|due/)
+    const title = jsonOf(await corral(data, 'work', 'update', 'DEMO-1', '--title', '', '--json'))
+    expect(title.error?.message).toMatch(/empty title/)
+  }, 30_000)
 })

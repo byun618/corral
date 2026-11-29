@@ -291,3 +291,15 @@ describe('waiting 행의 굵기 — 지금 동작 고정 (LIFE-867 r1 E)', () =>
     expect(build([asking])[0]?.unseenDone).toBe(false)
   })
 })
+
+// LIFE-867 r2 E2 — 재개 장면 배선: 이 행의 asker 가 빠지면(null) 질문을 믿어 waiting 이 된다.
+describe('재개된 세션의 남은 질문 — 사이드바 행 (LIFE-867 C3ⓔ·r2 E2)', () => {
+  it('질문(1000) 뒤 unknown(2000)을 거친 idle → 행 점 idle(waiting 아님)', () => {
+    const resumed = pane('p', 'claude', {
+      agentStatus: 'idle',
+      agentState: { ...emptyAgentState(3000), observedVia: 'event', history: [{ status: 'unknown', observedAt: 2000, observedVia: 'event' }, { status: 'blocked', observedAt: 1010, observedVia: 'event' }] },
+      digest: { ...EMPTY_SESSION_DIGEST, pendingQuestions: [{ question: 'q', header: null, options: [], multiSelect: null }], pendingQuestionsAt: 1000 },
+    })
+    expect(build([resumed])[0]?.dot).toBe('idle')
+  })
+})

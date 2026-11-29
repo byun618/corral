@@ -118,7 +118,7 @@ export function paneAttention(input: { pane: PaneRow; now: number }): Attention 
     turnOutcome: pane.digest.turnOutcome,
     lifecycle: pane.digest.lifecycle,
     freshness: { observedAt: pane.agentState.observedAt, observedVia: pane.agentState.observedVia, outcomeAt: pane.digest.turnOutcomeAt },
-    asker: { askedAt: pane.digest.lastActivityAt, history: pane.agentState.history },
+    asker: { askedAt: pane.digest.pendingQuestionsAt, history: pane.agentState.history },
   })
   switch (dot) {
     case 'waiting':

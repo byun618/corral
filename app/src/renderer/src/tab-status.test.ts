@@ -125,3 +125,13 @@ describe('가짜 끝남 — done + 대기 질문 (LIFE-867 C2ⓓ)', () => {
     expect(lead([asking], ['p1'])).toEqual({ kind: 'dot', dot: 'waiting', agent: 'claude' })
   })
 })
+
+// LIFE-867 r2 E2 — 재개 장면 배선: paneDot 의 asker 가 빠지면 질문을 믿어 waiting 이 된다.
+describe('재개된 세션의 남은 질문 — 탭 (LIFE-867 C3ⓔ·r2 E2)', () => {
+  it('질문(1000) 뒤 unknown(2000)을 거친 done → pane 점 done · 탭 선두는 벨(안 읽음)', () => {
+    const base = pane({ status: 'done', digest: { pendingQuestions: [{ question: 'Go?', header: null, options: [], multiSelect: null }], pendingQuestionsAt: 1000 } })
+    const resumed = { ...base, agentState: { ...base.agentState, history: [{ status: 'unknown' as const, observedAt: 2000, observedVia: 'event' as const }] } }
+    expect(paneDot({ pane: resumed, unread: true })).toBe('done')
+    expect(lead([resumed], ['p1'])).toEqual({ kind: 'bell', agent: 'claude' })
+  })
+})

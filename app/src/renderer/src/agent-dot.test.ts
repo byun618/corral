@@ -160,6 +160,8 @@ describe('agentDot — 재개된 세션의 남은 질문 (LIFE-867 C3ⓔ)', () =
     expect(dot({ status: 'idle', questions: QUESTION })).toBe('waiting')
     expect(dot({ status: 'idle', questions: QUESTION, asker: { askedAt: null, history: RESUMED.history } })).toBe('waiting')
   })
+  it('경계 — 질문 레코드와 같은 ms 의 unknown 은 세지 않는다(질문을 남기는 쪽, 해석 5) → waiting', () =>
+    expect(dot({ status: 'idle', questions: QUESTION, asker: { askedAt: 2000, history: [at('unknown', 2000)] } })).toBe('waiting'))
   it('blocked 갈래는 이력과 무관하다 — 화면에 대화상자가 있다', () =>
     expect(dot({ status: 'blocked', questions: QUESTION, asker: RESUMED })).toBe('waiting'))
 })

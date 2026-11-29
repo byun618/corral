@@ -48,7 +48,7 @@ export function agentDot(input: {
    */
   freshness: { observedAt: number; observedVia: AgentObservedVia; outcomeAt: number | null } | null
   /**
-   * 대기 질문을 낸 에이전트가 아직 그 pane 에 살아 있는가의 재료 (LIFE-867 C3ⓔ) — 질문 시각의 상한(`digest.lastActivityAt`)과
+   * 대기 질문을 낸 에이전트가 아직 그 pane 에 살아 있는가의 재료 (LIFE-867 C3ⓔ) — 질문 레코드 자신의 시각(`digest.pendingQuestionsAt`)과
    * 그 pane 의 전이 이력(`agentState.history`). 없으면 질문을 그대로 믿는다.
    */
   asker: { askedAt: number | null; history: readonly AgentTransition[] } | null
@@ -88,8 +88,9 @@ export function agentDot(input: {
  *
  * 프로세스가 죽으면 herdr 는 그 pane 을 `unknown`(에이전트 없음)으로 내고, 같은 pane 에서 재개하면 다시 idle 로 붙는다
  * (m1-probe: blocked → unknown → idle). 이력에 **질문 시각 뒤에 들어선 `unknown`** 이 있으면 그 질문의 대화상자는 이미 없다.
- * 질문 시각은 기록 꼬리의 마지막 활동 시각이다 — 질문 뒤에 기록이 더 자라도 그 시각은 질문보다 뒤일 뿐이라, 그보다 늦은
- * `unknown` 만 센다. 이력을 모르면(앱 재시작 뒤 첫 관측 등) 가르지 않는다.
+ * 질문 시각은 **질문 레코드 자신의** 시각이다 — 기록의 마지막 활동 시각을 쓰면 재개 뒤 사람 발화가 아닌 레코드(로컬 명령·
+ * 작업 통지) 한 줄에 규칙이 풀린다(LIFE-867 r2 A2). 같은 ms 의 `unknown` 은 세지 않는다(질문을 남기는 쪽).
+ * 시각이나 이력을 모르면(앱 재시작 뒤 첫 관측·시각 없는 레코드) 가르지 않는다.
  */
 function askerGone(asker: { askedAt: number | null; history: readonly AgentTransition[] } | null): boolean {
   if (asker === null || asker.askedAt === null) return false

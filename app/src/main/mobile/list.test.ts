@@ -572,3 +572,19 @@ describe('가짜 끝남 — done + 대기 질문 (LIFE-867 C2ⓒ)', () => {
     expect([channel.dot, channel.dotUnseen, channel.waiting]).toEqual(['idle', 'done', null])
   })
 })
+
+// LIFE-867 r2 E2 — 재개 장면 배선: 폰 목록도 사이드바와 같은 행 점(asker 포함)을 쓴다.
+describe('재개된 세션의 남은 질문 — 폰 목록 (LIFE-867 C3ⓔ·r2 E2)', () => {
+  it('질문 뒤 unknown 을 거친 idle → dot·dotUnseen 어느 쪽도 waiting 아님 · 나를 기다리는 것 없음', () => {
+    const askedAt = FIXTURE_NOW - 30_000
+    const state = listFixture({
+      p3: {
+        agentStatus: 'idle',
+        agentState: { observedAt: FIXTURE_NOW - 10_000, observedVia: 'event', history: [{ status: 'unknown', observedAt: FIXTURE_NOW - 20_000, observedVia: 'event' }, { status: 'blocked', observedAt: askedAt + 100, observedVia: 'event' }] },
+        digest: { providerTitle: '구현 리뷰 1차', pendingQuestions: [{ question: '어느 안?', header: null, options: [], multiSelect: null }], pendingQuestionsAt: askedAt },
+      },
+    })
+    const channel = byTitle(buildMobileList({ state, prefs: null, now: FIXTURE_NOW }), '구현 리뷰 1차')
+    expect([channel.dot, channel.dotUnseen, channel.waiting]).toEqual(['idle', 'done', null])
+  })
+})

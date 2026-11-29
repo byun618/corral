@@ -200,7 +200,7 @@ describe('재개된 세션의 남은 질문 — 상태 발행마다 (LIFE-867 C3
     return steps.map((step) => {
       state = recordAgentTransition({ previousStatus, previousState: state, nextStatus: step.agentStatus, blockedReason: null, observedAt: step.at, observedVia: 'event' })
       previousStatus = step.agentStatus
-      const panes = [pane('p', step.agent, { agentStatus: step.agentStatus, agentState: state, digest: { pendingQuestions: QUESTION, lastActivityAt: ASKED_AT } })]
+      const panes = [pane('p', step.agent, { agentStatus: step.agentStatus, agentState: state, digest: { pendingQuestions: QUESTION, pendingQuestionsAt: ASKED_AT, lastActivityAt: ASKED_AT } })]
       const tree = worktree({ path: WT, branch: 'a', panes })
       const rows = inboxRows({ state: inboxState({ repos: [repo([tree])] }), unread: unreadOf({}) })
       const sidebar = buildAgentRows({ tabs: tree.workspace?.tabs ?? [], retained: [], lineage: { state: 'ready', entries: [] }, livePaneIds: new Set(['p']), integrations: [], home: '/fx/home', unreadPanes: new Set() })

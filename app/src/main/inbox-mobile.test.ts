@@ -28,7 +28,7 @@ describe('C10 모바일과 한 판정 — 나를 기다림 pane 집합(워커 �
     expect(waitingPanes({ ...state, orchestrationLineage: NO_WORKERS })).toEqual(mobileWaiting(state))
     expect(mobileWaiting(state).length).toBeGreaterThanOrEqual(3)
   })
-  it('그 밖 막힘(trust·update·unknown) · 질문 보강(unknown + 대기 질문) · 셸 pane 섞인 묶음', () => {
+  it('그 밖 막힘(trust·update·unknown) · 질문 보강(unknown + 대기 질문) · 셸 pane · shell 종류 막힘(r1) 섞인 묶음', () => {
     const extra: PaneRow[] = [
       fixturePane('x1', 'claude', { agentStatus: 'blocked', agentState: { blockedReason: 'trust' } }),
       fixturePane('x2', 'codex', { agentStatus: 'blocked', agentState: { blockedReason: 'update' } }),
@@ -37,6 +37,9 @@ describe('C10 모바일과 한 판정 — 나를 기다림 pane 집합(워커 �
       fixturePane('x5', 'grok', { agentStatus: 'working' }),
       fixturePane('x6', 'claude', { agentStatus: 'idle' }),
       fixturePane('x7', null, { agentStatus: 'unknown' }),
+      // r1 A — 보고로 에이전트 이름이 shell 인 pane 의 막힘: 폰은 shell 종류를 채널에서 뺀다 → 받은 함도 안 올린다.
+      fixturePane('x8', 'shell', { agentStatus: 'blocked', agentState: { blockedReason: 'question' } }),
+      fixturePane('x9', 'shell', { agentStatus: 'blocked', agentState: { blockedReason: 'login' } }),
     ]
     const base = listFixture()
     const [first, ...rest] = base.repos
@@ -48,6 +51,9 @@ describe('C10 모바일과 한 판정 — 나를 기다림 pane 집합(워커 �
     }
     expect(waitingPanes(state)).toEqual(mobileWaiting(state))
     expect(waitingPanes(state)).toEqual(expect.arrayContaining(['x1', 'x2', 'x3', 'x4']))
+    expect(waitingPanes(state)).not.toContain('x8')
+    expect(waitingPanes(state)).not.toContain('x9')
+    expect(mobileWaiting(state)).not.toContain('x8')
   })
   it('워커 제외 뒤 — 받은 함은 폰 집합에서 워커 pane 만 뺀 것', () => {
     const state = listFixture()

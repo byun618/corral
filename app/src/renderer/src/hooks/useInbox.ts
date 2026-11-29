@@ -1,10 +1,10 @@
-// 받은 함의 화면 쪽 (LIFE-853) — 열림·방금 연 줄을 쥐고, 분류(`shared/inbox.ts`)·화면 판정(`inbox-model.ts`)을 잇는다.
-// 이동은 기존 `revealPane`(사이드바·팔레트·MRU 와 같은 길), 확인·되돌리기는 안 읽음 장부(`useUnread`)의 함수다 — 새 이동 경로·IPC 없음.
-import { useCallback, useMemo, useState } from 'react'
-import { inboxRows, type InboxRow } from '../../../shared/inbox.js'
+// 받은 함의 화면 쪽 (LIFE-853) — 화면 상태(열림·방금 연 줄)를 쥐고, `inboxSnapshot` 을 그리고 `inboxStep` 의 명령을 실행한다.
+// 전이는 `inbox-model.ts` 한 곳이다(r1 B). 이동은 기존 `revealPane`(사이드바·팔레트·MRU 와 같은 길), 확인·되돌리기는 안 읽음 장부(`useUnread`)의
+// 함수다 — 새 이동 경로·IPC 없음.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { InboxInput, InboxRow } from '../../../shared/inbox.js'
 import { livePaneIdsOf } from '../../../shared/sidebar-agents.js'
-import type { AppState } from '../../../shared/types.js'
-import { clickPlan, inboxView, markAllTargets, type InboxViewRow } from '../inbox-model.js'
+import { INBOX_UI, inboxSnapshot, inboxStep, type InboxAction, type InboxCommand, type InboxUi, type InboxViewRow } from '../inbox-model.js'
 import type { UnreadLedger } from './useUnread.js'
 
 export type Inbox = {
@@ -19,44 +19,66 @@ export type Inbox = {
 }
 
 export function useInbox(input: {
-  state: AppState | null
-  unread: UnreadLedger
+  /** 분류가 읽는 칸 — `AppState` 를 그대로 넘긴다. */
+  state: InboxInput['state'] | null
+  unread: Pick<UnreadLedger, 'entries' | 'acknowledgePane' | 'markPaneUnread'>
   revealPane: (paneId: string) => void
   activateWorktree: (target: { repoRoot: string; worktreePath: string }) => void
 }): Inbox {
-  const { state, unread, revealPane, activateWorktree } = input
-  const [open, setOpenState] = useState(false)
-  const [opened, setOpened] = useState<InboxRow | null>(null)
-  const classified = useMemo(() => (state === null ? [] : inboxRows({ state, unread: unread.entries })), [state, unread.entries])
-  const live = useMemo(() => livePaneIdsOf(state?.repos ?? []), [state])
-  const known = useMemo(() => new Set([...live, ...(state?.retainedAgents ?? []).map((row) => row.paneId)]), [live, state])
-  const rows = useMemo(() => inboxView({ rows: classified, opened, known }), [classified, opened, known])
+  const { state } = input
+  const [ui, setUi] = useState<InboxUi>(INBOX_UI)
+  const snapshot = useMemo(() => (state === null ? { rows: [], count: 0, gone: ui.opened !== null } : inboxSnapshot({ state, unread: input.unread.entries, ui })), [state, input.unread.entries, ui])
 
-  // 닫으면 방금 연 줄도 지운다(C4 표).
-  const setOpen = useCallback((next: boolean) => {
-    setOpenState(next)
-    if (!next) setOpened(null)
+  // 명령 실행 — 부를 때마다 최신 입력으로(누른 순간의 상태).
+  const latest = useRef(input)
+  latest.current = input
+  const uiRef = useRef(ui)
+  uiRef.current = ui
+  const run = useCallback((commands: readonly InboxCommand[]) => {
+    const { unread, revealPane, activateWorktree } = latest.current
+    for (const command of commands) {
+      switch (command.kind) {
+        case 'acknowledge':
+          unread.acknowledgePane(command.paneId)
+          break
+        case 'markUnread':
+          unread.markPaneUnread({ paneId: command.paneId, worktreePath: command.worktreePath, at: command.at })
+          break
+        case 'reveal':
+          revealPane(command.paneId)
+          break
+        case 'activate':
+          activateWorktree({ repoRoot: command.repoRoot, worktreePath: command.worktreePath })
+          break
+      }
+    }
   }, [])
+  const dispatch = useCallback(
+    (action: InboxAction) => {
+      const next = inboxStep(uiRef.current, action)
+      uiRef.current = next.ui
+      setUi(next.ui)
+      run(next.commands)
+    },
+    [run],
+  )
+
+  // 방금 연 줄이 이번 상태에 없다 — 요청 없이 그 갱신에서 표시를 비운다.
+  useEffect(() => {
+    if (snapshot.gone) dispatch({ kind: 'gone' })
+  }, [snapshot.gone, dispatch])
+
+  const rowsRef = useRef(snapshot.rows)
+  rowsRef.current = snapshot.rows
+  const setOpen = useCallback((open: boolean) => dispatch(open ? { kind: 'open' } : { kind: 'close' }), [dispatch])
   const pick = useCallback(
     (row: InboxRow) => {
-      const worktreePaths = new Set((state?.repos ?? []).flatMap((repo) => repo.worktrees.map((worktree) => worktree.path)))
-      const plan = clickPlan({ row, livePaneIds: live, worktreePaths })
-      setOpened(row)
-      if (plan.acknowledge !== null) unread.acknowledgePane(plan.acknowledge)
-      if (plan.kind === 'reveal') revealPane(plan.paneId)
-      else if (plan.kind === 'activate') activateWorktree({ repoRoot: plan.repoRoot, worktreePath: plan.worktreePath })
+      const repos = latest.current.state?.repos ?? []
+      dispatch({ kind: 'pick', row, livePaneIds: livePaneIdsOf(repos), worktreePaths: new Set(repos.flatMap((repo) => repo.worktrees.map((worktree) => worktree.path))) })
     },
-    [state, live, unread, revealPane, activateWorktree],
+    [dispatch],
   )
-  const markAllRead = useCallback(() => {
-    for (const paneId of markAllTargets(rows)) unread.acknowledgePane(paneId)
-  }, [rows, unread])
-  const markUnread = useCallback(
-    (row: InboxRow) => {
-      unread.markPaneUnread({ paneId: row.paneId, worktreePath: row.worktreePath, at: row.at })
-      setOpened(null)
-    },
-    [unread],
-  )
-  return { open, rows, count: classified.length, setOpen, pick, markAllRead, markUnread }
+  const markAllRead = useCallback(() => dispatch({ kind: 'markAll', view: rowsRef.current }), [dispatch])
+  const markUnread = useCallback((row: InboxRow) => dispatch({ kind: 'markUnread', row }), [dispatch])
+  return { open: ui.open, rows: snapshot.rows, count: snapshot.count, setOpen, pick, markAllRead, markUnread }
 }

@@ -132,10 +132,13 @@ export function useUnread(input: {
     document.documentElement.dataset['windowAttention'] = attentive ? 'watched' : 'away'
   }, [attentive])
 
+  // 선택된 pane 과 그 선택 시각 — 창 상태와 무관하게 선택이 바뀔 때만 움직인다(LIFE-853 r1 D — 되돌린 항목의 확인 조건).
+  const selectRef = useRef<{ paneId: string | null; since: number }>({ paneId: null, since: 0 })
+  if (selectRef.current.paneId !== input.viewedPaneId) selectRef.current = { paneId: input.viewedPaneId, since: Date.now() }
   // 보고 있는 pane 과 그 시작 시각 — pane 이나 창 상태가 바뀔 때만 시각이 움직인다.
   const target = attentive ? input.viewedPaneId : null
   const watchRef = useRef<Watched>(null)
-  if ((watchRef.current?.paneId ?? null) !== target) watchRef.current = target === null ? null : { paneId: target, since: Date.now() }
+  if ((watchRef.current?.paneId ?? null) !== target) watchRef.current = target === null ? null : { paneId: target, since: Date.now(), selectedSince: selectRef.current.since }
   const watched = watchRef.current
 
   const [model, setModel] = useState<UnreadModel>(EMPTY_UNREAD)

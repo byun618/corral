@@ -85,6 +85,17 @@ describe('C1 상태 표 — 줄이 서는가', () => {
     const rows = classify([pane('s', null, { agentStatus: 'idle', title: 'zsh' }), pane('t', null, { agentStatus: 'idle' })], { unread: { s: NOW - 100 } })
     expect(rows).toMatchObject([{ kind: 'done', paneId: 's', agent: null, result: 'completed', closed: false }])
   })
+  it('(r1 A) 보고로 에이전트 이름이 shell 인 pane 의 막힘 → 없음 — 안 읽음이 있어도 막힘 동안은 없음, 끝나면 끝남', () => {
+    const sh = (reason: BlockedReason): PaneRow => pane(`s-${reason}`, 'shell', { agentStatus: 'blocked', agentState: { blockedReason: reason } })
+    expect(classify([sh('question'), sh('permission'), sh('login'), sh('unknown')])).toEqual([])
+    expect(classify([sh('question')], { unread: { 's-question': NOW - 1 } })).toEqual([])
+    // 양성 대조 — 같은 막힘이 에이전트 pane 이면 선다.
+    expect(classify([blocked('a', 'question')]).map((row) => row.kind)).toEqual(['waiting'])
+  })
+  it('(r1 N) 워커인 셸 pane(에이전트 없음) + 안 읽음 → 없음', () => {
+    const rows = classify([pane('ws', null, { agentStatus: 'idle' }), pane('s', null, { agentStatus: 'idle' })], { unread: { ws: NOW - 2, s: NOW - 1 }, lineage: workerLineage(['ws']) })
+    expect(rows.map((row) => row.paneId)).toEqual(['s'])
+  })
   it('report-agent 로 붙은 셸 pane(에이전트 이름 있음) + 안 읽음 → 끝남', () => {
     expect(classify([pane('s', 'shell', { agentStatus: 'idle' })], { unread: { s: NOW - 100 } })).toMatchObject([{ kind: 'done', paneId: 's', agent: 'shell' }])
   })

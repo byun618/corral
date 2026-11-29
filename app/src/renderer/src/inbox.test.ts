@@ -5,7 +5,7 @@ import { inboxRows, type InboxRow } from '../../shared/inbox.js'
 import { inboxState, NOW, pane, repo, retained, unreadOf as entriesOf, workerLineage, worktree } from '../../shared/inbox.fixture.js'
 import type { AgentStatus, PaneRow, RepoRow } from '../../shared/types.js'
 import { observationsOf } from './hooks/useUnread.js'
-import { clickPlan, inboxButtonLabel, inboxView, markAllTargets, type InboxViewRow } from './inbox-model.js'
+import { clickPlan, inboxButtonLabel, inboxPanelAnchor, inboxSnapshot, inboxStep, INBOX_UI, markAllTargets, type InboxCommand, type InboxUi, type InboxViewRow } from './inbox-model.js'
 import { acknowledgeInput, acknowledgePane, acknowledgeWatched, EMPTY_UNREAD, ingest, markPaneUnread, markRead, type UnreadModel, type Watched } from './unread.js'
 
 const A = '/fx/repo/.wt/a'
@@ -68,9 +68,12 @@ describe('C2ⓐ 끝남 집합 = 장부 panes − 워커 − 나를 기다림 −
       const rows = inboxRows({ state: stateOf(item.world), unread })
       const all = item.world.repos.flatMap((row) => row.worktrees.flatMap((tree) => (tree.workspace?.tabs ?? []).flatMap((tab) => tab.panes)))
       const status = new Map(all.map((row) => [row.paneId, row.agentStatus]))
-      const waiting = new Set(rows.filter((row) => row.kind === 'waiting').map((row) => row.paneId))
-      const expected = item.unread.filter((id) => !(item.workers ?? []).includes(id) && !waiting.has(id) && status.get(id) !== 'working' && status.get(id) !== 'blocked').sort()
+      // 기대값은 입력(상태·계보)에서만 계산한다 — 분류 결과를 다시 쓰지 않는다(r1 L). 픽스처의 막힘은 전부 에이전트 pane 이라 나를 기다림 = blocked.
+      const workers = new Set(item.workers ?? [])
+      const expected = item.unread.filter((id) => !workers.has(id) && status.get(id) !== 'working' && status.get(id) !== 'blocked').sort()
       expect(doneSet(rows)).toEqual(expected)
+      const waitingExpected = all.filter((row) => row.agentStatus === 'blocked' && !workers.has(row.paneId)).map((row) => row.paneId).sort()
+      expect(rows.filter((row) => row.kind === 'waiting').map((row) => row.paneId).sort()).toEqual(waitingExpected)
     })
   }
   it('열거 픽스처 수 ≥ 10', () => expect(cases.length).toBeGreaterThanOrEqual(10))
@@ -105,11 +108,9 @@ describe('C2ⓑ~ⓓ 장부 규칙이 받은 함에도 그대로', () => {
 function ledger(entries: Record<string, string>, bells: string[] = []): UnreadModel {
   return { ...EMPTY_UNREAD, initialized: true, panes: new Map(Object.entries(entries).map(([paneId, worktreePath], index) => [paneId, { worktreePath, at: NOW - index }])), worktrees: new Set(bells) }
 }
-const view = (model: UnreadModel, world: World, opened: InboxRow | null = null): InboxViewRow[] => {
-  const state = stateOf(world)
-  const known = new Set([...state.repos.flatMap((row) => row.worktrees.flatMap((tree) => (tree.workspace?.tabs ?? []).flatMap((tab) => tab.panes.map((item) => item.paneId)))), ...state.retainedAgents.map((row) => row.paneId)])
-  return inboxView({ rows: rowsOf(model, world), opened, known })
-}
+const uiOf = (opened: InboxRow | null): InboxUi => ({ open: true, opened: opened === null ? null : { paneId: opened.paneId, kind: opened.kind, at: opened.at } })
+const snap = (model: UnreadModel, world: World, opened: InboxRow | null = null): ReturnType<typeof inboxSnapshot> => inboxSnapshot({ state: stateOf(world), unread: model.panes, ui: uiOf(opened) })
+const view = (model: UnreadModel, world: World, opened: InboxRow | null = null): InboxViewRow[] => snap(model, world, opened).rows
 const markAll = (model: UnreadModel, rows: readonly InboxViewRow[]): UnreadModel => markAllTargets(rows).reduce(acknowledgePane, model)
 
 describe('C3 모두 읽음', () => {
@@ -277,5 +278,109 @@ describe('C6ⓑ 여는 자리 접근성 라벨', () => {
   it('수를 담는다 — 0 이면 수 없음', () => {
     expect(inboxButtonLabel(0)).toBe('받은 함')
     expect(inboxButtonLabel(3)).toBe('받은 함 3건')
+  })
+})
+
+describe('(r1 C) 방금 연 끝남 줄은 지금 상태로 다시 그린다', () => {
+  const open: World = { repos: two([pane('a1', 'claude', { agentStatus: 'idle' })], [pane('x', 'claude', { agentStatus: 'idle', digest: { providerTitle: '처음 제목' } })]) }
+  const opened = (): InboxRow => {
+    const row = view(ledger({ x: B }), open)[0]?.row
+    if (row === undefined) throw new Error('줄 없음')
+    return row
+  }
+  it('누른 뒤 그 pane 이 보존되며 닫힘 → 같은 갱신에서 닫힘 줄(읽음 표시)', () => {
+    const row = opened()
+    const closed: World = { repos: two([pane('a1', 'claude', { agentStatus: 'idle' })], []), retainedPanes: [retained('x', { cwd: B, at: NOW - 5 })] }
+    const read = feed(acknowledgePane(ledger({ x: B }), 'x'), closed)
+    const shot = snap(read, closed, row)
+    expect(shot.rows.map((item) => [item.row.key, item.row.kind === 'done' && item.row.closed, item.read, item.current])).toEqual([['retained:x', true, true, true]])
+    expect(shot.gone).toBe(false)
+  })
+  it('제목이 바뀌면 남긴 줄도 지금 제목', () => {
+    const row = opened()
+    const renamed: World = { repos: two([pane('a1', 'claude', { agentStatus: 'idle' })], [pane('x', 'claude', { agentStatus: 'idle', digest: { providerTitle: '바뀐 제목' } })]) }
+    expect(view(acknowledgePane(ledger({ x: B }), 'x'), renamed, row).map((item) => [item.row.title, item.read])).toEqual([['바뀐 제목', true]])
+  })
+  it('남긴 줄의 pane 이 다시 돌기 시작 → 빠지고 gone(표시를 비운다)', () => {
+    const row = opened()
+    const running: World = { repos: two([pane('a1', 'claude', { agentStatus: 'idle' })], [pane('x', 'claude', { agentStatus: 'working' })]) }
+    const shot = snap(acknowledgePane(ledger({ x: B }), 'x'), running, row)
+    expect(shot.rows).toEqual([])
+    expect(shot.gone).toBe(true)
+  })
+  it('방금 연 나를 기다림 줄의 대기가 풀리면 gone — 비운 뒤 같은 pane 의 새 끝남 줄은 방금 연 줄이 아니다', () => {
+    const waitWorld: World = { repos: two([pane('q', 'claude', { agentStatus: 'blocked', agentState: { blockedReason: 'question' } })]) }
+    const row = view(ledger({}), waitWorld)[0]?.row ?? null
+    const doneWorld: World = { repos: two([pane('q', 'claude', { agentStatus: 'idle' })]) }
+    const after = snap(ledger({ q: A }), doneWorld, row)
+    expect(after.gone).toBe(true)
+    expect(after.rows.map((item) => item.current)).toEqual([false])
+    const cleared = inboxStep(uiOf(row), { kind: 'gone' }).ui
+    expect(cleared.opened).toBeNull()
+    expect(inboxSnapshot({ state: stateOf(doneWorld), unread: ledger({ q: A }).panes, ui: cleared }).rows.map((item) => [item.row.paneId, item.current])).toEqual([['q', false]])
+  })
+})
+
+describe('(r1 B) 전이 한 곳 inboxStep — 훅은 명령만 실행한다', () => {
+  const world: World = { repos: two([pane('a1', 'claude', { agentStatus: 'idle' }), pane('q', 'claude', { agentStatus: 'blocked', agentState: { blockedReason: 'question' } })], [pane('b1', 'claude', { agentStatus: 'idle' })]) }
+  const live = new Set(['a1', 'q', 'b1'])
+  const paths = new Set([A, B])
+  const rowOf = (paneId: string): InboxRow => {
+    const row = view(ledger({ a1: A, b1: B }), world).find((item) => item.row.paneId === paneId)?.row
+    if (row === undefined) throw new Error(paneId)
+    return row
+  }
+  it('open · close — 닫으면 방금 연 줄도 지운다', () => {
+    const opened = inboxStep(inboxStep(INBOX_UI, { kind: 'open' }).ui, { kind: 'pick', row: rowOf('a1'), livePaneIds: live, worktreePaths: paths }).ui
+    expect(opened).toEqual({ open: true, opened: { paneId: 'a1', kind: 'done', at: rowOf('a1').at } })
+    expect(inboxStep(opened, { kind: 'close' })).toEqual({ ui: { open: false, opened: null }, commands: [] })
+  })
+  it('끝남 줄 누름 → 확인 + 이동 명령, 방금 연 줄', () => {
+    const step = inboxStep({ open: true, opened: null }, { kind: 'pick', row: rowOf('a1'), livePaneIds: live, worktreePaths: paths })
+    expect(step.commands).toEqual<InboxCommand[]>([{ kind: 'acknowledge', paneId: 'a1' }, { kind: 'reveal', paneId: 'a1' }])
+    expect(step.ui.opened?.paneId).toBe('a1')
+  })
+  it('(r1 J) 나를 기다림 줄 누름 — 어느 분기든 확인 명령 없음', () => {
+    const row = rowOf('q')
+    expect(inboxStep(INBOX_UI, { kind: 'pick', row, livePaneIds: live, worktreePaths: paths }).commands).toEqual([{ kind: 'reveal', paneId: 'q' }])
+    expect(inboxStep(INBOX_UI, { kind: 'pick', row, livePaneIds: new Set(), worktreePaths: paths }).commands).toEqual([{ kind: 'activate', repoRoot: '/fx/repo', worktreePath: A }])
+    expect(inboxStep(INBOX_UI, { kind: 'pick', row, livePaneIds: new Set(), worktreePaths: new Set() }).commands).toEqual([])
+  })
+  it('안 읽음으로 표시 → 되돌리기 명령(원래 시각) + 방금 연 줄 지움', () => {
+    const row = rowOf('a1')
+    const step = inboxStep({ open: true, opened: { paneId: 'a1', kind: 'done', at: row.at } }, { kind: 'markUnread', row })
+    expect(step).toEqual({ ui: { open: true, opened: null }, commands: [{ kind: 'markUnread', paneId: 'a1', worktreePath: A, at: row.at }] })
+  })
+  it('모두 읽음 → 끝남 줄마다 확인 명령(나를 기다림·읽음 표시 줄 제외)', () => {
+    const rows = view(acknowledgePane(ledger({ a1: A, b1: B }), 'a1'), world, rowOf('a1'))
+    expect(inboxStep(INBOX_UI, { kind: 'markAll', view: rows }).commands).toEqual([{ kind: 'acknowledge', paneId: 'b1' }])
+  })
+  it('수 = 분류된 줄 수 — 읽음 표시로 남긴 줄은 세지 않는다', () => {
+    const shot = snap(acknowledgePane(ledger({ a1: A, b1: B }), 'a1'), world, rowOf('a1'))
+    expect(shot.rows.length).toBe(3)
+    expect(shot.count).toBe(2)
+  })
+})
+
+describe('(r1 D) 되돌린 pane — 창 포커스만 잃었다 돌아오면 남고, 다른 pane 에 갔다 오면 확인', () => {
+  it('선택 시각(selectedSince)이 되돌리기 전이면 새 보기(since)여도 남는다', () => {
+    const back = markPaneUnread(ledger({}), { paneId: 'a1', worktreePath: A, at: NOW - 100, now: NOW + 10 })
+    // 되돌릴 때 이미 a1 을 고르고 있었다(선택 NOW). 창을 잃었다 돌아와 since 만 새로 찍힘.
+    const regained = acknowledgeWatched(back, { paneId: 'a1', since: NOW + 50, selectedSince: NOW })
+    expect([...regained.panes.keys()]).toEqual(['a1'])
+    expect([...regained.worktrees]).toEqual([A])
+    // 다른 pane 에 갔다 돌아옴 — 선택 시각이 되돌린 뒤.
+    expect([...acknowledgeWatched(regained, { paneId: 'a1', since: NOW + 60, selectedSince: NOW + 60 }).panes.keys()]).toEqual([])
+  })
+  it('되돌리지 않은 항목은 그대로 since 로 확인된다(보고 있음 판정 무변경)', () => {
+    expect([...acknowledgeWatched(ledger({ a1: A }), { paneId: 'a1', since: NOW + 50, selectedSince: NOW - 1000 }).panes.keys()]).toEqual([])
+  })
+})
+
+describe('(r1 I) 패널 자리 — 창 안으로 자른다', () => {
+  it('넓은 창은 벨 왼쪽에 맞춘다 · 좁은 창·오른쪽 끝은 자른다', () => {
+    expect(inboxPanelAnchor({ button: { bottom: 30, left: 120 }, viewport: { width: 1200 } })).toEqual({ top: 34, left: 120 })
+    expect(inboxPanelAnchor({ button: { bottom: 30, left: 900 }, viewport: { width: 1000 } })).toEqual({ top: 34, left: 1000 - 380 - 8 })
+    expect(inboxPanelAnchor({ button: { bottom: 30, left: 120 }, viewport: { width: 300 } })).toEqual({ top: 34, left: 8 })
   })
 })

@@ -111,8 +111,12 @@ export const EMPTY_UNREAD: UnreadModel = {
   present: new Map(),
 }
 
-/** 지금 보고 있는 pane 과 그 시작 시각. 창이 숨었거나 앱이 포커스가 아니면 null. */
-export type Watched = { paneId: string; since: number } | null
+/**
+ * 지금 보고 있는 pane 과 그 시작 시각. 창이 숨었거나 앱이 포커스가 아니면 null.
+ * `selectedSince` = 그 pane 이 선택된 시각(창 포커스와 무관 — 창을 잃었다 돌아와도 안 바뀐다). 되돌린 항목의 확인만 이것을 본다(LIFE-853 r1 D).
+ * 없으면 `since` 와 같다.
+ */
+export type Watched = { paneId: string; since: number; selectedSince?: number } | null
 
 const FINISHED: readonly AgentStatus[] = ['idle', 'done']
 const RUNNING: readonly AgentStatus[] = ['working', 'blocked']
@@ -278,8 +282,9 @@ export function acknowledgeWatched(model: UnreadModel, watched: Watched): Unread
   }
   const entry = model.panes.get(watched.paneId)
   if (entry === undefined) return model
-  // 되돌린 순간 이미 보고 있었다 — 그 보기로는 확인하지 않는다(LIFE-853). 보기 시작한 시각이 되돌린 뒤면 확인한다.
-  if (entry.markedAt !== undefined && watched.since <= entry.markedAt) return model
+  // 되돌린 순간 이미 그 pane 을 고르고 있었다 — 그 선택이 이어지는 동안은 확인하지 않는다(LIFE-853). 창 포커스만 잃었다 돌아온 것은
+  // 같은 선택이다(r1 D). 다른 pane 으로 갔다 돌아와 선택 시각이 되돌린 뒤가 되면 확인한다. 완료의 「보고 있었나」 판정(`since`)은 그대로다.
+  if (entry.markedAt !== undefined && (watched.selectedSince ?? watched.since) <= entry.markedAt) return model
   return acknowledgePane(model, watched.paneId)
 }
 

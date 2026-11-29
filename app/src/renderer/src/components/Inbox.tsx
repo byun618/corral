@@ -9,7 +9,8 @@ import { createPortal } from 'react-dom'
 import { elapsedAgoLabel } from '../../../shared/session-activity.js'
 import { AGENT_ICON } from '../../../shared/session-glyphs.js'
 import type { Inbox } from '../hooks/useInbox.js'
-import { INBOX_CLOSED, INBOX_EMPTY, INBOX_LABEL, INBOX_MARK_ALL, INBOX_RESULT_LABEL, INBOX_TODO, INBOX_WAIT_LABEL, inboxButtonLabel, markAllTargets, type InboxViewRow } from '../inbox-model.js'
+import { useNowTick } from '../hooks/useNowTick.js'
+import { INBOX_CLOSED, INBOX_EMPTY, INBOX_LABEL, INBOX_MARK_ALL, INBOX_RESULT_LABEL, INBOX_TODO, INBOX_WAIT_LABEL, inboxButtonLabel, inboxPanelAnchor, markAllTargets, type InboxViewRow } from '../inbox-model.js'
 import { UNREAD_ACTION_LABEL } from '../unread.js'
 import { AgentIcon } from './AgentIcon.js'
 import './inbox.css'
@@ -38,16 +39,38 @@ export function InboxButton({ inbox }: { inbox: Inbox }): React.JSX.Element {
     [setOpen],
   )
 
+  // 자리 — 벨 아래, 창 안으로 자른다. 창 크기가 바뀌면 다시 잡는다(r1 I).
   useLayoutEffect(() => {
     if (!open) return
-    const rect = buttonRef.current?.getBoundingClientRect()
-    if (rect !== undefined) setAnchor({ top: rect.bottom + 4, left: rect.left })
+    const place = (): void => {
+      const rect = buttonRef.current?.getBoundingClientRect()
+      if (rect !== undefined) setAnchor(inboxPanelAnchor({ button: rect, viewport: { width: window.innerWidth } }))
+    }
+    place()
+    window.addEventListener('resize', place)
+    return () => window.removeEventListener('resize', place)
   }, [open])
 
-  // 열리면 패널로 포커스 — 키보드로 연 사람이 그대로 줄을 고른다.
+  // 열리면 패널로 포커스 — 키보드로 연 사람이 그대로 줄을 고른다. 자리를 다시 잡을 때는 포커스를 다시 가져가지 않는다.
+  const focusOnOpen = useRef(false)
   useEffect(() => {
-    if (open) panelRef.current?.focus()
-  }, [open, anchor])
+    focusOnOpen.current = open
+  }, [open])
+  useEffect(() => {
+    if (!focusOnOpen.current || anchor === null) return
+    focusOnOpen.current = false
+    panelRef.current?.focus()
+  }, [anchor])
+
+  // 포커스가 있던 줄이 요청 없이 빠지면(포커스가 body 로 떨어짐) 이웃 줄로, 없으면 패널로(r1 O — `ResourceSegment` 와 같은 규칙).
+  const focusedRow = useRef<number | null>(null)
+  useEffect(() => {
+    if (!open || focusedRow.current === null || document.activeElement !== document.body) return
+    const lines = panelRef.current?.querySelectorAll<HTMLButtonElement>('.inbox-row-main') ?? []
+    const next = lines[Math.min(focusedRow.current, lines.length - 1)]
+    if (next !== undefined) next.focus()
+    else panelRef.current?.focus()
+  }, [open, inbox.rows])
 
   useEffect(() => {
     if (!open) return
@@ -80,6 +103,8 @@ export function InboxButton({ inbox }: { inbox: Inbox }): React.JSX.Element {
   }, [open, close])
 
   const label = inboxButtonLabel(inbox.count)
+  // 줄 시각 — 위에서 30초 시계를 내린다(r1 G — 사이드바 `SessionRow` 와 같은 꼴·같은 주기). 패널을 연 동안 「N분 전」 이 늘어난다.
+  const now = useNowTick()
   return (
     <>
       <button
@@ -124,8 +149,8 @@ export function InboxButton({ inbox }: { inbox: Inbox }): React.JSX.Element {
                 <div className="inbox-empty" data-inbox-empty="">{INBOX_EMPTY}</div>
               ) : (
                 <ul className="inbox-list" data-inbox-list="">
-                  {inbox.rows.map((item) => (
-                    <InboxLine key={item.row.key} item={item} inbox={inbox} />
+                  {inbox.rows.map((item, index) => (
+                    <InboxLine key={item.row.key} item={item} inbox={inbox} now={now} onFocus={() => (focusedRow.current = index)} />
                   ))}
                 </ul>
               )}
@@ -137,16 +162,15 @@ export function InboxButton({ inbox }: { inbox: Inbox }): React.JSX.Element {
   )
 }
 
-function InboxLine({ item, inbox }: { item: InboxViewRow; inbox: Inbox }): React.JSX.Element {
+function InboxLine({ item, inbox, now, onFocus }: { item: InboxViewRow; inbox: Inbox; now: number; onFocus: () => void }): React.JSX.Element {
   const { row } = item
-  const [now] = useState(() => Date.now())
   const time = elapsedAgoLabel({ at: row.at, now })
   const note = row.kind === 'waiting' ? INBOX_WAIT_LABEL[row.wait] : INBOX_RESULT_LABEL[row.result]
   const closed = row.kind === 'done' && row.closed
   const classes = ['inbox-row', `is-${row.kind}`, item.current ? 'is-current' : '', item.read ? 'is-read' : '', closed ? 'is-closed' : '']
   return (
     <li className={classes.filter((name) => name.length > 0).join(' ')} data-inbox-row={row.key} data-inbox-kind={row.kind} data-inbox-read={item.read ? 'true' : undefined}>
-      <button type="button" className="inbox-row-main" onClick={() => inbox.pick(row)}>
+      <button type="button" className="inbox-row-main" onFocus={onFocus} onClick={() => inbox.pick(row)}>
         <span className="inbox-row-line1">
           <span className="inbox-row-icon">{row.agent === null ? null : <AgentIcon kind={row.agent} glyph={AGENT_ICON[row.agent].glyph} />}</span>
           <span className="inbox-row-title">{row.title}</span>

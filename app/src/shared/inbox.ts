@@ -3,7 +3,9 @@
 // 이 분류는 렌더러 받은 함이 그리고, 뒤에 데스크톱 알림·Dock 배지(B)와 폰(C)이 **그대로** 쓴다(묶음 기준 K1 — 한 판정).
 // 그래서 새 규칙을 짜지 않고 이미 있는 판정을 엮기만 한다:
 //   · 행 재료(제목·보존 행 자리·점) = 사이드바와 같은 `buildAgentRows` 호출 — 제목이 사이드바 행 제목과 같은 문자열이다
-//   · 「나를 기다림」 = 그 행 점이 `waiting`(질문·권한) 또는 `blocked`(로그인·신뢰·업데이트·그 밖) — 폰 `waitingOf` 와 같은 집합(Q1 (b))
+//   · 「나를 기다림」 = 그 행 점이 `waiting`(질문·권한) 또는 `blocked`(로그인·신뢰·업데이트·그 밖) — 폰 `waitingOf` 와 같은 집합(Q1 (b)).
+//     보고로 에이전트 이름이 `shell` 인 pane(`kind === 'shell'`)의 막힘은 올리지 않는다 — 폰 목록이 shell 종류를 빼는 것과 한 판정(C10, r1 A).
+//     그 pane 의 안 읽음 완료는 끝남 그대로(사이드바와 같다)
 //   · 「끝남」 = 입력으로 받은 안 읽음 장부(`UnreadModel.panes`) 그대로 — 완료 전이를 여기서 다시 세지 않는다(기동 반짝임 거름·보고 있던 pane
 //     억제·재시작 뒤 첫 done 이 사이드바 굵기와 같은 규칙이 된다). 지금 `working` 이면 올리지 않는다(돌고 있는 일 — 장부는 건드리지 않는다)
 //   · 결과(완료·실패·중단) = 그 행 점(`agentDot` — 지난 턴 결과를 거르는 신선도 규칙 포함)
@@ -82,7 +84,7 @@ export function inboxRows(input: InboxInput): InboxRow[] {
         }
         const pane = panes.get(node.paneId)
         if (pane === undefined) continue
-        const wait = waitOf({ node, reason: pane.agentState.blockedReason })
+        const wait = node.kind === 'shell' ? null : waitOf({ node, reason: pane.agentState.blockedReason })
         if (wait !== null) {
           waiting.push({ ...base, kind: 'waiting', wait, at: pane.agentState.observedAt })
           continue

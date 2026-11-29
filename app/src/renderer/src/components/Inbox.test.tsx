@@ -30,8 +30,8 @@ afterEach(() => {
 
 const calls = { pick: vi.fn(), markAllRead: vi.fn(), markUnread: vi.fn() }
 
-function Harness({ rows }: { rows: InboxViewRow[] }): React.JSX.Element {
-  const [open, setOpen] = useState(false)
+function Harness({ rows, initialOpen = false }: { rows: InboxViewRow[]; initialOpen?: boolean }): React.JSX.Element {
+  const [open, setOpen] = useState(initialOpen)
   const inbox: Inbox = { open, rows, count: rows.filter((item) => !item.read).length, setOpen, ...calls }
   return createElement(InboxButton, { inbox })
 }
@@ -80,6 +80,23 @@ describe('받은 함 버튼·패널', () => {
     expect(unread[0]?.textContent).toBe('안 읽음으로 표시')
     act(() => unread[0]?.click())
     expect(calls.markUnread).toHaveBeenCalledWith(done)
+  })
+  it('(r1 N) 읽음 표시 줄만 남은 목록 — 모두 읽음 비활성', () => {
+    const button = mount([{ row: done, current: true, read: true }])
+    act(() => button.click())
+    expect(document.querySelector<HTMLButtonElement>('[data-inbox-mark-all]')?.disabled).toBe(true)
+  })
+  it('(r1 O) 포커스가 있던 줄이 요청 없이 빠지면 이웃 줄로 — 다 빠지면 패널로', () => {
+    const other: InboxRow = { ...done, key: 'e', paneId: 'e', title: '다른 일' }
+    const button = mount([{ row: waiting, current: false, read: false }, { row: done, current: false, read: false }, { row: other, current: false, read: false }])
+    act(() => button.click())
+    const second = document.querySelector<HTMLButtonElement>('[data-inbox-row="d"] .inbox-row-main')
+    act(() => second?.focus())
+    expect(document.activeElement).toBe(second)
+    act(() => root?.render(createElement(Harness, { rows: [{ row: waiting, current: false, read: false }, { row: other, current: false, read: false }], initialOpen: true })))
+    expect(document.activeElement).toBe(document.querySelector('[data-inbox-row="e"] .inbox-row-main'))
+    act(() => root?.render(createElement(Harness, { rows: [], initialOpen: true })))
+    expect(document.activeElement).toBe(document.querySelector('[data-inbox-panel]'))
   })
   it('C6ⓓ Escape 로 닫고 포커스는 벨로 · 바깥 누름으로도 닫힌다', () => {
     const button = mount([{ row: done, current: false, read: false }])

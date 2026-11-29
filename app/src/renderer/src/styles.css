@@ -358,6 +358,15 @@ button, input { font: inherit; letter-spacing: inherit; }
   background: color-mix(in srgb, var(--fg) 10%, transparent);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--fg) 3%, transparent);
 }
+/* 기다리는 카드 (LIFE-868 C2) — 테두리 + 옅은 칠. 선택이면 테두리는 대기 색, 바탕은 선택 칠 위에 대기 칠(Q2 (a)) · hover 중에도 대기 칠이 남는다.
+   상위 지정 드롭 강조가 서 있는 동안은 드롭 강조가 이긴다(`:not(.is-lineage-drop-target)`). 슬롯 벨·행 점은 건드리지 않는다(Q4 (a) — 면과 아이콘으로 가른다). */
+.worktree-block[data-worktree-waiting]:not(.is-lineage-drop-target) { border-color: var(--card-waiting-border); background: var(--card-waiting-fill); }
+.worktree-block[data-worktree-waiting][data-worktree-card-active='primary']:not(.is-lineage-drop-target) {
+  background: linear-gradient(var(--card-waiting-fill), var(--card-waiting-fill)), color-mix(in srgb, var(--fg) 10%, transparent);
+}
+.worktree-block[data-worktree-waiting].worktree-card-hover:not(.is-lineage-drop-target):hover {
+  background: linear-gradient(var(--card-waiting-fill), var(--card-waiting-fill)), color-mix(in srgb, var(--bg-sidebar-hover) 40%, transparent);
+}
 /* [상태 슬롯 | 본문 열] — `flex w-full min-w-0 gap-0.5 items-start`. */
 .worktree-card-content { display: flex; align-items: flex-start; gap: 2px; width: 100%; min-width: 0; }
 .worktree-card-main { display: flex; flex: 1 1 auto; flex-direction: column; gap: 6px; min-width: 0; }
@@ -1411,6 +1420,7 @@ body.is-tab-drag { cursor: grabbing; user-select: none; }
 .sidebar.is-reordering .repo-row-actions,
 .sidebar.is-reordering .worktree-block-actions { opacity: 0; pointer-events: none; }
 .sidebar.is-reordering .worktree-block.worktree-card-hover:hover { background: transparent; }
+.sidebar.is-reordering .worktree-block[data-worktree-waiting].worktree-card-hover:not(.is-lineage-drop-target):hover { background: var(--card-waiting-fill); }
 body.is-sidebar-reorder { cursor: grabbing; user-select: none; }
 body.is-sidebar-reorder .sidebar * { cursor: grabbing; }
 
@@ -1643,6 +1653,14 @@ body.is-sidebar-reorder .sidebar * { cursor: grabbing; }
 .worktree-lineage-chip-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .worktree-lineage-chip-caret { flex: 0 0 auto; width: 10px; height: 10px; transition: transform 150ms; }
 .worktree-lineage-chip-caret.is-collapsed { transform: rotate(-90deg); }
+/* 「● N 대기」 (LIFE-868 C3) — 칩 옆, 줄지 않는 칸(칩 라벨이 먼저 말줄임된다). 점 6px · 입력 대기 주황. */
+.worktree-lineage-waiting {
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; height: 18px; margin-left: 6px;
+  font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap; color: var(--card-waiting-text);
+}
+/* 대기 꼬리가 서면 칩이 줄어든다(라벨 말줄임) — 꼬리 없는 칩은 base 그대로. */
+.worktree-lineage-chip-row:has(.worktree-lineage-waiting) .worktree-lineage-chip { min-width: 0; }
+.worktree-lineage-waiting-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 999px; background: var(--agent-dot-question); }
 /* 끌어서 상위 지정 대상 — 카드 강조(K3ⓑ). 순서 이동 표시 줄과 동시에 서지 않는다(hook 이 둘 중 하나만 낸다). */
 .worktree-block.is-lineage-drop-target {
   border-color: var(--ring-sidebar);

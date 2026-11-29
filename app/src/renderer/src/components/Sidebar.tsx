@@ -33,6 +33,7 @@ import { ParentPicker } from './ParentPicker.js'
 import { activateWorktreeCard } from '../worktree-activate.js'
 import { flashPaneRim } from '../pane-rim-flash.js'
 import { livePaneIdsOf, retainedByWorktree } from '../sidebar-agents.js'
+import { hiddenWaitingCounts, waitingWorktrees } from '../card-waiting.js'
 import { RepoRow } from './RepoRow.js'
 import { RevealConfirmDialog } from './RevealConfirmDialog.js'
 import { ReposSectionHeader } from './ReposSectionHeader.js'
@@ -215,6 +216,10 @@ export function Sidebar({
   /** 지금 부모 카드 안에 중첩돼 그려진 카드 — `↳ 부모` 칩을 생략한다(부모 해제 판정은 전체 그래프 `lineage.parentOf`). */
   const nestedPaths = new Set<string>()
   for (const units of unitsOf.values()) for (const unit of units) for (const row of unit.descendants) nestedPaths.add(row.item.worktree.path)
+  // 기다리는 카드 (LIFE-868) — 받은 함 「나를 기다림」 줄을 worktree 로 모은 것. 상태가 올 때마다 다시 센다(C4).
+  const waiting = waitingWorktrees({ state, unreadPanes: cards.unread.panes })
+  /** 구획별 「접힌 상위 → 가린 후손 중 기다리는 카드 수」 (C3). */
+  const hiddenWaitingOf = new Map(sections.map((section) => [sectionKey(section), hiddenWaitingCounts({ items: section.items, graph: lineage, collapsed: lineageCollapse.values, waiting })]))
   const filtersOn = activeFilterCount({ view, repos: state.repos }) > 0
   /** 레포 헤더 드래그 게이트 — Project 그룹 + Project order Manual 일 때만(198 `use-header-drag.ts:81-82`, K6ⓒ). 그 밖은 클릭(접기)만. */
   const repoDragEnabled = view.groupBy === 'repo' && view.projectOrderBy === 'manual'
@@ -444,6 +449,7 @@ export function Sidebar({
           onHover: (hovered) => cards.onHoverCard(hovered ? worktree.path : null),
         }}
         nest={input.nest}
+        waiting={waiting.has(worktree.path)}
         worktree={worktree}
         repoLabel={input.repoLabel}
         taskLine={taskLineOf?.(worktree) ?? null}
@@ -488,6 +494,8 @@ export function Sidebar({
    */
   const renderUnit = (input: {
     unit: LineageUnit
+    /** 이 덩어리의 구획 키 — 접힌 상위의 대기 수(`hiddenWaitingOf`)를 찾는다. */
+    section: string
     repoLabel: (item: SortItem) => string | null
     reorderable: boolean
     isDragging: (path: string) => boolean
@@ -508,6 +516,7 @@ export function Sidebar({
           collapsed: row.collapsed,
           onToggle: () => lineageCollapse.toggle(path),
           dropTarget: lineageTarget === path,
+          hiddenWaiting: hiddenWaitingOf.get(input.section)?.get(path) ?? 0,
           children,
         },
       })
@@ -558,7 +567,7 @@ export function Sidebar({
                     {collapsed
                       ? null
                       : (unitsOf.get(PINNED_SECTION_KEY) ?? []).map((unit) =>
-                          renderUnit({ unit, repoLabel: (item) => item.repoName, reorderable: false, isDragging: () => false, onCardMouseDown: () => {} }),
+                          renderUnit({ unit, section: PINNED_SECTION_KEY, repoLabel: (item) => item.repoName, reorderable: false, isDragging: () => false, onCardMouseDown: () => {} }),
                         )}
                   </div>
                 )
@@ -575,6 +584,7 @@ export function Sidebar({
                     </div>
                     {(unitsOf.get(sectionKey(section)) ?? []).map((unit) =>
                       renderUnit({
+                        section: sectionKey(section),
                         unit,
                         repoLabel: (item) => item.repoName,
                         reorderable: true,
@@ -607,6 +617,7 @@ export function Sidebar({
                   >
                     {(unitsOf.get(sectionKey(section)) ?? []).map((unit) =>
                       renderUnit({
+                        section: sectionKey(section),
                         unit,
                         repoLabel: () => null,
                         reorderable: true,

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { emptyAgentState } from '../../shared/agent-state.js'
 import { EMPTY_SESSION_DIGEST, type AgentStatus, type BlockedReason, type PaneRow, type SessionDigest, type SessionLifecycle, type TabRow } from '../../shared/types.js'
 import type { AgentDot } from './agent-dot.js'
-import { tabBadge, tabLeading, tabStatus, type TabBadge, type TabStatus } from './tab-status.js'
+import { paneDot, tabBadge, tabLeading, tabStatus, type TabBadge, type TabStatus } from './tab-status.js'
 
 const SHELL_TASK: SessionLifecycle = { state: 'known', tasks: [{ id: 'b1', kind: 'shell', label: 'npm test', startedAt: 1 }], taskOverflow: 0, subagents: [], subagentOverflow: 0 }
 
@@ -111,4 +111,27 @@ describe('ⓒⓓ 선두 4갈래 · 벨 숨김', () => {
     expect(lead([pane({ id: 'a', agent: null, status: 'idle' }), pane({ id: 'b', agent: 'codex', status: 'idle' }), pane({ id: 'c', agent: 'grok', status: 'idle' })]))
       .toEqual({ kind: 'agent', agent: 'codex' }))
   it('grok 로고', () => expect(lead([pane({ agent: 'grok', status: 'working' })])).toEqual({ kind: 'dot', dot: 'working', agent: 'grok' }))
+})
+
+// LIFE-867 — herdr 가 질문 대화상자를 done 으로 보고하는 「가짜 끝남」. 탭 점도 agentDot 을 따라온다.
+describe('가짜 끝남 — done + 대기 질문 (LIFE-867 C2ⓓ)', () => {
+  const asking = pane({ status: 'done', digest: { pendingQuestions: [{ question: 'Go?', header: null, options: [], multiSelect: null }] } })
+  it('pane 점 = waiting — 안 읽음이든 아니든', () => {
+    expect(paneDot({ pane: asking, unread: true })).toBe('waiting')
+    expect(paneDot({ pane: asking, unread: false })).toBe('waiting')
+  })
+  it('탭 선두 = 질문 아이콘 — 안 읽음 벨보다 앞', () => {
+    expect(lead([asking])).toEqual({ kind: 'dot', dot: 'waiting', agent: 'claude' })
+    expect(lead([asking], ['p1'])).toEqual({ kind: 'dot', dot: 'waiting', agent: 'claude' })
+  })
+})
+
+// LIFE-867 r2 E2 — 재개 장면 배선: paneDot 의 asker 가 빠지면 질문을 믿어 waiting 이 된다.
+describe('재개된 세션의 남은 질문 — 탭 (LIFE-867 C3ⓔ·r2 E2)', () => {
+  it('질문(1000) 뒤 unknown(2000)을 거친 done → pane 점 done · 탭 선두는 벨(안 읽음)', () => {
+    const base = pane({ status: 'done', digest: { pendingQuestions: [{ question: 'Go?', header: null, options: [], multiSelect: null }], pendingQuestionsAt: 1000 } })
+    const resumed = { ...base, agentState: { ...base.agentState, history: [{ status: 'unknown' as const, observedAt: 2000, observedVia: 'event' as const }] } }
+    expect(paneDot({ pane: resumed, unread: true })).toBe('done')
+    expect(lead([resumed], ['p1'])).toEqual({ kind: 'bell', agent: 'claude' })
+  })
 })

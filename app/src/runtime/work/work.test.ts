@@ -1,0 +1,299 @@
+// LIFE-861 C1·C2·C3ⓑ·C6ⓐ·C7·C8 — 실제 CLI 진입점(자식 프로세스)으로 `corral work …` 를 격리 런타임에 친다.
+import { afterEach, describe, expect, it } from 'vitest'
+import fs from 'node:fs'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { startRuntime } from '../server.js'
+import { LOCAL_WORK_COMMAND } from '../../shared/local-work.js'
+import { LOCAL_DB_FILE, openLocalDb } from '../local-work/db.js'
+import { LocalWorkStore } from '../local-work/store.js'
+import { jsonOf, runCorral } from './spawn-cli.js'
+import { WORK_NOT_FOUND } from './index.js'
+import { cliCommands } from '../cli.js'
+
+const cleanups: (() => void | Promise<void>)[] = []
+afterEach(async () => {
+  for (const cleanup of cleanups.reverse()) await cleanup()
+  cleanups.length = 0
+})
+
+function userData(): string {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'l861w-'))
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }))
+  return root
+}
+
+/** 스페이스 심기 — 런타임이 뜨기 전에 같은 저장소 함수로(스페이스 만들기 연산은 LIFE-860). 일감 `count` 건도 같이. */
+function seed({ data, prefix = 'DEMO', count = 0 }: { data: string; prefix?: string; count?: number }): string {
+  const opened = openLocalDb({ file: path.join(data, LOCAL_DB_FILE) })
+  try {
+    const store = new LocalWorkStore({ db: opened.db, deviceId: opened.deviceId })
+    const made = store.insertSpace({ prefix, name: `${prefix} space` })
+    if (!made.ok) throw new Error(made.error.message)
+    for (let n = 1; n <= count; n++) store.answer({ call: { op: 'createItem', spaceKey: made.space.key, parentId: null, kindKey: 'task', title: `Seed ${n}` }, writeId: null })
+    return made.space.key
+  } finally {
+    opened.db.close()
+  }
+}
+
+async function runtimeOn(data: string) {
+  const registry = process.env.CORRAL_REGISTRY
+  process.env.CORRAL_REGISTRY = path.join(data, 'repos.json')
+  cleanups.push(() => { if (registry === undefined) delete process.env.CORRAL_REGISTRY; else process.env.CORRAL_REGISTRY = registry })
+  const runtime = await startRuntime({ userData: data })
+  cleanups.push(() => runtime.close())
+  return runtime
+}
+
+const corral = (data: string, ...args: string[]) => runCorral({ args, userData: data })
+const ok = async (data: string, ...args: string[]) => {
+  const run = await corral(data, ...args, '--json')
+  expect(run.code, run.stdout + run.stderr).toBe(0)
+  const body = jsonOf(run)
+  expect(body.ok).toBe(true)
+  return body.result
+}
+const itemOf = (result: unknown): { id: string; key: string; title: string; body: string | null; priority: string | null; statusKey: string; resolution: string | null; version: string; parentId: string | null } => {
+  if (typeof result !== 'object' || result === null || !('item' in result)) throw new Error('no item')
+  const { item } = result
+  if (typeof item !== 'object' || item === null) throw new Error('no item')
+  return JSON.parse(JSON.stringify(item))
+}
+
+describe('C1 CLI 여섯 동사 — 실제 CLI · 격리 런타임', () => {
+  it('ⓐ~ⓖ 스페이스·상태 목록 → 만들기(부모·자식) → 목록 → 조회(키·id) → 수정 → 상태 → 코멘트', async () => {
+    const data = userData()
+    const space = seed({ data })
+    await runtimeOn(data)
+    expect(await ok(data, 'work', 'spaces')).toMatchObject({ op: 'listSpaces', spaces: [{ key: space, name: 'DEMO space' }] })
+    expect(await ok(data, 'work', 'statuses', '--space', space)).toMatchObject({ op: 'listStatuses', statuses: [{ key: 'todo' }, { key: 'in_progress' }, { key: 'done' }] })
+
+    const parent = itemOf(await ok(data, 'work', 'create', '--space', space, '--kind', 'epic', '--title', 'Parent'))
+    const child = itemOf(await ok(data, 'work', 'create', '--space', space, '--title', 'Child', '--parent', 'DEMO-1', '--priority', 'low', '--body', 'first'))
+    expect([parent.key, child.key]).toEqual(['DEMO-1', 'DEMO-2'])
+    expect(child.parentId).toBe(parent.id)
+
+    expect(await ok(data, 'work', 'list', '--space', space)).toMatchObject({ op: 'listItems', items: [{ key: 'DEMO-1' }, { key: 'DEMO-2' }], nextCursor: null })
+
+    const byKey = itemOf(await ok(data, 'work', 'get', 'demo-2'))
+    const byId = itemOf(await ok(data, 'work', 'get', child.id))
+    expect(byId).toEqual(byKey)
+    expect(byKey).toMatchObject({ key: 'DEMO-2', title: 'Child', body: 'first', priority: 'low' })
+
+    await ok(data, 'work', 'update', 'DEMO-2', '--title', 'Child renamed', '--priority', 'highest')
+    const piped = await runCorral({ args: ['work', 'update', 'DEMO-2', '--stdin', '--json'], userData: data, input: 'body from stdin\nline 2' })
+    expect(piped.code).toBe(0)
+    expect(itemOf(await ok(data, 'work', 'get', 'DEMO-2'))).toMatchObject({ title: 'Child renamed', body: 'body from stdin\nline 2', priority: 'highest' })
+
+    await ok(data, 'work', 'status', 'DEMO-2', '--to', 'done', '--resolution', 'cancelled')
+    expect(itemOf(await ok(data, 'work', 'get', 'DEMO-2'))).toMatchObject({ statusKey: 'done', resolution: 'cancelled' })
+    await ok(data, 'work', 'status', 'DEMO-2', '--to-category', 'in_progress')
+    expect(itemOf(await ok(data, 'work', 'get', 'DEMO-2'))).toMatchObject({ statusKey: 'in_progress', resolution: null })
+    await ok(data, 'work', 'status', 'DEMO-2', '--to-label', '완료')
+    expect(itemOf(await ok(data, 'work', 'get', 'DEMO-2'))).toMatchObject({ statusKey: 'done', resolution: 'completed' })
+
+    await ok(data, 'work', 'comment', 'DEMO-2', '--body', 'A note')
+    expect(await ok(data, 'work', 'comments', child.id)).toMatchObject({ op: 'listComments', comments: [{ body: 'A note', author: null }] })
+
+    // 사람 출력(--json 없음)도 exit 0.
+    const human = await corral(data, 'work', 'get', 'DEMO-1')
+    expect(human.code).toBe(0)
+    expect(human.stdout).toContain('"key": "DEMO-1"')
+  }, 60_000)
+
+  it('ⓒ 101건 — 첫 쪽 100건 + nextCursor, --cursor 로 다음 쪽', async () => {
+    const data = userData()
+    const space = seed({ data, count: 101 })
+    await runtimeOn(data)
+    const first = await ok(data, 'work', 'list', '--space', space)
+    if (typeof first !== 'object' || first === null || !('items' in first) || !Array.isArray(first.items) || !('nextCursor' in first) || typeof first.nextCursor !== 'string') throw new Error('first page shape')
+    expect(first.items).toHaveLength(100)
+    const second = await ok(data, 'work', 'list', '--space', space, '--cursor', first.nextCursor)
+    expect(second).toMatchObject({ op: 'listItems', items: [{ key: 'DEMO-101' }], nextCursor: null })
+  }, 60_000)
+
+  it('--json 은 stdout 에 JSON 문서 하나다', async () => {
+    const data = userData()
+    seed({ data })
+    await runtimeOn(data)
+    const run = await corral(data, 'work', 'spaces', '--json')
+    expect(run.stdout.trim().split('\n')).toHaveLength(1)
+    expect(() => JSON.parse(run.stdout)).not.toThrow()
+  }, 30_000)
+})
+
+describe('C2 CLI 실패 경로', () => {
+  it('ⓐ 없는 키 → exit 1 · not_found · 저장소 변화 0', async () => {
+    const data = userData()
+    const space = seed({ data })
+    await runtimeOn(data)
+    await ok(data, 'work', 'create', '--space', space, '--title', 'Only')
+    const before = await ok(data, 'work', 'list', '--space', space)
+    for (const args of [['get', 'DEMO-9'], ['comment', 'DEMO-9', '--body', 'x'], ['update', 'NOPE-1', '--title', 'x'], ['get', 'not-a-real-id'], ['list', '--space', 'missing']]) {
+      const run = await corral(data, 'work', ...args, '--json')
+      expect(run.code, args.join(' ')).toBe(1)
+      expect(jsonOf(run)).toMatchObject({ ok: false, error: { code: WORK_NOT_FOUND }, _meta: { outcome: 'not_started' } })
+    }
+    expect(await ok(data, 'work', 'list', '--space', space)).toEqual(before)
+    expect(await ok(data, 'work', 'comments', 'DEMO-1')).toMatchObject({ comments: [] })
+  }, 60_000)
+
+  it('ⓑ 모르는 플래그·빠진 필수 플래그 → 연결 전 invalid_argument (런타임이 없어도 같은 거절)', async () => {
+    const data = userData()
+    for (const args of [['list', '--space', 'x', '--bogus', '1'], ['create', '--title', 't'], ['create', '--space', 'x'], ['status', 'DEMO-1'], ['status', 'DEMO-1', '--to', 'a', '--to-category', 'done'], ['comment', 'DEMO-1'], ['update', 'DEMO-1'], ['get'], ['get', 'a', 'b'], ['create', '--space', 'x', '--title', 't', '--priority', 'urgent'], ['spaces', 'extra']]) {
+      const run = await corral(data, 'work', ...args, '--json')
+      expect(run.code, args.join(' ')).toBe(1)
+      expect(jsonOf(run), args.join(' ')).toMatchObject({ ok: false, error: { code: 'invalid_argument' }, _meta: { outcome: 'not_started' } })
+    }
+    expect(fs.readdirSync(data)).toEqual([])
+  }, 60_000)
+
+  it('ⓒ 낡은 --if-version → work_conflict + 지금 값, 저장 0', async () => {
+    const data = userData()
+    const space = seed({ data })
+    await runtimeOn(data)
+    await ok(data, 'work', 'create', '--space', space, '--title', 'Versioned')
+    await ok(data, 'work', 'update', 'DEMO-1', '--title', 'Second')
+    const before = itemOf(await ok(data, 'work', 'get', 'DEMO-1'))
+    for (const args of [['update', 'DEMO-1', '--title', 'Lost', '--if-version', '1'], ['status', 'DEMO-1', '--to', 'done', '--if-version', '1']]) {
+      const run = await corral(data, 'work', ...args, '--json')
+      expect(run.code).toBe(1)
+      expect(jsonOf(run)).toMatchObject({ ok: false, error: { code: 'work_conflict', resources: { current: { key: 'DEMO-1', title: 'Second', version: before.version } } }, _meta: { outcome: 'not_started' } })
+    }
+    expect(itemOf(await ok(data, 'work', 'get', 'DEMO-1'))).toEqual(before)
+  }, 60_000)
+
+  it('ⓓ 계약이 거절한 입력 → 계약 오류 kind 가 code 로(work_rejected·work_invalid_request), exit 1', async () => {
+    const data = userData()
+    const space = seed({ data })
+    await runtimeOn(data)
+    await ok(data, 'work', 'create', '--space', space, '--title', 'Target')
+    const cases: [string[], string][] = [
+      [['status', 'DEMO-1', '--to', 'nope'], 'work_rejected'],
+      [['create', '--space', space, '--title', 'x', '--status', 'nope'], 'work_rejected'],
+      [['create', '--space', space, '--title', 'x', '--kind', 'nope'], 'work_rejected'],
+      [['create', '--space', space, '--title', '   '], 'work_invalid_request'],
+      [['update', 'DEMO-1', '--title', ''], 'work_invalid_request'],
+      [['update', 'DEMO-1', '--due', 'tomorrow'], 'work_invalid_request'],
+    ]
+    for (const [args, code] of cases) {
+      const run = await corral(data, 'work', ...args, '--json')
+      expect(run.code, args.join(' ')).toBe(1)
+      const body = jsonOf(run)
+      expect(body, args.join(' ')).toMatchObject({ ok: false, error: { code }, _meta: { outcome: 'not_started' } })
+      expect(body.error?.message.length).toBeGreaterThan(0)
+    }
+    const human = await corral(data, 'work', 'status', 'DEMO-1', '--to', 'nope')
+    expect(human.stderr).toMatch(/^work_rejected: /)
+    expect(await ok(data, 'work', 'list', '--space', space)).toMatchObject({ items: [{ key: 'DEMO-1', title: 'Target' }] })
+  }, 60_000)
+})
+
+describe('C3ⓑ 쓰는 쪽 하나 — work local 과 같은 저장소 인스턴스·같은 lane', () => {
+  it('work local(main 경로)과 새 CLI 명령을 섞어도 DB 를 연 횟수 1, 동시 쓰기 둘 다 저장·changes 순번 겹침 0', async () => {
+    const data = userData()
+    const space = seed({ data })
+    const runtime = await runtimeOn(data)
+    const local = (call: unknown) => runtime.invoke({ command: LOCAL_WORK_COMMAND, flags: {}, args: [], cwd: os.tmpdir(), stdin: JSON.stringify({ call, writeId: null }) })
+    await ok(data, 'work', 'create', '--space', space, '--title', 'A')
+    expect(await local({ op: 'createItem', spaceKey: space, parentId: null, kindKey: 'task', title: 'B' })).toMatchObject({ ok: true })
+    const b = itemOf(await ok(data, 'work', 'get', 'DEMO-2'))
+    const rounds = 5
+    for (let n = 0; n < rounds; n++) {
+      const [cli, viaLocal] = await Promise.all([
+        corral(data, 'work', 'update', 'DEMO-1', '--title', `A${n}`, '--json'),
+        local({ op: 'updateItem', itemId: b.id, fields: { title: `B${n}` }, ifVersion: null }),
+      ])
+      expect(cli.code).toBe(0)
+      expect(viaLocal.ok).toBe(true)
+    }
+    expect(itemOf(await ok(data, 'work', 'get', 'DEMO-1')).title).toBe(`A${rounds - 1}`)
+    expect(itemOf(await ok(data, 'work', 'get', 'DEMO-2')).title).toBe(`B${rounds - 1}`)
+    expect(runtime.localWorkOpens()).toBe(1)
+    await runtime.close()
+    const db = new DatabaseSync(path.join(data, LOCAL_DB_FILE), { readOnly: true })
+    const seqs = db.prepare("SELECT device_seq FROM changes WHERE field = 'title' ORDER BY device_seq").all().map((row) => Number(row.device_seq))
+    db.close()
+    expect(seqs).toHaveLength(rounds * 2)
+    expect(new Set(seqs).size).toBe(seqs.length)
+  }, 90_000)
+})
+
+describe('C6ⓐ 앱이 꺼졌을 때 — 거절과 안내', () => {
+  it('런타임 없음 → exit 1 · runtime_unavailable · not_started · corral open/serve 안내 · DB 파일 0', async () => {
+    const data = userData()
+    for (const args of [['spaces'], ['get', 'DEMO-1'], ['create', '--space', 'x', '--title', 't'], ['comment', 'DEMO-1', '--body', 'b']]) {
+      const run = await corral(data, 'work', ...args, '--json')
+      expect(run.code).toBe(1)
+      const body = jsonOf(run)
+      expect(body).toMatchObject({ ok: false, error: { code: 'runtime_unavailable' }, _meta: { outcome: 'not_started' } })
+      expect(body.error?.message).toContain('`corral open`')
+      expect(body.error?.message).toContain('`corral serve`')
+    }
+    expect(fs.existsSync(path.join(data, LOCAL_DB_FILE))).toBe(false)
+  }, 60_000)
+})
+
+describe('C8 재시도 규칙 — 연결 뒤 실패는 outcome unknown', () => {
+  it('런타임이 요청을 받고 답하기 전에 끊으면 쓰기 명령은 outcome_unknown · unknown', async () => {
+    const data = userData()
+    const dir = path.join(data, 'runtime')
+    fs.mkdirSync(dir, { mode: 0o700 })
+    let received = 0
+    const server = net.createServer((socket) => socket.once('data', () => { received += 1; socket.destroy() }))
+    await new Promise<void>((resolve) => server.listen(path.join(dir, 'rpc.sock'), resolve))
+    fs.chmodSync(path.join(dir, 'rpc.sock'), 0o600)
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())))
+    const run = await corral(data, 'work', 'create', '--space', 'x', '--title', 't', '--json')
+    expect(run.code).toBe(1)
+    expect(jsonOf(run)).toMatchObject({ ok: false, error: { code: 'outcome_unknown' }, _meta: { outcome: 'unknown' } })
+    expect(received).toBe(1)
+  }, 30_000)
+
+  it('notes 에 재시도 규칙(다시 보내지 말고 조회)이 있다', async () => {
+    const run = await corral(userData(), 'agent-context', '--json')
+    const schema = JSON.parse(run.stdout)
+    for (const name of ['work create', 'work update', 'work status', 'work comment']) {
+      const spec = schema.commands.find((entry: { command: string }) => entry.command === name)
+      expect(spec.notes.join(' ')).toMatch(/not idempotent.*do not resend.*work get/)
+    }
+  }, 30_000)
+})
+
+describe('C7 agent-context 등록', () => {
+  it('ⓐⓒ 새 명령이 모두 있고(usage·flags·notes) work local 은 없다 · corral mcp 도 agent-context·--help 에 있다', async () => {
+    const data = userData()
+    const run = await corral(data, 'agent-context', '--json')
+    expect(run.code).toBe(0)
+    const schema: { commandCount: number; commands: { command: string; usage: string; flags: string[]; notes: string[] }[] } = JSON.parse(run.stdout)
+    const names = schema.commands.map((spec) => spec.command)
+    const work = ['work spaces', 'work statuses', 'work list', 'work get', 'work create', 'work update', 'work status', 'work comment', 'work comments']
+    for (const name of [...work, 'mcp']) expect(names).toContain(name)
+    expect(names).not.toContain(LOCAL_WORK_COMMAND)
+    for (const spec of schema.commands.filter((entry) => work.includes(entry.command))) {
+      expect(spec.usage).toMatch(/^corral work /)
+      expect(spec.flags).toContain('json')
+      const notes = spec.notes.join(' ')
+      expect(notes).toMatch(/key \(DEMO-1/)
+      expect(notes).toContain('runtime_unavailable')
+      expect(notes).toContain('`corral open`')
+    }
+    expect(schema.commandCount).toBe(names.length)
+    const help = await corral(data, '--help')
+    expect(help.stdout).toContain('corral mcp')
+    expect(help.stdout).toContain('corral work create')
+  }, 30_000)
+
+  it('ⓑ CLI 레지스트리의 명령 ⊆ 서버 레지스트리의 명령', async () => {
+    const data = userData()
+    const runtime = await runtimeOn(data)
+    const server = new Set(runtime.status().runtime.capabilities)
+    // 양성 대조(LIFE-861 C7ⓑ 원자료): L861_PLANT_CLI_ONLY 를 주면 CLI 에만 있는 가짜 명령을 더해 이 시험이 실패해야 한다.
+    const cli = [...cliCommands(), ...(process.env.L861_PLANT_CLI_ONLY ? ['work planted-only'] : [])]
+    expect(cli.filter((name) => !server.has(name))).toEqual([])
+    expect(cli.length).toBeGreaterThan(30)
+  })
+})

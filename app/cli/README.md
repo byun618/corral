@@ -2,19 +2,20 @@
 
 Requires Node 22.12+, clang (Xcode Command Line Tools — `npm run build` compiles the Resource Manager memory helper `helper/corral-footprint.c`, LIFE-676) and the built app. From `app/` run `npm ci`, `npm run build`, then `node cli/corral.mjs --help`. The executable `cli/corral.mjs` is also the package `bin` entry; it loads `out/runtime/cli.mjs`. Distribute the CLI and built outputs together with Electron and the application dependencies. No global install is required. `npm run dev` starts the desktop directly; `npm run build:runtime` rebuilds only the Node CLI. The installed app (`npm run package:mac`, see `../INSTALL.md`) bundles this CLI behind `corral.app/Contents/Resources/bin/corral`, which runs it on the app's own Node, adds `corral --version`, and makes `open` launch that bundle instead of the repo Electron.
 
-The five foundation commands are:
+The six foundation commands are:
 
 ```
 node cli/corral.mjs agent-context --json
 node cli/corral.mjs serve --json
 node cli/corral.mjs status --json
 node cli/corral.mjs open --json
+node cli/corral.mjs mcp
 node cli/corral.mjs diagnostics memory --json
 ```
 
-`--help` and `agent-context` never connect or start the app. All commands support `--json`. Successful calls exit 0; errors exit 1, including a stopped runtime. JSON mode emits one JSON document on stdout (serve emits its ready document and remains in the foreground); plain errors go to stderr. These commands do not consume stdin. Unknown commands/options, positionals and duplicate options fail before effects. No legacy command entry or alternate environment-variable dispatch exists.
+`--help` and `agent-context` never connect or start the app. All commands support `--json`. Successful calls exit 0; errors exit 1, including a stopped runtime. JSON mode emits one JSON document on stdout (serve emits its ready document and remains in the foreground); plain errors go to stderr. These commands do not consume stdin, except `mcp`, which is an MCP server for agent clients (see MCP server). Unknown commands/options, positionals and duplicate options fail before effects. No legacy command entry or alternate environment-variable dispatch exists.
 
-The release supports local Unix sockets on macOS/Linux only. It also ships 21 local repo/project/worktree commands, 10 terminal commands and 24 orchestration commands; see `agent-context` and command `--help` for the complete options. Remote hosts, environments and pairing require LIFE-403. A per-repo worktree setup command is supported (see Repository and worktree behavior); archive hooks are not. Browser and service command groups are not registered. Existing GUI actions remain available through the palette.
+The release supports local Unix sockets on macOS/Linux only. It also ships 21 local repo/project/worktree commands, 10 terminal commands, 24 orchestration commands and 9 local work commands; see `agent-context` and command `--help` for the complete options. Remote hosts, environments and pairing require LIFE-403. A per-repo worktree setup command is supported (see Repository and worktree behavior); archive hooks are not. Browser and service command groups are not registered. Existing GUI actions remain available through the palette.
 
 ## Terminals and agents
 
@@ -469,6 +470,91 @@ because the attempt was over reported the record's own age as if it were an obse
 `worker-list --status` filters on the **Dispatch** status and takes only a Dispatch word — `dispatched`,
 `completed`, `failed`, `unknown`. The Task words `ready` and `blocked` are refused here rather than accepted into
 a filter no row could ever match.
+
+## Local work items
+
+Nine `work` commands read and change the local work source (the spaces and items the app keeps on this Mac). They are for people and agents; the app's own internal call is not exposed. Examples below use `corral` (the installed shim; from a checkout use `node cli/corral.mjs`).
+
+- `work spaces` · `work statuses --space KEY` · `work list --space KEY [--cursor VALUE]`
+- `work get <KEY|ID>` · `work comments <KEY|ID>`
+- `work create --space KEY --title VALUE [--kind KEY] [--body VALUE | --stdin] [--status KEY | --category todo|in_progress|done] [--priority highest|high|medium|low|lowest] [--parent KEY|ID] [--backlog]`
+- `work update <KEY|ID> [--title VALUE] [--body VALUE | --stdin] [--priority VALUE|none] [--due ISO-UTC|none] [--if-version VALUE]`
+- `work status <KEY|ID> (--to KEY | --to-label LABEL | --to-category CATEGORY) [--resolution completed|cancelled] [--if-version VALUE]`
+- `work comment <KEY|ID> (--body VALUE | --stdin)`
+
+An item is named by its key (`DEMO-1`; the prefix is case-insensitive) or by its id. A space is named by the `key` that `work spaces` prints. `--kind` defaults to `task`; a child needs a parent whose kind allows it (`epic` takes `task` and `bug`). `work list` returns 100 items a page; pass `nextCursor` back as `--cursor`. Output is the corral work contract (`--json` wraps it as `result` in one JSON document). With `SPACE` set to a key from `corral work spaces`:
+
+<!-- doc-run: work-ok -->
+```sh
+corral work spaces
+corral work statuses --space "$SPACE"
+corral work create --space "$SPACE" --kind epic --title "Write the release notes"
+corral work create --space "$SPACE" --title "Collect changes" --parent DEMO-1 --priority high
+corral work list --space "$SPACE"
+corral work get DEMO-2
+corral work update DEMO-2 --title "Collect merged changes" --if-version 1
+echo "Grouped by area." | corral work update DEMO-2 --stdin
+corral work status DEMO-2 --to done
+corral work comment DEMO-2 --body "Done for this release"
+corral work comments DEMO-2 --json
+```
+
+Failures exit 1 and change nothing: `not_found` for a key, id or space that does not exist; `work_conflict` when `--if-version` is stale (`resources.current` carries the item as it is now); `work_rejected` or `work_invalid_request` when the work contract refuses the input (an unknown status key, an empty title); `invalid_argument` for an unknown or missing flag, before connecting.
+
+<!-- doc-run: work-fail -->
+```sh
+corral work get DEMO-404
+corral work update DEMO-2 --title "Late edit" --if-version 1
+corral work status DEMO-2 --to shipped
+```
+
+**When the app is not running** every `work` command is refused with `runtime_unavailable` and exit 1, and the message says to start the app with `corral open` or a headless runtime with `corral serve`. Nothing is started automatically and the CLI never opens the database file itself — the running app (or `serve`) is the only writer.
+
+**Retries.** Writes are not idempotent. After a timeout or an error whose `_meta.outcome` is `unknown` (the request reached the runtime but no answer came back) do not send the write again; check with `corral work get` or `corral work list` first. A write that comes back `not_started` had no effect.
+
+An item made or changed here shows in the app the next time its work page is opened (or after "다시 시도"); an open board does not redraw by itself.
+
+## MCP server
+
+`corral mcp` serves the same local work items to an MCP client over stdio: JSON-RPC lines on stdin, only JSON-RPC lines on stdout, and a one-line diagnostic per message on stderr (method and protocol version only — never request or result bodies). It exits when stdin closes. It speaks both MCP eras: 2026-07-28 (`server/discover`, protocol version in each request's `_meta`) and the `initialize` handshake (2025-11-25, 2025-06-18; `ping` is answered there).
+
+corral does not edit any client configuration — register it yourself. With Claude Code:
+
+```sh
+claude mcp add corral -- corral mcp
+```
+
+or for one session, a `--mcp-config` file:
+
+```json
+{ "mcpServers": { "corral": { "command": "corral", "args": ["mcp"] } } }
+```
+
+Tools (inputs follow the life-assistant `issue_*` tools of the same name; results are the corral work contract JSON, as text content and `structuredContent`):
+
+| Tool | Input |
+| --- | --- |
+| `space_list` | — |
+| `status_list` | `spaceKey` |
+| `issue_list` | `spaceKey`, `cursor` |
+| `issue_get` | `id` |
+| `issue_by_key` | `key` (`DEMO-1`) |
+| `issue_create` | `spaceKey`, `title`, `kind`, `description`, `priority`, `parentId`, `onBoard`, `categoryKey` or `statusKey` |
+| `issue_update` | `id`, `title`, `description`, `priority`, `dueAt`, `ifVersion` |
+| `issue_transition` | `id` or `key`, `toStatusLabel` or `toCategoryKey`, `resolution`, `ifVersion` |
+| `issue_comment_add` | `issueId`, `body` |
+| `issue_comment_list` | `issueId` |
+
+An argument the tool does not take (for example life-assistant's `goalId` or `q`) is refused, not ignored. Failures of a call — a missing key, a stale `ifVersion`, the contract refusing input, an argument that does not fit the tool — come back as a tool result with `isError: true` whose text is `{ code, message, outcome }`, the same codes as the CLI. An unknown tool or a `tools/call` without an `arguments` object is a JSON-RPC error.
+
+**When the app is not running** the server still starts; every tool call answers `isError: true` with `runtime_unavailable` and the `corral open` / `corral serve` hint. Each call connects anew, so starting the app makes the next call work without restarting the client. **Retries** follow the CLI rule: after `outcome: "unknown"` look the item up with `issue_by_key` or `issue_list` before creating or changing it again.
+
+To see it answer by hand:
+
+<!-- doc-run: mcp-ok -->
+```sh
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}' '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"issue_by_key","arguments":{"key":"DEMO-1"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}' | corral mcp
+```
 
 ## Profiles and targets
 

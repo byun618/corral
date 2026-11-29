@@ -12,6 +12,7 @@ import { terminalModule, type TerminalDesktop } from './terminal/index.js'
 import { paneRecovery } from './terminal/agent.js'
 import { orchestrationModule, orchestrationStartupSweep } from './orchestration/index.js'
 import { localWorkModule, type LocalWorkOptions } from './local-work/index.js'
+import { workModule } from './work/index.js'
 import { isRecord } from '../shared/json.js'
 import { memorySnapshot } from './memory.js'
 import { backendBinding, useBundledBackend } from './backend.js'
@@ -119,6 +120,8 @@ export async function startRuntime(options: {
     registry.register(terminalModule(options.userData, options.terminalDesktop))
     registry.register(orchestrationModule(options.userData, { terminalDesktop: options.terminalDesktop }))
     registry.register(localWork)
+    // LIFE-861: 사람·에이전트용 `work …` 명령 — `work local` 과 같은 모듈의 저장소(DB 를 한 번 연 그 인스턴스)·같은 lane(`local-work`).
+    registry.register(workModule((request) => localWork.store().answer(request)))
     const lanes = new Map<string, Promise<unknown>>()
     // One dispatcher for the socket and for in-process GUI calls (LIFE-478 K1ⓑ·K7ⓒ): same validation,
     // same serial lanes, same command bodies — the GUI never reimplements `worktree set`/`worktree rm`.

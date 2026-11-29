@@ -224,6 +224,12 @@ export const PROBES = [
   { id: 'm-mobile-client-types-positive', expectComment: [], group: 'ⓜ', expect: null, flip: 'LIFE-577 모바일 어휘', file: 'src/main/mobile/boundary-probe-m-client-types.ts', source: "export const CLIENT_TYPES = ['hello', 'pair', 'ping'] as const\n" },
   { id: 'm-mobile-type-literal-type-positive', expectComment: [], group: 'ⓜ', expect: null, flip: 'LIFE-577 모바일 어휘', file: 'src/main/mobile/boundary-probe-m-type-literal.ts', source: "export type Ping = { type: 'ping'; id?: string }\n" },
   // ⓜ LIFE-577 fix3 (R3-N1) — 리뷰어 r3 간접 반례: type 자리에서 허용된 값을 **다른 식에서** `method` 로 쓴다. 지금 검사기는 못 잡는다(알려진 미검출)
+  // ⓟ LIFE-861 — MCP 옛 판 메서드 면제(`src/runtime/mcp/` 안 · 어댑터·node:net import 없음 · `MCP_LEGACY_METHODS` 어휘)만 통과, 그 밖의 `ping` 은 계속 잡는다
+  { id: 'p-mcp-ping-method-positive', expectComment: [], group: 'ⓟ', expect: null, flip: 'LIFE-861 MCP 어휘', file: 'src/runtime/mcp/boundary-probe-p-ping.ts', source: "export const isPing = (message: { method: string }): boolean => message.method === 'ping'\n" },
+  { id: 'p-mcp-ping-imports-adapter', group: 'ⓟ', expect: 'R4-wire-leak', file: 'src/runtime/mcp/boundary-probe-p-adapter.ts', source: "import '../../main/adapter/index.js'\nexport const T = 'ping'\n" },
+  { id: 'p-mcp-ping-imports-net', group: 'ⓟ', expect: 'R4-wire-leak', file: 'src/runtime/mcp/boundary-probe-p-net.ts', source: "import net from 'node:net'\nexport function go(sock: string) { net.connect(sock).write(JSON.stringify({id: 'r1', method: 'ping'}) + '\\n') }\n" },
+  { id: 'p-ping-outside-mcp', group: 'ⓟ', expect: 'R4-wire-leak', file: 'src/runtime/boundary-probe-p-ping.ts', source: "export const T = 'ping'\n" },
+  { id: 'p-mcp-herdr-method', group: 'ⓟ', expect: 'R4-wire-leak', file: 'src/runtime/mcp/boundary-probe-p-herdr.ts', source: send("'workspace.rename'") },
   { id: 'm-mobile-indirect-msg-type', group: 'ⓜ', expect: 'R4-wire-leak', knownMiss: '모바일 면제는 구문 위치만 본다 — 문장 간 값 흐름 미추적', file: 'src/main/mobile/boundary-probe-m-indirect-type.ts', source: "import net from 'node:net'\nexport function go(sock: string) { const msg = {type: 'ping'}; net.connect(sock).write(JSON.stringify({id: 'r3', method: msg.type}) + '\\n') }\n" },
   { id: 'm-mobile-indirect-client-types', group: 'ⓜ', expect: 'R4-wire-leak', knownMiss: '모바일 면제는 구문 위치만 본다 — CLIENT_TYPES 는 변수 이름으로 허용, 원소의 이후 쓰임 미추적', file: 'src/main/mobile/boundary-probe-m-indirect-client-types.ts', source: "const CLIENT_TYPES = ['hello', 'pair', 'ping'] as const\nexport const request = {id: 'r3', method: CLIENT_TYPES[2]}\n" },
 ]

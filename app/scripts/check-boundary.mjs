@@ -85,6 +85,19 @@ if (!MOBILE_TYPES.has('ping') || MOBILE_TYPES.size < 3) {
 }
 
 /**
+ * LIFE-861 — `corral mcp`(stdio MCP 서버, `src/runtime/mcp/`)는 옛 판 MCP 의 `ping`(2025-11-25 basic/utilities/ping)을 **JSON-RPC method 로** 받는다.
+ * herdr 와 다른 프로토콜인데 이름이 herdr 메서드 지문과 겹친다. 그래서 ④ 를 둔다: `src/runtime/mcp/` 안이고, 그 파일이 어댑터도 `node:net` 도
+ * import 하지 않으며(stdio 서버 — herdr 소켓에 닿을 수단이 없다), 토큰이 MCP 옛 판 메서드 어휘(`runtime/mcp/index.ts` 의 `MCP_LEGACY_METHODS` 에서 파생)일 때만.
+ * 모바일 면제(③)와 달리 method 자리도 면제한다 — 그 자리가 MCP 메서드 자리이기 때문이다. 어휘는 손으로 적지 않는다.
+ */
+const MCP_DIR = path.join(SRC, 'runtime/mcp')
+const MCP_METHODS = derivedList({ file: 'runtime/mcp/index.ts', block: /export const MCP_LEGACY_METHODS[^=]*=\s*\[([^\]]*)\]/, item: /'([a-z_/]+)'/g })
+if (!MCP_METHODS.has('ping')) {
+  console.error(`지문 파생 실패: MCP 옛 판 메서드 어휘 ${[...MCP_METHODS].join(',') || '(없음)'}`)
+  process.exit(2)
+}
+
+/**
  * 토큰 바로 앞이 요청 envelope 자리인가 — `method:` · `"method":` · `.method =` · `method ===` · `\"method\":\"`
  * · 템플릿 안 JSON 의 보간 `{"method":"${'…'}"}` (fix1).
  */
@@ -243,8 +256,10 @@ function mobileTypePosition({ literal }) {
  * fix3 (R3-claude-01) — 토큰이 **더 긴 글자 노드 안**(오류 메시지·JSON 픽스처·테스트 제목·템플릿 문장)이면 글이다.
  * envelope 글자 규칙(`"method":"…"`)에 안 걸렸으면 ①을 준다.
  */
-function methodExemption({ source, index, name, zone, importsMainLog, sourceFile, file, importsAdapter }) {
+function methodExemption({ source, index, name, zone, importsMainLog, sourceFile, file, importsAdapter, importsNet }) {
   const before = source.slice(Math.max(0, index - 80), index)
+  // ④ MCP 옛 판 메서드(LIFE-861) — 위 MCP_DIR 주석.
+  if (zone === 'main' && inside(file, MCP_DIR) && !importsAdapter && !importsNet && MCP_METHODS.has(name)) return 'mcp-protocol'
   // ③ 모바일 어휘(LIFE-577) — fix1 R1-A5: 「mobile 폴더 + 어댑터 import 없음」 만으로는 와이어를 모른다는 근거가 아니다.
   // ① 과 같은 판정으로 좁힌다: envelope 글자(`"method":"ping"`)가 아니고, 글자 노드 **그 자체**(긴 문장 안이 아님)이며,
   // 같은 식 안에서 `method` 자리와 묶이지 않은 값(`{type:'ping'}`·`message.type === 'ping'`·`case 'ping'` 의 switch 대상이 type)만.
@@ -441,6 +456,7 @@ for (const file of files) {
   if (!isAdapter) {
     const importsMainLog = resolved.some(({ target }) => target === MAIN_LOG)
     const importsAdapter = resolved.some(({ target }) => target !== null && inside(target, ADAPTER))
+    const importsNet = specifiers.some((specifier) => specifier === 'node:net' || specifier === 'net')
     // 주석을 벗긴 원문을 파싱한다 — 토큰 위치(index)가 그 원문 기준이다. 액션 id 토큰이 있는 파일만 실제로 파싱한다.
     let parsed = null
     const sourceFile = () => (parsed ??= ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS))
@@ -448,7 +464,7 @@ for (const file of files) {
       for (const match of source.matchAll(pattern)) {
         codeTokens.add(match[0])
         const name = match[0].replace(/^['"`]|\\?['"`]$/g, '')
-        const reason = kind === 'method' ? methodExemption({ source, index: match.index, name, zone, importsMainLog, sourceFile, file, importsAdapter }) : null
+        const reason = kind === 'method' ? methodExemption({ source, index: match.index, name, zone, importsMainLog, sourceFile, file, importsAdapter, importsNet }) : null
         if (reason === null) wire.push({ kind, token: match[0] })
         else exempt.add(`${reason}\t${match[0]}`)
       }

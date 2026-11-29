@@ -242,7 +242,9 @@ describe('N1 상태 표', () => {
 
   it('닫힌 탭 보존 줄(closed)의 끝남은 사건이 아니다 — 이미 장부에 있던 완료', () => {
     const closedRow: InboxRow = { kind: 'done', result: 'completed', closed: true, key: 'retained:x', paneId: 'x', repoRoot: '/fx/repo', worktreePath: A, worktreeName: 'a', agent: 'claude', title: '가짜', at: T + 5000 }
-    const base = { now: T, paneIds: ['p'], facts: new Map(), workers: new Set<string>(), ledger: new Map(), watching: null, settings: DEFAULT_SETTINGS }
+    // 그 pane 의 사실은 「보통 완료」 모양으로 준다 — 닫힌 줄이라는 것 하나만 막아야 한다(다른 거름이 대신 막지 않게).
+    const facts = new Map([['x', { firstSight: false, turnStart: T + 4000, outcomeAt: null, failure: null }]])
+    const base = { now: T, paneIds: ['p', 'x'], facts, workers: new Set<string>(), ledger: new Map([['x', { at: T + 5000 }]]), watching: null, settings: DEFAULT_SETTINGS }
     const first = notifyStep(EMPTY_NOTIFY, { ...base, rows: [] })
     const next = notifyStep(first.model, { ...base, now: T + 6000, rows: [closedRow] })
     const later = notifyStep(next.model, { ...base, now: T + 6000 + LATE_MATERIAL_WAIT_MS + 10, rows: [closedRow] })

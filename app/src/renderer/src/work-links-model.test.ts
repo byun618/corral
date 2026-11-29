@@ -104,3 +104,15 @@ describe('LIFE-635 X1-5 원격/로컬 합치기 정규화', () => {
     expect(remoteLinks({ records: [record({ machine: 'MAC' }), record({ machine: null }), record({ machine: 'mac', path: `${WT}-2` })], trees: [tree], machine: 'mac' })).toHaveLength(3)
   })
 })
+
+// LIFE-867 C2ⓖ — herdr 가 질문 대화상자를 done 으로 보고하는 「가짜 끝남」. 일감 링크 「질문 대기」 칩도 pane 점을 따라온다.
+describe('가짜 끝남 — done + 대기 질문 (LIFE-867 C2ⓖ)', () => {
+  const asking = testPane({ paneId: 'q', status: 'done', digest: testDigest({ questions: [{ question: '어느 안?', header: null, options: [], multiSelect: false }] }) })
+  const repos = [testRepo({ root: '/r', worktrees: [testWorktree({ path: '/r/q', branch: 'LIFE-1-q', panes: [asking], workLink: auto('LIFE-1') })] })]
+  it('점 waiting · 큰소리 라벨 「질문 대기」 · 질문 본문과 그 pane — 안 읽음이든 아니든', () => {
+    for (const unreadPanes of [new Set<string>(), new Set(['q'])]) {
+      const [tree] = linkedTrees({ repos, unreadPanes })
+      expect([tree?.dot, loudLabel(tree?.dot ?? null), tree?.question, tree?.focusPane]).toEqual(['waiting', '질문 대기', { paneId: 'q', text: '어느 안?', reason: null }, 'q'])
+    }
+  })
+})

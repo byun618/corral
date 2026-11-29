@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { inboxRows, type InboxRow } from './inbox.js'
 import { inboxState, NOW, pane, repo, retained, unreadOf, workerLineage, worktree } from './inbox.fixture.js'
+import { emptyAgentState, recordAgentTransition } from './agent-state.js'
 import { buildAgentRows } from './sidebar-agents.js'
 import type { BlockedReason, PaneRow } from './types.js'
 
@@ -183,6 +184,51 @@ describe('가짜 끝남 — done + 대기 질문 (LIFE-867 C2ⓑ·C4)', () => {
       { rows: [], dot: 'working' },
       { rows: [], dot: 'working' },
       { rows: [], dot: 'idle' },
+    ])
+  })
+})
+
+// LIFE-867 C3ⓔ — m1-probe 순서(질문 대기 blocked → 그 claude 만 죽음: unknown·에이전트 없음 → 같은 pane 에서 --resume: idle).
+// 기록 꼬리는 내내 그대로(답 없는 질문)다. 상태 발행마다 전이 기록(recordAgentTransition)을 밟아 다시 그린다 — 요청 없이 상태가 오간다.
+describe('재개된 세션의 남은 질문 — 상태 발행마다 (LIFE-867 C3ⓔ)', () => {
+  const QUESTION = [{ question: '어느 색?', header: null, options: [], multiSelect: false }]
+  const ASKED_AT = NOW - 10_000
+  type Step = { agent: string | null; agentStatus: PaneRow['agentStatus']; at: number }
+  function replay(steps: Step[]): { rows: string[]; dot: string | undefined }[] {
+    let previousStatus: PaneRow['agentStatus'] | null = null
+    let state = emptyAgentState(ASKED_AT - 5_000)
+    return steps.map((step) => {
+      state = recordAgentTransition({ previousStatus, previousState: state, nextStatus: step.agentStatus, blockedReason: null, observedAt: step.at, observedVia: 'event' })
+      previousStatus = step.agentStatus
+      const panes = [pane('p', step.agent, { agentStatus: step.agentStatus, agentState: state, digest: { pendingQuestions: QUESTION, lastActivityAt: ASKED_AT } })]
+      const tree = worktree({ path: WT, branch: 'a', panes })
+      const rows = inboxRows({ state: inboxState({ repos: [repo([tree])] }), unread: unreadOf({}) })
+      const sidebar = buildAgentRows({ tabs: tree.workspace?.tabs ?? [], retained: [], lineage: { state: 'ready', entries: [] }, livePaneIds: new Set(['p']), integrations: [], home: '/fx/home', unreadPanes: new Set() })
+      return { rows: rows.map((row) => row.kind), dot: sidebar[0]?.dot }
+    })
+  }
+  it('blocked → unknown(에이전트 없음) → idle(재개): 나를 기다림 → 없음 → 없음(거짓 대기 0)', () => {
+    expect(replay([
+      { agent: 'claude', agentStatus: 'working', at: ASKED_AT - 1_000 },
+      { agent: 'claude', agentStatus: 'blocked', at: ASKED_AT + 100 },
+      { agent: null, agentStatus: 'unknown', at: ASKED_AT + 5_000 },
+      { agent: 'claude', agentStatus: 'idle', at: ASKED_AT + 8_000 },
+    ])).toEqual([
+      { rows: [], dot: 'working' },
+      { rows: ['waiting'], dot: 'waiting' },
+      { rows: [], dot: undefined },
+      { rows: [], dot: 'idle' },
+    ])
+  })
+  it('정상 장면 — 대화상자가 떠 있는 채 blocked → done(좁은 폭, 프로세스 그대로): 나를 기다림 유지', () => {
+    expect(replay([
+      { agent: 'claude', agentStatus: 'working', at: ASKED_AT - 1_000 },
+      { agent: 'claude', agentStatus: 'blocked', at: ASKED_AT + 100 },
+      { agent: 'claude', agentStatus: 'done', at: ASKED_AT + 5_000 },
+    ])).toEqual([
+      { rows: [], dot: 'working' },
+      { rows: ['waiting'], dot: 'waiting' },
+      { rows: ['waiting'], dot: 'waiting' },
     ])
   })
 })

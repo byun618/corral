@@ -283,3 +283,11 @@ describe('가짜 끝남 — done + 대기 질문 (LIFE-867 C2ⓐ)', () => {
     expect(build([pane('p', 'claude', { agentStatus: 'done' })])[0]?.dot).toBe('idle')
   })
 })
+
+describe('waiting 행의 굵기 — 지금 동작 고정 (LIFE-867 r1 E)', () => {
+  it('done + 대기 질문 + 안 읽음 장부 → dot waiting · unseenDone true(굵게) · 장부 없으면 false', () => {
+    const asking = pane('p', 'claude', { agentStatus: 'done', digest: { ...EMPTY_SESSION_DIGEST, pendingQuestions: [{ question: 'q', header: null, options: [], multiSelect: null }] } })
+    expect([build([asking], { unread: ['p'] })[0]?.dot, build([asking], { unread: ['p'] })[0]?.unseenDone]).toEqual(['waiting', true])
+    expect(build([asking])[0]?.unseenDone).toBe(false)
+  })
+})

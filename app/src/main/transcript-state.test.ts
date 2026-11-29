@@ -468,7 +468,7 @@ describe('T5 대기 중인 질문 — 답 전/후', () => {
 // 거짓 「입력 대기」가 된다 — 판독기 출력 → agentDot 까지 provider 마다 잇는다.
 describe('C3 답·취소·새 턴 뒤 끝난 pane 은 입력 대기가 아니다 (LIFE-867)', () => {
   const dotOf = (input: { pendingQuestions: SessionDigest['pendingQuestions']; agentStatus: 'idle' | 'done' }) =>
-    agentDot({ agentStatus: input.agentStatus, blockedReason: null, pendingQuestions: input.pendingQuestions, turnOutcome: null, lifecycle: { state: 'unknown', reason: 'no-source' }, freshness: null })
+    agentDot({ agentStatus: input.agentStatus, blockedReason: null, pendingQuestions: input.pendingQuestions, turnOutcome: null, lifecycle: { state: 'unknown', reason: 'no-source' }, freshness: null, asker: null })
   it('claude — 답(tool_result)·취소(is_error tool_result 하나 — 대화상자 Esc 실측 모양)·새 사람 발화 → null, 끝난 pane 점은 done', () => {
     const asked = [cHuman('정해'), cAsk('q1')]
     expect(dotOf({ pendingQuestions: claude(asked).pendingQuestions, agentStatus: 'done' })).toBe('waiting')

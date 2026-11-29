@@ -10,7 +10,7 @@
 // **점선 원(unverifiable)** 이다 — "모른다" 를 "쉬고 있다" 로 그리면 화면이 아는 척을 한다.
 
 import { isMonitoring } from './lifecycle.js'
-import type { AgentObservedVia, AgentStatus, BlockedReason, SessionLifecycle, SessionQuestion, TurnOutcome } from './types.js'
+import type { AgentObservedVia, AgentStatus, AgentTransition, BlockedReason, SessionLifecycle, SessionQuestion, TurnOutcome } from './types.js'
 
 export type AgentDot = 'waiting' | 'blocked' | 'working' | 'monitoring' | 'interrupted' | 'failed' | 'done' | 'unverifiable' | 'idle'
 
@@ -47,8 +47,13 @@ export function agentDot(input: {
    * 결과가 기록된 시각의 상한(`digest.turnOutcomeAt` — **결과와 같은 출처**). 없으면 결과를 그대로 믿는다(옛 동작).
    */
   freshness: { observedAt: number; observedVia: AgentObservedVia; outcomeAt: number | null } | null
+  /**
+   * 대기 질문을 낸 에이전트가 아직 그 pane 에 살아 있는가의 재료 (LIFE-867 C3ⓔ) — 질문 시각의 상한(`digest.lastActivityAt`)과
+   * 그 pane 의 전이 이력(`agentState.history`). 없으면 질문을 그대로 믿는다.
+   */
+  asker: { askedAt: number | null; history: readonly AgentTransition[] } | null
 }): AgentDot {
-  const { agentStatus, blockedReason, pendingQuestions, lifecycle, freshness } = input
+  const { agentStatus, blockedReason, pendingQuestions, lifecycle, freshness, asker } = input
   const turnOutcome = staleOutcome({ agentStatus, freshness }) ? null : input.turnOutcome
   switch (agentStatus) {
     case 'blocked':
@@ -65,7 +70,9 @@ export function agentDot(input: {
       // herdr 가 질문 대화상자를 끝남으로 볼 때가 있다 — 좁은 pane 에서 꼬리말이 접히면 blocked 규칙이 빠진다
       // (upstream #2868, LIFE-867). 기록의 대기 질문은 그 턴의 사람 발화 뒤에만 서므로 턴 결과보다 새롭다 — 결과보다 먼저 본다.
       // working 은 보지 않는다 — 답한 직후 기록 판독(1.5s 폴링)이 늦는 창에서 waiting 으로 되돌아가지 않게.
-      if (agentStatus !== 'working' && pendingQuestions !== null && pendingQuestions.length > 0) return 'waiting'
+      // 질문을 낸 프로세스가 사라진 뒤 재개된 세션(크래시 뒤 `--resume`·herdr 재시작 재개)은 기록 꼬리에 답 없는 질문이 남지만
+      // 대화상자는 없다 — 재개는 기록에 아무것도 안 쓴다(LIFE-867 m1-probe). 그래서 그 pane 쪽 사실로 가른다(`askerGone`).
+      if (agentStatus !== 'working' && pendingQuestions !== null && pendingQuestions.length > 0 && !askerGone(asker)) return 'waiting'
       // 턴 결과가 있으면 그 턴은 끝났다(`TurnOutcome` 주석) — Orca 도 `interrupted` 를 다른 모든 점보다 앞에 둔다
       // (`worktree-card-agent-summary.ts:23-28`).
       if (turnOutcome?.outcome === 'interrupted') return 'interrupted'
@@ -74,6 +81,20 @@ export function agentDot(input: {
       return agentStatus
     }
   }
+}
+
+/**
+ * 대기 질문을 낸 에이전트 프로세스가 그 뒤에 사라졌는가 (LIFE-867 C3ⓔ).
+ *
+ * 프로세스가 죽으면 herdr 는 그 pane 을 `unknown`(에이전트 없음)으로 내고, 같은 pane 에서 재개하면 다시 idle 로 붙는다
+ * (m1-probe: blocked → unknown → idle). 이력에 **질문 시각 뒤에 들어선 `unknown`** 이 있으면 그 질문의 대화상자는 이미 없다.
+ * 질문 시각은 기록 꼬리의 마지막 활동 시각이다 — 질문 뒤에 기록이 더 자라도 그 시각은 질문보다 뒤일 뿐이라, 그보다 늦은
+ * `unknown` 만 센다. 이력을 모르면(앱 재시작 뒤 첫 관측 등) 가르지 않는다.
+ */
+function askerGone(asker: { askedAt: number | null; history: readonly AgentTransition[] } | null): boolean {
+  if (asker === null || asker.askedAt === null) return false
+  const { askedAt } = asker
+  return asker.history.some((entry) => entry.status === 'unknown' && entry.observedAt > askedAt)
 }
 
 /**

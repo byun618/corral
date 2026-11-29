@@ -198,6 +198,7 @@ function liveNode(input: { pane: PaneRow; ordinal: number; integrations: readonl
     turnOutcome: pane.digest.turnOutcome,
     lifecycle: pane.digest.lifecycle,
     freshness: { observedAt: pane.agentState.observedAt, observedVia: pane.agentState.observedVia, outcomeAt: pane.digest.turnOutcomeAt },
+    asker: { askedAt: pane.digest.lastActivityAt, history: pane.agentState.history },
   })
   const kind = agentIcon(pane.agent)?.kind ?? null
   const title = paneSessionTitle({ pane, ordinal, home: input.home })

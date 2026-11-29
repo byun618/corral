@@ -422,7 +422,8 @@ export function ConnectionsSection({ repos }: { repos: readonly ConnectionsRepo[
           title="연결"
           action={
             <div className="connection-add-buttons">
-              {state.sources.map((source) => (
+              {/* 자격 없는 출처(로컬)는 연결이 하나뿐이다 — 이미 있으면 버튼을 그리지 않는다(누르면 「이미 있습니다」 로 막히는 길 — LIFE-859 r3 AF). */}
+              {state.sources.filter((source) => source.credential !== 'none' || !state.connections.some((connection) => connection.sourceId === source.id)).map((source) => (
                 <button key={source.id} type="button" className="connection-btn" data-connection-add={source.id} onClick={() => openForm({ sourceId: source.id, replaceId: null })}>
                   {source.addLabel}
                 </button>

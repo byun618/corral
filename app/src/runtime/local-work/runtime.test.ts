@@ -143,6 +143,30 @@ describe('C1ⓕⓖ 닫기 실패·SQLite 없음', () => {
   })
 })
 
+describe('r3 C2ⓘ 닫힌 모듈 · 쓰기 표지', () => {
+  it('닫힌 모듈은 저장소를 다시 열지 않는다 — runtime_closing, 연 횟수 그대로', async () => {
+    const data = userData()
+    const module = localWorkModule(data)
+    const context = { runtimeId: 'rt', instanceId: 'in', userData: data, signal: new AbortController().signal, remote: false, deadlineAt: Date.now() + 10_000 }
+    const invocation = { command: LOCAL_WORK_COMMAND, flags: {}, args: [], cwd: os.tmpdir(), stdin: JSON.stringify({ call: { op: 'listSpaces' }, writeId: null }) }
+    await module.execute(invocation, context)
+    expect(module.opens()).toBe(1)
+    module.close()
+    await expect(module.execute(invocation, context)).rejects.toMatchObject({ code: 'runtime_closing' })
+    expect(module.opens()).toBe(1)
+  })
+
+  it('저장소를 못 연 실패의 결과 표지 — 쓰기 연산은 unknown(효과가 났을 수 있음), 읽기는 not_started', async () => {
+    const builtin = process.getBuiltinModule.bind(process)
+    vi.spyOn(process, 'getBuiltinModule').mockImplementation((id: string) => (id === 'node:sqlite' ? undefined : builtin(id)))
+    const runtime = await startRuntime({ userData: userData() })
+    cleanups.push(() => runtime.close())
+    const send = (call: WorkCall) => runtime.invoke({ command: LOCAL_WORK_COMMAND, flags: {}, args: [], cwd: os.tmpdir(), stdin: JSON.stringify({ call, writeId: 'w' }) })
+    expect(await send({ op: 'createItem', spaceKey: 's', parentId: null, kindKey: 'task', title: 't' })).toMatchObject({ ok: false, _meta: { outcome: 'unknown' } })
+    expect(await send({ op: 'listSpaces' })).toMatchObject({ ok: false, _meta: { outcome: 'not_started' } })
+  })
+})
+
 /** 런타임이 쥔 DB 에 스페이스 하나 — 시험 전용으로 같은 파일을 따로 열어 넣는다(런타임은 WAL·busy timeout 으로 기다린다). */
 async function seedSpace(data: string): Promise<string> {
   const { openLocalDb } = await import('./db.js')

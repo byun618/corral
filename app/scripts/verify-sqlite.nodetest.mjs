@@ -37,3 +37,28 @@ test('없는 앱 번들은 실패한다', () => {
   const result = spawnSync(process.execPath, [script, path.join(os.tmpdir(), 'no-such.app')], { encoding: 'utf8' })
   assert.equal(result.status, 1)
 })
+
+// r3 AC · C7ⓗ — 두 호출을 하나씩 막은 실행 파일(같은 node 에 --require 로 막는 모듈을 먼저 싣는다) → 각각 exit 1.
+const SABOTAGE = {
+  builtin: "const original = process.getBuiltinModule; process.getBuiltinModule = (id) => (id === 'node:sqlite' ? undefined : original.call(process, id))\n",
+  require: "const Module = require('node:module'); const load = Module._load; Module._load = function (request, ...rest) { if (request === 'node:sqlite') throw new Error('sabotaged require(node:sqlite)'); return load.call(this, request, ...rest) }\n",
+}
+for (const [name, source] of Object.entries(SABOTAGE)) {
+  test(`${name} 쪽 호출만 막은 실행 파일도 exit 1 로 멈추고 임시 폴더를 남기지 않는다`, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l859h-'))
+    try {
+      const sabotage = path.join(dir, 'sabotage.cjs')
+      fs.writeFileSync(sabotage, source)
+      const wrapper = path.join(dir, 'one-side')
+      fs.writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" --require "${sabotage}" "$@"\n`, { mode: 0o755 })
+      const tmp = path.join(dir, 'tmp')
+      fs.mkdirSync(tmp)
+      const result = spawnSync(process.execPath, [script, '--exec', wrapper], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp } })
+      assert.deepEqual(fs.readdirSync(tmp), [])
+      assert.equal(result.status, 1, result.stdout)
+      assert.match(result.stderr, name === 'builtin' ? /getBuiltinModule\("node:sqlite"\) unavailable/ : /sabotaged require/)
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+}

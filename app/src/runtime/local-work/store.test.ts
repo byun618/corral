@@ -300,3 +300,31 @@ describe('r2 Y 트랜잭션은 db.isTransaction 에 기대지 않는다', () => 
     } })).toThrow('original')
   })
 })
+
+describe('r3 C2ⓘ 방어선 — FK 강제·연결 이력 양쪽', () => {
+  it('외래 키가 강제된다 — 없는 스페이스·일감을 가리키는 행은 들어가지 않는다', () => {
+    const { db, store } = open({ file: tempFile() })
+    const spaceKey = space({ store })
+    const a = create({ store, input: { spaceKey, title: 'a' } })
+    expect(rows({ db: db.db, sql: 'PRAGMA foreign_keys' })).toEqual([{ foreign_keys: 1 }])
+    expect(() => db.db.prepare('INSERT INTO comments (id, item_id, body, created_at) VALUES (?, ?, ?, ?)').run('c-x', 'no-such-item', 'x', '2026-01-01T00:00:00Z')).toThrow(/FOREIGN KEY/)
+    expect(() => db.db.prepare('UPDATE items SET space_id = ? WHERE id = ?').run('no-such-space', a.id)).toThrow(/FOREIGN KEY/)
+  })
+
+  it('연결을 걸고 풀면 이력이 양쪽 일감에 남는다(짝 종류로)', () => {
+    const { store } = open({ file: tempFile() })
+    const spaceKey = space({ store })
+    const a = create({ store, input: { spaceKey, title: 'a' } })
+    const b = create({ store, input: { spaceKey, title: 'b' } })
+    ok({ store, call: { op: 'addRelation', itemId: a.id, kind: 'blocks', otherKey: b.key }, writeId: 'add' })
+    const history = (itemId: string) => ok({ store, call: { op: 'listHistory', itemId } })
+    expect(history(a.id)).toMatchObject({ entries: [{ field: 'relation', from: null, to: `blocks ${b.key}`, writeId: 'add' }] })
+    expect(history(b.id)).toMatchObject({ entries: [{ field: 'relation', from: null, to: `is_blocked_by ${a.key}`, writeId: 'add' }] })
+    const got = ok({ store, call: { op: 'getItem', itemId: a.id } })
+    const relationId = got.op === 'getItem' ? got.item?.relations?.[0]?.id ?? '' : ''
+    expect(relationId).not.toBe('')
+    ok({ store, call: { op: 'removeRelation', itemId: a.id, relationId }, writeId: 'rm' })
+    expect(history(a.id)).toMatchObject({ entries: [{ writeId: 'add' }, { field: 'relation', from: `blocks ${b.key}`, to: null, writeId: 'rm' }] })
+    expect(history(b.id)).toMatchObject({ entries: [{ writeId: 'add' }, { field: 'relation', from: `is_blocked_by ${a.key}`, to: null, writeId: 'rm' }] })
+  })
+})

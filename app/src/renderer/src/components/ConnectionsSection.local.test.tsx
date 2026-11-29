@@ -55,6 +55,7 @@ async function mount(): Promise<void> {
 }
 
 it('자격 없는 출처의 폼 — 토큰 칸·키체인 안내가 없고 「저장」 이 토큰 없이 눌린다', async () => {
+  state = { ...state, connections: [TOKEN_CARD] }
   await mount()
   act(() => q('[data-connection-add="src-free"]').click())
   const form = q('[data-connection-form="src-free"]')
@@ -86,4 +87,15 @@ it('자격 없는 연결 카드 — ••••·토큰 꼬리·「토큰 다�
   const token = q('[data-connection-card="c-token"]')
   expect(token.textContent).toContain('T 토큰 ••••wxyz')
   expect(token.textContent).toContain('토큰 다시 붙여넣기')
+})
+
+it('r3 C5ⓔ 자격 없는 출처는 연결이 이미 있으면 「+」 버튼이 없다 — 「이미 있습니다」 로 막히는 길을 열지 않는다(토큰 출처 버튼은 그대로)', async () => {
+  await mount()
+  expect(host.querySelector('[data-connection-add="src-free"]')).toBeNull()
+  expect(host.querySelector('[data-connection-add="src-token"]')).not.toBeNull()
+  act(() => root.unmount())
+  root = createRoot(host)
+  state = { ...state, connections: [TOKEN_CARD] }
+  await mount()
+  expect(host.querySelector('[data-connection-add="src-free"]')?.textContent).toBe('+ Free')
 })

@@ -3,6 +3,9 @@
 // Electron 판이 오르며 내장 모듈이 빠지면, 런타임은 `node:sqlite` 를 처음 DB 를 열 때만 불러오므로 앱·CLI 는 뜨고 **로컬 출처만 오류**가 된다
 // (조용히 빈 로컬 연결로 출고된다). 그 회귀를 출고 전에 멈추는 관문이다. 한계: Node 모드(`ELECTRON_RUN_AS_NODE`)만 본다 — main 모드는 출고 회차(C0ⓑ·C12)가 본다.
 //
+// 두 호출을 다 본다(r3 AC): 제품 런타임은 `process.getBuiltinModule('node:sqlite')`(지연 로드), 다른 코드·도구는 `require('node:sqlite')` —
+// 회귀가 한쪽에만 날 수 있으므로 둘 중 하나라도 못 하면 exit 1. DB 쓰기는 제품과 같은 `getBuiltinModule` 쪽으로, 다시 읽기는 `require` 쪽으로 한다.
+//
 // 보는 길: 앱 실행 파일 `Contents/MacOS/<이름>` 을 `ELECTRON_RUN_AS_NODE=1` 로(동봉 CLI `serve` 와 같은 Node 모드) 띄워 임시 폴더에 DB 를 만든다.
 // 창·Dock 없이 끝난다. 사용자 userData 를 건드리지 않는다(임시 폴더만, 끝에 지운다).
 //
@@ -14,7 +17,11 @@ import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 
 const PROBE = `
-const { DatabaseSync } = require('node:sqlite')
+const viaBuiltin = process.getBuiltinModule('node:sqlite')
+if (viaBuiltin === undefined || typeof viaBuiltin.DatabaseSync !== 'function') { console.error('getBuiltinModule("node:sqlite") unavailable'); process.exit(4) }
+const viaRequire = require('node:sqlite')
+if (typeof viaRequire.DatabaseSync !== 'function') { console.error('require("node:sqlite") has no DatabaseSync'); process.exit(5) }
+const DatabaseSync = viaBuiltin.DatabaseSync
 const path = require('node:path')
 const file = path.join(process.argv[process.argv.length - 1], 'probe.sqlite')
 let db = new DatabaseSync(file, { timeout: 500 })
@@ -24,7 +31,7 @@ db.exec('BEGIN IMMEDIATE')
 db.prepare('INSERT INTO probe (id, value) VALUES (?, ?)').run('probe-1', 'ok')
 db.exec('COMMIT')
 db.close()
-db = new DatabaseSync(file)
+db = new viaRequire.DatabaseSync(file)
 const rows = db.prepare('SELECT id, value FROM probe').all()
 const version = db.prepare('SELECT sqlite_version() AS v').get().v
 db.close()

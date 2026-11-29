@@ -3,12 +3,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { isRecord } from '../../shared/json.js'
 import { resolveWorkLink } from '../../shared/work-link.js'
 import type { Invocation, RpcResponse } from '../../runtime/contracts.js'
 import { localWorkModule, type LocalWorkModule } from '../../runtime/local-work/index.js'
 import { jiraSourceEntry } from './jira-source.js'
 import { laSourceEntry } from './la-source.js'
-import { LOCAL_DESCRIPTOR, localSourceEntry } from './local-source.js'
+import { LOCAL_DESCRIPTOR, WARM_RETRY_MS, localSourceEntry } from './local-source.js'
 import { mockSourceEntry } from './mock-source.js'
 import { WorkService } from './service.js'
 import { WorkSourceRegistry, type WorkSourceEntry } from './source.js'
@@ -359,5 +360,66 @@ describe('r2 C9ⓔⓕⓖ — 접두사 재방송·현재 규칙 고정·데우�
     for (let index = 0; index < 5; index += 1) harness.service.linkConnections()
     expect(counter.calls).toBe(1)
     await tick()
+  })
+})
+
+describe('r3 — 데우기 시간 상한(AD · C9ⓗ) · 답 모양 읽기(AH)', () => {
+  it('ⓗ 데우기 실패 뒤 로컬 연산이 없어도 WARM_RETRY_MS 가 지나면 다음 읽기가 다시 데운다 — 그 전에는 안 부른다', async () => {
+    const { counter, invoke } = countingInvoke({})
+    const clock = { now: 1_000 }
+    const harness = workHarness({ entries: [localSourceEntry({ invoke: () => invoke, now: () => clock.now })] })
+    harness.service.linkConnections()
+    await tick()
+    expect(counter.calls).toBe(1)
+    clock.now += WARM_RETRY_MS - 1
+    harness.service.linkConnections()
+    await tick()
+    expect(counter.calls).toBe(1)
+    clock.now += 1
+    harness.service.linkConnections()
+    await tick()
+    expect(counter.calls).toBe(2)
+  })
+
+  it('ⓗ 저장소가 회복되면 시간 상한 뒤 데우기로 접두사를 얻는다(로컬 연산 없이) — 트리 재방송', async () => {
+    const module = localWorkModule(tempDir())
+    cleanups.push(() => module.close())
+    module.store().insertSpace({ prefix: 'DEMO', name: 'Demo' })
+    const healthy = moduleInvoke(module)
+    const state = { broken: true }
+    const clock = { now: 1_000 }
+    const invoke = async (invocation: Invocation): Promise<RpcResponse> => (state.broken ? { id: 'r', ok: false, error: { code: 'local_store_unavailable', message: 'x' }, _meta: { runtimeId: 'rt' } } : healthy(invocation))
+    const harness = workHarness({ entries: [localSourceEntry({ invoke: () => invoke, now: () => clock.now })] })
+    harness.service.linkConnections()
+    await tick()
+    state.broken = false
+    clock.now += WARM_RETRY_MS
+    const tree = harness.treeEmits.count
+    harness.service.linkConnections()
+    await tick()
+    expect(harness.service.linkConnections()[0]?.keyPattern).toMatch(/DEMO/)
+    expect(harness.treeEmits.count).toBe(tree + 1)
+  })
+
+  it('AH 모르는 결과 op·모르는 오류 분류는 invalid_response — 아는 오류는 칸을 옮겨 그대로', async () => {
+    // 데우기(listSpaces)는 따로 실패로 답한다 — 시험 답은 getItem 의 itemId 로 고른다.
+    const answers: Record<string, unknown> = {
+      op: { outcome: { ok: true, result: { op: 'dropTables' } }, prefixes: [] },
+      kind: { outcome: { ok: false, error: { kind: 'boom', message: 'x' } }, prefixes: [] },
+      known: { outcome: { ok: false, error: { kind: 'rejected', message: '거절', status: null, extra: 'drop' } }, prefixes: [] },
+    }
+    const invoke = async (invocation: Invocation): Promise<RpcResponse> => {
+      const body: unknown = JSON.parse(invocation.stdin ?? '{}')
+      const itemId = isRecord(body) && isRecord(body.call) && typeof body.call.itemId === 'string' ? body.call.itemId : ''
+      return itemId in answers ? { id: 'r', ok: true, result: answers[itemId], _meta: { runtimeId: 'rt' } } : { id: 'r', ok: false, error: { code: 'local_store_unavailable', message: 'x' }, _meta: { runtimeId: 'rt' } }
+    }
+    const harness = workHarness({ entries: [localSourceEntry({ invoke: () => invoke })] })
+    const localId = harness.store.data.connections[0]?.id ?? ''
+    const send = (itemId: string) => harness.service.request({ requestId: 'x', connectionId: localId, call: { op: 'getItem', itemId } })
+    expect(await send('op')).toMatchObject({ ok: false, error: { kind: 'invalid_response' } })
+    expect(await send('kind')).toMatchObject({ ok: false, error: { kind: 'invalid_response' } })
+    const known = await send('known')
+    expect(known).toMatchObject({ ok: false, error: { kind: 'rejected', message: '거절' } })
+    expect(known.ok ? null : Object.keys(known.error)).not.toContain('extra')
   })
 })

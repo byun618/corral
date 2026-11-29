@@ -41,6 +41,8 @@ export type WorkSourceEntry = {
    * 키 모양이 데이터에 따라 바뀌는 출처(LIFE-859 r1 판정 A — 로컬: 지금 있는 스페이스 접두사). 있으면 descriptor 의 `keyPattern` 대신 이 값을 내보낸다.
    * 값이 바뀌면 `watchKeyPattern` 의 듣는 쪽을 부른다 — WorkService 가 설정·트리를 다시 낸다.
    * `warm` — 이 출처의 연결이 있을 때만 true. 모르는 값을 채우러 출처에 묻는 것은 그때만(r2 V).
+   * **데이터 의존 null**(r3 AE): 로컬은 스페이스 0·아직 모름(기동 직후 첫 읽기 — 데우기는 비동기)이면 null 이다. 쓰는 쪽은 첫 읽기 non-null 을 가정하지 않고
+   * 재방송(설정·트리)으로 값을 받는다.
    */
   keyPattern?: ({ warm }: { warm: boolean }) => string | null
   watchKeyPattern?: (listener: () => void) => void

@@ -1,4 +1,5 @@
-import type { Settings, SettingsWriteResult } from './terminal-settings.js'
+import type { NotificationSound, Settings, SettingsWriteResult } from './terminal-settings.js'
+import type { DesktopNotifyEvent, DesktopNotifyRequest, NotifyDecisionLog } from './desktop-notify.js'
 import type { GhosttyImportPreview } from './ghostty-import.js'
 import type { Keybindings, ShortcutMatch } from './keybindings.js'
 import type { TerminalRevealRequest, TerminalRevealResult, TerminalSearchRequest, TerminalSearchResult } from './terminal-search.js'
@@ -1053,6 +1054,15 @@ export type CorralApi = {
   onTerminalFocus: (listener: (request: { id: string; paneId: string; deadlineAt: number }) => void) => () => void
   terminalFocused: (id: string, paneId: string) => void
   onRevealPane: (listener: (paneId: string) => void) => () => void
+  /** LIFE-854 데스크톱 알림 — 사건 한 건을 OS 알림으로(main `desktop-notify.ts`). 결과는 `onDesktopNotifyEvent`. */
+  desktopNotify: (request: DesktopNotifyRequest) => void
+  onDesktopNotifyEvent: (listener: (event: DesktopNotifyEvent) => void) => () => void
+  /** 설정의 알림음 미리 듣기 — 내장 소리만 소리가 난다. */
+  notifySoundPreview: (input: { sound: NotificationSound; volume: number }) => void
+  /** 시스템 설정 › 알림 화면을 연다. */
+  openNotificationSettings: () => void
+  /** 사건 판정 한 줄을 앱 로그(`notify.decision`)에 — 설치본 관문의 기록기(N3·N10·N14). */
+  notifyLog: (entry: NotifyDecisionLog) => void
   onState: (listener: (state: AppState) => void) => () => void
   addRepo: (root: string) => Promise<AddRepoResult>
   removeRepo: (root: string) => Promise<RemoveRepoResult>

@@ -66,6 +66,19 @@ export function registerDesktopNotify(deps: {
     const volume = readNumber(input, 'volume')
     if (sound !== null && volume !== null) notifier.preview({ sound, volume })
   })
+  // 사건 판정 로그 — 렌더러가 정한 결정을 앱 로그에 한 줄. 알려진 칸만 옮긴다(사용자 내용이 섞여 들어오지 않게).
+  ipcMain.on('corral:notifyLog', (event, input: unknown) => {
+    if (!deps.fromOurWindow(event) || !isRecord(input)) return
+    deps.log('notify.decision', {
+      id: readString(input, 'id'),
+      kind: readString(input, 'kind'),
+      wait: readString(input, 'wait'),
+      paneId: readString(input, 'paneId'),
+      at: readNumber(input, 'at'),
+      decidedAt: readNumber(input, 'decidedAt'),
+      decision: readString(input, 'decision'),
+    })
+  })
   ipcMain.on('corral:openNotificationSettings', (event) => {
     if (!deps.fromOurWindow(event)) return
     void shell.openExternal(NOTIFICATION_SETTINGS_URL).catch((error: unknown) => deps.log('notify.open_settings_failed', { error: String(error) }))

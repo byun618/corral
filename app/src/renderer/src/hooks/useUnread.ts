@@ -10,7 +10,7 @@
 // G8: 이 훅은 herdr 를 부르지 않는다 — 확인은 corral 의 장부일 뿐 `pane.focus`·`tab.focus` 를 늘리거나 줄이지 않는다.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { AppState, PaneRow, UiPrefs } from '../../../shared/types.js'
-import { acknowledgeInput, acknowledgePane, EMPTY_UNREAD, ingest, markPaneUnread, markRead, markUnread, type PaneObservation, type PaneUnread, type UnreadModel, type Watched } from '../unread.js'
+import { acknowledgeInput, acknowledgePane, EMPTY_UNREAD, ingest, markPaneUnread, markRead, markUnread, type PaneObservation, type PaneUnread, type RepoScan, type UnreadModel, type Watched } from '../unread.js'
 
 function readAttention(): boolean {
   return document.visibilityState === 'visible' && document.hasFocus()
@@ -80,6 +80,15 @@ export function observationsOf(state: ObservedState): PaneObservation[] {
   return rows
 }
 
+/** 상태 묶음 → 장부 입력(관측·보존 pane·레포 스캔). 데스크톱 알림(LIFE-854)의 그림자 장부도 같은 입력을 쓴다. */
+export function ledgerInputOf(state: Pick<AppState, 'repos' | 'retainedAgents' | 'integrations'>): { panes: PaneObservation[]; retainedPaneIds: ReadonlySet<string>; repos: RepoScan[] } {
+  return {
+    panes: observationsOf(state),
+    retainedPaneIds: new Set(state.retainedAgents.map((row) => row.paneId)),
+    repos: state.repos.map((repo) => ({ root: repo.root, error: repo.error !== null, worktreePaths: repo.worktrees.map((row) => row.path) })),
+  }
+}
+
 /** 터미널 입력으로 치는 키인가 (198 `terminal-keydown-fit.ts:20-70`) — 수식키 단독·자동 반복·⌘ 조합(앱 단축키·복사)은 아니다. */
 export function isTerminalInputKey(event: Pick<KeyboardEvent, 'key' | 'repeat' | 'metaKey'>): boolean {
   if (event.repeat || event.metaKey) return false
@@ -105,6 +114,8 @@ export type UnreadLedger = UnreadView & {
   acknowledgePane: (paneId: string) => void
   /** pane 을 다시 안 읽음으로 — 받은 함 방금 연 줄(LIFE-853 Q2 (a)). `at` = 원래 완료 시각. */
   markPaneUnread: (input: { paneId: string; worktreePath: string; at: number }) => void
+  /** 지금 보고 있는 pane(장부의 `watched`) — 데스크톱 알림의 포커스 중 억제가 같은 규칙을 쓴다(LIFE-854). */
+  watching: string | null
 }
 
 export function useUnread(input: {
@@ -146,9 +157,7 @@ export function useUnread(input: {
   const { state, activeWorktree } = input
   useEffect(() => {
     if (state === null) return
-    const repos = state.repos.map((repo) => ({ root: repo.root, error: repo.error !== null, worktreePaths: repo.worktrees.map((row) => row.path) }))
-    const retainedPaneIds = new Set(state.retainedAgents.map((row) => row.paneId))
-    setModel((prev) => ingest(prev, { panes: observationsOf(state), retainedPaneIds, repos, activeWorktree, attentive, watched }))
+    setModel((prev) => ingest(prev, { ...ledgerInputOf(state), activeWorktree, attentive, watched }))
   }, [state, activeWorktree, attentive, watched])
 
   // 벨 영속 — 첫 읽기 전에는 쓰지 않는다(빈 집합으로 저장된 벨을 덮지 않게). 읽은 벨은 그사이 완료가 켠 벨과 합친다.
@@ -234,5 +243,5 @@ export function useUnread(input: {
   const ackPane = useCallback((paneId: string) => setModel((prev) => acknowledgePane(prev, paneId)), [])
   const unreadPane = useCallback((target: { paneId: string; worktreePath: string; at: number }) => setModel((prev) => markPaneUnread(prev, { ...target, now: Date.now() })), [])
   const panes = useMemo(() => new Set(model.panes.keys()), [model.panes])
-  return { panes, worktrees: model.worktrees, markRead: read, markUnread: unread, toggle, entries: model.panes, acknowledgePane: ackPane, markPaneUnread: unreadPane }
+  return { panes, worktrees: model.worktrees, markRead: read, markUnread: unread, toggle, entries: model.panes, acknowledgePane: ackPane, markPaneUnread: unreadPane, watching: watched?.paneId ?? null }
 }

@@ -1,6 +1,6 @@
 // 받은 함 분류 (LIFE-853) — 01-criteria 「C1 상태 표」 의 모든 행 · 정렬 · 줄 재료(C7ⓐ 의 제목 = 사이드바 행 제목).
 import { describe, expect, it } from 'vitest'
-import { inboxRows, type InboxRow } from './inbox.js'
+import { inboxRows, workerPaneIds, type InboxRow } from './inbox.js'
 import { inboxState, NOW, pane, repo, retained, unreadOf, workerLineage, worktree } from './inbox.fixture.js'
 import { emptyAgentState, recordAgentTransition } from './agent-state.js'
 import { buildAgentRows } from './sidebar-agents.js'
@@ -230,5 +230,16 @@ describe('재개된 세션의 남은 질문 — 상태 발행마다 (LIFE-867 C3
       { rows: ['waiting'], dot: 'waiting' },
       { rows: ['waiting'], dot: 'waiting' },
     ])
+  })
+})
+
+describe('includeWorkers (LIFE-854 — 데스크톱 알림이 워커의 대기를 본다)', () => {
+  it('기본은 워커를 뺀다(받은 함·폰 그대로), includeWorkers 면 워커 줄도 낸다 — 워커 집합은 workerPaneIds 하나', () => {
+    const state = inboxState({ repos: [repo([worktree({ path: WT, branch: 'a', panes: [blocked('w', 'permission'), pane('d', 'claude', { agentStatus: 'idle' })] })])], lineage: workerLineage(['w', 'd']) })
+    const unread = unreadOf({ d: NOW - 1000 })
+    expect(inboxRows({ state, unread })).toEqual([])
+    expect(inboxRows({ state, unread, includeWorkers: true }).map((row) => [row.kind, row.paneId])).toEqual([['waiting', 'w'], ['done', 'd']])
+    expect([...workerPaneIds(state)]).toEqual(['w', 'd'])
+    expect([...workerPaneIds({ orchestrationLineage: { state: 'unavailable', reason: 'unobserved' } })]).toEqual([])
   })
 })

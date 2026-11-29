@@ -8,19 +8,12 @@
 //   내장(`/System/Library/Sounds` 의 파일 — 레포 음원 0, Q4 (a)) = OS 알림 `silent` + 여기서 `afplay` 로 음량을 걸어 1회 재생.
 // · 권한 상태는 조회하지 않는다(G6·U6′ 사실 2) — 대체 토스트의 근거는 그 알림의 `failed` 또는 미지원뿐이다.
 import { execFile } from 'node:child_process'
+import type { DesktopNotifyEvent, DesktopNotifyRequest } from '../shared/desktop-notify.js'
 import type { NotificationSound } from '../shared/terminal-settings.js'
 
+export type { DesktopNotifyEvent, DesktopNotifyRequest }
+
 export const RETAIN_LIMIT = 50
-
-/** 렌더러가 보내는 알림 한 건. `id` 는 렌더러가 정한다 — 누름을 그 사건의 pane 으로 되돌리는 열쇠다. */
-export type DesktopNotifyRequest = { id: string; title: string; body: string; sound: NotificationSound; volume: number }
-
-export type DesktopNotifyEvent =
-  | { id: string; event: 'show' }
-  | { id: string; event: 'click' }
-  | { id: string; event: 'failed'; error: string }
-  /** 이 기계에서 OS 알림을 못 낸다(`Notification.isSupported()` false) — 렌더러가 토스트로 대신한다. */
-  | { id: string; event: 'unsupported' }
 
 /** Electron `Notification` 에서 쓰는 만큼 — 시험이 가짜를 넣는다. */
 export type NotificationLike = {
@@ -34,7 +27,7 @@ export type SoundFile = { id: Exclude<NotificationSound, 'system' | 'none'>; pat
 /** 내장 알림음 (Q4 (a)) — macOS 가 깔아 둔 시스템 사운드. 이름은 설정 값(`NotificationSound`)과 같다. */
 export const BUILTIN_SOUND_FILES: readonly SoundFile[] = [
   { id: 'glass', path: '/System/Library/Sounds/Glass.aiff' },
-  { id: 'ping', path: '/System/Library/Sounds/Ping.aiff' },
+  { id: 'tink', path: '/System/Library/Sounds/Tink.aiff' },
   { id: 'pop', path: '/System/Library/Sounds/Pop.aiff' },
   { id: 'hero', path: '/System/Library/Sounds/Hero.aiff' },
 ]

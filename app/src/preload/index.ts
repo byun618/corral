@@ -32,7 +32,8 @@ import type {
   UiPrefs,
   WorktreeActionResult,
 } from '../shared/types.js'
-import type { Settings, SettingsWriteResult } from '../shared/terminal-settings.js'
+import type { NotificationSound, Settings, SettingsWriteResult } from '../shared/terminal-settings.js'
+import type { DesktopNotifyEvent, DesktopNotifyRequest, NotifyDecisionLog } from '../shared/desktop-notify.js'
 import type { GhosttyImportPreview } from '../shared/ghostty-import.js'
 import type { WindowChrome } from '../shared/window-chrome.js'
 import type { TerminalRevealRequest, TerminalRevealResult, TerminalSearchRequest, TerminalSearchResult } from '../shared/terminal-search.js'
@@ -182,6 +183,11 @@ const EXPOSED = [
   'sessionHistoryResume',
   'sessionHistoryReveal',
   'preloadEnv',
+  'desktopNotify',
+  'onDesktopNotifyEvent',
+  'notifySoundPreview',
+  'openNotificationSettings',
+  'notifyLog',
 ]
 
 /**
@@ -443,6 +449,15 @@ const api: CorralApi = {
     return () => { ipcRenderer.removeListener('corral:terminalFocus', handler) }
   },
   terminalFocused: (id: string, paneId: string) => ipcRenderer.send('corral:terminalFocused', { id, paneId }),
+  desktopNotify: (request: DesktopNotifyRequest) => ipcRenderer.send('corral:desktopNotify', request),
+  onDesktopNotifyEvent: (listener: (event: DesktopNotifyEvent) => void) => {
+    const handler = (_event: unknown, event: DesktopNotifyEvent): void => listener(event)
+    ipcRenderer.on('corral:desktopNotifyEvent', handler)
+    return () => { ipcRenderer.removeListener('corral:desktopNotifyEvent', handler) }
+  },
+  notifySoundPreview: (input: { sound: NotificationSound; volume: number }) => ipcRenderer.send('corral:notifySoundPreview', input),
+  openNotificationSettings: () => ipcRenderer.send('corral:openNotificationSettings'),
+  notifyLog: (entry: NotifyDecisionLog) => ipcRenderer.send('corral:notifyLog', entry),
   onRevealPane: (listener: (paneId: string) => void) => {
     const handler = (_event: unknown, paneId: string): void => listener(paneId)
     ipcRenderer.on('corral:revealPane', handler)

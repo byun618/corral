@@ -75,8 +75,8 @@ export type Settings = {
 }
 
 /** 알림음 값 (LIFE-854 Q4) — 내장 넷은 `/System/Library/Sounds` 의 같은 이름 파일(`main/desktop-notify.ts` `BUILTIN_SOUND_FILES`). */
-export type NotificationSound = 'system' | 'none' | 'glass' | 'ping' | 'pop' | 'hero'
-export const NOTIFICATION_SOUND_VALUES: readonly NotificationSound[] = ['system', 'none', 'glass', 'ping', 'pop', 'hero']
+export type NotificationSound = 'system' | 'none' | 'glass' | 'tink' | 'pop' | 'hero'
+export const NOTIFICATION_SOUND_VALUES: readonly NotificationSound[] = ['system', 'none', 'glass', 'tink', 'pop', 'hero']
 
 /**
  * 기본 에이전트 값 다섯(LIFE-515 K1ⓐ). Orca 198 `defaultAgent: TuiAgent | 'blank' | null` 에 대응한다 — Orca 의 `null`(자동)은 문자열 `'auto'` 로 둔다

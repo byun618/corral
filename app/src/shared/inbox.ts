@@ -48,11 +48,21 @@ export type InboxInput = {
   state: Pick<AppState, 'repos' | 'retainedAgents' | 'orchestrationLineage' | 'integrations' | 'home'>
   /** 안 읽음 장부의 pane 항목(`UnreadModel.panes`) — 사이드바 굵기와 같은 집합. 닫힌 탭의 것도 담긴다. */
   unread: ReadonlyMap<string, { at: number }>
+  /**
+   * 워커 pane 도 줄로 낸다 (LIFE-854 데스크톱 알림 — 워커의 대기는 알린다, 묶음 게이트 ⓪). 받은 함·폰은 넘기지 않는다(워커를 뺀다).
+   * 워커인지는 부른 쪽이 `workerPaneIds` 로 가른다 — 같은 계보 규칙 하나.
+   */
+  includeWorkers?: boolean
+}
+
+/** 워커 pane — 계보 `ready` 의 `entries[].paneId`. 계보를 모르면(`unavailable`) 빈 집합(가리지 않는다, Q6 (a)). */
+export function workerPaneIds(state: Pick<AppState, 'orchestrationLineage'>): ReadonlySet<string> {
+  return new Set(state.orchestrationLineage.state === 'ready' ? state.orchestrationLineage.entries.map((entry) => entry.paneId) : [])
 }
 
 export function inboxRows(input: InboxInput): InboxRow[] {
   const { state, unread } = input
-  const workers = new Set(state.orchestrationLineage.state === 'ready' ? state.orchestrationLineage.entries.map((entry) => entry.paneId) : [])
+  const workers = input.includeWorkers === true ? new Set<string>() : workerPaneIds(state)
   const unreadPanes = new Set(unread.keys())
   const livePaneIds = livePaneIdsOf(state.repos)
   const retainedOf = retainedByWorktree({ repos: state.repos, retained: state.retainedAgents })

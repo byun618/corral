@@ -21,6 +21,19 @@ describe('C3 추천 접두사', () => {
     for (const entry of cases) expect(suggestLocalPrefix({ name: entry.name, taken: entry.taken }), `${entry.name} / ${entry.taken.join(',')}`).toBe(entry.expected)
   })
 
+  it('낱말 = 공백·-·_·. 로 자른 덩어리 중 ASCII 영문자로 시작하는 것, 낱말 안의 ASCII 영숫자만 (r1 F)', () => {
+    const cases: { name: string; expected: string | null }[] = [
+      { name: '3D Printing', expected: 'PRIN' },
+      { name: 'naïve plan', expected: 'NP' },
+      { name: 'Café', expected: 'CAF' },
+      { name: 'Café Menu', expected: 'CM' },
+      { name: 'home-renovation_plan.v2', expected: 'HRPV' },
+      { name: '3D', expected: null },
+      { name: 'Ärger Box', expected: 'BOX' },
+    ]
+    for (const entry of cases) expect(suggestLocalPrefix({ name: entry.name, taken: [] }), entry.name).toBe(entry.expected)
+  })
+
   it('10자 경계 — 머리글자가 10자를 넘으면 자르고, 숫자를 붙일 때도 10자를 넘지 않는다', () => {
     const long = 'a b c d e f g h i j k l'
     expect(suggestLocalPrefix({ name: long, taken: [] })).toBe('ABCDEFGHIJ')

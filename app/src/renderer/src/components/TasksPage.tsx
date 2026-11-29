@@ -413,13 +413,18 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     const connection = settings?.connections.find((entry) => entry.id === connectionId)
     return connection !== undefined && connection.capabilities?.spaceCreate.state === 'on' && connection.spaces !== null
   }
+  /** 폼이 만들기 답을 기다리는 중 — 그동안 배경 클릭으로 닫지 않는다(답·전환을 버리지 않게, LIFE-860 r1 H). */
+  const [spaceCreateBusy, setSpaceCreateBusy] = useState(false)
   // 페이지가 닫히면 만들기 모달·인라인 입력도 닫는다 — 보이지 않는 모달이 앱의 Esc 를 가로채지 않게(R1-I). 글은 초안으로 남는다.
+  // 스페이스 만들기 모달도 같다(LIFE-860 r1 A) — 남으면 `overlay` 가 참으로 남아 앱 단축키·터미널 포커스를 막는다. 답이 늦게 오면 폼이 없어 버려지고, 전환도 `adoptSpace` 의 열림 조건이 버린다.
   const closeCreate = creator.close
   const closeInline = creator.closeInline
   useEffect(() => {
     if (open) return
     closeCreate()
     closeInline()
+    setSpaceCreate(null)
+    setSpaceCreateBusy(false)
   }, [open, closeCreate, closeInline])
 
   // 끄는 행 — 끌기 id 는 `(연결, 작업 id)`(R1-L). 놓기 판정은 이 행을 **인자로** 받는다(R1-A: 놓기 전에 지우면 판정이 idle 로 끝났다).
@@ -1016,14 +1021,16 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       </div>
       <QuickCreateModal model={creator} yieldKeys={yieldKeys} />
       {spaceCreate !== null && spaceCreateConnection !== null ? (
-        <div className="modal-scrim" data-modal-scrim="" data-space-create-modal="" onClick={() => setSpaceCreate(null)}>
+        <div className="modal-scrim" data-modal-scrim="" data-space-create-modal="" onClick={() => { if (!spaceCreateBusy) setSpaceCreate(null) }}>
           <div className="modal modal-create" role="dialog" aria-label="스페이스 만들기" onClick={(event) => event.stopPropagation()}>
             <SpaceCreateForm
               connectionId={spaceCreate.connectionId}
               taken={takenPrefixes(spaceCreateConnection.spaces)}
+              onBusyChange={setSpaceCreateBusy}
               onCancel={() => setSpaceCreate(null)}
               onCreated={(created) => {
                 setSpaceCreate(null)
+                setSpaceCreateBusy(false)
                 page.adoptSpace({ connectionId: spaceCreate.connectionId, spaceKey: created.key, origin: spaceCreate.origin })
               }}
             />

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { resolveWorkLink } from '../../shared/work-link.js'
 import { LOCAL_CAPABILITIES } from '../../shared/local-work.js'
-import { readWorkCall, type WorkCall, type WorkResponse } from '../../shared/work.js'
+import { readWorkCall, type WorkCall, type WorkResponse, type WorkSpace } from '../../shared/work.js'
 import type { Invocation, RpcResponse } from '../../runtime/contracts.js'
 import { localDbPath } from '../../runtime/local-work/db.js'
 import { localWorkModule, type LocalWorkModule } from '../../runtime/local-work/index.js'
@@ -15,7 +15,7 @@ import { startRuntime } from '../../runtime/server.js'
 import { jiraSourceEntry } from './jira-source.js'
 import { laSourceEntry } from './la-source.js'
 import { localSourceEntry } from './local-source.js'
-import type { WorkSourceClient, WorkSourceEntry } from './source.js'
+import type { WorkOutcome, WorkSourceClient, WorkSourceEntry } from './source.js'
 import { FAKE_LA_TOKEN, workHarness } from './test-kit.js'
 
 const cleanups: (() => void | Promise<void>)[] = []
@@ -223,6 +223,39 @@ describe('C5 만들기 뒤 연결 요약 — 연결 테스트 없이 새 행', (
   })
 })
 
+describe('C5 늦은 목록 읽기 — 만들기보다 먼저 시작한 목록이 새 스페이스를 덮지 않는다 (r1 E)', () => {
+  it('목록 읽기(새 스페이스 없음)가 만들기 뒤에 도착해도 요약에 새 스페이스가 남는다', async () => {
+    const deferred: ((outcome: WorkOutcome) => void)[] = []
+    let lists = 0
+    const space: WorkSpace = { key: 'new', name: 'New', color: null, description: null, openCount: 0, role: 'regular', capabilities: {}, keyPrefix: 'NEW' }
+    const client: WorkSourceClient = {
+      capabilities: () => LOCAL_CAPABILITIES,
+      close: () => {},
+      call: (call: WorkCall): Promise<WorkOutcome> => {
+        if (call.op === 'listSpaces') {
+          lists += 1
+          if (lists === 1) return Promise.resolve({ ok: true, result: { op: 'listSpaces', spaces: [], capabilities: LOCAL_CAPABILITIES } })
+          return new Promise((resolve) => { deferred.push(resolve) })
+        }
+        if (call.op === 'createSpace') return Promise.resolve({ ok: true, result: { op: 'createSpace', space } })
+        return Promise.resolve({ ok: false, error: { kind: 'unsupported', message: 'x', status: null } })
+      },
+    }
+    const entry: WorkSourceEntry = { descriptor: { id: 'race-local', name: 'x', mono: 'X', addLabel: '+', formTitle: 'x', accountFields: [], tokenLabel: 't', tokenHint: null, tokenPrefix: null, keyPattern: null, queryPattern: null, credential: 'none' }, create: () => client, defaultConnection: true }
+    const harness = workHarness({ entries: [entry] })
+    const connectionId = harness.store.data.connections[0]?.id ?? ''
+    const keys = () => harness.service.settings().connections[0]?.spaces?.map((entry) => entry.key)
+    await harness.service.request({ requestId: 'a', connectionId, call: { op: 'listSpaces' } })
+    const stale = harness.service.request({ requestId: 'b', connectionId, call: { op: 'listSpaces' } })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(await harness.service.request({ requestId: 'c', connectionId, call: { op: 'createSpace', name: 'New', prefix: 'NEW' } })).toMatchObject({ ok: true })
+    expect(keys()).toEqual(['new'])
+    deferred[0]?.({ ok: true, result: { op: 'listSpaces', spaces: [], capabilities: LOCAL_CAPABILITIES } })
+    await stale
+    expect(keys(), '만들기보다 먼저 시작한 목록이 새 스페이스를 지웠다(spacesTicket)').toEqual(['new'])
+  })
+})
+
 describe('C9 키 모양 재방송 · 자동 연결 (H1 = A)', () => {
   it('ⓐ 만들기 직후 재기동 없이 keyPattern 이 새 접두사를 포함하고 설정·트리를 다시 낸다 ⓑ 로컬뿐: NEWP-1-x 는 만들기 전 null → 뒤 자동 연결', async () => {
     const { harness, localId, send } = localSetup()
@@ -260,7 +293,7 @@ describe('C9 키 모양 재방송 · 자동 연결 (H1 = A)', () => {
     expect(await harness.service.request({ requestId: 'm', connectionId: localId, call: { op: 'createSpace', name: 'Life', prefix: 'LIFE' } })).toMatchObject({ ok: false, error: { kind: 'rejected' } })
     expect(await harness.service.request({ requestId: 'n', connectionId: localId, call: { op: 'createSpace', name: 'Life', prefix: 'LIFE2' } })).toMatchObject({ ok: true })
     const resolve = (branch: string) => resolveWorkLink({ branch, explicit: null, suppressed: false, defaultConnectionId: null, connections: harness.service.linkConnections() })
-    expect(resolve('LIFE-860-local-space')).toMatchObject({ connectionId: 'la-conn', key: 'LIFE-860' })
+    expect(resolve('LIFE-4242-demo-branch')).toMatchObject({ connectionId: 'la-conn', key: 'LIFE-4242' })
     expect(resolve('LIFE2-1-x')).toMatchObject({ connectionId: localId, key: 'LIFE2-1' })
   })
 })

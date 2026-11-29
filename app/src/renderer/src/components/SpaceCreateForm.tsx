@@ -28,9 +28,11 @@ export type SpaceCreateFormProps = {
   taken: readonly string[]
   onCreated: (space: WorkSpace) => void
   onCancel: () => void
+  /** 만들기 답을 기다리는 중인가 — 감싼 쪽(모달)이 그동안 배경 클릭으로 닫지 않게. */
+  onBusyChange?: (busy: boolean) => void
 }
 
-export function SpaceCreateForm({ connectionId, taken, onCreated, onCancel }: SpaceCreateFormProps): React.JSX.Element {
+export function SpaceCreateForm({ connectionId, taken, onCreated, onCancel, onBusyChange }: SpaceCreateFormProps): React.JSX.Element {
   const [name, setName] = useState('')
   /** 사람이 친 접두사 — null 이면 아직 손대지 않음(추천을 보인다). */
   const [typed, setTyped] = useState<string | null>(null)
@@ -38,10 +40,13 @@ export function SpaceCreateForm({ connectionId, taken, onCreated, onCancel }: Sp
   const [error, setError] = useState<WorkError | null>(null)
   const nameInput = useRef<HTMLInputElement>(null)
   const alive = useRef(true)
+  // setup 에서 다시 참으로 — StrictMode(개발 실행)는 setup·cleanup·setup 을 한 번 더 돌린다. cleanup 만 두면 alive 가 거짓으로 남아 답을 버린다(r1 D).
   useEffect(() => {
+    alive.current = true
     nameInput.current?.focus()
     return () => { alive.current = false }
   }, [])
+  useEffect(() => { onBusyChange?.(busy) }, [busy, onBusyChange])
 
   const suggestion = suggestLocalPrefix({ name, taken })
   const prefix = typed ?? suggestion ?? ''

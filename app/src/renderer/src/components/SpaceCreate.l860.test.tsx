@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 // LIFE-860 C4·C5·C6·C7 — 스페이스 만들기 폼(같은 폼 하나)과 진입 셋(설정 카드 · 작업 페이지 스페이스 메뉴 · 첫 실행 빈 화면).
 // 가짜 preload(`window.corral`) — 만들기 답과 설정 push 를 따로 풀어 「어느 쪽이 먼저 오나」 장면을 만든다. 출처 id 는 중립 이름, 스페이스 이름은 지어낸 것.
-import { act, createElement } from 'react'
+import { act, createElement, StrictMode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { WorkCapabilities, WorkConnectionSummary, WorkRequest, WorkResponse, WorkSettingsState, WorkSourceDescriptor, WorkSpace, WorkSpaceToggle } from '../../../shared/work.js'
 import { ConnectionsSection } from './ConnectionsSection.js'
+import { SpaceCreateForm } from './SpaceCreateForm.js'
 import { TasksPageInPanel } from './TasksPage.harness.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
@@ -272,11 +273,61 @@ describe('C6 진입 ② 작업 페이지 스페이스 메뉴', () => {
   })
 })
 
+describe('r1 A·D·H — 모달 표지 · StrictMode · 만드는 중 배경 클릭', () => {
+  it('A 모달을 연 채 페이지가 닫히면(open 거짓) 스페이스 만들기 모달이 없어지고 onModalChange 마지막 값이 false', async () => {
+    state = { ...state, connections: [FREE_CONN([toggle({ key: 'u1', name: 'Demo', keyPrefix: 'DEMO' })])] }
+    const modal: boolean[] = []
+    const props = { repos: [], activeRepoRoot: null, shortcut: '⌘I', yieldKeys: false, onClose: () => {}, onOpenSettings: () => {}, onOpenWorktree: () => {}, onModalChange: (value: boolean) => { modal.push(value) } }
+    act(() => root.render(createElement(TasksPageInPanel, { ...props, open: true })))
+    await settle()
+    click('[data-space-switch]')
+    click('[data-space-create-open="c-free"]')
+    expect(q('[data-space-create-modal]')).not.toBeNull()
+    expect(modal.at(-1)).toBe(true)
+    act(() => root.render(createElement(TasksPageInPanel, { ...props, open: false })))
+    await settle()
+    expect(q('[data-space-create-modal]'), '닫힌 페이지에 모달이 남았다').toBeNull()
+    expect(modal.at(-1), '닫힌 페이지가 앱 단축키를 계속 막는다').toBe(false)
+  })
+
+  it('D StrictMode(개발 실행) 안에서도 만들기가 끝까지 간다 — onCreated 호출, 「만드는 중…」 에 멈추지 않음', async () => {
+    let made = 0
+    act(() => root.render(createElement(StrictMode, null, createElement(SpaceCreateForm, { connectionId: 'c-free', taken: [], onCreated: () => { made += 1 }, onCancel: () => {} }))))
+    await settle()
+    type({ selector: '[data-space-create-name]', value: 'Gardening' })
+    await submit()
+    await resolveCreate(created(SPACE({ key: 'u-gard', name: 'Gardening', keyPrefix: 'GARD' })))
+    expect(made, 'StrictMode 이중 setup 뒤 alive 가 거짓으로 남았다').toBe(1)
+    expect(button('[data-space-create-save]').textContent).not.toBe('만드는 중…')
+  })
+
+  it('H 만드는 중(답 기다림) 배경 클릭은 폼을 닫지 않는다 — 답이 오면 전환한다 · 기다리지 않을 때 배경 클릭은 닫는다', async () => {
+    state = { ...state, connections: [FREE_CONN([toggle({ key: 'u1', name: 'Demo', keyPrefix: 'DEMO' })])] }
+    await renderPage()
+    click('[data-space-switch]')
+    click('[data-space-create-open="c-free"]')
+    type({ selector: '[data-space-create-name]', value: 'Gardening' })
+    await submit()
+    act(() => { q('[data-space-create-modal]')?.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(q('[data-space-create-modal]'), '만드는 중 배경 클릭이 폼을 닫았다').not.toBeNull()
+    const space = SPACE({ key: 'u-gard', name: 'Gardening', keyPrefix: 'GARD' })
+    await resolveCreate(created(space))
+    await push(withSpace(space))
+    expect(q('[data-tasks-page]')?.getAttribute('data-tasks-space')).toBe('c-free::u-gard')
+    click('[data-space-switch]')
+    click('[data-space-create-open="c-free"]')
+    act(() => { q('[data-space-create-modal]')?.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    expect(q('[data-space-create-modal]')).toBeNull()
+  })
+})
+
 describe('C7 첫 실행 — 연결 구성 × 스페이스 수 × 목록 앎/모름', () => {
   const cases: { name: string; connections: () => WorkConnectionSummary[]; expected: 'first-space' | 'no-connection' | null }[] = [
     { name: 'ⓐ 로컬 하나 · 스페이스 0 · 목록 앎 → 첫 실행', connections: () => [FREE_CONN([])], expected: 'first-space' },
     { name: 'ⓑ 로컬 하나 · 목록 모름(null) → 그리지 않음', connections: () => [FREE_CONN(null)], expected: null },
     { name: 'ⓒ 토큰 연결 + 로컬 0 → base 그대로(첫 실행 아님)', connections: () => [FREE_CONN([]), TOKEN_CONN], expected: null },
+    // r1 B — 「로컬만」 조건을 지킨다: 토큰 연결도 스페이스가 0 이면, 「스페이스 수」 만 보는 판정은 첫 실행으로 잘못 간다. base 도 이 구성은 연결 없음 안내가 아니다(토큰 연결이 있다).
+    { name: 'ⓒ 토큰 연결(스페이스 0) + 로컬 0 → 첫 실행 아님 · base 그대로', connections: () => [FREE_CONN([]), { ...TOKEN_CONN, spaces: [] }], expected: null },
     { name: 'ⓓ 연결 0 → 연결 설정 열기', connections: () => [], expected: 'no-connection' },
     { name: 'ⓔ 로컬 스페이스 1 → 첫 실행 없음', connections: () => [FREE_CONN([toggle({ key: 'u1', name: 'Demo', keyPrefix: 'DEMO' })])], expected: null },
     { name: '능력 꺼진 자격 없는 연결 · 0 → 연결 없음 안내(만들기를 안내하지 않는다)', connections: () => [FREE_CONN([], CAPS_OFF)], expected: 'no-connection' },

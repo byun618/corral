@@ -24,6 +24,10 @@ function BellGlyph(): React.JSX.Element {
   )
 }
 
+// ⌘B 로 머리가 바뀌어 버튼이 새로 마운트될 때, 앞 패널 안에 포커스가 있었으면 새 패널로 넘긴다(r3 Y).
+// 앞 버튼이 내려갈 때(패널 DOM 이 빠지기 전) 세우고 새 버튼이 마운트에서 읽고 지운다. 터미널 포커스면 넘길 것이 없다(r2 R 그대로).
+let panelFocusHandoff = false
+
 export function InboxButton({ inbox }: { inbox: Inbox }): React.JSX.Element {
   const buttonRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
@@ -60,6 +64,17 @@ export function InboxButton({ inbox }: { inbox: Inbox }): React.JSX.Element {
     if (!open) focusOnOpen.current = false
     wasOpen.current = open
   }, [open])
+  useLayoutEffect(
+    () => () => {
+      panelFocusHandoff = panelRef.current?.contains(document.activeElement) === true
+    },
+    [],
+  )
+  useEffect(() => {
+    if (panelFocusHandoff && open) focusOnOpen.current = true
+    panelFocusHandoff = false
+    // 마운트 때 한 번만 — 그 뒤 open 전이는 위 효과가 본다.
+  }, [])
   useEffect(() => {
     if (!focusOnOpen.current || anchor === null) return
     focusOnOpen.current = false
@@ -107,8 +122,6 @@ export function InboxButton({ inbox }: { inbox: Inbox }): React.JSX.Element {
   }, [open, close])
 
   const label = inboxButtonLabel(inbox.count)
-  // 줄 시각 — 위에서 30초 시계를 내린다(r1 G — 사이드바 `SessionRow` 와 같은 꼴·같은 주기). 패널을 연 동안 「N분 전」 이 늘어난다.
-  const now = useNowTick()
   return (
     <>
       <button
@@ -152,17 +165,25 @@ export function InboxButton({ inbox }: { inbox: Inbox }): React.JSX.Element {
               {inbox.rows.length === 0 ? (
                 <div className="inbox-empty" data-inbox-empty="">{INBOX_EMPTY}</div>
               ) : (
-                <ul className="inbox-list" data-inbox-list="">
-                  {inbox.rows.map((item, index) => (
-                    <InboxLine key={item.row.key} item={item} inbox={inbox} now={now} onFocus={() => (focusedRow.current = index)} />
-                  ))}
-                </ul>
+                <InboxList inbox={inbox} onFocusRow={(index) => (focusedRow.current = index)} />
               )}
             </div>,
             document.body,
           )
         : null}
     </>
+  )
+}
+
+// 줄 시각 — 30초 시계(r1 G — 사이드바 `SessionRow` 와 같은 꼴·같은 주기). 패널이 열린 동안만 마운트돼 그동안만 돈다(r3 AA).
+function InboxList({ inbox, onFocusRow }: { inbox: Inbox; onFocusRow: (index: number) => void }): React.JSX.Element {
+  const now = useNowTick()
+  return (
+    <ul className="inbox-list" data-inbox-list="">
+      {inbox.rows.map((item, index) => (
+        <InboxLine key={item.row.key} item={item} inbox={inbox} now={now} onFocus={() => onFocusRow(index)} />
+      ))}
+    </ul>
   )
 }
 

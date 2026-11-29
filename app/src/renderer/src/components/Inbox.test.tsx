@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // 받은 함 버튼·패널 (LIFE-853) — C6ⓑ 라벨(수 포함) · ⓒ 빈 화면 · ⓓ Escape 로 닫고 벨로 포커스 · 줄 누름·모두 읽음·되돌리기가 훅 함수를 부른다.
 // 실제 창 회차(접힌 머리·캡처)는 최종 관문 몫.
-import { act, createElement, useState } from 'react'
+import { act, createElement, Fragment, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { InboxRow } from '../../../shared/inbox.js'
@@ -34,6 +34,14 @@ function Harness({ rows, initialOpen = false }: { rows: InboxViewRow[]; initialO
   const [open, setOpen] = useState(initialOpen)
   const inbox: Inbox = { open, rows, count: rows.filter((item) => !item.read).length, setOpen, ...calls }
   return createElement(InboxButton, { inbox })
+}
+
+/** App.tsx 머리 삼항 모양 — 접힘이면 div, 펼침이면 Fragment 라 ⌘B 때 버튼이 새로 마운트된다(fix2-remount-probe). */
+function ShapeHarness({ rows, collapsed }: { rows: InboxViewRow[]; collapsed: boolean }): React.JSX.Element {
+  const inbox: Inbox = { open: true, rows, count: rows.length, setOpen: () => undefined, ...calls }
+  const button = createElement(InboxButton, { inbox })
+  // 뒤에 형제(main-area)가 있어야 한다 — 형제 없는 맨 위 Fragment 는 React 가 풀어 같은 div 로 재사용한다.
+  return createElement('div', null, collapsed ? createElement('div', { className: 'is-collapsed' }, button) : createElement(Fragment, null, createElement('div', null, button)), createElement('div', { className: 'main-area' }))
 }
 
 function CountHarness({ count }: { count: number }): React.JSX.Element {
@@ -137,6 +145,66 @@ describe('받은 함 버튼·패널', () => {
     act(() => button?.click())
     act(() => button?.click())
     expect(document.activeElement).toBe(document.querySelector('[data-inbox-panel]'))
+  })
+  it('(r3 Y) 패널 안 포커스 중 새로 마운트되면(⌘B 머리 바뀜) 새 패널로 포커스 — 터미널 포커스면 그대로(r2 R)', () => {
+    const rows: InboxViewRow[] = [{ row: done, current: false, read: false }]
+    act(() => root?.render(createElement(ShapeHarness, { rows, collapsed: false })))
+    const first = document.querySelector<HTMLButtonElement>('.inbox-row-main')
+    act(() => first?.focus())
+    expect(document.activeElement).toBe(first)
+    act(() => root?.render(createElement(ShapeHarness, { rows, collapsed: true })))
+    const panel = document.querySelector('[data-inbox-panel]')
+    expect(panel).not.toBeNull()
+    expect(document.activeElement).toBe(panel)
+    // 터미널 포커스 중이면 다시 바꿔 마운트돼도 터미널 그대로.
+    const term = document.createElement('textarea')
+    document.body.append(term)
+    act(() => term.focus())
+    act(() => root?.render(createElement(ShapeHarness, { rows, collapsed: false })))
+    expect(document.querySelector('[data-inbox-panel]')).not.toBeNull()
+    expect(document.activeElement).toBe(term)
+  })
+  it('(r3 X) 머리가 inert 로 덮이면(팔레트·빠른 열기) 패널이 닫힌다', async () => {
+    const button = mount([{ row: done, current: false, read: false }])
+    act(() => button.click())
+    expect(document.querySelector('[data-inbox-panel]')).not.toBeNull()
+    await act(async () => {
+      host?.setAttribute('inert', '')
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(document.querySelector('[data-inbox-panel]')).toBeNull()
+  })
+  it('(r3 X) 열린 동안 창 크기가 바뀌면 자리를 다시 잡는다', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => DOMRect.fromRect({ x: 600, y: 10, width: 24, height: 24 }))
+    const width = window.innerWidth
+    try {
+      Reflect.set(window, 'innerWidth', 1024)
+      const button = mount([{ row: done, current: false, read: false }])
+      act(() => button.click())
+      const panel = (): HTMLElement | null => document.querySelector<HTMLElement>('[data-inbox-panel]')
+      expect(panel()?.style.left).toBe('600px')
+      act(() => {
+        Reflect.set(window, 'innerWidth', 700)
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(panel()?.style.left).toBe('312px')
+    } finally {
+      Reflect.set(window, 'innerWidth', width)
+      vi.restoreAllMocks()
+    }
+  })
+  it('(r3 AA) 30초 시계는 패널이 열린 동안만 돈다', () => {
+    vi.useFakeTimers()
+    try {
+      const button = mount([{ row: done, current: false, read: false }])
+      expect(vi.getTimerCount()).toBe(0)
+      act(() => button.click())
+      expect(vi.getTimerCount()).toBe(1)
+      act(() => button.click())
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('C6ⓓ Escape 로 닫고 포커스는 벨로 · 바깥 누름으로도 닫힌다', () => {
     const button = mount([{ row: done, current: false, read: false }])

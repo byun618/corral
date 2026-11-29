@@ -39,9 +39,13 @@ function moduleInvoke(module: LocalWorkModule) {
   }
 }
 
-function localEntry(): WorkSourceEntry {
+function localEntry({ prefixes = [] }: { prefixes?: string[] } = {}): WorkSourceEntry {
   const module = localWorkModule(tempDir())
   cleanups.push(() => module.close())
+  for (const prefix of prefixes) {
+    const inserted = module.store().insertSpace({ prefix, name: `${prefix} space` })
+    if (!inserted.ok) throw new Error(inserted.error.message)
+  }
   return localSourceEntry({ invoke: () => moduleInvoke(module) })
 }
 
@@ -152,18 +156,108 @@ describe('C6 기본 로컬 연결', () => {
   })
 })
 
-describe('C9 브랜치 자동 연결 회귀 0 — LA + 로컬, 기본 연결 없음', () => {
-  it('ⓐ LIFE-… 브랜치는 LA 로(base 와 같음) ⓑ 로컬 키 모양 브랜치는 로컬로', async () => {
-    const harness = workHarness({ entries: [LA_ENTRY, localEntry()] })
-    // LA 행은 파일에 있는 모양 그대로 둔다(자동 연결 해석은 금고·네트워크를 쓰지 않는다).
-    harness.store.data.connections.push({ id: 'la-conn', sourceId: 'la', addedAt: 1, tokenTail: FAKE_LA_TOKEN.slice(-4), sealed: 'eA==', hiddenSpaceKeys: [], account: {} })
+describe('C6ⓔ 연결 파일 읽기가 깨끗하지 않으면 심지 않고 쓰지 않는다', () => {
+  const cases: [string, string][] = [
+    ['파싱 실패', '{ "version": 1, "connections": [ broken'],
+    ['판 다름', JSON.stringify({ version: 2, connections: [], repoDefaults: {} })],
+    ['버린 행', JSON.stringify({ version: 1, connections: [{ id: 'la-1', sourceId: 'la', addedAt: 1, tokenTail: 'ab12', sealed: '', hiddenSpaceKeys: [] }], repoDefaults: {} })],
+    ['판 없음', JSON.stringify({ connections: [], repoDefaults: {} })],
+  ]
+  for (const [name, text] of cases) {
+    it(name, () => {
+      const dir = tempDir()
+      const file = path.join(dir, 'work-connections.json')
+      fs.writeFileSync(file, text)
+      const before = fs.readFileSync(file)
+      const previous = process.env.CORRAL_WORK_CONNECTIONS
+      delete process.env.CORRAL_WORK_CONNECTIONS
+      cleanups.push(() => { if (previous !== undefined) process.env.CORRAL_WORK_CONNECTIONS = previous })
+      const store = new WorkConnectionStore(dir)
+      store.load()
+      expect(store.clean()).toBe(false)
+      const work = service({ store, cipher: new FakeCipher(), entries: [LA_ENTRY, localEntry()] })
+      expect(work.settings().connections.some((connection) => connection.sourceId === 'local')).toBe(false)
+      expect(fs.readFileSync(file).equals(before)).toBe(true)
+      expect(fs.readdirSync(dir)).toEqual(['work-connections.json'])
+    })
+  }
+
+  it('깨끗한 파일(기존 행 그대로 읽힘)은 심는다 — 대조', () => {
+    const dir = tempDir()
+    fs.writeFileSync(path.join(dir, 'work-connections.json'), JSON.stringify({ version: 1, connections: [], repoDefaults: {} }))
+    const previous = process.env.CORRAL_WORK_CONNECTIONS
+    delete process.env.CORRAL_WORK_CONNECTIONS
+    cleanups.push(() => { if (previous !== undefined) process.env.CORRAL_WORK_CONNECTIONS = previous })
+    const store = new WorkConnectionStore(dir)
+    store.load()
+    expect(store.clean()).toBe(true)
+    expect(service({ store, cipher: new FakeCipher(), entries: [localEntry()] }).settings().connections.map((connection) => connection.sourceId)).toEqual(['local'])
+  })
+})
+
+describe('C9 브랜치 자동 연결 회귀 0 — 기본 연결 없음, 로컬 키 모양 = 지금 있는 스페이스 접두사', () => {
+  const JIRA_ENTRY = jiraSourceEntry()
+  /** 하네스 + 토큰 출처 행(파일에 있는 모양 그대로 — 자동 연결 해석은 금고·네트워크를 쓰지 않는다) + 로컬 접두사 캐시를 채운 연결 목록. */
+  async function linkSetup({ token, prefixes }: { token: ('la' | 'jira')[]; prefixes: string[] }) {
+    const entries = [...token.map((id) => (id === 'la' ? LA_ENTRY : JIRA_ENTRY)), localEntry({ prefixes })]
+    const harness = workHarness({ entries })
+    for (const id of token) harness.store.data.connections.push({ id: `${id}-conn`, sourceId: id, addedAt: 1, tokenTail: FAKE_LA_TOKEN.slice(-4), sealed: 'eA==', hiddenSpaceKeys: [], account: {} })
+    const localId = harness.store.data.connections.find((row) => row.sourceId === 'local')?.id ?? ''
+    // 로컬 연산 한 번 — 답에 실린 접두사로 키 모양 캐시가 찬다.
+    expect(await harness.service.request({ requestId: 'warm', connectionId: localId, call: { op: 'listSpaces' } })).toMatchObject({ ok: true })
     const connections = harness.service.linkConnections()
-    const localId = connections.find((row) => row.sourceId === 'local')?.id ?? ''
-    expect(connections.map((row) => row.sourceId).sort()).toEqual(['la', 'local'])
     const resolve = (branch: string) => resolveWorkLink({ branch, explicit: null, suppressed: false, defaultConnectionId: null, connections })
+    return { harness, connections, localId, resolve }
+  }
+
+  it('ⓐ LIFE-… 브랜치는 LA 로(base 와 같음) ⓑ 로컬 키 모양 브랜치는 로컬로', async () => {
+    const { connections, localId, resolve } = await linkSetup({ token: ['la'], prefixes: ['DEMO'] })
+    expect(connections.map((row) => row.sourceId).sort()).toEqual(['la', 'local'])
     expect(resolve('LIFE-859-local-store')).toMatchObject({ mode: 'auto', connectionId: 'la-conn', key: 'LIFE-859' })
     expect(resolve('DEMO-3-x')).toMatchObject({ mode: 'auto', connectionId: localId, key: 'DEMO-3' })
     // base 동작 대조 — LA 하나만 있을 때도 같은 결과(work-link.ts 「유일 일치」).
     expect(resolveWorkLink({ branch: 'LIFE-859-local-store', explicit: null, suppressed: false, defaultConnectionId: null, connections: connections.filter((row) => row.sourceId === 'la') })).toMatchObject({ connectionId: 'la-conn' })
+  })
+
+  it('ⓓ① Jira + 로컬(DEMO): CORE-12-x 는 Jira CORE-12 (base 와 같음) ④ PROJ_X-1-y 는 Jira PROJ_X-1 — 로컬이 X-1 을 집지 않는다', async () => {
+    const { resolve } = await linkSetup({ token: ['jira'], prefixes: ['DEMO', 'X'] })
+    expect(resolve('CORE-12-x')).toMatchObject({ connectionId: 'jira-conn', key: 'CORE-12' })
+    expect(resolve('PROJ_X-1-y')).toMatchObject({ connectionId: 'jira-conn', key: 'PROJ_X-1' })
+  })
+
+  it('ⓓ② LA + 로컬(DEMO): CORE-12-x 는 null (base 와 같음) ③ 로컬만: PR·CVE·V2 브랜치는 null', async () => {
+    expect((await linkSetup({ token: ['la'], prefixes: ['DEMO'] })).resolve('CORE-12-x')).toBeNull()
+    const { resolve } = await linkSetup({ token: [], prefixes: ['DEMO'] })
+    for (const branch of ['fix/PR-123-typo', 'hotfix/CVE-2024-12345', 'feature/V2-3-x']) expect(resolve(branch), branch).toBeNull()
+    expect(resolve('feature/DEMO-7-x')).toMatchObject({ key: 'DEMO-7' })
+  })
+
+  it('ⓓ⑤ 로컬 스페이스 0 개면 로컬은 어떤 브랜치에도 붙지 않는다 — 키 모양 null', async () => {
+    const { connections, resolve } = await linkSetup({ token: [], prefixes: [] })
+    expect(connections.find((row) => row.sourceId === 'local')?.keyPattern).toBeNull()
+    for (const branch of ['DEMO-1-x', 'CORE-12-x', 'A-1']) expect(resolve(branch), branch).toBeNull()
+  })
+
+  it('ⓓ 스페이스 목록이 바뀌면 다음 해석에 반영된다 — 설정 상태도 다시 알린다', async () => {
+    const dir = tempDir()
+    const module = localWorkModule(dir)
+    cleanups.push(() => module.close())
+    const harness = workHarness({ entries: [localSourceEntry({ invoke: () => moduleInvoke(module) })] })
+    const localId = harness.store.data.connections[0]?.id ?? ''
+    await harness.service.request({ requestId: 'a', connectionId: localId, call: { op: 'listSpaces' } })
+    expect(harness.service.linkConnections()[0]?.keyPattern).toBeNull()
+    const emitted = harness.emitted.length
+    module.store().insertSpace({ prefix: 'NEW', name: 'New' })
+    await harness.service.request({ requestId: 'b', connectionId: localId, call: { op: 'listSpaces' } })
+    expect(harness.emitted.length).toBeGreaterThan(emitted)
+    expect(harness.service.settings().sources.find((source) => source.id === 'local')?.keyPattern).toMatch(/NEW/)
+    expect(resolveWorkLink({ branch: 'NEW-2-x', explicit: null, suppressed: false, defaultConnectionId: null, connections: harness.service.linkConnections() })).toMatchObject({ key: 'NEW-2' })
+  })
+
+  it('ⓓ 기동 직후(캐시 모름) 키 모양을 물으면 한 번 읽어 채운다 — 그동안은 null', async () => {
+    const harness = workHarness({ entries: [localEntry({ prefixes: ['DEMO'] })] })
+    expect(harness.service.linkConnections()[0]?.keyPattern).toBeNull()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(harness.service.linkConnections()[0]?.keyPattern).toMatch(/DEMO/)
   })
 })

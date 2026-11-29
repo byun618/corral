@@ -1,6 +1,7 @@
 // LIFE-859 C7 — 만든 corral.app 의 실행 파일로 `node:sqlite` 파일 DB 를 열고 쓰고 다시 읽는다. 못 하면 exit 1 — package:mac 이 electron-builder 뒤에 불러 빌드를 멈춘다.
 // 로컬 일감 저장소는 런타임 모듈이 `node:sqlite` 로 연다 — Electron 37.2.0 에서 `require('node:sqlite')` 가 깨졌던 회귀(37.2.3 에서 수정)처럼
-// Electron 판이 오르며 내장 모듈이 빠지면 앱은 빌드되고 로컬 출처만 죽는다. 그 회귀를 출고 전에 멈추는 관문이다.
+// Electron 판이 오르며 내장 모듈이 빠지면, 런타임은 `node:sqlite` 를 처음 DB 를 열 때만 불러오므로 앱·CLI 는 뜨고 **로컬 출처만 오류**가 된다
+// (조용히 빈 로컬 연결로 출고된다). 그 회귀를 출고 전에 멈추는 관문이다. 한계: Node 모드(`ELECTRON_RUN_AS_NODE`)만 본다 — main 모드는 출고 회차(C0ⓑ·C12)가 본다.
 //
 // 보는 길: 앱 실행 파일 `Contents/MacOS/<이름>` 을 `ELECTRON_RUN_AS_NODE=1` 로(동봉 CLI `serve` 와 같은 Node 모드) 띄워 임시 폴더에 DB 를 만든다.
 // 창·Dock 없이 끝난다. 사용자 userData 를 건드리지 않는다(임시 폴더만, 끝에 지운다).
@@ -56,6 +57,7 @@ if (!fs.existsSync(executable)) {
   console.error(`verify-sqlite: 실행 파일 없음: ${executable}`)
   process.exit(1)
 }
+// 실패해도 임시 폴더를 지운 뒤 끝난다 — `process.exit` 는 finally 를 건너뛰어 쓰지 않는다(종료코드만 정한다).
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'corral-sqlite-'))
 try {
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
@@ -65,9 +67,10 @@ try {
   if (result.status !== 0 || !fs.existsSync(path.join(dir, 'probe.sqlite'))) {
     console.error(`verify-sqlite: ${executable} 가 node:sqlite 파일 DB 를 열지 못했습니다 (exit ${result.status}, signal ${result.signal ?? 'none'})`)
     if (out.length > 0) console.error(out.slice(0, 2000))
-    process.exit(1)
+    process.exitCode = 1
+  } else {
+    console.log(`verify-sqlite: ok ${executable} ${out}`)
   }
-  console.log(`verify-sqlite: ok ${executable} ${out}`)
 } finally {
   fs.rmSync(dir, { recursive: true, force: true })
 }

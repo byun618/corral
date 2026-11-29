@@ -71,9 +71,13 @@ export async function startRuntime(options: {
   const cleanup = async () => {
     controller.abort()
     await stopSocket?.()
-    localWork.close()
-    const owner = readFile<{ instanceId: string } | null>(lock, () => null)
-    if (owner?.instanceId === instanceId) fs.unlinkSync(lock)
+    try {
+      localWork.close()
+    } finally {
+      // 닫기가 던져도 잠금은 푼다 — 남은 잠금은 죽은 주인 정리(recoverLock)까지 다음 런타임을 막는다(r1 판정 H).
+      const owner = readFile<{ instanceId: string } | null>(lock, () => null)
+      if (owner?.instanceId === instanceId) fs.unlinkSync(lock)
+    }
   }
   try {
     restoreBackend(options.userData)

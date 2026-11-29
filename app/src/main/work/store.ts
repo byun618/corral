@@ -92,6 +92,20 @@ export function readWorkStore(value: unknown): WorkStoreData {
   return seeded.length === 0 ? { connections, repoDefaults: readRepoDefaults(value.repoDefaults) } : { connections, repoDefaults: readRepoDefaults(value.repoDefaults), seededSources: seeded }
 }
 
+/**
+ * 읽기가 깨끗하지 않은 까닭(LIFE-859 r1 판정 G) — 모양 아님·판 다름·버린 행(망가짐·겹친 id)·버린 레포 기본. 깨끗하면 null.
+ * 깨끗하지 않게 읽은 파일은 사용자 조작 없이 다시 쓰지 않는다(기본 연결 심기) — 사람이 고친 설정을 자동으로 덮지 않게.
+ */
+export function workStoreReadProblem(value: unknown): string | null {
+  if (!isRecord(value)) return 'not_object'
+  if (value.version !== WORK_STORE_VERSION) return 'version'
+  if (!Array.isArray(value.connections)) return 'connections'
+  const kept = readWorkStore(value)
+  if (kept.connections.length !== value.connections.length) return 'dropped_rows'
+  if (value.repoDefaults !== undefined && (!isRecord(value.repoDefaults) || Object.keys(value.repoDefaults).length !== Object.keys(kept.repoDefaults).length)) return 'repo_defaults'
+  return null
+}
+
 function copy(data: WorkStoreData): WorkStoreData {
   return {
     connections: data.connections.map((connection) => ({ ...connection, hiddenSpaceKeys: [...connection.hiddenSpaceKeys], account: { ...connection.account } })),
@@ -103,6 +117,8 @@ function copy(data: WorkStoreData): WorkStoreData {
 export class WorkConnectionStore {
   readonly file: string
   private data: WorkStoreData = { connections: [], repoDefaults: {} }
+  /** 마지막 읽기가 깨끗했나 — 파일이 없으면 깨끗(새 사용자). 파싱 실패·판 다름·버린 행이면 false(G). */
+  private readClean = true
 
   constructor(userDataDir: string) {
     const fromEnv = process.env.CORRAL_WORK_CONNECTIONS
@@ -112,12 +128,20 @@ export class WorkConnectionStore {
   load(): void {
     try {
       if (!fs.existsSync(this.file)) return
-      this.data = readWorkStore(safeParse(fs.readFileSync(this.file, 'utf8')))
-      log('work.store_load', { file: this.file, connections: this.data.connections.length })
+      const value = safeParse(fs.readFileSync(this.file, 'utf8'))
+      this.data = readWorkStore(value)
+      const problem = workStoreReadProblem(value)
+      this.readClean = problem === null
+      log('work.store_load', { file: this.file, connections: this.data.connections.length, problem })
     } catch (error) {
       this.data = { connections: [], repoDefaults: {} }
+      this.readClean = false
       log('work.store_load_failed', { file: this.file, error: String(error) })
     }
+  }
+
+  clean(): boolean {
+    return this.readClean
   }
 
   get(): WorkStoreData {

@@ -65,7 +65,8 @@ import type { WorkCredentials, WorkOutcome, WorkSourceClient, WorkSourceEntry, W
 import type { StoredConnection, WorkStoreData, WorkStoreWrite } from './store.js'
 import type { CredentialVault } from './vault.js'
 
-export type WorkStorePort = { get(): WorkStoreData; write(next: WorkStoreData): WorkStoreWrite }
+/** `clean` — 마지막 읽기가 깨끗했나(LIFE-859 G). 없으면 깨끗한 것으로 본다(메모리 저장소). */
+export type WorkStorePort = { get(): WorkStoreData; write(next: WorkStoreData): WorkStoreWrite; clean?(): boolean }
 /** `name` = 레포 표시 이름(`RepoRecord.name`) — 출처 링크의 `repo` 칸(LIFE-635). 없으면 루트 폴더 이름. */
 export type WorkRepoRef = { id: string; root: string; name?: string }
 
@@ -163,6 +164,8 @@ export class WorkService {
     this.now = deps.now ?? Date.now
     this.newId = deps.newId ?? randomUUID
     this.seedDefaults()
+    // 로컬 키 모양(스페이스 접두사)이 바뀌면 화면·자동 연결이 새 값을 보게 다시 알린다(r1 판정 A).
+    this.deps.sources.watchKeyPatterns(() => this.emit())
   }
 
   /**
@@ -174,6 +177,11 @@ export class WorkService {
     const seeded = data.seededSources ?? []
     const pending = this.deps.sources.defaultSources().filter((descriptor) => !seeded.includes(descriptor.id))
     if (pending.length === 0) return
+    // 연결 파일을 깨끗하게 읽지 못했으면 심지 않는다 — 사용자 조작 없이 그 파일을 다시 쓰지 않는다(r1 판정 G). 다음 깨끗한 기동에서 심는다.
+    if (this.deps.store.clean?.() === false) {
+      log('work.default_connection', { sources: pending.map((descriptor) => descriptor.id), ok: false, skipped: 'store_not_clean' })
+      return
+    }
     const connections = [...data.connections]
     for (const descriptor of pending) {
       if (!connections.some((row) => row.sourceId === descriptor.id)) connections.push(credentialFreeRow({ id: this.newId(), sourceId: descriptor.id, addedAt: this.now() }))

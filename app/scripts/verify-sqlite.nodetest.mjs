@@ -16,12 +16,16 @@ test('SQLite 가 있는 실행 파일은 통과한다', () => {
   assert.match(result.stdout, /verify-sqlite: ok/)
 })
 
-test('SQLite 를 끈 실행 파일은 0 이 아닌 종료로 멈춘다', () => {
+test('SQLite 를 끈 실행 파일은 0 이 아닌 종료로 멈추고, 임시 폴더를 남기지 않는다', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l859g-'))
   try {
     const wrapper = path.join(dir, 'no-sqlite')
     fs.writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" --no-experimental-sqlite "$@"\n`, { mode: 0o755 })
-    const result = guard(wrapper)
+    // 가드의 임시 폴더는 이 시험만의 TMPDIR 아래 — 끝난 뒤 남은 것이 없어야 한다(r1 판정 E).
+    const tmp = path.join(dir, 'tmp')
+    fs.mkdirSync(tmp)
+    const result = spawnSync(process.execPath, [script, '--exec', wrapper], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp } })
+    assert.deepEqual(fs.readdirSync(tmp), [])
     assert.equal(result.status, 1, result.stdout)
     assert.match(result.stderr, /ERR_UNKNOWN_BUILTIN_MODULE|node:sqlite/)
   } finally {

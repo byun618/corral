@@ -5,12 +5,15 @@
 // - busy timeout 은 `DatabaseSync` 의 `timeout` 으로 **WAL 전환 전에** 건다(기본 0 이면 동시 첫 열기가 곧바로 SQLITE_BUSY).
 // - 쓰기 트랜잭션은 `BEGIN IMMEDIATE` — WAL 의 deferred 트랜잭션은 읽다가 쓰기로 올라갈 때 timeout 과 상관없이 BUSY 가 난다.
 // - `StatementSync.close()` 를 부르지 않는다 — 설치본 Node 24.20.0 에 없다. 문장은 DB 를 닫을 때 같이 정리된다.
+// - `node:sqlite` 는 **DB 를 처음 열 때만** 불러온다(정적 import 금지) — 이 모듈은 CLI·main 번들에도 들어간다. SQLite 가 없는 Node·Electron 에서도
+//   `agent-context`·`--version`·앱 기동은 살고, 로컬 연결만 오류가 된다(r1 판정 C). 형(type) import 는 번들에 남지 않는다.
+// - DB 파일은 0600 으로 만든다(`work-connections.json` 과 같다). `-wal`·`-shm` 은 SQLite 가 본파일 권한을 따른다.
 // - 전진 이전만: `PRAGMA user_version` = 적용한 마지막 이전 번호. DB 가 코드보다 새 판이면 **아무것도 쓰지 않고** 열기를 거절한다.
 
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
 import { RuntimeError } from '../contracts.js'
 import { LOCAL_MIGRATIONS, type LocalMigration } from './schema.js'
 
@@ -24,8 +27,26 @@ export function localDbPath(userData: string): string {
   return path.join(userData, LOCAL_DB_FILE)
 }
 
+/** `node:sqlite` 를 지금 불러온다 — 없으면(SQLite 를 끈 Node·빠진 Electron) 로컬 저장소만 못 연다. */
+function loadSqlite(): typeof import('node:sqlite') {
+  const sqlite = process.getBuiltinModule('node:sqlite')
+  if (sqlite === undefined) throw new RuntimeError('local_store_unavailable', '이 실행 파일에는 SQLite(node:sqlite)가 없어 로컬 저장소를 열 수 없습니다.')
+  return sqlite
+}
+
+/** 없는 DB 파일을 0600 빈 파일로 먼저 만든다 — SQLite 는 빈 파일을 새 DB 로 연다. 있는 파일은 건드리지 않는다. */
+function createPrivate(file: string): void {
+  try {
+    fs.writeFileSync(file, '', { flag: 'wx', mode: 0o600 })
+  } catch (error) {
+    if (!(error instanceof Error && Reflect.get(error, 'code') === 'EEXIST')) throw error
+  }
+}
+
 export function openLocalDb({ file, busyTimeoutMs = LOCAL_BUSY_TIMEOUT_MS, migrations = LOCAL_MIGRATIONS }: { file: string; busyTimeoutMs?: number; migrations?: LocalMigration[] }): LocalDb {
+  const { DatabaseSync } = loadSqlite()
   fs.mkdirSync(path.dirname(file), { recursive: true })
+  createPrivate(file)
   const db = new DatabaseSync(file, { timeout: busyTimeoutMs })
   try {
     // 판 검사가 먼저 — 새 판 DB 에는 journal 전환도 하지 않는다(쓰기 0).

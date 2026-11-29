@@ -37,6 +37,12 @@ export type WorkSourceEntry = {
   secretsOf?: (credentials: WorkCredentials) => string[]
   /** 기본 연결(LIFE-859 ⑥) — 자격 없는 출처만. 처음 한 번 사용자 손 없이 연결을 만든다(`WorkService`). */
   defaultConnection?: boolean
+  /**
+   * 키 모양이 데이터에 따라 바뀌는 출처(LIFE-859 r1 판정 A — 로컬: 지금 있는 스페이스 접두사). 있으면 descriptor 의 `keyPattern` 대신 이 값을 내보낸다.
+   * 값이 바뀌면 `watchKeyPattern` 의 듣는 쪽을 부른다 — WorkService 가 설정 상태를 다시 알린다.
+   */
+  keyPattern?: () => string | null
+  watchKeyPattern?: (listener: () => void) => void
 }
 
 export class WorkSourceRegistry {
@@ -46,8 +52,14 @@ export class WorkSourceRegistry {
     this.entries = new Map(entries.map((entry) => [entry.descriptor.id, entry]))
   }
 
+  /** 표시 정보 — 키 모양이 데이터에 따라 바뀌는 출처는 지금 값으로(설정 응답·자동 연결 해석이 같은 값을 본다). */
   descriptors(): WorkSourceDescriptor[] {
-    return [...this.entries.values()].map((entry) => ({ ...entry.descriptor }))
+    return [...this.entries.values()].map((entry) => ({ ...entry.descriptor, keyPattern: entry.keyPattern === undefined ? entry.descriptor.keyPattern : entry.keyPattern() }))
+  }
+
+  /** 키 모양이 바뀌면 부른다 — 어느 출처든. */
+  watchKeyPatterns(listener: () => void): void {
+    for (const entry of this.entries.values()) entry.watchKeyPattern?.(listener)
   }
 
   /** 기본 연결을 두는 출처 — 자격 없는 출처만 센다(토큰 출처는 사용자 손 없이 연결할 수 없다). */

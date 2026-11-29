@@ -1,5 +1,5 @@
 // LIFE-859 C1ⓑⓒ — 실서버(`startRuntime`)에서 쓰는 쪽 하나: 두 번째 런타임은 runtime_busy, DB 를 연 것은 모듈 하나, 닫고 다시 띄우면 같은 데이터.
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,10 +10,12 @@ import { LOCAL_WORK_COMMAND } from '../../shared/local-work.js'
 import type { WorkCall } from '../../shared/work.js'
 import { LOCAL_DB_FILE } from './db.js'
 import { localWorkModule } from './index.js'
+import { DatabaseSync } from 'node:sqlite'
 
 const env = { ...process.env }
 const cleanups: (() => void | Promise<void>)[] = []
 afterEach(async () => {
+  vi.restoreAllMocks()
   for (const cleanup of cleanups.reverse()) await cleanup()
   cleanups.length = 0
   process.env = { ...env }
@@ -33,7 +35,8 @@ function callOf(invoke: (invocation: { command: string; flags: Record<string, st
   return async (call: WorkCall): Promise<unknown> => {
     const response = await invoke({ command: LOCAL_WORK_COMMAND, flags: {}, args: [], cwd: os.tmpdir(), stdin: JSON.stringify({ call, writeId: null }) })
     if (!response.ok) throw new Error(`${response.error?.code}: ${response.error?.message}`)
-    return response.result
+    const reply = response.result
+    return typeof reply === 'object' && reply !== null && 'outcome' in reply ? reply.outcome : reply
   }
 }
 
@@ -78,14 +81,65 @@ describe('C1 쓰는 쪽 하나 — 실서버', () => {
     const seeded = await seedSpace(data)
     const created = await call({ op: 'createItem', spaceKey: seeded, parentId: null, kindKey: 'task', title: '넘김 전' })
     expect(created).toMatchObject({ ok: true, result: { item: { key: 'DEMO-1' } } })
+    // C1ⓕ — 잠금 파일을 지우는 그 순간에 DB 가 이미 닫혀 있다: WAL 은 마지막 연결이 닫힐 때 걷힌다(-wal·-shm 이 사라진다).
+    const wal = path.join(data, `${LOCAL_DB_FILE}-wal`)
+    const shm = path.join(data, `${LOCAL_DB_FILE}-shm`)
+    expect(fs.existsSync(wal) && fs.existsSync(shm)).toBe(true)
+    const owner = path.join(data, 'runtime', 'owner.json')
+    const atUnlock: { wal: boolean; shm: boolean }[] = []
+    const unlink = fs.unlinkSync
+    vi.spyOn(fs, 'unlinkSync').mockImplementation((target) => {
+      if (target === owner) atUnlock.push({ wal: fs.existsSync(wal), shm: fs.existsSync(shm) })
+      unlink(target)
+    })
     await first.close()
-    expect(fs.existsSync(path.join(data, 'runtime', 'owner.json'))).toBe(false)
+    expect(atUnlock).toEqual([{ wal: false, shm: false }])
+    expect(fs.existsSync(wal) || fs.existsSync(shm)).toBe(false)
+    vi.restoreAllMocks()
+    expect(fs.existsSync(owner)).toBe(false)
     // 닫은 뒤의 호출은 다시 열지 않는다(닫히는 런타임이 파일을 다시 잡지 않게).
     expect((await first.invoke({ command: LOCAL_WORK_COMMAND, flags: {}, args: [], cwd: os.tmpdir(), stdin: JSON.stringify({ call: { op: 'listSpaces' }, writeId: null }) })).ok).toBe(false)
     const second = await startRuntime({ userData: data })
     cleanups.push(() => second.close())
     const found = await callOf(second.invoke)({ op: 'findByKey', key: 'demo-1' })
     expect(found).toMatchObject({ ok: true, result: { item: { title: '넘김 전', key: 'DEMO-1' } } })
+  })
+})
+
+describe('C1ⓕⓖ 닫기 실패·SQLite 없음', () => {
+  it('ⓕ 닫기가 던져도 잠금은 풀린다(다음 런타임이 뜬다)', async () => {
+    const data = userData()
+    const runtime = await startRuntime({ userData: data })
+    await callOf(runtime.invoke)({ op: 'listSpaces' })
+    const close = vi.spyOn(DatabaseSync.prototype, 'close').mockImplementation(() => { throw new Error('injected close failure') })
+    await expect(runtime.close()).rejects.toThrow(/injected close failure/)
+    expect(close).toHaveBeenCalled()
+    expect(fs.existsSync(path.join(data, 'runtime', 'owner.json'))).toBe(false)
+    vi.restoreAllMocks()
+    const next = await startRuntime({ userData: data })
+    cleanups.push(() => next.close())
+    expect(next.status().runtime.state).toBe('ready')
+  })
+
+  it('ⓖ node:sqlite 가 없는 실행 파일 — 런타임은 뜨고 status 는 답하며, 로컬 명령만 오류(DB 파일 0)', async () => {
+    const data = userData()
+    const builtin = process.getBuiltinModule.bind(process)
+    vi.spyOn(process, 'getBuiltinModule').mockImplementation((id: string) => (id === 'node:sqlite' ? undefined : builtin(id)))
+    const runtime = await startRuntime({ userData: data })
+    cleanups.push(() => runtime.close())
+    expect((await runtime.invoke({ command: 'status', flags: {}, args: [], cwd: os.tmpdir() })).ok).toBe(true)
+    const local = await runtime.invoke({ command: LOCAL_WORK_COMMAND, flags: {}, args: [], cwd: os.tmpdir(), stdin: JSON.stringify({ call: { op: 'listSpaces' }, writeId: null }) })
+    expect(local).toMatchObject({ ok: false, error: { code: 'local_store_unavailable' } })
+    expect(fs.existsSync(path.join(data, LOCAL_DB_FILE))).toBe(false)
+    expect(runtime.localWorkOpens()).toBe(0)
+  })
+
+  it('C2ⓗ DB 파일(본파일·-wal·-shm) 권한 0600', async () => {
+    const data = userData()
+    const runtime = await startRuntime({ userData: data })
+    cleanups.push(() => runtime.close())
+    await callOf(runtime.invoke)({ op: 'listSpaces' })
+    for (const suffix of ['', '-wal', '-shm']) expect((fs.statSync(path.join(data, `${LOCAL_DB_FILE}${suffix}`)).mode & 0o777).toString(8), suffix || 'main').toBe('600')
   })
 })
 

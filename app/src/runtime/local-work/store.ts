@@ -183,6 +183,11 @@ export class LocalWorkStore {
     }
   }
 
+  /** 지금 있는 스페이스 접두사 — main 이 로컬 키 모양(자동 연결·키 링크)을 만든다(r1 판정 A). */
+  prefixes(): string[] {
+    return this.db.prepare('SELECT prefix FROM spaces ORDER BY prefix').all().map((row) => text(row, 'prefix'))
+  }
+
   answer({ call, writeId }: { call: WorkCall; writeId: string | null }): LocalOutcome {
     try {
       return this.decide({ call, writeId })

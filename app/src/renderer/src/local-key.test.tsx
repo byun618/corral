@@ -2,12 +2,14 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
-import { LOCAL_KEY_PATTERN } from '../../shared/local-work.js'
+import { localKeyPattern } from '../../shared/local-work.js'
 import { MarkdownView } from './components/MarkdownView.js'
 import { checkRelationKey } from './task-detail-model.js'
 
+const LOCAL_KEY_PATTERN = localKeyPattern(['DEMO'])
+
 it('본문 키 링크 — DEMO-3 은 링크, LIFE-1 은 로컬 키가 아니다', () => {
-  const html = renderToStaticMarkup(createElement(MarkdownView, { source: 'DEMO-3 먼저, LIFE-1 은 LA. demo-4 도.', keyPattern: LOCAL_KEY_PATTERN, onOpenKey: () => {}, onToggleCheck: () => {} }))
+  const html = renderToStaticMarkup(createElement(MarkdownView, { source: 'DEMO-3 먼저, LIFE-1 은 LA. demo-4 도. PR-12 · CVE-2024-1 · PROJ_DEMO-5 는 아니다.', keyPattern: LOCAL_KEY_PATTERN, onOpenKey: () => {}, onToggleCheck: () => {} }))
   const keys = [...html.matchAll(/data-issue-key="([^"]+)"/g)].map((match) => match[1])
   expect(keys).toEqual(['DEMO-3', 'DEMO-4'])
 })
@@ -16,4 +18,7 @@ it('연결 키 검사 — 로컬 키는 통과(대문자로), LIFE 키·모양 �
   expect(checkRelationKey({ input: 'demo-12', selfKey: 'DEMO-1', keyPattern: LOCAL_KEY_PATTERN })).toEqual({ ok: true, key: 'DEMO-12' })
   expect(checkRelationKey({ input: 'LIFE-12', selfKey: 'DEMO-1', keyPattern: LOCAL_KEY_PATTERN })).toMatchObject({ ok: false })
   expect(checkRelationKey({ input: 'not a key', selfKey: 'DEMO-1', keyPattern: LOCAL_KEY_PATTERN })).toMatchObject({ ok: false })
+  // C9ⓓ — 로컬 접두사가 아닌 키는 로컬 키가 아니다.
+  for (const input of ['CORE-12', 'PR-123', 'X-1']) expect(checkRelationKey({ input, selfKey: 'DEMO-1', keyPattern: LOCAL_KEY_PATTERN }), input).toMatchObject({ ok: false })
+  expect(localKeyPattern([])).toBeNull()
 })

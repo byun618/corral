@@ -24,11 +24,17 @@ export const LOCAL_CAPABILITIES: WorkCapabilities = {
 /** LA 가 쓰는 접두사 — 로컬 스페이스는 이 접두사를 가질 수 없다(LA 키 `LIFE-n` 과 섞이지 않게). 대소문자 무시. */
 export const RESERVED_LOCAL_PREFIXES = ['LIFE']
 
+const PREFIX = /^[A-Z][A-Z0-9]{0,9}$/
+
 /**
- * 로컬 키 모양 — `<접두사>-<n>`. 예약 접두사(`LIFE-`)로 시작하는 키는 맞지 않는다(C9 — 기본 연결이 없는 레포의 `LIFE-…` 브랜치가
- * LA 와 로컬 둘 다에 맞아 자동 연결이 null 로 떨어지지 않게). 쓰는 쪽은 대소문자 무시로도 쓴다 — 그때도 `life-` 는 맞지 않는다.
+ * 로컬 키 모양(r1 판정 A) — **지금 있는 로컬 스페이스 접두사의 합** `(?:DEMO|ALT)-\d+`. 스페이스가 없으면 null(아무것도 맞지 않음).
+ * 일반 모양(`[A-Z]+-\d+`)을 쓰면 Jira 키·`PR-123`·`CVE-2024-…` 같은 브랜치에 없는 로컬 일감이 붙는다(C8·C9ⓓ).
+ * 앞 경계에 `_` 를 더 넣는다 — 공유 `keyFinder` 의 앞 경계(`[A-Za-z0-9]`)는 그대로 두고 `PROJ_X-1` 에서 `X-1` 을 집지 않게.
  */
-export const LOCAL_KEY_PATTERN = '(?!LIFE-)[A-Z][A-Z0-9]*-\\d+'
+export function localKeyPattern(prefixes: readonly string[]): string | null {
+  const kept = [...new Set(prefixes.filter((prefix) => PREFIX.test(prefix)))].sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
+  return kept.length === 0 ? null : `(?<![A-Za-z0-9_])(?:${kept.join('|')})-\\d+`
+}
 
 /** 런타임 명령 이름 — main 만 부른다(CLI 에 등록하지 않는다 — 사람·에이전트 표면은 LIFE-861). */
 export const LOCAL_WORK_COMMAND = 'work local'

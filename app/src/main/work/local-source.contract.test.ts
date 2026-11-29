@@ -111,6 +111,7 @@ workContractSuite({
         }
       },
       doneItem: seeded.done,
+      spaceCreate: 'on',
     }
   },
 })

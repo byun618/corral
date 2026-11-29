@@ -112,6 +112,7 @@ export const JIRA_CAPABILITIES: WorkCapabilities = {
   workLinkStore: { state: 'disabled', reason: 'Jira 에는 작업 링크(worktree·브랜치)를 남기지 않습니다 — 로컬 경로가 팀이 보는 이슈에 자동으로 기록되기 때문입니다. 링크는 이 Mac 의 corral 에만 있습니다.' },
   resolution: { state: 'disabled', reason: 'Jira 의 해결(resolution) 값은 워크플로가 정합니다 — corral 은 「완료함/취소함」 을 고르지 않습니다.' },
   querySearch: { state: 'on' },
+  spaceCreate: { state: 'hidden' },
 }
 
 /**
@@ -300,6 +301,7 @@ export class JiraSource implements WorkSourceClient {
       case 'removeWorkLink':
         return closed('workLinkStore')
       case 'searchItems': return this.searchItems({ spaceKeys: call.spaceKeys, query: call.query })
+      case 'createSpace': return closed('spaceCreate')
     }
   }
 
@@ -975,7 +977,7 @@ export class JiraSource implements WorkSourceClient {
 
 // --- 도움 ---
 
-function closed(name: 'conflictCheck' | 'placement' | 'resolution' | 'workLinkStore'): WorkOutcome {
+function closed(name: 'conflictCheck' | 'placement' | 'resolution' | 'workLinkStore' | 'spaceCreate'): WorkOutcome {
   const capability = JIRA_CAPABILITIES[name]
   return { ok: false, error: workError({ kind: 'unsupported', message: capability.state === 'disabled' ? capability.reason : `Jira 에는 ${name} 능력이 없습니다.` }) }
 }

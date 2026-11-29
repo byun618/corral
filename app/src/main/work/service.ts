@@ -659,6 +659,8 @@ export class WorkService {
         this.remember({ connectionId, result: checked.result })
       }
       this.settle({ claim, outcome: checked })
+      // 만든 스페이스를 붙일 목록을 아직 모르면(받기 전) 목록을 받아 온다 — 연결 테스트를 누르지 않아도 새 스페이스가 보이게(LIFE-860 C5).
+      if (checked.ok && checked.result.op === 'createSpace' && this.runtime.get(connectionId)?.spaces === null) void this.run({ connectionId, call: { op: 'listSpaces' }, announce: false })
       return checked
     } finally {
       if (progress !== null) this.endProgress({ connectionId, progress })
@@ -776,7 +778,7 @@ export class WorkService {
     // 데이터 — 스페이스 목록은 상태 순번과 따로 센다(R4-C). auth 이전에 시작한 요청의 목록은 받지 않는다.
     const current = outcome.ok && outcome.result.op === 'listSpaces' && ticket > before.spacesTicket && ticket > before.authFloor
       ? { ...before, spaces: outcome.result.spaces, capabilities: outcome.result.capabilities, spacesTicket: ticket }
-      : before
+      : outcome.ok && outcome.result.op === 'createSpace' ? withCreatedSpace({ runtime: before, space: outcome.result.space, ticket }) : before
     if (!this.owns(claim)) {
       if (current !== before) {
         this.runtime.set(connectionId, current)
@@ -856,7 +858,7 @@ export class WorkService {
       checkedAt: runtime.settled.checkedAt,
       spaces: runtime.spaces === null
         ? null
-        : runtime.spaces.map((space) => ({ key: space.key, name: space.name, color: space.color, openCount: space.openCount, hidden: stored.hiddenSpaceKeys.includes(space.key), capabilities: { ...space.capabilities } })),
+        : runtime.spaces.map((space) => ({ key: space.key, name: space.name, color: space.color, openCount: space.openCount, hidden: stored.hiddenSpaceKeys.includes(space.key), capabilities: { ...space.capabilities }, ...(space.keyPrefix === undefined ? {} : { keyPrefix: space.keyPrefix }) })),
       hiddenSpaceKeys: [...stored.hiddenSpaceKeys],
       capabilities: runtime.capabilities,
     }
@@ -949,6 +951,7 @@ function isWrite(call: WorkCall): boolean {
     case 'createItem':
     case 'saveWorkLink':
     case 'removeWorkLink':
+    case 'createSpace':
       return true
     case 'listSpaces':
     case 'listStatuses':
@@ -1042,10 +1045,12 @@ export function changesOf({ call, result, statusLabel, seen }: {
       const created: { itemId: string; change: WorkActivityChange } = { itemId: result.item.id, change: { field: 'created', kindLabel: result.item.kind.label } }
       return call.parentId === null ? [created] : [created, { itemId: call.parentId, change: { field: 'child', childKey: result.item.key, childTitle: result.item.title } }]
     }
+    // 스페이스 만들기(createSpace)는 일감 활동이 아니다(활동 기록은 일감 단위 — LIFE-860 H4).
     case 'reorder':
     case 'addComment':
     case 'saveWorkLink':
     case 'removeWorkLink':
+    case 'createSpace':
     case 'listSpaces':
     case 'listStatuses':
     case 'listItems':
@@ -1059,6 +1064,15 @@ export function changesOf({ call, result, statusLabel, seen }: {
     case 'searchItems':
       return []
   }
+}
+
+/**
+ * 만든 스페이스를 연결의 스페이스 목록에 붙인다(LIFE-860 C5) — 목록을 알면 끝에(이미 있으면 그대로), 모르면 그대로(뒤따르는 목록 읽기가 채운다).
+ * 목록 순번을 이 만들기 순번으로 올린다 — 만들기보다 먼저 시작한 목록 읽기(새 스페이스가 없는 목록)가 늦게 와도 덮지 못하게. 뒤에 시작한 목록은 새 스페이스를 담는다.
+ */
+function withCreatedSpace({ runtime, space, ticket }: { runtime: Runtime; space: WorkSpace; ticket: number }): Runtime {
+  if (runtime.spaces === null || runtime.spaces.some((entry) => entry.key === space.key)) return runtime
+  return { ...runtime, spaces: [...runtime.spaces, space], spacesTicket: Math.max(runtime.spacesTicket, ticket) }
 }
 
 function resultMatches({ call, result }: { call: string; result: string }): boolean {

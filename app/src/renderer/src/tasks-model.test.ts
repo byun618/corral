@@ -189,8 +189,8 @@ describe('C7 끌기·늦은 응답', () => {
 
   it('배치 능력 hidden 이면 백로그 보기가 없다', () => {
     const base = { transition: { mode: 'any' as const }, relations: { state: 'on' as const }, parentChange: { state: 'on' as const }, order: { state: 'on' as const }, cursorPaging: { state: 'on' as const }, conflictCheck: { state: 'on' as const }, comments: { state: 'on' as const }, history: { state: 'on' as const }, workLinkStore: { state: 'on' as const } }
-    expect(viewsFor([{ resolution: { state: 'on' }, querySearch: { state: 'hidden' }, ...base, placement: { state: 'hidden' } }])).toEqual(['board', 'list', 'working'])
-    expect(viewsFor([{ resolution: { state: 'on' }, querySearch: { state: 'hidden' }, ...base, placement: { state: 'disabled', reason: 'x' } }])).toContain('backlog')
+    expect(viewsFor([{ resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, ...base, placement: { state: 'hidden' } }])).toEqual(['board', 'list', 'working'])
+    expect(viewsFor([{ resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, ...base, placement: { state: 'disabled', reason: 'x' } }])).toContain('backlog')
   })
 })
 

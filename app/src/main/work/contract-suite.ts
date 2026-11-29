@@ -65,12 +65,17 @@ export type ContractTarget = {
   declared: { cursorPaging: 'on' | 'off'; comments: 'on' | 'off'; history: 'on' | 'off' }
   /** done 분류이고 출처가 완료 시각을 주는 작업 id(LIFE-711) — 있으면 묶음은 그 단건의 `doneAt` 이 null 이 아님을 본다(null 만으로 통과하지 않게). */
   doneItem?: string
+  /**
+   * 이 출처가 스페이스를 만드는가(LIFE-860 C1) — 묶음은 능력 표가 이 선언과 같은지 먼저 본다(635 `workLinkStore` 꼴). 꺼진 출처는 `sourceRequests` 가
+   * 있어야 한다 — 만들기가 출처에 닿지 않았음(요청 0)을 센다.
+   */
+  spaceCreate: 'on' | 'off'
 }
 
 /** 정규형 본문(지원 표 안) — 출처 서식으로 바꿔 두는 출처도 바이트로 되돌려야 하는 꼴. */
 const CANONICAL_BODY = '# 제목\n\n- [ ] 한글 체크\n- [x] 끝\n\n```\n<b>raw</b>\n```\n\n끝 줄'
 
-const CAPABILITY_NAMES: WorkCapabilityName[] = ['placement', 'relations', 'parentChange', 'order', 'cursorPaging', 'conflictCheck', 'comments', 'history', 'workLinkStore']
+const CAPABILITY_NAMES: WorkCapabilityName[] = ['placement', 'relations', 'parentChange', 'order', 'cursorPaging', 'conflictCheck', 'comments', 'history', 'workLinkStore', 'spaceCreate']
 
 export function workContractSuite({ name, setup }: { name: string; setup: () => Promise<ContractTarget> }): void {
   describe(`작업 계약 묶음 — ${name}`, () => {
@@ -971,6 +976,32 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       const machine = await target.service.machine()
       expect((await getItem(item.id)).workLinks).toContainEqual(expect.objectContaining({ link, machine }))
       await target.service.storeLink({ connectionId: target.connectionId, itemId: item.id, link, action: 'remove' })
+    })
+
+    // LIFE-860 C1ⓓ — 맨 끝에 둔다(켜진 출처는 스페이스가 하나 늘어난다 — 앞 시험의 무대를 바꾸지 않게).
+    it('스페이스 만들기(LIFE-860) — 켜져 있으면 만든 스페이스가 곧바로 목록·설정 상태에 보이고, 꺼져 있으면 unsupported · 출처 요청 0', async () => {
+      const { capabilities, spaces } = await listSpaces()
+      expect(capabilities.spaceCreate.state === 'on' ? 'on' : 'off').toBe(target.spaceCreate)
+      const call: WorkCall = { op: 'createSpace', name: 'Contract Garden', prefix: 'CGDN' }
+      if (capabilities.spaceCreate.state !== 'on') {
+        const counter = target.sourceRequests
+        if (counter === undefined) throw new Error('스페이스 만들기가 꺼진 출처는 sourceRequests 가 있어야 한다')
+        const before = counter()
+        await expectClosed({ capability: capabilities.spaceCreate, call })
+        expect(counter()).toBe(before)
+        expect((await listSpaces()).spaces.map((space) => space.key)).toEqual(spaces.map((space) => space.key))
+        return
+      }
+      const result = await okResult(call)
+      if (result.op !== 'createSpace') throw new Error(result.op)
+      expect(result.space).toMatchObject({ name: 'Contract Garden', keyPrefix: 'CGDN', role: 'regular' })
+      expect((await listSpaces()).spaces.map((space) => space.key)).toEqual([...spaces.map((space) => space.key), result.space.key])
+      const summary = target.service.settings().connections.find((connection) => connection.id === target.connectionId)
+      expect(summary?.spaces?.find((space) => space.key === result.space.key)).toMatchObject({ name: 'Contract Garden', hidden: false, keyPrefix: 'CGDN' })
+      // 같은 접두사(대소문자 무시)는 거절 — 스페이스 수 그대로.
+      const again = await send({ op: 'createSpace', name: 'Contract Garden 2', prefix: 'cgdn' })
+      expect(again).toMatchObject({ ok: false, error: { kind: 'rejected' } })
+      expect((await listSpaces()).spaces).toHaveLength(spaces.length + 1)
     })
   })
 }

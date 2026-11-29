@@ -52,6 +52,8 @@ export type WorkCapabilities = {
   resolution: WorkCapability
   /** 질의 검색(LIFE-605 C5) — 검색어가 descriptor `queryPattern` 모양이면 출처 질의(Jira JQL)로 찾는다. 꺼져 있으면 화면은 받은 목록을 글로 거른다. */
   querySearch: WorkCapability
+  /** 스페이스 만들기(LIFE-860) — 연산 `createSpace`. 로컬만 켜짐, LA·Jira 는 숨김(스페이스는 그 서비스에서 만든다). */
+  spaceCreate: WorkCapability
 }
 
 /**
@@ -74,6 +76,11 @@ export type WorkSpace = {
   role: 'regular' | 'catch_all'
   /** 이 스페이스에서만 다른 능력(LIFE-605 C7). 빈 객체 = 연결 능력 그대로. */
   capabilities: WorkSpaceCapabilities
+  /**
+   * 사람 키 접두사(LIFE-860 — 로컬 `HR` → 키 `HR-1`). `key` 가 불투명 id 인 출처가 접두사를 따로 알려 줄 때만 — 만들기 폼이 추천 접두사를 기존 것과 겹치지 않게 고른다.
+   * 칸이 없으면 모른다(LA·Jira·모의).
+   */
+  keyPrefix?: string
 }
 
 /** 스페이스에서 실제로 쓰는 능력 — 연결에서 켜진 능력만 스페이스 칸이 좁힌다. 화면·main 이 같은 규칙을 쓴다. */
@@ -324,6 +331,11 @@ export type WorkCall =
   // `repo` = 레포 표시 이름 — 저장마다 함께 싣는다(LA 는 같은 링크를 다시 저장하면 repo 를 통째로 덮는다 — 생략 = null 로 덮음, LIFE-609 R2-F1).
   | { op: 'saveWorkLink'; itemId: string; link: WorkLink; machine: string; repo: string | null }
   | { op: 'removeWorkLink'; itemId: string; link: WorkLink; machine: string }
+  /**
+   * 스페이스 만들기(LIFE-860) — 능력 `spaceCreate`. 이름·접두사를 받아 만든 스페이스를 돌려준다. 접두사는 만든 뒤 바꾸지 않는다(바꾸는 연산이 없다).
+   * 검사(모양·예약·대소문자 무시 유일·이름 길이)는 출처가 하고 어긋나면 `rejected` — 렌더러 손검증은 글인지·길이 상한만 본다.
+   */
+  | { op: 'createSpace'; name: string; prefix: string }
 
 export type WorkOp = WorkCall['op']
 
@@ -352,6 +364,7 @@ export type WorkResult =
   | { op: 'addComment'; comment: WorkComment }
   /** 그 작업의 출처 링크 목록 전체(LA 응답 그대로 — 다른 machine 의 행 포함). */
   | { op: 'saveWorkLink' | 'removeWorkLink'; workLinks: WorkLinkRecord[] }
+  | { op: 'createSpace'; space: WorkSpace }
 
 /**
  * 오류 분류. 연결 상태를 바꾸는 것은 앞의 다섯(K2): 인증 실패 · 권한 부족 · 네트워크(연결 실패·DNS·시간 초과·5xx) · 키체인 · 저장 충돌.
@@ -448,7 +461,8 @@ export type WorkSourceDescriptor = {
   credential?: 'token' | 'none'
 }
 
-export type WorkSpaceToggle = { key: string; name: string; color: string | null; openCount: number | null; hidden: boolean; capabilities: WorkSpaceCapabilities }
+/** `keyPrefix` — `WorkSpace.keyPrefix` 그대로(아는 출처만). */
+export type WorkSpaceToggle = { key: string; name: string; color: string | null; openCount: number | null; hidden: boolean; capabilities: WorkSpaceCapabilities; keyPrefix?: string }
 
 export type WorkConnectionSummary = {
   id: string
@@ -545,6 +559,8 @@ export function capabilityOf(call: WorkCall): WorkCapabilityName | null {
     case 'saveWorkLink':
     case 'removeWorkLink':
       return 'workLinkStore'
+    case 'createSpace':
+      return 'spaceCreate'
   }
 }
 
@@ -590,6 +606,12 @@ export const WORK_SEARCH_SPACES_MAX = 50
 export const WORK_BODY_MAX = 200_000
 /** 제목 상한 — 수정(E4)·만들기(E10) 손검증과 만들기 화면이 같은 값을 쓴다(R4-E). */
 export const WORK_TITLE_MAX = 500
+/**
+ * 스페이스 만들기 손검증 상한(LIFE-860 C1ⓔ) — 글인지·이 길이 안인지만 본다. 출처 규칙(이름 1~200자·접두사 모양)은 출처가 `rejected` 로 거절한다 —
+ * 상한을 출처 규칙보다 넉넉히 두어 「201자 이름」 같은 규칙 위반이 출처의 이유 문구로 돌아오게 한다.
+ */
+export const WORK_SPACE_NAME_INPUT_MAX = 1000
+export const WORK_SPACE_PREFIX_INPUT_MAX = 64
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?Z$/
 
 /** 필드 부분 수정 손검증 — 모르는 칸·빈 수정은 null. 제목은 비면 안 되고, 마감은 UTC ISO 또는 null. */
@@ -805,6 +827,10 @@ export function readWorkCall(value: unknown): WorkCall | null {
       if (!Array.isArray(keys) || keys.length === 0 || keys.length > WORK_SEARCH_SPACES_MAX || !keys.every(isNonEmpty) || new Set(keys).size !== keys.length) return null
       return isString(value.query) && value.query.trim().length > 0 && value.query.length <= WORK_QUERY_MAX ? { op, spaceKeys: [...keys], query: value.query } : null
     }
+    case 'createSpace':
+      return isString(value.name) && value.name.length <= WORK_SPACE_NAME_INPUT_MAX && isString(value.prefix) && value.prefix.length <= WORK_SPACE_PREFIX_INPUT_MAX
+        ? { op, name: value.name, prefix: value.prefix }
+        : null
     default:
       return null
   }

@@ -38,7 +38,7 @@ const SPEC: CommandSpec = {
   notes: ['Not registered in the CLI client. The body is { call, writeId } where call is one work contract operation.'],
 }
 
-const WRITES = new Set<WorkCall['op']>(['changeStatus', 'updateItem', 'createItem', 'setPlacement', 'setParent', 'reorder', 'addRelation', 'removeRelation', 'addComment', 'saveWorkLink', 'removeWorkLink'])
+const WRITES = new Set<WorkCall['op']>(['changeStatus', 'updateItem', 'createItem', 'setPlacement', 'setParent', 'reorder', 'addRelation', 'removeRelation', 'addComment', 'saveWorkLink', 'removeWorkLink', 'createSpace'])
 
 export type LocalRequest = { call: WorkCall; writeId: string | null }
 

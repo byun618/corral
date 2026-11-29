@@ -37,7 +37,7 @@ import {
   type WorkSpace,
   type WorkStatus,
 } from '../../shared/work.js'
-import { LOCAL_CAPABILITIES, readWorkLinkValue, RESERVED_LOCAL_PREFIXES, workLinkIdentity } from '../../shared/local-work.js'
+import { LOCAL_CAPABILITIES, localSpaceProblem, normalizeLocalPrefix, readWorkLinkValue, takenMessage, workLinkIdentity } from '../../shared/local-work.js'
 import { isBusy, transaction } from './db.js'
 import { isRank, rankBetween } from './rank.js'
 
@@ -46,7 +46,6 @@ export type LocalSpaceInput = { prefix: string; name: string; color?: string | n
 export type LocalSpaceResult = { ok: true; space: WorkSpace } | { ok: false; error: WorkError }
 
 export const LOCAL_PAGE_SIZE = 100
-const PREFIX_SHAPE = /^[A-Z][A-Z0-9]{0,9}$/
 const KEY_SHAPE = /^([A-Za-z][A-Za-z0-9]*)-(\d{1,15})$/
 
 const PAIR: Record<WorkRelationKind, WorkRelationKind> = {
@@ -153,17 +152,17 @@ export class LocalWorkStore {
 
   /**
    * 스페이스 넣기 — 접두사는 대문자로 맞춘 뒤 모양(영대문자 시작, 영숫자 10자까지)·예약(`LIFE`)·전체 유일을 본다. 레포 칸은 없다.
-   * 기본 상태·종류를 함께 넣는다. 만들기 연산·화면은 LIFE-860 이 이 함수 위에 얹는다.
+   * 기본 상태·종류를 함께 넣는다. 만들기 연산(`createSpace`, LIFE-860)이 이 함수를 그대로 부른다 — 모양·예약·이름 검사는 폼 사전 검사와 같은 함수
+   * (`localSpaceProblem`), 유일은 트랜잭션 안 DB 조회(경합 — 같은 접두사 두 만들기는 런타임 직렬 키 안에서 둘째가 거절된다).
    */
   insertSpace(input: LocalSpaceInput): LocalSpaceResult {
-    const prefix = input.prefix.trim().toUpperCase()
+    const prefix = normalizeLocalPrefix(input.prefix)
     const name = input.name.trim()
-    if (!PREFIX_SHAPE.test(prefix)) return { ok: false, error: fail({ kind: 'rejected', message: '접두사는 영문 대문자로 시작하는 영숫자 1~10자입니다.' }) }
-    if (RESERVED_LOCAL_PREFIXES.includes(prefix)) return { ok: false, error: fail({ kind: 'rejected', message: `${prefix} 는 예약된 접두사입니다 — 다른 접두사를 고르세요.` }) }
-    if (name.length === 0 || name.length > 200) return { ok: false, error: fail({ kind: 'rejected', message: '스페이스 이름을 1~200자로 쓰세요.' }) }
+    const problem = localSpaceProblem({ prefix, name, taken: [] })
+    if (problem !== null) return { ok: false, error: fail({ kind: 'rejected', message: problem }) }
     try {
       const id = transaction({ db: this.db, run: () => {
-        if (this.db.prepare('SELECT id FROM spaces WHERE prefix = ? COLLATE NOCASE').get(prefix) !== undefined) throw new Refusal(fail({ kind: 'rejected', message: `${prefix} 접두사는 이미 쓰고 있습니다.` }))
+        if (this.db.prepare('SELECT id FROM spaces WHERE prefix = ? COLLATE NOCASE').get(prefix) !== undefined) throw new Refusal(fail({ kind: 'rejected', message: takenMessage(prefix) }))
         const spaceId = randomUUID()
         this.db.prepare('INSERT INTO spaces (id, prefix, name, color, description, next_number, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)')
           .run(spaceId, prefix, name, input.color ?? null, input.description ?? null, this.now())
@@ -281,6 +280,10 @@ export class LocalWorkStore {
       case 'saveWorkLink':
       case 'removeWorkLink':
         return this.storeWorkLink({ call })
+      case 'createSpace': {
+        const made = this.insertSpace({ prefix: call.prefix, name: call.name })
+        return made.ok ? { ok: true, result: { op: 'createSpace', space: made.space } } : { ok: false, error: made.error }
+      }
     }
   }
 
@@ -303,7 +306,7 @@ export class LocalWorkStore {
     const open = this.db.prepare(
       'SELECT COUNT(*) AS open FROM items JOIN statuses ON statuses.space_id = items.space_id AND statuses.key = items.status_key WHERE items.space_id = ? AND statuses.category <> \'done\'',
     ).get(space.id)
-    return { key: space.id, name: space.name, color: space.color, description: space.description, openCount: open === undefined ? 0 : integer({ row: open, column: 'open' }), role: 'regular', capabilities: {} }
+    return { key: space.id, name: space.name, color: space.color, description: space.description, openCount: open === undefined ? 0 : integer({ row: open, column: 'open' }), role: 'regular', capabilities: {}, keyPrefix: space.prefix }
   }
 
   private statuses(spaceId: string): WorkStatus[] {

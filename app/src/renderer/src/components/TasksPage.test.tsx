@@ -136,6 +136,35 @@ describe('불러오기·배너·빈 상태 (C5) — 분기마다 그 오류를 �
     expect(q('[data-tasks-empty="no-connection"]')).not.toBeNull()
   })
 
+  // LIFE-859 r1 판정 D · C8ⓕ — 자격 없는 연결(기본 로컬)뿐이고 스페이스가 0 이면 base 와 같은 안내·버튼. 스페이스가 있거나 토큰 연결이 있으면 안내 없음.
+  const FREE_SOURCE = { accountFields: [], tokenHint: null, queryPattern: null, id: 'src-free', name: 'Source Free', mono: 'SF', addLabel: '', formTitle: '', tokenLabel: '', tokenPrefix: null, keyPattern: null, credential: 'none' as const }
+  const freeConnection = (spaces: WorkSettingsState['connections'][number]['spaces']): WorkSettingsState['connections'][number] => ({ ...settings.connections[0]!, id: 'c-free', sourceId: 'src-free', name: 'Source Free', tokenTail: '', spaces })
+  it('자격 없는 연결뿐이고 스페이스 0 — base 와 같은 「연결된 작업 출처가 없습니다」·「연결 설정 열기」', async () => {
+    settings = { ...settings, sources: [...settings.sources, FREE_SOURCE], connections: [freeConnection([])] }
+    await renderPage()
+    const empty = q('[data-tasks-empty="no-connection"]')
+    expect(empty?.textContent).toContain('연결된 작업 출처가 없습니다')
+    expect(empty?.textContent).toContain('설정 › 연결에서 토큰을 붙여넣으면 작업을 볼 수 있습니다.')
+    expect(empty?.querySelector('button')?.textContent).toBe('연결 설정 열기')
+  })
+
+  it('자격 없는 연결 + 토큰 연결, 또는 스페이스가 있는 자격 없는 연결 — 연결 없음 안내가 아니다', async () => {
+    settings = { ...settings, sources: [...settings.sources, FREE_SOURCE], connections: [...settings.connections, freeConnection([])] }
+    await renderPage()
+    expect(q('[data-tasks-empty="no-connection"]')).toBeNull()
+    act(() => root.unmount())
+    root = createRoot(host)
+    settings = { ...settings, connections: [freeConnection([{ key: 'sp-free', name: 'Demo', color: null, openCount: 0, hidden: false, capabilities: {} }])] }
+    await renderPage()
+    expect(q('[data-tasks-empty="no-connection"]')).toBeNull()
+  })
+
+  it('r2 Z(M19) 자격 없는 연결의 스페이스를 아직 모르면(null) 연결 없음 안내를 그리지 않는다 — 모르는 동안 깜빡이지 않게', async () => {
+    settings = { ...settings, sources: [...settings.sources, FREE_SOURCE], connections: [freeConnection(null)] }
+    await renderPage()
+    expect(q('[data-tasks-empty="no-connection"]')).toBeNull()
+  })
+
   for (const [kind, banner] of [['auth', 'auth'], ['forbidden', 'forbidden'], ['network', 'offline']] as const) {
     it(`${kind} 오류 → 배너 ${banner} · 빈 상태를 그리지 않는다`, async () => {
       listError = { kind, message: `${kind} 사유`, status: null }

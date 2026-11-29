@@ -690,7 +690,10 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   })
 
   // --- 본문 ---
-  const noConnection = settings !== null && settings.connections.length === 0
+  // 자격 없는 연결(로컬)에 스페이스가 하나도 없으면 연결이 없는 것과 같다 — base 와 같은 안내·「연결 설정 열기」(LIFE-859 r1 판정 D).
+  // 스페이스 목록을 아직 모르면(null) 그 연결은 있는 것으로 본다. 로컬 스페이스 만들기 안내는 LIFE-860.
+  const tokenless = (sourceId: string): boolean => settings?.sources.find((source) => source.id === sourceId)?.credential === 'none'
+  const noConnection = settings !== null && settings.connections.every((connection) => tokenless(connection.sourceId) && connection.spaces !== null && connection.spaces.length === 0)
   const loading = (load.phase === 'loading' && load.data.length === 0) || page.choosing
   const total = view === 'working' ? workingInSpace.length : rows.length
   // 백로그는 화면에 그리는 `shelved` 를 센다 — `filtered` 를 세도 결과는 같지만(숨김뿐인 0 은 `shelvedOnly` 가 가린다) 보이는 것을 센다는 뜻을 지킨다(LIFE-702 G4).

@@ -558,3 +558,17 @@ describe('R5-A1 깊은 중첩 퍼센트 인코딩 — 8중까지는 기존 가�
     expect(oracle(JSON.stringify(payload('')))).toContain('/fx/home/private/a.ts')
   })
 })
+
+// LIFE-867 — herdr 가 질문 대화상자를 done 으로 보고하는 「가짜 끝남」. 폰 목록도 agentDot 을 따라온다.
+describe('가짜 끝남 — done + 대기 질문 (LIFE-867 C2ⓒ)', () => {
+  const question = { question: '어느 안으로 갈까요?', header: null, options: [], multiSelect: null }
+  it('dot·dotUnseen 둘 다 waiting · 나를 기다리는 것 = question · 미리보기 = 질문 본문', () => {
+    const state = listFixture({ p3: { agentStatus: 'done', digest: { providerTitle: '구현 리뷰 1차', pendingQuestions: [question] } } })
+    const channel = byTitle(buildMobileList({ state, prefs: null, now: FIXTURE_NOW }), '구현 리뷰 1차')
+    expect([channel.dot, channel.dotUnseen, channel.waiting, channel.preview]).toEqual(['waiting', 'waiting', 'question', { kind: 'question', text: '어느 안으로 갈까요?' }])
+  })
+  it('대조 — 질문 없는 같은 pane 은 dot idle · dotUnseen done · 기다림 없음', () => {
+    const channel = byTitle(buildMobileList({ state: listFixture(), prefs: null, now: FIXTURE_NOW }), '구현 리뷰 1차')
+    expect([channel.dot, channel.dotUnseen, channel.waiting]).toEqual(['idle', 'done', null])
+  })
+})

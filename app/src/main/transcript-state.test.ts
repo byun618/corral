@@ -24,6 +24,7 @@ import {
   parseGrokUpdates,
 } from './transcript-parse.js'
 import { digestsEqual } from './transcript.js'
+import { agentDot } from '../shared/agent-dot.js'
 
 const SESSION = '11111111-2222-4333-8444-555555555555'
 
@@ -460,6 +461,40 @@ describe('T5 대기 중인 질문 — 답 전/후', () => {
     ])
     expect(grokUpdates([gUserChunk(), gAsk('t1'), gAskAnswered('t1'), gTurn('end_turn')]).pendingQuestions).toBeNull()
     expect(grokUpdates([gAsk('t1'), gUserChunk()]).pendingQuestions).toBeNull()
+  })
+})
+
+// LIFE-867 C3 — agentDot 이 idle·done 에서도 대기 질문을 보게 됐다. 답·취소·새 턴 뒤에 질문이 남으면 끝난 pane 이
+// 거짓 「입력 대기」가 된다 — 판독기 출력 → agentDot 까지 provider 마다 잇는다.
+describe('C3 답·취소·새 턴 뒤 끝난 pane 은 입력 대기가 아니다 (LIFE-867)', () => {
+  const dotOf = (input: { pendingQuestions: SessionDigest['pendingQuestions']; agentStatus: 'idle' | 'done' }) =>
+    agentDot({ agentStatus: input.agentStatus, blockedReason: null, pendingQuestions: input.pendingQuestions, turnOutcome: null, lifecycle: { state: 'unknown', reason: 'no-source' }, freshness: null })
+  it('claude — 답(tool_result)·취소(is_error tool_result 하나 — 대화상자 Esc 실측 모양)·새 사람 발화 → null, 끝난 pane 점은 done', () => {
+    const asked = [cHuman('정해'), cAsk('q1')]
+    expect(dotOf({ pendingQuestions: claude(asked).pendingQuestions, agentStatus: 'done' })).toBe('waiting')
+    for (const tail of [[cAskResult('q1', 'answered')], [cAskResult('q1', 'error')], [cHuman('다른 걸 해')]]) {
+      const { pendingQuestions } = claude([...asked, ...tail])
+      expect(pendingQuestions).toBeNull()
+      expect(dotOf({ pendingQuestions, agentStatus: 'done' })).toBe('done')
+      expect(dotOf({ pendingQuestions, agentStatus: 'idle' })).toBe('idle')
+    }
+  })
+  it('codex — 답 봉투·사람 발화 뒤 턴이 끝난 꼬리 → null, 점은 done. 호출 출력(accepted)만 오고 끝난 꼬리는 답 전이라 waiting(해석)', () => {
+    const asked = [xTaskStarted(), xUserItem('부탁'), xAssistant(), xAsk(), xCallOutput(), xAssistant()]
+    const reply = xUserItem(`<send_user_message_question_reply>\n${JSON.stringify([{ answer: '예', question: '계속할까요?', questionItemId: 'ID' }])}\n</send_user_message_question_reply>`)
+    for (const answer of [reply, xUserItem('예')]) {
+      const { pendingQuestions } = codex([...asked, answer, xAssistant(), xComplete()])
+      expect(pendingQuestions).toBeNull()
+      expect(dotOf({ pendingQuestions, agentStatus: 'done' })).toBe('done')
+    }
+    // request_user_input_async 의 function_call_output 은 즉시 오는 접수 응답이다(답이 아니다 — 위 T5 codex 묶음).
+    expect(dotOf({ pendingQuestions: codex([...asked, xComplete()]).pendingQuestions, agentStatus: 'done' })).toBe('waiting')
+  })
+  it('grok — 같은 id 의 tool_call_update status 뒤 턴이 끝난 꼬리 → null, 점은 done', () => {
+    expect(dotOf({ pendingQuestions: grokUpdates([gUserChunk(), gAsk('t1')]).pendingQuestions, agentStatus: 'done' })).toBe('waiting')
+    const { pendingQuestions } = grokUpdates([gUserChunk(), gAsk('t1'), gAskAnswered('t1'), gTurn('end_turn')])
+    expect(pendingQuestions).toBeNull()
+    expect(dotOf({ pendingQuestions, agentStatus: 'done' })).toBe('done')
   })
 })
 

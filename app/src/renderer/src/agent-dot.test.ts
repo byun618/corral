@@ -104,3 +104,35 @@ describe('agentDot — K4 대응표', () => {
     for (const value of AGENT_DOT_ORDER) expect(AGENT_DOT_LABEL[value].length).toBeGreaterThan(0)
   })
 })
+
+// LIFE-867 — herdr 가 질문 대화상자를 done(포커스 중이면 idle)으로 보는 「가짜 끝남」. 01-criteria 상태 표의 한 행 = 한 `it`.
+describe('agentDot — 끝남 보고 중 대기 질문 (LIFE-867 상태 표)', () => {
+  const INTERRUPTED: TurnOutcome = { outcome: 'interrupted', reason: null }
+  const FAILED: TurnOutcome = { outcome: 'failed', error: 'x' }
+  it('done + 대기 질문 → waiting', () => expect(dot({ status: 'done', questions: QUESTION })).toBe('waiting'))
+  it('idle + 대기 질문 → waiting', () => expect(dot({ status: 'idle', questions: QUESTION })).toBe('waiting'))
+  it.each([INTERRUPTED, FAILED])('done·idle + 대기 질문 + 턴 결과 %o → waiting (질문이 결과보다 새롭다)', (outcome) => {
+    expect(dot({ status: 'done', questions: QUESTION, outcome })).toBe('waiting')
+    expect(dot({ status: 'idle', questions: QUESTION, outcome })).toBe('waiting')
+  })
+  it('done·idle + 대기 질문 + 백그라운드 작업 → waiting (사람을 기다리는 게 감시보다 먼저 — 해석)', () => {
+    expect(dot({ status: 'done', questions: QUESTION, lifecycle: SHELL_TASK })).toBe('waiting')
+    expect(dot({ status: 'idle', questions: QUESTION, lifecycle: SHELL_TASK })).toBe('waiting')
+  })
+  it.each([null, []])('done·idle + 질문 없음(%o) → 지금 그대로', (questions) => {
+    expect(dot({ status: 'done', questions })).toBe('done')
+    expect(dot({ status: 'idle', questions })).toBe('idle')
+    expect(dot({ status: 'done', questions, outcome: INTERRUPTED })).toBe('interrupted')
+    expect(dot({ status: 'idle', questions, outcome: FAILED })).toBe('failed')
+    expect(dot({ status: 'done', questions, lifecycle: SHELL_TASK })).toBe('monitoring')
+  })
+  it('working + 대기 질문 → working 그대로 (답한 직후 판독이 늦는 창)', () => {
+    expect(dot({ status: 'working', questions: QUESTION })).toBe('working')
+    expect(dot({ status: 'working', questions: QUESTION, outcome: INTERRUPTED })).toBe('interrupted')
+  })
+  it('blocked + 대기 질문 → waiting 그대로 — 사유가 trust 여도', () => {
+    expect(dot({ status: 'blocked', reason: 'trust', questions: QUESTION })).toBe('waiting')
+    expect(dot({ status: 'blocked', reason: 'trust' })).toBe('blocked')
+  })
+  it('unknown + 대기 질문 → unverifiable 그대로', () => expect(dot({ status: 'unknown', questions: QUESTION })).toBe('unverifiable'))
+})

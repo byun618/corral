@@ -62,6 +62,10 @@ export function agentDot(input: {
     case 'working':
     case 'idle':
     case 'done': {
+      // herdr 가 질문 대화상자를 끝남으로 볼 때가 있다 — 좁은 pane 에서 꼬리말이 접히면 blocked 규칙이 빠진다
+      // (upstream #2868, LIFE-867). 기록의 대기 질문은 그 턴의 사람 발화 뒤에만 서므로 턴 결과보다 새롭다 — 결과보다 먼저 본다.
+      // working 은 보지 않는다 — 답한 직후 기록 판독(1.5s 폴링)이 늦는 창에서 waiting 으로 되돌아가지 않게.
+      if (agentStatus !== 'working' && pendingQuestions !== null && pendingQuestions.length > 0) return 'waiting'
       // 턴 결과가 있으면 그 턴은 끝났다(`TurnOutcome` 주석) — Orca 도 `interrupted` 를 다른 모든 점보다 앞에 둔다
       // (`worktree-card-agent-summary.ts:23-28`).
       if (turnOutcome?.outcome === 'interrupted') return 'interrupted'

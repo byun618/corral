@@ -140,3 +140,49 @@ describe('정렬·줄 재료', () => {
     expect(classify([parent], { unread: { p: NOW - 1 } }).map((row) => row.key)).toEqual(['p'])
   })
 })
+
+// LIFE-867 — herdr 가 질문 대화상자를 done 으로 보고하는 「가짜 끝남」. 분류는 agentDot 을 따라올 뿐 새 분기가 없다.
+describe('가짜 끝남 — done + 대기 질문 (LIFE-867 C2ⓑ·C4)', () => {
+  const QUESTION = [{ question: '어느 안?', header: '안', options: [], multiSelect: false }]
+  const asking = (spec: Parameters<typeof pane>[2] = {}): PaneRow => pane('p', 'claude', { agentStatus: 'done', digest: { pendingQuestions: QUESTION }, ...spec })
+
+  it('done + 대기 질문 + 안 읽음 → 나를 기다림(질문) 한 줄, 같은 pane 의 끝남 0', () => {
+    const rows = classify([asking()], { unread: { p: NOW - 1000 } })
+    expect(rows).toMatchObject([{ kind: 'waiting', wait: 'question', paneId: 'p' }])
+    expect(rows.filter((row) => row.kind === 'done')).toEqual([])
+  })
+  it('idle + 대기 질문(포커스 중, 장부 없음) → 나를 기다림(질문)', () => {
+    expect(classify([asking({ agentStatus: 'idle', focused: true })])).toMatchObject([{ kind: 'waiting', wait: 'question' }])
+  })
+  // 상태 발행마다 같은 입력으로 받은 함 줄과 사이드바 행 점을 다시 그린다(coding.md — 요청 없이 상태가 오간 장면).
+  const draw = (input: { agentStatus: PaneRow['agentStatus']; pendingQuestions: typeof QUESTION | null; unread: Record<string, number> }) => {
+    const panes = [pane('p', 'claude', { agentStatus: input.agentStatus, digest: { pendingQuestions: input.pendingQuestions } })]
+    const tree = worktree({ path: WT, branch: 'a', panes })
+    const rows = inboxRows({ state: inboxState({ repos: [repo([tree])] }), unread: unreadOf(input.unread) })
+    const sidebar = buildAgentRows({ tabs: tree.workspace?.tabs ?? [], retained: [], lineage: { state: 'ready', entries: [] }, livePaneIds: new Set(['p']), integrations: [], home: '/fx/home', unreadPanes: new Set(Object.keys(input.unread)) })
+    return { rows: rows.map((row) => row.kind), dot: sidebar[0]?.dot }
+  }
+  it('C4 — herdr 는 done 에 머문 채 지문만 바뀐다: 질문 없음(끝남) → 질문 있음(나를 기다림) → 답해서 없음(끝남)', () => {
+    const unread = { p: NOW - 1000 }
+    const steps = [null, QUESTION, null].map((pendingQuestions) => draw({ agentStatus: 'done', pendingQuestions, unread }))
+    expect(steps).toEqual([
+      { rows: ['done'], dot: 'done' },
+      { rows: ['waiting'], dot: 'waiting' },
+      { rows: ['done'], dot: 'done' },
+    ])
+  })
+  it('C4 — 질문이 떠 있는 동안 herdr 가 done → working(답함) → done: 나를 기다림 → 빠짐(판독이 늦어도) → 빠짐', () => {
+    const steps = [
+      { agentStatus: 'done' as const, pendingQuestions: QUESTION },
+      { agentStatus: 'working' as const, pendingQuestions: QUESTION }, // 답한 직후 — 기록 판독(1.5s)이 아직 안 풀었다
+      { agentStatus: 'working' as const, pendingQuestions: null },
+      { agentStatus: 'done' as const, pendingQuestions: null },
+    ].map((step) => draw({ ...step, unread: {} }))
+    expect(steps).toEqual([
+      { rows: ['waiting'], dot: 'waiting' },
+      { rows: [], dot: 'working' },
+      { rows: [], dot: 'working' },
+      { rows: [], dot: 'idle' },
+    ])
+  })
+})

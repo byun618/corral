@@ -182,6 +182,12 @@ describe('K5ⓑ attention 5클래스 ← corral 점 대응표 (U2)', () => {
     expect(at({}, 'blocked')).toEqual({ cls: 1, at: 5000 })
   })
 
+  it('LIFE-867 가짜 끝남 — done·idle + 대기 질문 = 1(질문 대기와 같은 칸), 시각 = 상태 진입', () => {
+    const digest = { ...EMPTY_SESSION_DIGEST, pendingQuestions: [{ question: 'q', header: null, options: [], multiSelect: null }] }
+    expect(at({ digest, agentState: { ...emptyAgentState(5000), enteredDoneAt: 5000 } }, 'done')).toEqual({ cls: 1, at: 5000 })
+    expect(at({ digest }, 'idle')).toEqual({ cls: 1, at: 5000 })
+  })
+
   it('done 은 30분 안이면 2(완료 시각), 지나면 5 · interrupted 는 5 · failed 는 2(218 쪽)', () => {
     const doneAt = NOW - 1000
     expect(at({ agentState: { ...emptyAgentState(doneAt), enteredDoneAt: doneAt } }, 'done', doneAt)).toEqual({ cls: 2, at: doneAt })

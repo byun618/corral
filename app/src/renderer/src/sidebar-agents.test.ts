@@ -268,3 +268,18 @@ describe('Full list 2·3줄 재료 (LIFE-477 K6ⓒⓓ) — 198 규칙 × provide
     expect(rows[0]?.full).toEqual({ label: 'old work', tool: { kind: 'none' }, interrupted: false, message: '닫힌 탭' })
   })
 })
+
+// LIFE-867 — herdr 가 질문 대화상자를 done 으로 보고하는 「가짜 끝남」. 행 점은 agentDot 을 따라온다.
+describe('가짜 끝남 — done + 대기 질문 (LIFE-867 C2ⓐ)', () => {
+  const asking = (status: PaneRow['agentStatus']) =>
+    pane('p', 'claude', { agentStatus: status, digest: { ...EMPTY_SESSION_DIGEST, pendingQuestions: [{ question: 'q', header: null, options: [], multiSelect: null }] } })
+  it('행 점 = waiting — 안 읽음 장부에 있어도(displayStatus done) 없어도(idle)', () => {
+    expect(build([asking('done')], { unread: ['p'] })[0]?.dot).toBe('waiting')
+    expect(build([asking('done')])[0]?.dot).toBe('waiting')
+    expect(build([asking('idle')], { unread: ['p'] })[0]?.dot).toBe('waiting')
+  })
+  it('대조 — 같은 pane 에 질문이 없으면 done(장부)·idle', () => {
+    expect(build([pane('p', 'claude', { agentStatus: 'done' })], { unread: ['p'] })[0]?.dot).toBe('done')
+    expect(build([pane('p', 'claude', { agentStatus: 'done' })])[0]?.dot).toBe('idle')
+  })
+})

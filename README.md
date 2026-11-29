@@ -3,7 +3,7 @@
 AI 코딩 에이전트(Claude Code·Codex·Grok) 세션과 일감을 한 화면에 모아 보는 macOS 데스크톱 워크스페이스.
 A macOS desktop workspace that gathers AI coding agent sessions (Claude Code, Codex, Grok) and their tasks in one place.
 
-![corral — 왼쪽은 프로젝트·worktree 목록, 가운데는 선택한 worktree 의 터미널 pane, 오른쪽은 파일 탐색기](docs/images/corral-screenshot.png)
+![corral — 한 worktree 의 탭을 둘로 나눈 pane 에서 Claude Code 와 Codex 가 동시에 작업중이고, 왼쪽 프로젝트·worktree 목록에 작업중·입력 대기·완료 상태가 함께 보인다](docs/images/corral-screenshot.png)
 
 ## 무엇인가
 

@@ -101,6 +101,7 @@ import { decideRoots } from './browse-repos.js'
 import { canonicalPath } from './canonical-path.js'
 import { electronClipboardPng, PASTE_FILE_MAX_AGE_MS, saveClipboardImage, sweepPasteFiles } from './clipboard-image.js'
 import { startControlServer } from './control.js'
+import { registerDesktopNotify } from './desktop-notify-ipc.js'
 import { closeLog, log, logFile, openLog } from './log.js'
 import { AgentDetector, realAgentDetectorDeps, registerAgentDetectionIpc } from './agent-detection.js'
 import { AGENT_DETECTION_CHANNEL } from '../shared/agent-detection.js'
@@ -2906,6 +2907,8 @@ app.whenReady().then(async () => {
   stopRuntime = () => Promise.allSettled([mobileService.shutdown(MOBILE_SHUTDOWN_DEADLINE_MS), runtime.close()]).then(() => undefined)
   runtimeInvoke = runtime.invoke
   createWindow()
+  // LIFE-854 데스크톱 알림 — OS 알림·알림음 표면(판정은 렌더러).
+  const desktopNotifier = registerDesktopNotify({ window: () => window, fromOurWindow, log })
   // LIFE-637 상태바 Resource Manager — pane 별 CPU·메모리 수집과 `corral:resource*` IPC.
   registerResourceIpc({
     window: () => window,
@@ -2972,6 +2975,7 @@ app.whenReady().then(async () => {
 
   startControlServer({
     capture,
+    desktopNotify: (request) => desktopNotifier.notify(request),
     state: () => currentState(),
     window: () => window,
     resync: (reason) => link.resync(reason),

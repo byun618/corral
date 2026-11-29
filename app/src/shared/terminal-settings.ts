@@ -56,7 +56,27 @@ export type Settings = {
   statusBarUsageClaude: boolean
   statusBarUsageCodex: boolean
   statusBarUsageGrok: boolean
+  /**
+   * 데스크톱 알림(LIFE-854, 설정 › 인터페이스 › 알림). 판정은 `renderer/src/notify-events.ts`, OS 표면은 `main/desktop-notify.ts`.
+   * `notifyEnabled` = 전체(끄면 OS 알림·토스트·소리·Dock 배지 0 — 받은 함은 그대로) · `notifyTaskComplete` = 완료·실패·중단 ·
+   * `notifyInputNeeded` = 나를 기다림(질문·권한·로그인·신뢰·업데이트·그 밖) · `notifySuppressWhenFocused` = 보고 있는 pane 이면 안 냄(안 읽음 장부의 `watched`).
+   * 모바일 알림(LIFE-855)이 앞의 셋을 그대로 쓴다.
+   */
+  notifyEnabled: boolean
+  notifyTaskComplete: boolean
+  notifyInputNeeded: boolean
+  notifySuppressWhenFocused: boolean
+  /** 알림음 — `system` OS 기본음 · `none` 무음 · 나머지는 내장(macOS 시스템 사운드, 앱이 음량을 걸어 재생). */
+  notifySound: NotificationSound
+  /** 내장 알림음 음량 0~100 — OS 기본음에는 걸리지 않는다(G4: OS 알림에 음량 칸이 없다). */
+  notifySoundVolume: number
+  /** Dock 배지 = 받은 함 줄 수. */
+  notifyDockBadge: boolean
 }
+
+/** 알림음 값 (LIFE-854 Q4) — 내장 넷은 `/System/Library/Sounds` 의 같은 이름 파일(`main/desktop-notify.ts` `BUILTIN_SOUND_FILES`). */
+export type NotificationSound = 'system' | 'none' | 'glass' | 'ping' | 'pop' | 'hero'
+export const NOTIFICATION_SOUND_VALUES: readonly NotificationSound[] = ['system', 'none', 'glass', 'ping', 'pop', 'hero']
 
 /**
  * 기본 에이전트 값 다섯(LIFE-515 K1ⓐ). Orca 198 `defaultAgent: TuiAgent | 'blank' | null` 에 대응한다 — Orca 의 `null`(자동)은 문자열 `'auto'` 로 둔다
@@ -101,6 +121,13 @@ export const DEFAULT_SETTINGS: Settings = {
   statusBarUsageClaude: true,
   statusBarUsageCodex: true,
   statusBarUsageGrok: true,
+  notifyEnabled: true,
+  notifyTaskComplete: true,
+  notifyInputNeeded: true,
+  notifySuppressWhenFocused: true,
+  notifySound: 'system',
+  notifySoundVolume: 70,
+  notifyDockBadge: true,
 }
 
 export type NumericSettingKey =
@@ -110,6 +137,7 @@ export type NumericSettingKey =
   | 'terminalLineHeight'
   | 'terminalInactivePaneOpacity'
   | 'terminalDividerThicknessPx'
+  | 'notifySoundVolume'
 export type SettingRange = { min: number; max: number; step: number; integer: boolean }
 
 /** 숫자 칸의 범위·단위 — 설정 화면(NumberField·± 버튼)과 저장소 검증이 같은 표를 본다. */
@@ -120,6 +148,7 @@ export const SETTINGS_RANGES: Record<NumericSettingKey, SettingRange> = {
   terminalLineHeight: { min: 1, max: 3, step: 0.1, integer: false },
   terminalInactivePaneOpacity: { min: 0, max: 1, step: 0.05, integer: false },
   terminalDividerThicknessPx: { min: 1, max: 32, step: 1, integer: true },
+  notifySoundVolume: { min: 0, max: 100, step: 5, integer: true },
 }
 
 /** 활성 pane 투명도·전환 시간 — Orca 도 화면에 노출하지 않는 값이다(`terminalActivePaneOpacity` 1 · 140ms). 상수로 둔다. */
@@ -174,6 +203,7 @@ export function readSettingField({ key, value }: { key: keyof Settings; value: u
     case 'terminalLineHeight':
     case 'terminalInactivePaneOpacity':
     case 'terminalDividerThicknessPx':
+    case 'notifySoundVolume':
       return readNumericSetting({ key, value })
     case 'terminalFontFamily':
       return typeof value === 'string' && value.trim().length > 0 && value.length <= 200 ? value.trim() : null
@@ -189,7 +219,14 @@ export function readSettingField({ key, value }: { key: keyof Settings; value: u
     case 'statusBarUsageClaude':
     case 'statusBarUsageCodex':
     case 'statusBarUsageGrok':
+    case 'notifyEnabled':
+    case 'notifyTaskComplete':
+    case 'notifyInputNeeded':
+    case 'notifySuppressWhenFocused':
+    case 'notifyDockBadge':
       return typeof value === 'boolean' ? value : null
+    case 'notifySound':
+      return NOTIFICATION_SOUND_VALUES.find((sound) => sound === value) ?? null
     case 'terminalDividerColorDark':
       return isHexColor(value) ? value.toLowerCase() : null
     case 'terminalColorOverrides':
@@ -249,6 +286,13 @@ const SETTING_KEYS: readonly (keyof Settings)[] = [
   'statusBarUsageClaude',
   'statusBarUsageCodex',
   'statusBarUsageGrok',
+  'notifyEnabled',
+  'notifyTaskComplete',
+  'notifyInputNeeded',
+  'notifySuppressWhenFocused',
+  'notifySound',
+  'notifySoundVolume',
+  'notifyDockBadge',
 ]
 
 /** 파일에서 읽은 객체 → 설정. 칸마다 따로 기본값으로 떨어진다. 객체가 아니면 전부 기본값. */

@@ -10,7 +10,9 @@ import { LOCAL_WORK_COMMAND } from '../../shared/local-work.js'
 import { LOCAL_DB_FILE, openLocalDb } from '../local-work/db.js'
 import { LocalWorkStore } from '../local-work/store.js'
 import { jsonOf, runCorral } from './spawn-cli.js'
-import { WORK_NOT_FOUND } from './index.js'
+import { WORK_NOT_FOUND, workModule, type WorkAnswer } from './index.js'
+import type { WorkCall } from '../../shared/work.js'
+import { LOCAL_CAPABILITIES } from '../../shared/local-work.js'
 import { cliCommands } from '../cli.js'
 
 const cleanups: (() => void | Promise<void>)[] = []
@@ -295,5 +297,43 @@ describe('C7 agent-context 등록', () => {
     const cli = [...cliCommands(), ...(process.env.L861_PLANT_CLI_ONLY ? ['work planted-only'] : [])]
     expect(cli.filter((name) => !server.has(name))).toEqual([])
     expect(cli.length).toBeGreaterThan(30)
+  })
+})
+
+describe('스페이스 이름 — id, 그리고 keyPrefix 칸이 있는 출처의 접두사', () => {
+  // 지금 base 의 로컬 저장소는 스페이스에 접두사 칸을 싣지 않는다 — 그 칸이 있는 출처를 가짜 답으로 세워 접두사 경로를 고정한다.
+  const base = { name: 'DEMO space', color: null, description: null, openCount: 0, role: 'regular', capabilities: {} }
+  const run = async ({ spaces, space }: { spaces: Record<string, unknown>[]; space: string }) => {
+    const calls: WorkCall[] = []
+    const listed = JSON.parse(JSON.stringify(spaces))
+    const answer: WorkAnswer = ({ call }) => {
+      calls.push(call)
+      if (call.op === 'listSpaces') return { ok: true, result: { op: 'listSpaces', spaces: listed, capabilities: LOCAL_CAPABILITIES } }
+      if (call.op === 'listStatuses') return { ok: true, result: { op: 'listStatuses', statuses: [], kinds: [] } }
+      return { ok: false, error: { kind: 'unsupported', message: 'not in this fake', status: null } }
+    }
+    const context = { runtimeId: 'rt', instanceId: 'in', userData: '/nonexistent', signal: new AbortController().signal, remote: false, deadlineAt: Date.now() + 10_000 }
+    const outcome = await workModule(answer).execute({ command: 'work statuses', flags: { space }, args: [], cwd: '/' }, context).then(() => 'ok', (error: unknown) => error)
+    return { outcome, statusesFor: calls.flatMap((call) => (call.op === 'listStatuses' ? [call.spaceKey] : [])) }
+  }
+
+  it('keyPrefix 칸이 있으면 접두사(대소문자 무시)로 그 스페이스 id 를 고른다', async () => {
+    const spaces = [{ ...base, key: 'id-alt', keyPrefix: 'ALT' }, { ...base, key: 'id-demo', keyPrefix: 'DEMO' }]
+    for (const space of ['DEMO', 'demo', 'Demo']) expect(await run({ spaces, space })).toEqual({ outcome: 'ok', statusesFor: ['id-demo'] })
+    expect(await run({ spaces, space: 'id-alt' })).toEqual({ outcome: 'ok', statusesFor: ['id-alt'] })
+  })
+
+  it('없는 접두사 → not_found, 저장소에 스페이스 연산을 보내지 않는다', async () => {
+    const spaces = [{ ...base, key: 'id-demo', keyPrefix: 'DEMO' }]
+    const missing = await run({ spaces, space: 'NOPE' })
+    expect(missing.outcome).toMatchObject({ code: WORK_NOT_FOUND })
+    expect(missing.statusesFor).toEqual([])
+  })
+
+  it('keyPrefix 칸이 없는 출처(지금 base)는 id 로만 — 접두사를 추측하지 않는다', async () => {
+    const spaces = [{ ...base, key: 'id-demo' }, { ...base, key: 'id-num', keyPrefix: 7 }]
+    expect((await run({ spaces, space: 'DEMO' })).outcome).toMatchObject({ code: WORK_NOT_FOUND })
+    expect((await run({ spaces, space: '7' })).outcome).toMatchObject({ code: WORK_NOT_FOUND })
+    expect(await run({ spaces, space: 'id-demo' })).toEqual({ outcome: 'ok', statusesFor: ['id-demo'] })
   })
 })

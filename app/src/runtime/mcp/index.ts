@@ -51,7 +51,7 @@ function ref(args: Args): Mapped | string {
   return id ?? key ?? ''
 }
 
-const spaceKey: Field = { name: 'spaceKey', type: 'string', required: true, minLength: 1, description: 'Local space key from space_list.' }
+const spaceKey: Field = { name: 'spaceKey', type: 'string', required: true, minLength: 1, description: 'Space key (today the space id) from space_list.' }
 const issueId: Field = { name: 'issueId', type: 'string', required: true, minLength: 1, description: 'Item id (or its key such as DEMO-1).' }
 
 /** 도구 목록 — 이름·입력 칸은 life-assistant `issue_*` 의 하위 집합 모양(같은 이름 = 같은 뜻·타입). 순서는 고정. 출력은 corral 작업 계약 JSON. */

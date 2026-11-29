@@ -17,7 +17,7 @@ export const WORK_NOT_FOUND = 'not_found'
 const CATEGORIES: readonly WorkCategory[] = ['todo', 'in_progress', 'done']
 const KEY_SHAPE = /^[A-Za-z][A-Za-z0-9]*-\d{1,15}$/
 const COMMON = ['help', 'json', 'timeout-ms', 'socket', 'instance']
-const KEY_NOTE = 'An item is named by its key (DEMO-1, case-insensitive prefix) or its id. A space is named by its key from `corral work spaces`.'
+const KEY_NOTE = 'An item is named by its key (DEMO-1, case-insensitive prefix) or its id. A space is named by its id from `corral work spaces`; a source whose spaces carry a prefix field (keyPrefix) also takes the space prefix.'
 const DOWN_NOTE = 'Needs a running corral runtime: when the app is not running the command is refused with runtime_unavailable (exit 1) — start it with `corral open` (app) or `corral serve` (headless). The CLI never opens the database itself.'
 const RETRY_NOTE = 'Writes are not idempotent: on a timeout or outcome "unknown" do not resend — check with `corral work get`/`corral work list` first.'
 const ERROR_NOTE = `Errors: ${WORK_NOT_FOUND} (no such item/space), work_conflict (--if-version is stale; resources.current holds the current item, nothing saved), work_rejected / work_invalid_request (the work contract refused the input; nothing saved).`
@@ -119,7 +119,7 @@ export function workModule(answer?: WorkAnswer): CommandModule {
   const space = (ref: string): WorkSpace => {
     const listed = ask({ op: 'listSpaces' })
     const spaces = listed.op === 'listSpaces' ? listed.spaces : []
-    // 접두사 칸(`keyPrefix`)이 있는 출처면 접두사로도 찾는다(LIFE-860 이 계약에 더한다) — 없으면 스페이스 키만.
+    // 지금은 스페이스 id 로 찾는다. 출처가 스페이스에 문자열 `keyPrefix` 칸을 실어 줄 때만 접두사로도(대소문자 무시) — 칸이 없으면 추측하지 않는다.
     const found = spaces.find((entry) => entry.key === ref) ?? spaces.find((entry) => 'keyPrefix' in entry && typeof entry.keyPrefix === 'string' && entry.keyPrefix.toUpperCase() === ref.toUpperCase())
     return found ?? notFound(`No local space ${ref} — see corral work spaces`)
   }

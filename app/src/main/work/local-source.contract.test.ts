@@ -27,7 +27,7 @@ function seed(file: string): { ids: string[]; demo: string; alt: string; epic: s
     const alt = space('ALT', 'Demo Alt')
     const write = (call: WorkCall): WorkItem => {
       const outcome = store.answer({ call, writeId: null })
-      if (!outcome.ok || !('item' in outcome.result)) throw new Error(`seed ${call.op}`)
+      if (!outcome.ok || !('item' in outcome.result) || outcome.result.item === null) throw new Error(`seed ${call.op}`)
       return outcome.result.item
     }
     const epic = write({ op: 'createItem', spaceKey: demo, parentId: null, kindKey: 'epic', title: '결제 개편', body: '에픽 본문' })

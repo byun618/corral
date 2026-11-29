@@ -93,7 +93,11 @@ function ensureDevice(db: DatabaseSync): string {
   return deviceId
 }
 
-/** 쓰기 트랜잭션 — `BEGIN IMMEDIATE` 로 쓰기 잠금을 먼저 잡는다. `run` 이 던지면 되돌린다(부분 쓰기 0). */
+/**
+ * 쓰기 트랜잭션 — `BEGIN IMMEDIATE` 로 쓰기 잠금을 먼저 잡는다. `run`·COMMIT 이 던지면 되돌린다(부분 쓰기 0).
+ * `db.isTransaction`(Node 22.16+)에 기대지 않는다(r2 판정 Y) — BEGIN 이 성공했고 COMMIT 이 끝나지 않았으면 열린 것으로 보고 ROLLBACK 한다.
+ * SQLite 가 이미 스스로 되돌렸으면(일부 오류) ROLLBACK 이 「트랜잭션 없음」으로 던진다 — 그 실패는 삼키고 원래 오류를 던진다.
+ */
 export function transaction<T>({ db, run }: { db: DatabaseSync; run: () => T }): T {
   db.exec('BEGIN IMMEDIATE')
   try {
@@ -101,7 +105,11 @@ export function transaction<T>({ db, run }: { db: DatabaseSync; run: () => T }):
     db.exec('COMMIT')
     return result
   } catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK')
+    try {
+      db.exec('ROLLBACK')
+    } catch {
+      // 이미 되돌려졌다 — 원래 오류가 사유다.
+    }
     throw error
   }
 }

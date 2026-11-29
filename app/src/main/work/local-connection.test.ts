@@ -162,6 +162,7 @@ describe('C6ⓔ 연결 파일 읽기가 깨끗하지 않으면 심지 않고 쓰
     ['판 다름', JSON.stringify({ version: 2, connections: [], repoDefaults: {} })],
     ['버린 행', JSON.stringify({ version: 1, connections: [{ id: 'la-1', sourceId: 'la', addedAt: 1, tokenTail: 'ab12', sealed: '', hiddenSpaceKeys: [] }], repoDefaults: {} })],
     ['판 없음', JSON.stringify({ connections: [], repoDefaults: {} })],
+    ['버린 레포 기본(r2 Z — M23)', JSON.stringify({ version: 1, connections: [], repoDefaults: { 'repo-1': { connectionId: 7, spaceKey: 's' } } })],
   ]
   for (const [name, text] of cases) {
     it(name, () => {
@@ -259,5 +260,104 @@ describe('C9 브랜치 자동 연결 회귀 0 — 기본 연결 없음, 로컬 �
     expect(harness.service.linkConnections()[0]?.keyPattern).toBeNull()
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(harness.service.linkConnections()[0]?.keyPattern).toMatch(/DEMO/)
+  })
+})
+
+/** 부른 횟수를 세는 invoke — `answer` 가 없으면 모듈에 넘긴다. */
+function countingInvoke({ module, answer }: { module?: LocalWorkModule; answer?: RpcResponse }) {
+  const counter = { calls: 0 }
+  const forward = module === undefined ? null : moduleInvoke(module)
+  const invoke = async (invocation: Invocation): Promise<RpcResponse> => {
+    counter.calls += 1
+    if (forward !== null) return forward(invocation)
+    return answer ?? { id: 'r', ok: false, error: { code: 'local_store_unavailable', message: 'x' }, _meta: { runtimeId: 'rt' } }
+  }
+  return { counter, invoke }
+}
+
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('r2 C9ⓔⓕⓖ — 접두사 재방송·현재 규칙 고정·데우기 조건', () => {
+  it('ⓔ 요청 없이(데우기만) 접두사를 알게 되면 설정과 트리를 둘 다 다시 낸다 — 이미 스페이스가 있는 DB 로 기동한 장면', async () => {
+    const harness = workHarness({ entries: [localEntry({ prefixes: ['DEMO'] })] })
+    const before = { settings: harness.emitted.length, tree: harness.treeEmits.count }
+    expect(harness.service.linkConnections()[0]?.keyPattern).toBeNull()
+    await tick()
+    // 이 사이에 서비스 요청은 없다 — 다시 낸 것은 리스너 경로뿐이다.
+    expect(harness.treeEmits.count).toBe(before.tree + 1)
+    expect(harness.emitted.length).toBe(before.settings + 1)
+    expect(harness.emitted.at(-1)?.sources.find((source) => source.id === 'local')?.keyPattern).toMatch(/DEMO/)
+    expect(resolveWorkLink({ branch: 'DEMO-3-x', explicit: null, suppressed: false, defaultConnectionId: null, connections: harness.service.linkConnections() })).toMatchObject({ key: 'DEMO-3' })
+  })
+
+  it('ⓔ 로컬 연산 답으로 접두사가 바뀌면 트리를 다시 낸다 — 같은 접두사면 다시 내지 않는다', async () => {
+    const module = localWorkModule(tempDir())
+    cleanups.push(() => module.close())
+    const harness = workHarness({ entries: [localSourceEntry({ invoke: () => moduleInvoke(module) })] })
+    const localId = harness.store.data.connections[0]?.id ?? ''
+    await harness.service.request({ requestId: 'a', connectionId: localId, call: { op: 'listSpaces' } })
+    const tree = harness.treeEmits.count
+    module.store().insertSpace({ prefix: 'NEW', name: 'New' })
+    await harness.service.request({ requestId: 'b', connectionId: localId, call: { op: 'listSpaces' } })
+    expect(harness.treeEmits.count).toBe(tree + 1)
+    await harness.service.request({ requestId: 'c', connectionId: localId, call: { op: 'listSpaces' } })
+    expect(harness.treeEmits.count).toBe(tree + 1)
+  })
+
+  it('ⓕ 현재 규칙 고정 — Jira + 로컬 DEMO, 기본 연결 없음: DEMO-3-x 는 null(둘 다 맞으면 추측하지 않음 · 바꾸는 것은 LIFE-860)', async () => {
+    const harness = workHarness({ entries: [jiraSourceEntry(), localEntry({ prefixes: ['DEMO'] })] })
+    harness.store.data.connections.push({ id: 'jira-conn', sourceId: 'jira', addedAt: 1, tokenTail: 'ab12', sealed: 'eA==', hiddenSpaceKeys: [], account: {} })
+    const localId = harness.store.data.connections.find((row) => row.sourceId === 'local')?.id ?? ''
+    await harness.service.request({ requestId: 'w', connectionId: localId, call: { op: 'listSpaces' } })
+    expect(resolveWorkLink({ branch: 'DEMO-3-x', explicit: null, suppressed: false, defaultConnectionId: null, connections: harness.service.linkConnections() })).toBeNull()
+  })
+
+  it('ⓖ 로컬 연결이 없으면(사용자가 지움) 데우기를 하지 않고 DB 를 열지 않는다', async () => {
+    const dir = tempDir()
+    const module = localWorkModule(dir)
+    cleanups.push(() => module.close())
+    const { counter, invoke } = countingInvoke({ module })
+    const harness = workHarness({ entries: [localSourceEntry({ invoke: () => invoke })] })
+    const localId = harness.store.data.connections[0]?.id ?? ''
+    expect(harness.service.removeConnection({ connectionId: localId })).toMatchObject({ ok: true })
+    for (let index = 0; index < 5; index += 1) {
+      harness.service.linkConnections()
+      harness.service.settings()
+      await tick()
+    }
+    expect(counter.calls).toBe(0)
+    expect(module.opens()).toBe(0)
+    expect(fs.existsSync(path.join(dir, 'corral-local.sqlite'))).toBe(false)
+  })
+
+  it('ⓖ 저장소를 못 열면 다음 로컬 연산까지 다시 부르지 않는다(20 회 읽어도 1 회) — 로컬 연산 뒤 한 번 더 데운다', async () => {
+    const { counter, invoke } = countingInvoke({})
+    const harness = workHarness({ entries: [localSourceEntry({ invoke: () => invoke })] })
+    const localId = harness.store.data.connections[0]?.id ?? ''
+    for (let index = 0; index < 20; index += 1) {
+      harness.service.linkConnections()
+      harness.service.settings()
+      await tick()
+    }
+    expect(counter.calls).toBe(1)
+    // 로컬 연산 1 회(+1) 가 데우기를 다시 허용한다 — 그 뒤 읽기가 많아도 데우기는 한 번(+1)이고 또 멈춘다.
+    await harness.service.request({ requestId: 'u', connectionId: localId, call: { op: 'listSpaces' } })
+    for (let index = 0; index < 20; index += 1) {
+      harness.service.linkConnections()
+      harness.service.settings()
+      await tick()
+    }
+    expect(counter.calls).toBe(3)
+  })
+
+  it('Z(M15) 데우기는 겹치지 않는다 — 같은 틱에 여러 번 물어도 한 번', async () => {
+    const dir = tempDir()
+    const module = localWorkModule(dir)
+    cleanups.push(() => module.close())
+    const { counter, invoke } = countingInvoke({ module })
+    const harness = workHarness({ entries: [localSourceEntry({ invoke: () => invoke })] })
+    for (let index = 0; index < 5; index += 1) harness.service.linkConnections()
+    expect(counter.calls).toBe(1)
+    await tick()
   })
 })

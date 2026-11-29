@@ -21,4 +21,8 @@ it('연결 키 검사 — 로컬 키는 통과(대문자로), LIFE 키·모양 �
   // C9ⓓ — 로컬 접두사가 아닌 키는 로컬 키가 아니다.
   for (const input of ['CORE-12', 'PR-123', 'X-1']) expect(checkRelationKey({ input, selfKey: 'DEMO-1', keyPattern: LOCAL_KEY_PATTERN }), input).toMatchObject({ ok: false })
   expect(localKeyPattern([])).toBeNull()
+  // r2 Z — 모양이 아닌 접두사는 거른다(M13 — LIFE-857 동기화로 밖에서 들어올 수 있다) · 같은 접두사는 하나로(M14).
+  expect(localKeyPattern(['DEMO', 'de-mo', '(.*)', 'A1234567890', '1AB', ''])).toBe(localKeyPattern(['DEMO']))
+  expect(localKeyPattern(['DEMO', 'DEMO'])).toBe(localKeyPattern(['DEMO']))
+  expect(localKeyPattern(['(.*)'])).toBeNull()
 })

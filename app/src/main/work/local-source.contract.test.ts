@@ -60,6 +60,10 @@ workContractSuite({
     // 기본 로컬 연결(C6) — 하네스가 서비스를 만들 때 생긴다. 계약 묶음은 그 연결로 돈다(토큰·금고 없이).
     const connection = harness.store.data.connections.find((row) => row.sourceId === 'local')
     if (connection === undefined) throw new Error('기본 로컬 연결이 없다')
+    // 키 모양(E3)은 로컬 접두사 답이 온 뒤에야 값이 있다(r2 판정 R) — 로컬은 **첫 읽기에서 E3 를 지키지 못한다**(데우기 전 null, 제품 동작).
+    // 계약 묶음이 순서·단독 실행에 기대지 않게 setup 이 로컬 연산 한 번으로 데운다.
+    const warmed = await harness.service.request({ requestId: 'warm', connectionId: connection.id, call: { op: 'listSpaces' } })
+    if (!warmed.ok) throw new Error(`데우기 실패: ${warmed.error.message}`)
     const editor = (): DatabaseSync => new DatabaseSync(file, { timeout: 2000 })
     return {
       service: harness.service,

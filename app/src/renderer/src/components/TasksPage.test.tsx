@@ -159,6 +159,12 @@ describe('불러오기·배너·빈 상태 (C5) — 분기마다 그 오류를 �
     expect(q('[data-tasks-empty="no-connection"]')).toBeNull()
   })
 
+  it('r2 Z(M19) 자격 없는 연결의 스페이스를 아직 모르면(null) 연결 없음 안내를 그리지 않는다 — 모르는 동안 깜빡이지 않게', async () => {
+    settings = { ...settings, sources: [...settings.sources, FREE_SOURCE], connections: [freeConnection(null)] }
+    await renderPage()
+    expect(q('[data-tasks-empty="no-connection"]')).toBeNull()
+  })
+
   for (const [kind, banner] of [['auth', 'auth'], ['forbidden', 'forbidden'], ['network', 'offline']] as const) {
     it(`${kind} 오류 → 배너 ${banner} · 빈 상태를 그리지 않는다`, async () => {
       listError = { kind, message: `${kind} 사유`, status: null }

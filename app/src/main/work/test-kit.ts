@@ -75,6 +75,7 @@ export type WorkHarness = {
   emitted: WorkSettingsState[]
   repos: WorkRepoRef[]
   activity: MemoryActivity
+  treeEmits: { count: number }
 }
 
 export function workHarness({ entries, repos = [] }: { entries: WorkSourceEntry[]; repos?: WorkRepoRef[] }): WorkHarness {
@@ -82,6 +83,8 @@ export function workHarness({ entries, repos = [] }: { entries: WorkSourceEntry[
   const cipher = new FakeCipher()
   const vault = new CredentialVault(cipher)
   const emitted: WorkSettingsState[] = []
+  /** 키 모양 변경으로 트리를 다시 낸 횟수(main 의 `scheduleEmit` 자리 — LIFE-859 r2 P). */
+  const treeEmits = { count: 0 }
   const activity = new MemoryActivity()
   let n = 0
   const service = new WorkService({
@@ -90,12 +93,13 @@ export function workHarness({ entries, repos = [] }: { entries: WorkSourceEntry[
     sources: new WorkSourceRegistry(entries),
     repos: () => repos,
     onChange: (state) => emitted.push(state),
+    onKeyPatterns: () => { treeEmits.count += 1 },
     activity,
     now: () => 1_791_800_000_000,
     newId: () => `conn-${++n}`,
     machine: async () => FAKE_MACHINE,
   })
-  return { service, store, cipher, vault, emitted, repos, activity }
+  return { service, store, cipher, vault, emitted, repos, activity, treeEmits }
 }
 
 /** `pageSize` = LA 정규 스페이스 목록 쪽 크기(LIFE-638) — 여러 쪽을 만들 때만. */

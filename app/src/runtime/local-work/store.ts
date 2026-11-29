@@ -91,20 +91,20 @@ function rejected(message: string): LocalOutcome {
   return { ok: false, error: fail({ kind: 'rejected', message }) }
 }
 
-function text(row: Row, column: string): string {
+function text({ row, column }: { row: Row; column: string }): string {
   const value = row[column]
   if (typeof value !== 'string') throw new Error(`local store: ${column} is not text`)
   return value
 }
 
-function nullableText(row: Row, column: string): string | null {
+function nullableText({ row, column }: { row: Row; column: string }): string | null {
   const value = row[column]
   if (value === null || value === undefined) return null
   if (typeof value !== 'string') throw new Error(`local store: ${column} is not text`)
   return value
 }
 
-function integer(row: Row, column: string): number {
+function integer({ row, column }: { row: Row; column: string }): number {
   const value = row[column]
   if (typeof value === 'number' && Number.isInteger(value)) return value
   if (typeof value === 'bigint') return Number(value)
@@ -185,7 +185,7 @@ export class LocalWorkStore {
 
   /** 지금 있는 스페이스 접두사 — main 이 로컬 키 모양(자동 연결·키 링크)을 만든다(r1 판정 A). */
   prefixes(): string[] {
-    return this.db.prepare('SELECT prefix FROM spaces ORDER BY prefix').all().map((row) => text(row, 'prefix'))
+    return this.db.prepare('SELECT prefix FROM spaces ORDER BY prefix').all().map((row) => text({ row, column: 'prefix' }))
   }
 
   answer({ call, writeId }: { call: WorkCall; writeId: string | null }): LocalOutcome {
@@ -266,7 +266,7 @@ export class LocalWorkStore {
         return this.removeRelation({ itemId: call.itemId, relationId: call.relationId, writeId })
       case 'listComments': {
         if (this.item(call.itemId) === null) return rejected('없는 작업입니다.')
-        const comments = this.db.prepare('SELECT id, author, body, created_at FROM comments WHERE item_id = ? ORDER BY created_at, id').all(call.itemId).map((row): WorkComment => ({ id: text(row, 'id'), author: nullableText(row, 'author'), body: text(row, 'body'), createdAt: text(row, 'created_at') }))
+        const comments = this.db.prepare('SELECT id, author, body, created_at FROM comments WHERE item_id = ? ORDER BY created_at, id').all(call.itemId).map((row): WorkComment => ({ id: text({ row, column: 'id' }), author: nullableText({ row, column: 'author' }), body: text({ row, column: 'body' }), createdAt: text({ row, column: 'created_at' }) }))
         return { ok: true, result: { op: 'listComments', comments } }
       }
       case 'addComment': {
@@ -296,24 +296,24 @@ export class LocalWorkStore {
   }
 
   private spaceRow(row: Row): SpaceRow {
-    return { id: text(row, 'id'), prefix: text(row, 'prefix'), name: text(row, 'name'), color: nullableText(row, 'color'), description: nullableText(row, 'description'), nextNumber: integer(row, 'next_number') }
+    return { id: text({ row, column: 'id' }), prefix: text({ row, column: 'prefix' }), name: text({ row, column: 'name' }), color: nullableText({ row, column: 'color' }), description: nullableText({ row, column: 'description' }), nextNumber: integer({ row, column: 'next_number' }) }
   }
 
   private workSpace(space: SpaceRow): WorkSpace {
     const open = this.db.prepare(
       'SELECT COUNT(*) AS open FROM items JOIN statuses ON statuses.space_id = items.space_id AND statuses.key = items.status_key WHERE items.space_id = ? AND statuses.category <> \'done\'',
     ).get(space.id)
-    return { key: space.id, name: space.name, color: space.color, description: space.description, openCount: open === undefined ? 0 : integer(open, 'open'), role: 'regular', capabilities: {} }
+    return { key: space.id, name: space.name, color: space.color, description: space.description, openCount: open === undefined ? 0 : integer({ row: open, column: 'open' }), role: 'regular', capabilities: {} }
   }
 
   private statuses(spaceId: string): WorkStatus[] {
     return this.db.prepare('SELECT key, label, category, position, color FROM statuses WHERE space_id = ? ORDER BY position').all(spaceId)
-      .map((row) => ({ key: text(row, 'key'), label: text(row, 'label'), category: readCategory(text(row, 'category')), order: integer(row, 'position'), color: nullableText(row, 'color') }))
+      .map((row) => ({ key: text({ row, column: 'key' }), label: text({ row, column: 'label' }), category: readCategory(text({ row, column: 'category' })), order: integer({ row, column: 'position' }), color: nullableText({ row, column: 'color' }) }))
   }
 
   private kinds(spaceId: string): WorkKind[] {
     return this.db.prepare('SELECT key, label, child_kinds FROM kinds WHERE space_id = ? ORDER BY position').all(spaceId)
-      .map((row) => ({ key: text(row, 'key'), label: text(row, 'label'), childKinds: readChildKinds(text(row, 'child_kinds')) }))
+      .map((row) => ({ key: text({ row, column: 'key' }), label: text({ row, column: 'label' }), childKinds: readChildKinds(text({ row, column: 'child_kinds' })) }))
   }
 
   private items({ where, params, limit }: { where: string; params: SQLInputValue[]; limit?: number }): ItemRow[] {
@@ -321,10 +321,10 @@ export class LocalWorkStore {
       items.priority, items.due_at, items.parent_id, items.placement, items.rank, items.version, items.updated_at
       FROM items JOIN spaces ON spaces.id = items.space_id WHERE ${where} ORDER BY items.rank, items.id${limit === undefined ? '' : ` LIMIT ${limit}`}`
     return this.db.prepare(sql).all(...params).map((row) => ({
-      id: text(row, 'id'), spaceId: text(row, 'space_id'), prefix: text(row, 'prefix'), number: integer(row, 'number'), kindKey: text(row, 'kind_key'), title: text(row, 'title'),
-      body: nullableText(row, 'body'), statusKey: text(row, 'status_key'), resolution: readResolution(nullableText(row, 'resolution')), doneAt: nullableText(row, 'done_at'),
-      priority: readWorkPriority(nullableText(row, 'priority')), dueAt: nullableText(row, 'due_at'), parentId: nullableText(row, 'parent_id'), placement: readPlacement(text(row, 'placement')),
-      rank: text(row, 'rank'), version: integer(row, 'version'), updatedAt: text(row, 'updated_at'),
+      id: text({ row, column: 'id' }), spaceId: text({ row, column: 'space_id' }), prefix: text({ row, column: 'prefix' }), number: integer({ row, column: 'number' }), kindKey: text({ row, column: 'kind_key' }), title: text({ row, column: 'title' }),
+      body: nullableText({ row, column: 'body' }), statusKey: text({ row, column: 'status_key' }), resolution: readResolution(nullableText({ row, column: 'resolution' })), doneAt: nullableText({ row, column: 'done_at' }),
+      priority: readWorkPriority(nullableText({ row, column: 'priority' })), dueAt: nullableText({ row, column: 'due_at' }), parentId: nullableText({ row, column: 'parent_id' }), placement: readPlacement(text({ row, column: 'placement' })),
+      rank: text({ row, column: 'rank' }), version: integer({ row, column: 'version' }), updatedAt: text({ row, column: 'updated_at' }),
     }))
   }
 
@@ -367,11 +367,11 @@ export class LocalWorkStore {
   private relationsOf(item: ItemRow): WorkRelation[] {
     const rows = this.db.prepare('SELECT id, from_id, to_id, kind FROM relations WHERE from_id = ? OR to_id = ? ORDER BY created_at, id').all(item.id, item.id)
     return rows.flatMap((row) => {
-      const kind = readWorkRelationKind(text(row, 'kind'))
-      const outgoing = text(row, 'from_id') === item.id
-      const other = this.item(outgoing ? text(row, 'to_id') : text(row, 'from_id'))
+      const kind = readWorkRelationKind(text({ row, column: 'kind' }))
+      const outgoing = text({ row, column: 'from_id' }) === item.id
+      const other = this.item(outgoing ? text({ row, column: 'to_id' }) : text({ row, column: 'from_id' }))
       if (kind === null || other === null) return []
-      return [{ id: text(row, 'id'), kind: outgoing ? kind : PAIR[kind], other: this.refOf(other) }]
+      return [{ id: text({ row, column: 'id' }), kind: outgoing ? kind : PAIR[kind], other: this.refOf(other) }]
     })
   }
 
@@ -384,12 +384,12 @@ export class LocalWorkStore {
     return this.db.prepare('SELECT link, machine, repo, created_at FROM work_links WHERE item_id = ? ORDER BY created_at, id').all(itemId).flatMap((row) => {
       let parsed: unknown = null
       try {
-        parsed = JSON.parse(text(row, 'link'))
+        parsed = JSON.parse(text({ row, column: 'link' }))
       } catch {
         return []
       }
       const link = readWorkLinkValue(parsed)
-      return link === null ? [] : [{ link, machine: nullableText(row, 'machine'), repo: nullableText(row, 'repo'), createdAt: text(row, 'created_at') }]
+      return link === null ? [] : [{ link, machine: nullableText({ row, column: 'machine' }), repo: nullableText({ row, column: 'repo' }), createdAt: text({ row, column: 'created_at' }) }]
     })
   }
 
@@ -425,8 +425,8 @@ export class LocalWorkStore {
 
   private history(itemId: string): WorkHistoryEntry[] {
     return this.db.prepare('SELECT id, field, from_value, to_value, at, write_id FROM changes WHERE item_id = ? ORDER BY at, device_id, device_seq').all(itemId).flatMap((row) => {
-      const field = readHistoryField(text(row, 'field'))
-      return field === null ? [] : [{ id: text(row, 'id'), at: text(row, 'at'), author: null, field, from: nullableText(row, 'from_value'), to: nullableText(row, 'to_value'), writeId: nullableText(row, 'write_id') }]
+      const field = readHistoryField(text({ row, column: 'field' }))
+      return field === null ? [] : [{ id: text({ row, column: 'id' }), at: text({ row, column: 'at' }), author: null, field, from: nullableText({ row, column: 'from_value' }), to: nullableText({ row, column: 'to_value' }), writeId: nullableText({ row, column: 'write_id' }) }]
     })
   }
 
@@ -467,7 +467,7 @@ export class LocalWorkStore {
   private record({ change, writeId }: { change: Change; writeId: string | null }): void {
     this.beforeChange?.()
     const current = this.db.prepare("SELECT value FROM meta WHERE key = 'device_seq'").get()
-    const seq = Number(current === undefined ? '0' : text(current, 'value')) + 1
+    const seq = Number(current === undefined ? '0' : text({ row: current, column: 'value' })) + 1
     this.db.prepare("UPDATE meta SET value = ? WHERE key = 'device_seq'").run(String(seq))
     this.db.prepare('INSERT INTO changes (id, item_id, field, from_value, to_value, at, write_id, device_id, device_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(randomUUID(), change.itemId, change.field, change.from, change.to, this.now(), writeId, this.deviceId, seq)
@@ -537,7 +537,7 @@ export class LocalWorkStore {
       const statusKey = call.statusKey ?? meta.meta.defaultStatusKey
       const category = this.statusOf({ spaceId: space.id, statusKey })?.category ?? 'todo'
       const last = this.db.prepare('SELECT MAX(rank) AS rank FROM items WHERE space_id = ?').get(space.id)
-      const lastRank = last === undefined ? null : nullableText(last, 'rank')
+      const lastRank = last === undefined ? null : nullableText({ row: last, column: 'rank' })
       const at = this.now()
       this.db.prepare('UPDATE spaces SET next_number = next_number + 1 WHERE id = ?').run(space.id)
       this.db.prepare(`INSERT INTO items (id, space_id, number, kind_key, title, body, status_key, resolution, done_at, priority, due_at, parent_id, placement, rank, version, created_at, updated_at)
@@ -575,7 +575,7 @@ export class LocalWorkStore {
       if (current === ancestorId) return true
       seen.add(current)
       const row: Row | undefined = this.db.prepare('SELECT parent_id FROM items WHERE id = ?').get(current)
-      current = row === undefined ? null : nullableText(row, 'parent_id')
+      current = row === undefined ? null : nullableText({ row, column: 'parent_id' })
     }
     return false
   }

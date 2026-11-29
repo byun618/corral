@@ -86,6 +86,8 @@ export type WorkServiceDeps = {
   /** 등록된 레포 — 기본 스페이스의 키(`RepoRecord.id`) ↔ 화면의 `root`. */
   repos: () => WorkRepoRef[]
   onChange: (state: WorkSettingsState) => void
+  /** 출처 키 모양(로컬 접두사)이 요청 없이 바뀌었다 — 트리(자동 연결)를 다시 낸다(LIFE-859 r2 P). */
+  onKeyPatterns?: () => void
   /** 활동 저장소(LIFE-602) — 없으면 기록하지 않는다. */
   activity?: ActivityPort
   now?: () => number
@@ -164,8 +166,11 @@ export class WorkService {
     this.now = deps.now ?? Date.now
     this.newId = deps.newId ?? randomUUID
     this.seedDefaults()
-    // 로컬 키 모양(스페이스 접두사)이 바뀌면 화면·자동 연결이 새 값을 보게 다시 알린다(r1 판정 A).
-    this.deps.sources.watchKeyPatterns(() => this.emit())
+    // 로컬 키 모양(스페이스 접두사)이 바뀌면 설정과 트리(자동 연결)를 다시 낸다(r1 판정 A · r2 P).
+    this.deps.sources.watchKeyPatterns(() => {
+      this.emit()
+      this.deps.onKeyPatterns?.()
+    })
   }
 
   /**
@@ -224,7 +229,7 @@ export class WorkService {
       const repo = repos.find((row) => row.id === repoId)
       return repo === undefined ? [] : [{ repoRoot: repo.root, connectionId: entry.connectionId, spaceKey: entry.spaceKey }]
     })
-    return { sources: this.deps.sources.descriptors(), connections, repoDefaults, machine: this.machineName }
+    return { sources: this.deps.sources.descriptors({ connected: this.connectedSources() }), connections, repoDefaults, machine: this.machineName }
   }
 
   async addConnection(input: unknown): Promise<WorkConnectionAddResult> {
@@ -431,8 +436,12 @@ export class WorkService {
    * LIFE-603 링크 해석 입력 — 연결마다 출처 · 키 모양(E3). 해석은 `shared/work-link.ts` 가 한다.
    */
   linkConnections(): LinkConnection[] {
-    const descriptors = this.deps.sources.descriptors()
+    const descriptors = this.deps.sources.descriptors({ connected: this.connectedSources() })
     return this.deps.store.get().connections.map((row) => ({ id: row.id, sourceId: row.sourceId, keyPattern: descriptors.find((entry) => entry.id === row.sourceId)?.keyPattern ?? null }))
+  }
+
+  private connectedSources(): Set<string> {
+    return new Set(this.deps.store.get().connections.map((row) => row.sourceId))
   }
 
   /** 레포 루트 → 그 레포 기본 스페이스의 연결 id(없으면 null). */

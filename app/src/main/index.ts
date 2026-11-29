@@ -2059,6 +2059,7 @@ app.whenReady().then(async () => {
         return []
       }
     },
+    onKeyPatterns: () => scheduleEmit(),
     onChange: (state) => {
       traceWork({ channel: 'corral:workSettings', value: state })
       if (window !== null && !window.isDestroyed()) window.webContents.send('corral:workSettings', state)

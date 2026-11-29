@@ -173,6 +173,7 @@ npm run package:mac
 ```
 
 `package:mac` 은 `CORRAL_BACKEND_BUILD_ROOT` 의 release 영수증이 지금 `backend/source.json`(패치 목록·sha256)과 맞지 않으면 멈춘다.
+체인 끝의 `scripts/verify-sqlite.mjs`(LIFE-859)는 만든 앱의 실행 파일로 `node:sqlite` 파일 DB 를 열어 본다 — electron-builder **뒤**라 실패해도 `dist/` 에 dmg·zip 이 이미 있으니, **`npm run package:mac` 의 종료코드가 0 이 아니면 그 dmg 를 설치·배포하지 않는다**(로컬 일감 저장소가 안 열리는 빌드다).
 
 산출물은 `app/dist/`(git 무시)에 나온다 — `corral-<version>-arm64.dmg`·`corral-<version>-arm64-mac.zip`, 풀린 번들은 `dist/mac-arm64/corral.app`.
 bundle id `io.github.byun618.corral`, 앱·실행 파일 이름 `corral`.

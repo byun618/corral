@@ -39,9 +39,10 @@ export type WorkSourceEntry = {
   defaultConnection?: boolean
   /**
    * 키 모양이 데이터에 따라 바뀌는 출처(LIFE-859 r1 판정 A — 로컬: 지금 있는 스페이스 접두사). 있으면 descriptor 의 `keyPattern` 대신 이 값을 내보낸다.
-   * 값이 바뀌면 `watchKeyPattern` 의 듣는 쪽을 부른다 — WorkService 가 설정 상태를 다시 알린다.
+   * 값이 바뀌면 `watchKeyPattern` 의 듣는 쪽을 부른다 — WorkService 가 설정·트리를 다시 낸다.
+   * `warm` — 이 출처의 연결이 있을 때만 true. 모르는 값을 채우러 출처에 묻는 것은 그때만(r2 V).
    */
-  keyPattern?: () => string | null
+  keyPattern?: ({ warm }: { warm: boolean }) => string | null
   watchKeyPattern?: (listener: () => void) => void
 }
 
@@ -52,9 +53,15 @@ export class WorkSourceRegistry {
     this.entries = new Map(entries.map((entry) => [entry.descriptor.id, entry]))
   }
 
-  /** 표시 정보 — 키 모양이 데이터에 따라 바뀌는 출처는 지금 값으로(설정 응답·자동 연결 해석이 같은 값을 본다). */
-  descriptors(): WorkSourceDescriptor[] {
-    return [...this.entries.values()].map((entry) => ({ ...entry.descriptor, keyPattern: entry.keyPattern === undefined ? entry.descriptor.keyPattern : entry.keyPattern() }))
+  /**
+   * 표시 정보 — 키 모양이 데이터에 따라 바뀌는 출처는 지금 값으로(설정 응답·자동 연결 해석이 같은 값을 본다).
+   * `connected` — 연결이 있는 출처 id. 그 출처만 모르는 키 모양을 채우러 묻는다.
+   */
+  descriptors({ connected = new Set() }: { connected?: ReadonlySet<string> } = {}): WorkSourceDescriptor[] {
+    return [...this.entries.values()].map((entry) => ({
+      ...entry.descriptor,
+      keyPattern: entry.keyPattern === undefined ? entry.descriptor.keyPattern : entry.keyPattern({ warm: connected.has(entry.descriptor.id) }),
+    }))
   }
 
   /** 키 모양이 바뀌면 부른다 — 어느 출처든. */

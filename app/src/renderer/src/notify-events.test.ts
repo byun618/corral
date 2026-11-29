@@ -4,7 +4,8 @@ import { describe, expect, it } from 'vitest'
 import { workerLineage } from '../../shared/inbox.fixture.js'
 import type { InboxRow } from '../../shared/inbox.js'
 import { brief, makeWorld, NOW, type World } from './notify-events.fixture.js'
-import { badgeCountOf, decisionLogOf, LATE_MATERIAL_WAIT_MS, NOTIFY_COOLDOWN_MS, notifyRequestOf, notifyText, type NotifyDecision } from './notify-events.js'
+import { DEFAULT_SETTINGS } from '../../shared/terminal-settings.js'
+import { badgeCountOf, decisionLogOf, EMPTY_NOTIFY, LATE_MATERIAL_WAIT_MS, NOTIFY_COOLDOWN_MS, notifyRequestOf, notifyStep, notifyText, type NotifyDecision } from './notify-events.js'
 
 const A = '/fx/repo/.wt/a'
 const B = '/fx/repo/.wt/b'
@@ -142,6 +143,9 @@ describe('N1 상태 표', () => {
     const end2 = turn(w, { paneId: 'p', at: end + 10_000 })
     w.digest({ paneId: 'p', patch: { turnOutcome: { outcome: 'failed', error: null }, turnOutcomeAt: end2 - 5 } })
     expect(brief(settle(w, end2))).toEqual([['failed', 'p', 'worker']])
+    const end3 = turn(w, { paneId: 'p', at: end2 + 10_000 })
+    w.digest({ paneId: 'p', patch: { turnOutcome: { outcome: 'interrupted', reason: null }, turnOutcomeAt: end3 - 5 } })
+    expect(brief(settle(w, end3))).toEqual([['interrupted', 'p', 'worker']])
   })
 
   it('S8 워커 pane 입력 필요 → 입력 필요 1', () => {
@@ -217,6 +221,61 @@ describe('N1 상태 표', () => {
     w.reseen({ paneId: 'p', status: 'done', at: T + 5000 })
     expect(w.tick(T + 5010)).toEqual([])
     expect(w.tick(T + 5010 + LATE_MATERIAL_WAIT_MS + 100)).toEqual([])
+  })
+
+  it('S12 대기 정책 — 첫 묶음(재시작·재적재)에 이미 대기 = 사건 없음', () => {
+    const w = makeWorld({ panes: [{ id: 'p', worktree: A, agent: 'claude', session: true }], start: { p: 'blocked' } })
+    expect(w.tick(T)).toEqual([])
+    expect(w.resync(T + 31_000)).toEqual([])
+    // 재적재 — 같은 대기를 다시 첫 묶음으로 본다
+    w.reload()
+    expect(w.tick(T + 40_000)).toEqual([])
+  })
+
+  it('S12 대기 정책 — 첫 묶음 뒤 새로 나타난 pane 이 곧장 대기(신뢰 프롬프트) = 입력 필요 1', () => {
+    const w = world()
+    w.appear({ id: 'n', worktree: '/fx/repo/.wt/c', agent: 'claude', session: true }, [['blocked', T + 5000, 'trust']])
+    const decided = w.tick(T + 5010)
+    expect(brief(decided)).toEqual([['input', 'n', 'surface']])
+    expect(decided[0]?.event.wait).toBe('trust')
+  })
+
+  it('닫힌 탭 보존 줄(closed)의 끝남은 사건이 아니다 — 이미 장부에 있던 완료', () => {
+    const closedRow: InboxRow = { kind: 'done', result: 'completed', closed: true, key: 'retained:x', paneId: 'x', repoRoot: '/fx/repo', worktreePath: A, worktreeName: 'a', agent: 'claude', title: '가짜', at: T + 5000 }
+    const base = { now: T, paneIds: ['p'], facts: new Map(), workers: new Set<string>(), ledger: new Map(), watching: null, settings: DEFAULT_SETTINGS }
+    const first = notifyStep(EMPTY_NOTIFY, { ...base, rows: [] })
+    const next = notifyStep(first.model, { ...base, now: T + 6000, rows: [closedRow] })
+    const later = notifyStep(next.model, { ...base, now: T + 6000 + LATE_MATERIAL_WAIT_MS + 10, rows: [closedRow] })
+    expect([...next.decisions, ...later.decisions]).toEqual([])
+    expect(later.model.pending.size).toBe(0)
+  })
+
+  it('D 지난 턴 실패·중단이 남은 채 새 턴이 끝나고 상한까지 새 결과가 안 옴 → 완료 1 (실패·중단 0)', () => {
+    for (const outcome of [{ outcome: 'failed', error: 'old' }, { outcome: 'interrupted', reason: null }] as const) {
+      const w = world()
+      const end = turn(w, { paneId: 'p', at: T + 1000 })
+      w.digest({ paneId: 'p', patch: { turnOutcome: outcome, turnOutcomeAt: end - 5 } })
+      expect(brief(settle(w, end)).map(([kind]) => kind)).toEqual([outcome.outcome])
+      // 새 턴 — 결과 기록은 지난 턴 것(시각 < 새 턴 시작) 그대로
+      const end2 = turn(w, { paneId: 'p', at: end + 10_000 })
+      const decided = settle(w, end2)
+      expect(brief(decided)).toEqual([['completed', 'p', 'surface']])
+      expect(decided[0]?.event.failure).toBeNull()
+    }
+  })
+
+  it('D 반대 — 지난 턴 결과가 남아 있어도 새 턴 실패가 상한 안에 오면 실패', () => {
+    const w = world()
+    const end = turn(w, { paneId: 'p', at: T + 1000 })
+    w.digest({ paneId: 'p', patch: { turnOutcome: { outcome: 'interrupted', reason: null }, turnOutcomeAt: end - 5 } })
+    settle(w, end)
+    const end2 = turn(w, { paneId: 'p', at: end + 10_000 })
+    expect(w.tick(end2 + 20)).toEqual([])
+    expect(w.tick(end2 + 600)).toEqual([])
+    w.digest({ paneId: 'p', patch: { turnOutcome: { outcome: 'failed', error: 'new' }, turnOutcomeAt: end2 - 5 } })
+    const decided = w.tick(end2 + 1500)
+    expect(brief(decided)).toEqual([['failed', 'p', 'surface']])
+    expect(decided[0]?.event.failure).toBe('new')
   })
 
   it('S13 입력 필요가 풀리지 않은 채 상태 재발행·30초 재동기만 옴(요청 없이 같은 상태가 다시 옴) → 추가 사건 0', () => {
@@ -340,8 +399,14 @@ describe('N7③ 토글 효과 · N8 쿨다운', () => {
     w.settings({ notifyTaskComplete: false })
     const end = turn(w, { paneId: 'p', at: T + 1000 })
     expect(brief(settle(w, end))).toEqual([['completed', 'p', 'kind_off']])
-    w.move({ paneId: 'r', status: 'blocked', at: end + 10_000, reason: 'question' })
-    expect(brief(w.tick(end + 10_010))).toEqual([['input', 'r', 'surface']])
+    const end2 = turn(w, { paneId: 'q', at: end + 10_000 })
+    w.digest({ paneId: 'q', patch: { turnOutcome: { outcome: 'failed', error: null }, turnOutcomeAt: end2 - 5 } })
+    expect(brief(settle(w, end2))).toEqual([['failed', 'q', 'kind_off']])
+    const end3 = turn(w, { paneId: 'p', at: end2 + 10_000 })
+    w.digest({ paneId: 'p', patch: { turnOutcome: { outcome: 'interrupted', reason: null }, turnOutcomeAt: end3 - 5 } })
+    expect(brief(settle(w, end3))).toEqual([['interrupted', 'p', 'kind_off']])
+    w.move({ paneId: 'r', status: 'blocked', at: end3 + 10_000, reason: 'question' })
+    expect(brief(w.tick(end3 + 10_010))).toEqual([['input', 'r', 'surface']])
   })
 
   it('「입력 필요」만 끔 → 입력 필요 0, 완료는 남', () => {
@@ -396,7 +461,7 @@ describe('N11 문구 표', () => {
       { title: '작업 실패 — feat-a', body: '가짜 행' },
       { title: '작업 실패 — feat-a', body: '가짜 행 · rate_limit retry later' },
       { title: '작업 중단 — feat-a', body: '가짜 행' },
-      { title: '입력 필요 — feat-a', body: '가짜 행 · 질문에 답을 기다립니다' },
+      { title: '입력 필요 — feat-a', body: '가짜 행 · 질문에 대한 답을 기다립니다' },
       { title: '입력 필요 — feat-a', body: '가짜 행 · 권한 승인을 기다립니다' },
       { title: '입력 필요 — feat-a', body: '가짜 행 · 로그인이 필요합니다' },
       { title: '입력 필요 — feat-a', body: '가짜 행 · 신뢰 확인이 필요합니다' },

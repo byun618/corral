@@ -126,12 +126,20 @@ it('N9② macOS 안내 — 시스템 설정 열기 · 화면 공유 안내 · �
   const text = (): string => host.querySelector('[data-settings-notify-row="macos"]')?.textContent ?? ''
   expect(text()).toContain(NOTIFY_MACOS_GUIDE.settings)
   expect(text()).toContain('디스플레이를 미러링하거나 공유할 때')
+  // 리뷰 r1 G — 내장음은 방해 금지·화면 공유 알림 끔 중에도 앱이 재생한다
+  expect(text()).toContain(NOTIFY_MACOS_GUIDE.builtinSound)
+  expect(NOTIFY_MACOS_GUIDE.builtinSound).toMatch(/방해 금지/)
   expect(text()).not.toMatch(/권한이 없|권한 없음|거부되었/)
   expect(host.querySelector('[data-notify-last-failed]')).toBeNull()
   act(() => button('[data-notify-open-settings]').click())
   expect(opened).toBe(1)
   act(() => emit({ id: 'x', event: 'failed', error: 'UNErrorDomain 1' }))
   expect(host.querySelector('[data-notify-last-failed]')?.textContent).toContain(NOTIFY_MACOS_GUIDE.lastFailed)
+  expect(host.querySelector('[data-notify-last-failed]')?.textContent).not.toContain(NOTIFY_MACOS_GUIDE.lastUnsupported)
+  // 리뷰 r1 M — 미지원은 「OS 가 거절」 이 아니라 「이 환경에서 못 씀」
+  act(() => emit({ id: 'z', event: 'unsupported' }))
+  expect(host.querySelector('[data-notify-last-failed]')?.textContent).toContain(NOTIFY_MACOS_GUIDE.lastUnsupported)
+  expect(host.querySelector('[data-notify-last-failed]')?.textContent).not.toContain(NOTIFY_MACOS_GUIDE.lastFailed)
   act(() => emit({ id: 'y', event: 'show' }))
   expect(host.querySelector('[data-notify-last-failed]')).toBeNull()
 })

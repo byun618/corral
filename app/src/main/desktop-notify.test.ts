@@ -1,7 +1,7 @@
 // 데스크톱 알림 OS 표면 (LIFE-854) — 가짜 통지기로: N4① 실패·미지원 → 렌더러가 토스트로 대신할 사건 · N5① 알림음 계획 · N5② 소리는 표면으로 나간 요청에만 ·
 // 알림 객체 수명(G2 — 잡아 두기·상한·누름/실패/닫힘에 놓기) · 누름에서 창을 앞으로(G3).
 import { describe, expect, it } from 'vitest'
-import { afplayVolume, BUILTIN_SOUND_FILES, createDesktopNotifier, RETAIN_LIMIT, soundPlan, type DesktopNotifierDeps, type NotificationLike } from './desktop-notify.js'
+import { afplayVolume, BUILTIN_SOUND_FILES, createDesktopNotifier, FALLBACK_SOUND_FILE, RETAIN_LIMIT, soundPlan, type DesktopNotifierDeps, type NotificationLike } from './desktop-notify.js'
 import type { DesktopNotifyEvent } from '../shared/desktop-notify.js'
 import { NOTIFICATION_SOUND_VALUES } from '../shared/terminal-settings.js'
 
@@ -11,6 +11,7 @@ function harness(input: { supported?: boolean } = {}) {
   const created: Fake[] = []
   const events: DesktopNotifyEvent[] = []
   const played: Array<{ file: string; volume: number }> = []
+  const logs: Array<Record<string, unknown>> = []
   let reveals = 0
   const deps: DesktopNotifierDeps = {
     isSupported: () => input.supported ?? true,
@@ -38,10 +39,10 @@ function harness(input: { supported?: boolean } = {}) {
     },
     play: (entry) => played.push(entry),
     onEvent: (event) => events.push(event),
-    log: () => undefined,
+    log: (event, fields) => void logs.push({ tag: event, ...fields }),
   }
   const notifier = createDesktopNotifier(deps)
-  return { notifier, created, events, played, reveals: () => reveals }
+  return { notifier, created, events, played, logs, reveals: () => reveals }
 }
 
 const request = (id: string, sound: (typeof NOTIFICATION_SOUND_VALUES)[number] = 'system') => ({ id, title: '작업 완료 — fx', body: '가짜 행', sound, volume: 40 })
@@ -113,5 +114,53 @@ describe('알림 객체 수명 (G2) · 누름 (G3)', () => {
     expect(h.events).toEqual([{ id: 'a', event: 'click' }])
     h.created[1]?.fire('close')
     expect(h.notifier.retained()).toBe(0)
+  })
+})
+
+describe('리뷰 r1 C — 닫힘·객체를 놓는 사유를 한 줄씩', () => {
+  it('click·failed·close·overflow 각각 notify.os release(사유), close 는 그 자체도 한 줄', () => {
+    const h = harness()
+    for (let i = 0; i < RETAIN_LIMIT + 1; i += 1) h.notifier.notify(request(`n${i}`))
+    h.created[1]?.fire('click')
+    h.created[2]?.fire('failed', 'x')
+    h.created[3]?.fire('close')
+    const lines = h.logs.filter((line) => line['event'] === 'release' || line['event'] === 'close').map((line) => [line['id'], line['event'], line['reason']])
+    expect(lines).toEqual([
+      ['n0', 'release', 'overflow'],
+      ['n1', 'release', 'click'],
+      ['n2', 'release', 'failed'],
+      ['n3', 'close', undefined],
+      ['n3', 'release', 'close'],
+    ])
+  })
+  it('이미 놓은 알림의 뒤늦은 close 는 release 를 두 번 적지 않는다', () => {
+    const h = harness()
+    h.notifier.notify(request('a'))
+    h.created[0]?.fire('click')
+    h.created[0]?.fire('close')
+    expect(h.logs.filter((line) => line['event'] === 'release').map((line) => line['reason'])).toEqual(['click'])
+  })
+})
+
+describe('리뷰 r1 L — OS 기본음인데 토스트가 표면이면 앱이 대체음 1회', () => {
+  it('OS 기본 + failed → 대체음 1 · OS 기본 + 미지원 → 대체음 1', () => {
+    const h = harness()
+    h.notifier.notify(request('a', 'system'))
+    expect(h.played).toEqual([])
+    h.created[0]?.fire('failed', 'x')
+    expect(h.played).toEqual([{ file: FALLBACK_SOUND_FILE, volume: 40 }])
+    const u = harness({ supported: false })
+    u.notifier.notify(request('b', 'system'))
+    expect(u.played).toEqual([{ file: FALLBACK_SOUND_FILE, volume: 40 }])
+  })
+  it('없음 + failed → 무음 · 내장 + failed → 그 내장음 1회뿐(대체음 없음) · OS 기본 + show → 앱 재생 0', () => {
+    const h = harness()
+    h.notifier.notify(request('a', 'none'))
+    h.created[0]?.fire('failed', 'x')
+    h.notifier.notify(request('b', 'pop'))
+    h.created[1]?.fire('failed', 'x')
+    h.notifier.notify(request('c', 'system'))
+    h.created[2]?.fire('show')
+    expect(h.played).toEqual([{ file: '/System/Library/Sounds/Pop.aiff', volume: 40 }])
   })
 })

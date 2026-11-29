@@ -13,9 +13,11 @@ import { LATE_MATERIAL_WAIT_MS } from '../notify-events.js'
 import { resetSettingsStoreForTest } from '../settings-store.js'
 import { sendTestNotification, useDesktopNotify } from './useDesktopNotify.js'
 
-const toasts = vi.hoisted(() => ({ calls: [] as Array<{ title: string; options: { id?: string; description?: string; action?: { label: string; onClick: () => void } } }>, dismissed: [] as string[] }))
+type ToastOptions = { id?: string; description?: string; action?: { label: string; onClick: () => void } }
+type ToastLog = { calls: Array<{ title: string; options: ToastOptions }>; dismissed: string[] }
+const toasts = vi.hoisted((): ToastLog => ({ calls: [], dismissed: [] }))
 vi.mock('sonner', () => ({
-  toast: Object.assign((title: string, options: (typeof toasts.calls)[number]['options']) => toasts.calls.push({ title, options }), { dismiss: (id: string) => toasts.dismissed.push(id) }),
+  toast: Object.assign((title: string, options: ToastOptions) => toasts.calls.push({ title, options }), { dismiss: (id: string) => toasts.dismissed.push(id) }),
 }))
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
@@ -40,7 +42,7 @@ function appState(): State {
   return inboxState({ repos: [repo([worktree({ path: A, branch: 'a', panes: [row] })])] })
 }
 
-const probe = { setState: (_: State) => undefined as void, setCount: (_: number) => undefined as void }
+const probe: { setState: (state: State) => void; setCount: (count: number) => void } = { setState: () => undefined, setCount: () => undefined }
 function Harness(): null {
   const [state, setState] = useState<State>(appState)
   const [count, setCount] = useState(0)
@@ -99,7 +101,7 @@ describe('사건 → main 요청', () => {
   it('입력 필요 → 요청 1(문구·알림음) + 판정 로그 1(사용자 내용 없음)', () => {
     move({ status: 'blocked', at: NOW + 1000, reason: 'question' })
     push()
-    expect(requests).toEqual([{ id: `input:p:${NOW + 1000}`, title: '입력 필요 — a', body: '제목 p · 질문에 답을 기다립니다', sound: 'system', volume: 70 }])
+    expect(requests).toEqual([{ id: `input:p:${NOW + 1000}`, title: '입력 필요 — a', body: '제목 p · 질문에 대한 답을 기다립니다', sound: 'system', volume: 70 }])
     expect(logs).toEqual([{ id: `input:p:${NOW + 1000}`, kind: 'input', wait: 'question', paneId: 'p', at: NOW + 1000, decidedAt: NOW, decision: 'surface' }])
   })
 
@@ -130,7 +132,7 @@ describe('N4① 대체 토스트 · 누름', () => {
     push()
     const id = requests[0]!.id
     act(() => emit({ id, event: 'failed', error: 'UNErrorDomain 1' }))
-    expect(toasts.calls.map((call) => [call.title, call.options.description, call.options.id])).toEqual([['입력 필요 — a', '제목 p · 질문에 답을 기다립니다', id]])
+    expect(toasts.calls.map((call) => [call.title, call.options.description, call.options.id])).toEqual([['입력 필요 — a', '제목 p · 질문에 대한 답을 기다립니다', id]])
     act(() => toasts.calls[0]?.options.action?.onClick())
     expect(reveals).toEqual(['p'])
     expect(toasts.dismissed).toEqual([id])

@@ -19,7 +19,9 @@ export const NOTIFICATION_SOUND_LABEL: Record<NotificationSound, string> = {
 export const NOTIFY_MACOS_GUIDE = {
   settings: 'corral 알림이 보이지 않으면 시스템 설정 › 알림 › corral 에서 알림 허용과 배너 스타일을 확인하세요.',
   screenShare: '「디스플레이를 미러링하거나 공유할 때」 알림을 끄도록 되어 있으면, 화면을 공유하는 동안(외부 디스플레이 드라이버가 공유로 보일 때 포함) 모든 앱의 배너가 막힙니다.',
+  builtinSound: '내장 알림음(Glass·Tink·Pop·Hero)은 앱이 직접 재생해서, 방해 금지 모드나 화면 공유 중 알림 끔이 배너를 막아도 소리는 납니다. OS 기본음은 OS 가 배너와 함께 막습니다.',
   lastFailed: '마지막 알림을 OS 가 거절했습니다 — 앱 안 알림으로 대신 보였습니다.',
+  lastUnsupported: '이 환경에서는 OS 알림을 쓸 수 없습니다 — 앱 안 알림으로 대신 보였습니다.',
 } as const
 
 function ToggleRow({ id, label, description, checked, disabled, patch }: { id: string; label: string; description: string; checked: boolean; disabled?: boolean; patch: (next: boolean) => Partial<Settings> }): React.JSX.Element {
@@ -82,8 +84,8 @@ export function NotificationsSection(): React.JSX.Element {
               label="시스템 알림 설정"
               description={
                 <>
-                  {NOTIFY_MACOS_GUIDE.settings} {NOTIFY_MACOS_GUIDE.screenShare}
-                  {last !== null && last.event !== 'show' ? <span data-notify-last-failed> {NOTIFY_MACOS_GUIDE.lastFailed}</span> : null}
+                  {NOTIFY_MACOS_GUIDE.settings} {NOTIFY_MACOS_GUIDE.screenShare} {NOTIFY_MACOS_GUIDE.builtinSound}
+                  {last !== null && last.event !== 'show' ? <span data-notify-last-failed={last.event}> {last.event === 'failed' ? NOTIFY_MACOS_GUIDE.lastFailed : NOTIFY_MACOS_GUIDE.lastUnsupported}</span> : null}
                 </>
               }
               control={<button type="button" className="settings-ghostty-import" data-notify-open-settings onClick={() => window.corral.openNotificationSettings()}>시스템 설정 열기</button>}

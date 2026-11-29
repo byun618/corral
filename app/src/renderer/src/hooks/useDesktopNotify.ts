@@ -6,23 +6,22 @@
 //
 // # 숨은 창 (N10)
 // 판정은 상태 묶음이 올 때마다(IPC 메시지 — 타이머가 아니다) 돌고, 늦은 재료를 기다리는 완료만 상한 시각의 `setTimeout` 하나로 다시 본다.
-// 창이 가려지거나 최소화되면 Chromium 이 렌더러 타이머를 1초 단위로 몬다(`backgroundThrottling` 기본값 — 설치본도 그대로). 이 타이머는
-// 상태 메시지 처리 안에서 거는 한 번짜리라(연쇄 타이머가 아니다) 강한 억제(1분 정렬)에 걸리지 않는다 — 상한 3초 + 정렬 ≤ 1초로 5초 안에 든다.
-// `backgroundThrottling` 은 끄지 않는다(전력·다른 렌더러 작업 비용). 실제 지연은 설치본 관문 N10 이 앱 로그 두 시각으로 잰다.
+// `backgroundThrottling` 은 끄지 않는다(전력·다른 렌더러 작업 비용). 근거는 리뷰 r1(claude-r1 낮음 1)의 dev Electron `hide()` 실측뿐이다 —
+// 숨긴 창에서 이 한 번짜리 타이머가 상한 뒤 3.1~3.6초(330초 숨긴 뒤에도 3.56초)에 돌았다. **가림·최소화 장면은 재지 않았다** — 설치본 N10 관문이 앱 로그
+// 두 시각(`notify.decision.at` → `notify.os show`)으로 잰다. 그 전에는 5초 안이라고 말하지 않는다.
 //
 // # 누름
 // OS 알림(main 이 창을 앞으로)·대체 토스트 둘 다 받은 함 줄 누름과 같은 길 — `clickPlan` → 끝남이면 확인 + `revealPane`/그 worktree 활성.
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import type { DesktopNotifyEvent } from '../../../shared/desktop-notify.js'
-import { inboxRows, workerPaneIds, type InboxInput } from '../../../shared/inbox.js'
+import type { InboxInput } from '../../../shared/inbox.js'
 import { livePaneIdsOf } from '../../../shared/sidebar-agents.js'
-import type { AppState } from '../../../shared/types.js'
 import { clickPlan } from '../inbox-model.js'
-import { badgeCountOf, decisionLogOf, EMPTY_NOTIFY, nextDeadline, notifyRequestOf, notifyStep, paneFactsOf, TEST_NOTIFY_TEXT, type NotifyEvent, type NotifyModel } from '../notify-events.js'
+import { badgeCountOf, decisionLogOf, EMPTY_NOTIFY, nextDeadline, notifyInputOf, notifyRequestOf, notifyStep, shadowStep, TEST_NOTIFY_TEXT, type NotifyEvent, type NotifyModel } from '../notify-events.js'
 import { getSettings, useSettings } from '../settings-store.js'
-import { EMPTY_UNREAD, ingest, type UnreadModel } from '../unread.js'
-import { ledgerInputOf, type UnreadLedger } from './useUnread.js'
+import { EMPTY_UNREAD, type UnreadModel } from '../unread.js'
+import type { UnreadLedger } from './useUnread.js'
 
 /** 누름을 되돌릴 사건 — 이만큼만 기억한다(main 이 잡아 두는 알림 수 `RETAIN_LIMIT` 과 같은 결). */
 const SENT_LIMIT = 50
@@ -47,10 +46,6 @@ export function useLastNotifyOutcome(): LastOutcome {
   )
 }
 
-function paneIdsOf(state: Pick<AppState, 'repos'>): string[] {
-  return state.repos.flatMap((repo) => repo.worktrees.flatMap((worktree) => (worktree.workspace?.tabs ?? []).flatMap((tab) => tab.panes.map((pane) => pane.paneId))))
-}
-
 export function useDesktopNotify(input: {
   /** 판정이 읽는 칸 — 받은 함 분류 입력과 같다. */
   state: InboxInput['state'] | null
@@ -66,7 +61,7 @@ export function useDesktopNotify(input: {
   // 그림자 장부 — 상태 묶음마다 한 번(같은 묶음을 두 번 넣지 않는다).
   const shadowed = useMemo(() => {
     if (state === null) return shadow.current
-    shadow.current = ingest(shadow.current, { ...ledgerInputOf(state), activeWorktree: null, attentive: false, watched: null })
+    shadow.current = shadowStep(shadow.current, state)
     return shadow.current
   }, [state])
 
@@ -90,16 +85,7 @@ export function useDesktopNotify(input: {
     const current = latest.current
     if (current.state === null) return null
     const now = Date.now()
-    const result = notifyStep(model.current, {
-      now,
-      rows: inboxRows({ state: current.state, unread: current.shadowed.panes, includeWorkers: true }),
-      paneIds: paneIdsOf(current.state),
-      facts: paneFactsOf(current.state),
-      workers: workerPaneIds(current.state),
-      ledger: current.unread.entries,
-      watching: current.unread.watching,
-      settings: current.settings,
-    })
+    const result = notifyStep(model.current, notifyInputOf({ now, state: current.state, shadow: current.shadowed, ledger: current.unread.entries, watching: current.unread.watching, settings: current.settings }))
     model.current = result.model
     for (const decision of result.decisions) {
       window.corral.notifyLog(decisionLogOf({ decision, now }))

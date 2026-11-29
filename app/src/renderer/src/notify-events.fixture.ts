@@ -1,12 +1,12 @@
 // 데스크톱 알림 판정 시험의 세계 (LIFE-854) — 훅(`useDesktopNotify`)과 같은 순서로 그림자 장부·진짜 장부·판정을 돌린다. 경로·제목은 가짜다.
 // 상태 전이는 main 과 같은 `recordAgentTransition` 으로 만든다(이력·관측 시각이 실제 모양 그대로).
 import { recordAgentTransition } from '../../shared/agent-state.js'
-import { inboxRows, workerPaneIds, type InboxRow } from '../../shared/inbox.js'
+import { inboxRows, type InboxRow } from '../../shared/inbox.js'
 import { inboxState, NOW, pane, repo, worktree } from '../../shared/inbox.fixture.js'
 import { DEFAULT_SETTINGS, type Settings } from '../../shared/terminal-settings.js'
 import type { AgentStatus, BlockedReason, OrchestrationLineage, PaneRow, SessionDigest } from '../../shared/types.js'
 import { ledgerInputOf } from './hooks/useUnread.js'
-import { EMPTY_NOTIFY, notifyStep, paneFactsOf, type NotifyDecision, type NotifyModel } from './notify-events.js'
+import { EMPTY_NOTIFY, notifyInputOf, notifyStep, shadowStep, type NotifyDecision, type NotifyModel } from './notify-events.js'
 import { EMPTY_UNREAD, ingest, type UnreadModel } from './unread.js'
 
 export { NOW }
@@ -30,7 +30,7 @@ export type World = {
   /** 사건이 아니라 전부 — 판정 상태. */
   model: () => NotifyModel
   /** 판정이 처음 보는 pane 이 나타난다 — 이미 지나온 전이(`steps`)를 main 이 기록해 둔 채로. */
-  appear: (spec: PaneSpec, steps: Array<[AgentStatus, number]>) => void
+  appear: (spec: PaneSpec, steps: Array<[AgentStatus, number, BlockedReason?]>) => void
   /** main 이 그 pane 을 새로 본다(main 재시작·재연결 — 이력 없음, 지금 상태만). 렌더러 판정 상태는 그대로. */
   reseen: (input: { paneId: string; status: AgentStatus; at: number }) => void
   /** 렌더러 재적재 — 장부·판정 상태를 비운다(main 상태는 그대로). */
@@ -64,17 +64,9 @@ export function makeWorld(input: { panes: PaneSpec[]; start?: Partial<Record<str
       repos: [repo(trees().map((path) => worktree({ path, branch: path.split('/').at(-1) ?? 'x', panes: specs.filter((spec) => spec.worktree === path).map((spec) => rows.get(spec.id)!) })))],
       lineage,
     })
+  // 판정 입력은 훅과 같은 조립 함수(`notifyInputOf`)로 — 조립을 여기서 복제하지 않는다(리뷰 r1 A).
   const step = (now: number, current: ReturnType<typeof state>): NotifyDecision[] => {
-    const result = notifyStep(model, {
-      now,
-      rows: inboxRows({ state: current, unread: shadow.panes, includeWorkers: true }),
-      paneIds: [...rows.keys()],
-      facts: paneFactsOf(current),
-      workers: workerPaneIds(current),
-      ledger: real.panes,
-      watching: watched?.paneId ?? null,
-      settings,
-    })
+    const result = notifyStep(model, notifyInputOf({ now, state: current, shadow, ledger: real.panes, watching: watched?.paneId ?? null, settings }))
     model = result.model
     return result.decisions
   }
@@ -83,7 +75,7 @@ export function makeWorld(input: { panes: PaneSpec[]; start?: Partial<Record<str
   const decide = (now: number): NotifyDecision[] => {
     const current = state()
     const ledger = ledgerInputOf(current)
-    shadow = ingest(shadow, { ...ledger, activeWorktree: null, attentive: false, watched: null })
+    shadow = shadowStep(shadow, current)
     const next = ingest(real, { ...ledger, activeWorktree: null, attentive: watched !== null, watched })
     const first = step(now, current)
     if (next.panes === real.panes) {
@@ -124,7 +116,7 @@ export function makeWorld(input: { panes: PaneSpec[]; start?: Partial<Record<str
         digest: spec.session === true ? { firstPrompt: '가짜 발화', activity: { state: 'text', text: '가짜', at: null } } : {},
         agentState: { observedAt: NOW - 60_000, history: [] },
       })
-      for (const [status, at] of steps) row = { ...row, agentStatus: status, agentState: recordAgentTransition({ previousStatus: row.agentStatus, previousState: row.agentState, nextStatus: status, blockedReason: null, observedAt: at, observedVia: 'event' }) }
+      for (const [status, at, reason] of steps) row = { ...row, agentStatus: status, agentState: recordAgentTransition({ previousStatus: row.agentStatus, previousState: row.agentState, nextStatus: status, blockedReason: reason ?? null, observedAt: at, observedVia: 'event' }) }
       rows.set(spec.id, row)
     },
     reseen: ({ paneId, status, at }) => {

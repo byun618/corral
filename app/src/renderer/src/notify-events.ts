@@ -21,7 +21,9 @@
 // 새 상태가 안 오면 훅이 상한 시각에 한 번 더 부른다(숨은 창 렌더러 타이머 지연은 훅 주석).
 //
 // 걸러 내기(표면으로 안 낸다 — 사유를 로그에 남긴다): 전체 꺼짐 · 그 종류 꺼짐 · 워커 완료 · 보고 있음 · 쿨다운(Q3 — worktree · 5000ms · 종류 무관, 양방향).
-import type { InboxRow, InboxWait } from '../../shared/inbox.js'
+import { inboxRows, workerPaneIds, type InboxInput, type InboxRow, type InboxWait } from '../../shared/inbox.js'
+import { ledgerInputOf } from './hooks/useUnread.js'
+import { ingest, type UnreadModel } from './unread.js'
 import type { AppState } from '../../shared/types.js'
 import type { DesktopNotifyRequest, NotifyDecisionLog } from '../../shared/desktop-notify.js'
 import type { Settings } from '../../shared/terminal-settings.js'
@@ -119,6 +121,36 @@ export type NotifyStepInput = {
   settings: Pick<Settings, 'notifyEnabled' | 'notifyTaskComplete' | 'notifyInputNeeded' | 'notifySuppressWhenFocused'>
 }
 
+/**
+ * 판정 입력 조립 — 훅(`useDesktopNotify`)과 시험 세계가 **이 함수 하나**를 쓴다(리뷰 r1 A — 조립을 복제하면 훅의 빠진 칸을 시험이 못 본다).
+ * `shadow` = 그림자 장부(끝남 줄 재료, 워커 포함 분류) · `ledger` = 진짜 장부(포커스 중 억제) · `watching` = 장부의 보고 있는 pane.
+ */
+export function notifyInputOf(input: {
+  now: number
+  state: InboxInput['state']
+  shadow: UnreadModel
+  ledger: ReadonlyMap<string, { at: number }>
+  watching: string | null
+  settings: NotifyStepInput['settings']
+}): NotifyStepInput {
+  const { state } = input
+  return {
+    now: input.now,
+    rows: inboxRows({ state, unread: input.shadow.panes, includeWorkers: true }),
+    paneIds: state.repos.flatMap((repo) => repo.worktrees.flatMap((worktree) => (worktree.workspace?.tabs ?? []).flatMap((tab) => tab.panes.map((pane) => pane.paneId)))),
+    facts: paneFactsOf(state),
+    workers: workerPaneIds(state),
+    ledger: input.ledger,
+    watching: input.watching,
+    settings: input.settings,
+  }
+}
+
+/** 그림자 장부 한 걸음 — 안 읽음 장부와 같은 `ingest`, 보고 있음 없음(보고 있던 완료도 센다 — S16). */
+export function shadowStep(shadow: UnreadModel, state: Parameters<typeof ledgerInputOf>[0]): UnreadModel {
+  return ingest(shadow, { ...ledgerInputOf(state), activeWorktree: null, attentive: false, watched: null })
+}
+
 function eventId(input: { kind: NotifyKind; paneId: string; at: number }): string {
   return `${input.kind}:${input.paneId}:${input.at}`
 }
@@ -131,6 +163,7 @@ export function notifyStep(model: NotifyModel, input: NotifyStepInput): { model:
   const pending = new Map(model.pending)
   const surfacedAt = new Map(model.surfacedAt)
   const firstBatch = !model.initialized
+  // 판정이 처음 보는 pane — 그 끝남 줄은 본 것으로만 적는다(S12). 대기 줄은 첫 묶음만 거른다(위 대기 분기).
   const fresh = new Set(input.paneIds.filter((paneId) => firstBatch || !known.has(paneId)))
   for (const paneId of input.paneIds) known.add(paneId)
   const raised: NotifyEvent[] = []
@@ -141,7 +174,8 @@ export function notifyStep(model: NotifyModel, input: NotifyStepInput): { model:
     if (row.kind === 'waiting') {
       if (lastWait.get(row.paneId) === row.at) continue
       lastWait.set(row.paneId, row.at)
-      if (fresh.has(row.paneId)) continue
+      // 첫 묶음(재시작·재적재)에 이미 서 있던 대기는 본 것으로만 — 첫 묶음 뒤 새로 나타난 pane 이 곧장 대기면(워커 기동 직후 신뢰 프롬프트 등) 사건이다(S12 대기 정책).
+      if (firstBatch) continue
       raised.push({ id: eventId({ kind: 'input', paneId: row.paneId, at: row.at }), kind: 'input', wait: row.wait, at: row.at, row, failure: null })
       continue
     }
@@ -167,7 +201,10 @@ export function notifyStep(model: NotifyModel, input: NotifyStepInput): { model:
     const outcomeArrived = facts !== undefined && facts.outcomeAt !== null && entry.turnStart !== null && facts.outcomeAt >= entry.turnStart
     if (!outcomeArrived && input.now < entry.deadline) continue
     pending.delete(entry.paneId)
-    const kind: NotifyKind = row.result
+    // 상한까지 이 턴의 결과가 안 왔다 — 줄 결과가 지난 턴의 것(결과 시각 < 이 턴 시작)이면 그 종류를 쓰지 않고 완료로 친다.
+    // `agentDot` 의 신선도 규칙은 working 에서만 지난 결과를 거른다 — idle/done 에서는 지난 턴 실패·중단이 그대로 남는다(리뷰 r1 D).
+    const staleOutcome = facts !== undefined && facts.outcomeAt !== null && entry.turnStart !== null && facts.outcomeAt < entry.turnStart
+    const kind: NotifyKind = staleOutcome ? 'completed' : row.result
     raised.push({ id: eventId({ kind, paneId: row.paneId, at: row.at }), kind, wait: null, at: row.at, row, failure: kind === 'failed' ? (facts?.failure ?? null) : null })
   }
 
@@ -218,7 +255,7 @@ export const NOTIFY_KIND_TITLE: Record<NotifyKind, string> = {
 }
 
 export const NOTIFY_WAIT_TEXT: Record<InboxWait, string> = {
-  question: '질문에 답을 기다립니다',
+  question: '질문에 대한 답을 기다립니다',
   permission: '권한 승인을 기다립니다',
   login: '로그인이 필요합니다',
   trust: '신뢰 확인이 필요합니다',

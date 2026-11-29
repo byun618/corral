@@ -4,8 +4,12 @@
 // · 알림 객체를 잡아 둔다 — 놓으면 소멸자가 알림센터에서 지우고 `click` 도 잃는다(00-analysis G2, Electron 44.3.0 소스).
 //   `RETAIN_LIMIT` 개까지 잡고 넘치면 오래된 것부터 놓는다. 누름·닫힘·실패면 바로 놓는다.
 // · 누름에서 창을 직접 앞으로 — Electron 은 해 주지 않는다(G3). 최소화면 되살리고, 숨었으면 보이고, 앱을 활성화한다.
-// · 알림음(G4): OS 알림 `sound` 이름으로는 시스템 효과음을 못 고른다. `system` = OS 알림이 기본음, `none` = 무음,
+// · 알림음(G4): Electron 문서의 `sound` 문단은 NSSound 이름 검색(앱 번들 → `/System/Library/Sounds` 등)을 적지만, 44.3.0 구현은
+//   `UNNotificationSound soundNamed:`(앱 번들·컨테이너의 파일)로 넘긴다 — 문서와 구현이 갈려 시스템 효과음 이름이 먹는다고 기댈 수 없다(리뷰 r1 P).
+//   음량 칸도 없다. 그래서 `system` = OS 알림이 기본음, `none` = 무음,
 //   내장(`/System/Library/Sounds` 의 파일 — 레포 음원 0, Q4 (a)) = OS 알림 `silent` + 여기서 `afplay` 로 음량을 걸어 1회 재생.
+//   OS 기본음인데 OS 알림이 `failed`·미지원이라 토스트가 표면이 되면 OS 소리가 없으니 앱이 `FALLBACK_SOUND_FILE` 을 1회 재생한다(리뷰 r1 L).
+// · 객체를 놓을 때마다 사유를 한 줄 남긴다 — `notify.os {event:'release', reason: click|failed|close|overflow}`(N3 60초+ 누름 실패의 원인을 가르는 기록, 리뷰 r1 C).
 // · 권한 상태는 조회하지 않는다(G6·U6′ 사실 2) — 대체 토스트의 근거는 그 알림의 `failed` 또는 미지원뿐이다.
 import { execFile } from 'node:child_process'
 import type { DesktopNotifyEvent, DesktopNotifyRequest } from '../shared/desktop-notify.js'
@@ -14,6 +18,11 @@ import type { NotificationSound } from '../shared/terminal-settings.js'
 export type { DesktopNotifyEvent, DesktopNotifyRequest }
 
 export const RETAIN_LIMIT = 50
+
+/** OS 기본음 설정에서 토스트로 대체됐을 때 앱이 낼 소리 — macOS 시스템 사운드(레포 음원 0). */
+export const FALLBACK_SOUND_FILE = '/System/Library/Sounds/Glass.aiff'
+
+export type ReleaseReason = 'click' | 'failed' | 'close' | 'overflow'
 
 /** Electron `Notification` 에서 쓰는 만큼 — 시험이 가짜를 넣는다. */
 export type NotificationLike = {
@@ -67,8 +76,14 @@ export function createDesktopNotifier(deps: DesktopNotifierDeps): {
   retained: () => number
 } {
   const retained = new Map<string, NotificationLike>()
-  const release = (id: string): void => {
-    retained.delete(id)
+  const release = (input: { id: string; reason: ReleaseReason }): void => {
+    if (!retained.delete(input.id)) return
+    deps.log('notify.os', { id: input.id, event: 'release', reason: input.reason })
+  }
+  // 토스트가 표면일 때의 소리 — 내장음이면 그 소리, OS 기본음이면 대체음(OS 가 낼 소리가 없다), 없음이면 무음.
+  const playForToast = (request: DesktopNotifyRequest): void => {
+    if (playFor(request)) return
+    if (request.sound === 'system') deps.play({ file: FALLBACK_SOUND_FILE, volume: request.volume })
   }
   const playFor = (input: { sound: NotificationSound; volume: number }): boolean => {
     const file = soundPlan(input.sound).file
@@ -81,7 +96,7 @@ export function createDesktopNotifier(deps: DesktopNotifierDeps): {
       if (!deps.isSupported()) {
         deps.log('notify.os', { id: request.id, event: 'unsupported' })
         deps.onEvent({ id: request.id, event: 'unsupported' })
-        playFor(request)
+        playForToast(request)
         return
       }
       const plan = soundPlan(request.sound)
@@ -91,22 +106,27 @@ export function createDesktopNotifier(deps: DesktopNotifierDeps): {
         deps.onEvent({ id: request.id, event: 'show' })
       })
       notification.on('failed', (_event, error) => {
-        release(request.id)
         deps.log('notify.os', { id: request.id, event: 'failed', error })
+        release({ id: request.id, reason: 'failed' })
         deps.onEvent({ id: request.id, event: 'failed', error })
+        // 내장음은 이미 재생했다(아래) — OS 기본음만 토스트용 대체음이 필요하다.
+        if (request.sound === 'system') deps.play({ file: FALLBACK_SOUND_FILE, volume: request.volume })
       })
       notification.on('click', () => {
-        release(request.id)
         deps.log('notify.os', { id: request.id, event: 'click' })
+        release({ id: request.id, reason: 'click' })
         deps.reveal()
         deps.onEvent({ id: request.id, event: 'click' })
       })
-      notification.on('close', () => release(request.id))
+      notification.on('close', () => {
+        deps.log('notify.os', { id: request.id, event: 'close' })
+        release({ id: request.id, reason: 'close' })
+      })
       retained.set(request.id, notification)
       while (retained.size > RETAIN_LIMIT) {
         const oldest = retained.keys().next().value
         if (oldest === undefined) break
-        retained.delete(oldest)
+        release({ id: oldest, reason: 'overflow' })
       }
       notification.show()
       // 표면으로 나간 사건에만 소리 — 요청이 온 것 자체가 판정을 통과한 사건이다(억제·쿨다운·토글은 렌더러가 이미 걸렀다).

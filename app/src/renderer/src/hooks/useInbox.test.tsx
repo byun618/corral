@@ -135,4 +135,11 @@ describe('useInbox — 요청 없이 상태가 오갔다', () => {
     })
     expect(rowsNow()).toEqual([['q', 'done', false, false]])
   })
+  it('방금 연 나를 기다림 줄이 풀렸다가 같은 pane 이 다시 기다림 → 새 줄은 방금 연 줄이 아니다(한 번 사라지면 표시를 비운다)', () => {
+    mount({ state: appState({ a: [question('q')], b: [] }), ledger: ledgerOf({}) })
+    act(() => inbox().pick(rowOf('q')))
+    act(() => probe.setState(appState({ a: [pane('q', 'claude', { agentStatus: 'working' })], b: [] })))
+    act(() => probe.setState(appState({ a: [question('q')], b: [] })))
+    expect(rowsNow()).toEqual([['q', 'waiting', false, false]])
+  })
 })

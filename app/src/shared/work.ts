@@ -433,6 +433,7 @@ export type WorkSourceDescriptor = {
   /**
    * 사람 키의 모양 (E3 · LIFE-601) — 정규식 소스, 앵커 없이(`LIFE-\d+`). 대소문자 무시로 쓴다. 화면은 이것으로만 검색어·브랜치 이름의
    * 키를 알아본다(출처 이름으로 분기하지 않는다 — K3). 없으면 null — 키 우선 검색·작업 중 감지를 하지 않는다.
+   * 데이터 의존일 수 있다(LIFE-859 로컬 — 스페이스 접두사의 합): 스페이스 0·아직 모름이면 null, 바뀌면 설정 상태가 다시 온다.
    */
   keyPattern: string | null
   /**
@@ -440,6 +441,11 @@ export type WorkSourceDescriptor = {
    * 없으면 null.
    */
   queryPattern: string | null
+  /**
+   * 자격 방식(LIFE-859 ⑤) — `token` = 토큰을 붙여넣어 연결한다(LA·Jira). `none` = 자격 없이 연결한다(로컬): 화면은 토큰 칸·키체인 안내·토큰 꼬리를 그리지 않고,
+   * main 은 금고(키체인)를 부르지 않는다. 칸이 없으면 `token`(이 칸 전의 모양).
+   */
+  credential?: 'token' | 'none'
 }
 
 export type WorkSpaceToggle = { key: string; name: string; color: string | null; openCount: number | null; hidden: boolean; capabilities: WorkSpaceCapabilities }

@@ -806,6 +806,8 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       expect(activityOf(itemId).filter((record) => record.change.field === 'relation').slice(-2)).toEqual(records)
     })
 
+    // 로컬은 키 모양이 데이터 의존이다(LIFE-859 r3 AE) — 스페이스 0·아직 모름(첫 읽기, 데우기 전)이면 null. 로컬 setup 은 데운 뒤 돌린다.
+    // 이 시험의 non-null 은 「데운 뒤·스페이스가 있을 때」 기준이다 — 첫 읽기 non-null 을 가정하지 않는다.
     it('키 모양(E3) — 출처가 정규식 소스를 주고, 목록의 모든 키가 그 모양이다', async () => {
       const pattern = keyPattern()
       expect(pattern).not.toBeNull()

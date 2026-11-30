@@ -5,7 +5,7 @@ paddock 의 task-coordinate 에 없는 이 프로젝트 규칙. 옛 task-coordin
 
 ## 분석·판정 기준
 
-- **01-criteria 의 네이티브 관문 칸(dev 실행 / 설치본)은 `.agents/harness/corral-notes.md` 「dev 실행 관문」 「예외」 범위와 예상 변경 범위를 대조해 정하고, 근거 한 줄을 02-kickoff 에 적는다**(LIFE-870 — 확정은 구현 고정 뒤 예외 블록). pane 을 만들거나 관측하는 경로(`terminal`·`orchestration` 의 pane 생성·관측 — 예 `app/src/runtime/terminal/`·`app/src/runtime/orchestration/`·`app/src/main/adapter/`)를 바꾼 일감은 dev 실행에 `CORRAL_DEV_BIND=1`(BIND 전용 userData — corral-notes 「dev 실행 관문」 backend 줄).
+- **01-criteria 의 네이티브 관문 칸(dev 실행 / 설치본)은 `.agents/harness/corral-notes.md` 「dev 실행 관문」 「예외」 범위와 예상 변경 범위를 대조해 정하고, 근거 한 줄을 02-kickoff 에 적는다**(LIFE-870 — 확정은 구현 고정 뒤 예외 블록). pane 을 만들거나 관측하는 경로(`terminal`·`orchestration` 의 pane 생성·관측 — 예 `app/src/runtime/terminal/`·`app/src/runtime/orchestration/`·`app/src/runtime/workspace/` 의 terminal 단계)를 바꾼 일감은 dev 실행에 `CORRAL_DEV_BIND=1`(BIND 전용 userData — corral-notes 「dev 실행 관문」 backend 줄). GUI 어댑터(`main/adapter/`)·서버 기동·세션 해소를 바꾼 일감은 BIND 가 그 코드를 우회하므로 비BIND dev(둘 다 바꿨으면 userData 를 나눠 둘 다).
 - **선행 문서의 사실 주장을 대조표로 검증한다** — 일감 본문·00-project.md 의 전제가 틀렸을 수 있다.
   산출물: `00-analysis.md` (+ 외부 서치 원문 `00-analysis-grok.md`)
 - **UI 비중이 큰 일감이면 `design-brief`/`design-intake` 삽입 여부를 검토한다** — 비주얼 디테일이 판정

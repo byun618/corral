@@ -183,7 +183,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   PID="$(sed -n 's/^pid=//p' "$F")"; LST="$(sed -n 's/^lstart=//p' "$F")"; WT="$(sed -n 's/^worktree=//p' "$F")"; SOCK="$(sed -n 's/^socket=//p' "$F")"; REC="$(sed -n 's/^guards=//p' "$F")"; CLI="$(sed -n 's/^cli=//p' "$F")"
   GUARD_DIR="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)/corral-herdr-dev/"
   guards() { ps -axo pid=,command= | awk -v d="$GUARD_DIR" 'index($2, d) == 1 && $2 ~ /\/target\/debug\/herdr$/ { print $1 }'; }
-  isguard() { ps -o command= -p "$1" 2>/dev/null | awk -v d="$GUARD_DIR" '{ exit !(index($1, d) == 1 && $1 ~ /\/target\/debug\/herdr$/) }'; }
+  isguard() { ps -o command= -p "$1" 2>/dev/null | awk -v d="$GUARD_DIR" 'index($1, d) == 1 && $1 ~ /\/target\/debug\/herdr$/ { f = 1 } END { exit !f }'; }
   group() { ps -axo pid=,pgid= | awk -v g="$PID" '$2 == g { print $1 }'; }
   desc() { ps -axo pid=,ppid=,pgid= | awk -v g="$PID" '{ p[NR] = $1; pp[NR] = $2; pg[NR] = $3; if ($3 == g) s[$1] = 1 }
     END { do { c = 0; for (i = 1; i <= NR; i++) if (!(p[i] in s) && (pp[i] in s)) { s[p[i]] = 1; c = 1 } } while (c); for (i = 1; i <= NR; i++) if ((p[i] in s) && pg[i] != g) print p[i] }'; }

@@ -41,7 +41,43 @@ description: >-
 
 ## 3. 통합 확인
 
-- release worktree(`.claude/worktrees/release-vX.Y.Z`)에서 빌드·실행해 사용자가 확인한다 — `cd <worktree>/app && npm ci && npm run dev`(또는 「빌드」). throwaway `integration/` 브랜치를 따로 만들지 않는다.
+- release worktree(`.claude/worktrees/release-vX.Y.Z`)에서 빌드·실행해 사용자가 확인한다. throwaway `integration/` 브랜치를 따로 만들지 않는다.
+  빠르게 볼 때는 dev 실행(`.agents/harness/corral-notes.md` 「dev 실행 관문」 — `npm run dev` 를 분리 userData 로)이고, 출고를 막는 확인은 아래 **출고 설치본 관문**이다.
+- **출고 설치본 관문 — 출고마다 1회, `ship` 전에** (LIFE-870 — 작업 관문은 dev 실행이라 설치본 교체는 여기서 한 번 한다. validation.md D5).
+  release worktree 에서 `app/INSTALL.md` 「빌드」로 dmg 를 만들고 설치본(`/Applications/corral.app`)을 그것으로 바꿔 한 번 확인한다.
+  이 dmg 는 태그 전이라 출고본이 아니다 — 출고본은 §6 `ship` 이 태그에서 만들고 §7 에서 다시 깐다.
+  - **확인 항목의 출처**: 모은 PR 의 일감마다 게이트 ② 기록의 「출고 설치본 관문에서 볼 것」 줄(`.agents/corral-coordinate.md` 「게이트 ② 기록」 — `handoff-main.md`)을 §4 「일감 폴더 찾기」대로 모아 목록으로 만들고,
+    공통 항목(아래 블록 끝)을 더한다. 줄이 없는 일감(LIFE-870 전 일감)은 「없음」으로 적고 그 PR 의 `pr.md`·verdict 의 네이티브 관문 항목으로 갈음한다.
+    묶음 PR 은 묶음 폴더 `handoff-main.md` 의 그 줄(묶음 코디가 자식 인계에서 모은 것)을 읽고, 줄이 없으면 자식 폴더마다 devlog·verdict 의 네이티브 관문 항목으로 갈음한다(자식에는 `handoff-main.md`·`pr.md` 가 없다).
+  - **교체는 사용자 확인 뒤** — 블록의 비파괴 부분(경로·버전·전제·빌드)을 먼저 치고, 교체·재기동은 `.agents/harness/corral-notes.md` 「설치본 네이티브 관문」의 교체 줄대로(종료→교체→기동 한 명령, 교체 전 GUI 잠금·형제 코디 알림) 한다.
+    설치본 앱 안 pane 에서 도는 코디·본체 세션이 있으면 그 손 넘김이다(herdr 서버는 앱과 별개라 pane 은 산다).
+  - 결과(항목마다 통과·미달과 원자료 경로)는 corral-specs `retro/vX.Y.Z.md` 에 「출고 설치본 관문」 절로 적는다. 미달이면 출고를 멈추고 그 일감 브랜치에서 고친다(§2 「출고 중 수정」).
+  - **비용·부작용**:
+    - herdr release 빌드 루트는 `/tmp/corral-herdr-release-v<V>` 하나로 고정한다 — `ship` 명령 앞에 같은 값을 붙여 치면(§6 — 셸이 달라도 된다) `release-dmg.sh` 가 그 `CORRAL_BACKEND_BUILD_ROOT` 를 받아 툴체인·패치된 트리를 다시 쓴다(패치 집합이 같을 때. 다르면 `build-terminal-backend.sh` 가 「fresh root」 로 멈춘다 — 그때만 그 폴더를 지우고 다시).
+      값을 안 붙이고 `ship` 하면 빌드가 새 루트에서 처음부터 한 번 더 돈다(수십 분). 출고가 끝나면(§7) 그 폴더를 지운다 — 이 블록이 만든 경로 하나만.
+    - ad-hoc 서명 도우미를 다시 빌드한 설치본으로 바꿀 때마다 TCC 권한(마이크 등)이 초기화된다 — 이 관문의 교체와 §7 태그 dmg 재설치로 출고마다 2번이다. 권한 확인 항목은 §7 뒤에 한 번 더 본다(corral-notes 「설치본 네이티브 관문」 TCC 줄).
+    - 관문으로 교체한 뒤 `ship` 이 중단되거나 `abort` 로 접으면 설치본은 태그 없는 V 빌드로 남는다(「설치본 버전 = 태그」가 깨진다) — 직전 태그 dmg 로 되돌린다: `gh release download v<직전> --repo byun618/corral --pattern 'corral-*-arm64.dmg' --dir <폴더>` 뒤 같은 교체 줄로 설치하고 `corral --version` 을 본다.
+
+  블록 전체를 파일로 저장해 `bash <파일>` 로 친다(대화형 셸에 붙이면 `exit` 가 그 셸을 닫는다).
+
+  ```bash
+  # release-install-gate — release worktree 에서 친다. 교체 전까지 비파괴. 입력: V(이번 버전 X.Y.Z)
+  set -u; V="${V:?이번 버전 X.Y.Z}"
+  RW="$(git rev-parse --show-toplevel)"; case "$RW" in */.claude/worktrees/release-v"$V") ;; *) echo "멈춤: release-v$V worktree 가 아니다 ($RW)"; exit 2 ;; esac
+  [ "$(node -p 'require(process.argv[1]).version' "$RW/app/package.json")" = "$V" ] || { echo "멈춤: app/package.json 버전이 $V 가 아니다"; exit 2; }
+  [ -z "$(git -C "$RW" status --porcelain)" ] || { echo "멈춤: release worktree 가 깨끗하지 않다"; exit 2; }
+  for t in clang swiftc perl; do command -v "$t" >/dev/null || { echo "멈춤: $t 없음 — app/INSTALL.md 「빌드」 전제"; exit 2; }; done
+  NODE_V="$(node -p 'process.versions.node' 2>/dev/null)" || { echo "멈춤: node 가 없다"; exit 2; }
+  case "$NODE_V" in 24.*) ;; 22.*) echo "⚠ node $NODE_V — 기준은 v24(release-dmg.sh 와 같다, 경고만)" ;; *) echo "멈춤: node $NODE_V — v24 를 PATH 앞에 두고 다시(release-dmg.sh 와 같은 기준)"; exit 2 ;; esac
+  echo "설치본(교체 전): $(/Applications/corral.app/Contents/Resources/bin/corral --version 2>&1) · PATH corral $(command -v corral)"
+  cd "$RW/app" && npm ci || exit 4
+  export CORRAL_BACKEND_BUILD_ROOT="/tmp/corral-herdr-release-v$V"; mkdir -p "$CORRAL_BACKEND_BUILD_ROOT" || exit 4   # ship 명령 앞에 같은 값을 붙인다(셸이 달라도 된다 — §6)
+  CORRAL_BACKEND_PROFILE=release sh scripts/build-terminal-backend.sh || exit 4
+  npm run package:mac || exit 4
+  ls -l "dist/corral-$V-arm64.dmg" || exit 4
+  echo "── 여기까지 비파괴. 교체는 사용자 확인 뒤 corral-notes 「설치본 네이티브 관문」 교체 줄대로 — 바꾼 뒤 공통 항목:"
+  echo "corral --version = $V · command -v corral = ~/.local/bin/corral · corral status --json 의 runtime ready · 동봉 herdr 서버 PID 의 실행 파일 = /Applications/corral.app/Contents/Resources/backend/herdr"
+  ```
 - 빌드 산출물은 git 무시라 worktree 를 더럽히지 않는다. 추적 파일을 바꿨으면 출고 전에 되돌린다(`ship` 이 더러운 worktree 를 거절한다).
 
 ## 4. 회고 자리
@@ -91,7 +127,7 @@ description: >-
 
 ## 6. 출고
 
-- `scripts/release.sh ship --notes <노트 파일> --dry-run` → `scripts/release.sh ship --notes <노트 파일>` — release 브랜치 push → release→main PR 머지
+- `scripts/release.sh ship --notes <노트 파일> --dry-run` → `CORRAL_BACKEND_BUILD_ROOT=/tmp/corral-herdr-release-v<V> scripts/release.sh ship --notes <노트 파일>`(앞의 값은 §3 출고 설치본 관문의 빌드 루트를 다시 쓰려는 것 — 없으면 새로 빌드) — release 브랜치 push → release→main PR 머지
   → 태그 → GitHub Release → 본체 ff → 원래 PR 처리 → dmg → APK → Release 에 dmg·APK·체크섬 올리기(`scripts/release-upload.sh`). PR 집합은 release 브랜치 기록에서 읽는다(다시 고르지 않는다).
 - APK 는 **매 출고** 만든다(모바일이 안 바뀐 출고도 — 폰 버전 = 맥 버전). APK 전제(JDK·Android SDK·`eas` 로그인)가 이 맥에 없으면 사용자에게 묻고,
   빼기로 하면 `--skip-apk` — 보고에 「APK 없음」을 적는다. 브랜치 APK 는 dev 빌드, 정식본은 출고 태그 빌드다.
@@ -120,7 +156,10 @@ description: >-
 4. 남은 작업 로컬 정리가 있으면 `scripts/task-finish.sh <LIFE-NNN-슬러그>`.
    묶음 PR(head `feature/LIFE-MMM-<슬러그>`)의 feature worktree·로컬 feature 브랜치가 남았으면 `scripts/task-finish.sh feature/LIFE-MMM-<슬러그>` — 정리는 묶음 코디가 PR 생성 직후 하므로(`task-coordinate/references/bundle.md` 6) 이것은 안전망이다.
 5. `scripts/release.sh finish` — 원래 PR 이 MERGED 인지 다시 보고(head 삭제) release 브랜치(로컬·원격)·worktree 를 지운다. 13 이면 남겨 두고 보고한다.
+   §3 출고 설치본 관문의 herdr 빌드 루트 `/tmp/corral-herdr-release-v<V>` 를 그 경로 하나인지 확인(`ls -ld`)한 뒤 지운다 — 다른 `/tmp/corral-herdr-release-*` 는 건드리지 않는다.
 6. 회고 결정 기록이 있으면 §4 「결정 기록」 대로 corral-specs 에 커밋·push 한다.
 7. 보고: 태그·Release URL·출고된 PR(MERGED 여부)·LA 전이 결과·맥 설치 버전·폰 설치 결과(versionName·`lastUpdateTime`)·**APK 경로와 sha256**·**Release asset 과 digest**(ship 출력의 「✔ Release … asset」 줄, 또는 `gh release view vX.Y.Z --json assets --jq '.assets[] | "\(.name) \(.digest)"'`)·release 브랜치 정리. 빠진 단계가 있으면 그렇다고 적는다.
+   이번 출고가 규칙 문서(예: LIFE-870 의 dev 실행 관문)를 바꿨으면 열린 일감 코디에게 `.agents/harness/corral-notes.md` 「적용 시점」 줄을 알리고(세션 간 통신), 알린 일감을 보고에 적는다.
 
 출고를 접을 때(출고 전): `scripts/release.sh abort` — release 브랜치·worktree 만 지우고 PR 은 열린 채 남는다. 회고를 했으면 결정 기록 처리는 §4.
+§3 의 `/tmp/corral-herdr-release-v<V>` 는 다음 출고가 같은 V 면 다시 쓰고, 아니면 그 경로 하나를 확인한 뒤 지운다. 관문으로 설치본을 바꿨으면 §3 「비용·부작용」 대로 직전 태그 dmg 로 되돌린다.

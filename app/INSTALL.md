@@ -9,6 +9,7 @@ arm64 macOS 전용. 서명은 ad-hoc 이고 자동 업데이트·brew cask·릴�
 **main = 출고된 상태 = 설치본.** 설치본 버전 = 태그 `vX.Y.Z` = `app/package.json` 버전이다(`corral --version` 으로 태그를 특정한다).
 모바일도 같다 — 폰 APK 의 versionName = 태그 버전(`mobile/app.config.ts` 가 `app/package.json` 을 읽는다).
 **작업 브랜치에서 만든 dmg·APK 는 머지 전 확인용 dev 빌드이고, 정식본은 dmg·APK 모두 출고 태그에서 만든다** — 작업 관문에서 폰에 깐 브랜치 APK 는 출고 때 태그 APK 로 덮인다.
+맥 작업 관문은 dev 실행이라(LIFE-870 — `.agents/rules/validation.md` D5) 브랜치 dmg 는 예외 일감만 만든다. 설치본 교체는 출고마다 release worktree 에서 한 번이다(`release` 스킬 §3 「출고 설치본 관문」).
 출고 대기열은 열린 PR 이고(게이트 ② 출고 승인 = PR 생성, `scripts/task-pr.sh`), 출고는 사용자가 끊는다 — "PR 이거이거 머지하고 빌드하자".
 본체 세션이 본체 checkout 에서 `release` 스킬(`.agents/skills/release/SKILL.md`)대로 실행한다 — 릴리즈 노트 작성이 그 스킬 몫이다.
 

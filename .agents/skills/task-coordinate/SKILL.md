@@ -145,7 +145,7 @@ description: >-
   <!-- paddock:design D6 -->
   - 건드리지 않는 것: 사용자가 실제 쓰는 리소스(default 세션·소켓 등) — 설치본 userData(`~/Library/Application Support/corral`),
     동봉 herdr 폴더(`~/.config/corral-herdr`·`~/.local/state/corral-herdr`), herdr 로 만든 worktree(`~/.corral-herdr/worktrees`), provider 설정.
-  - 직렬 자원: 설치본 앱(한 번에 한 관문 — `.agents/harness/corral-notes.md`), 본체 checkout.
+  - 직렬 자원: 설치본 앱(한 번에 한 관문 — `.agents/harness/corral-notes.md`), dev herdr 서버(`herdr-dev` — 모든 worktree 의 dev 실행이 같이 본다. 동시 실행은 둘 다 뜨고 guard 서버 하나를 같이 써 한쪽 stop 이 다른 쪽 pane 을 끊는다 — 한 번에 하나, `.agents/harness/corral-notes.md` 「직렬 자원」), 본체 checkout.
   - 커밋하지 않는 사본: userData·herdr·provider 설정 백업.
   <!-- /paddock:design -->
 - 원자료 규칙: 로그·스냅샷·타이밍 원본을 `<본체>/../corral-specs/LIFE-NNN-<슬러그>/raw/<도구>/` 에 둔다 — 워커·리뷰어가 절대경로로 직접 쓰고
@@ -241,7 +241,8 @@ description: >-
   - 명시 실행 목록은 라운드·최종을 넘겨 누적한다(validation.md). 빠른 확인 회차도 행이다.
   <!-- paddock:design D7 -->
   - 빠른 확인 = worktree `app/` 에서 `npm run build && npm test` (`build` 가 typecheck 를 포함한다. mobile 을 바꿨으면 `mobile/` 에서 `npm run typecheck && npm test`).
-  - 최종 관문 = 01-criteria 가 분류한 관문 명령 + `npm run lint`(전후 비교) + 설치본 네이티브 실행 1회(`npm run package:mac` 으로 만든 dmg 설치 — `app/INSTALL.md`).
+  - 최종 관문 = 01-criteria 가 분류한 관문 명령 + `npm run lint`(전후 비교) + 네이티브 실행 1회 — **dev 실행**(작업 worktree dev 앱, `.agents/harness/corral-notes.md` 「dev 실행 관문」의 `dev-run:start`·`dev-run:stop`).
+    그 절 「예외」 일감만 설치본(`npm run package:mac` 으로 만든 dmg 설치 — `app/INSTALL.md`). 게이트 ⓪ 는 범위 목록 대조로 예상 분류(근거 한 줄 02-kickoff), 구현 고정 뒤·최종 관문 전에 「예외」 블록으로 확정 — 갈리면 게이트 ① 보고.
   <!-- /paddock:design -->
 
 ## 6. 취합·판정 — `verdict.md`
@@ -300,7 +301,8 @@ git merge <기록된_구현_브랜치>                      # 채택 구현 → 
 - 머지 후 사용자에게 알린다: **작업 worktree 에서 통합 결과를 직접 실행·확인해 달라**
   (실행 방법을 한 줄로 같이 준다). 문제가 나오면 수정 라운드 → 재확인
   <!-- paddock:design D15 -->
-  - `cd <작업 worktree>/app && npm ci && npm run dev` (설치본으로 볼 때는 `npm run package:mac` 뒤 dmg 설치 — `app/INSTALL.md`). 모바일은 `mobile/` 의 `npm run apk:install`.
+  - `.agents/harness/corral-notes.md` 「dev 실행 관문」의 `dev-run:start` 블록을 파일로 저장해 `CORRAL_USER_DATA=~/.corral-dev/LIFE-NNN bash <파일>`(작업 worktree 에서, 끝나면 `dev-run:stop`) — pane 을 만들거나 관측하는 경로(`terminal`·`orchestration` pane 생성·관측)를 바꾼 일감은 `CORRAL_DEV_BIND=1` 에 BIND 전용 userData(`~/.corral-dev/LIFE-NNN-bind`). 설치본으로 볼 때(예외 일감)는 `npm run package:mac` 뒤 dmg 설치 — `app/INSTALL.md`. 모바일은 `mobile/` 의 `npm run apk:install`.
+    **그냥 `cd <작업 worktree>/app && npm run dev` 는 쓰지 않는다** — 설치본 userData 를 같이 쓴다(LIFE-870 F3).
   <!-- /paddock:design -->
 - **게이트 ① 사용자 수정 라운드**: 확인 중 나온 지시·결함은 범위를 `reviews.md` 의 `## 게이트 ① 수정 N` 절로 박고
   워커가 구현 브랜치에 이어 커밋(rN 태그) → 코디네이터가 diff 정독·게이트 재실행·스모크 원자료 검증 후 같은 절에 판정을

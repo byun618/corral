@@ -25,7 +25,7 @@ const META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities'
 const META_SERVER = 'io.modelcontextprotocol/serverInfo'
 const PARSE_ERROR = -32700, INVALID_REQUEST = -32600, METHOD_NOT_FOUND = -32601, INVALID_PARAMS = -32602, UNSUPPORTED_VERSION = -32022
 const LIST_TTL_MS = 300_000
-const INSTRUCTIONS = 'Local corral work items (spaces, items, statuses, comments). Needs the corral app (`corral open`) or a headless runtime (`corral serve`) running. Writes are not idempotent: after an unknown outcome check with issue_by_key/issue_list before resending.'
+const INSTRUCTIONS = 'Local corral work items (spaces, items, statuses, comments). Needs the corral app (`corral open`) or a headless runtime (`corral serve`) running. Writes are not idempotent: after an unknown outcome check with issue_by_key/issue_list before resending. Cancelling a call (notifications/cancelled) only stops its answer; a write that already reached the runtime may be stored, so its result is unknown — check the same way.'
 
 type Args = Record<string, string | boolean | null>
 type Field = { name: string; type: 'string' | 'boolean'; nullable?: boolean; values?: readonly string[]; required?: boolean; minLength?: number; nonBlank?: boolean; description: string }
@@ -146,11 +146,16 @@ export async function serveMcp(options: McpOptions): Promise<void> {
   const serverInfo = { name: 'corral', version: options.version }
   let legacy: string | null = null
   const pending = new Set<Promise<void>>()
-  // stdin 이 닫히거나 신호가 오면 진행 중 호출을 끊는다 — 답할 곳이 없으니 기다리지 않는다(C4ⓗ — r1 A7).
+  // stdin 이 닫히거나 신호가 오면 진행 중 호출을 끊는다 — 답할 곳이 없으니 기다리지 않는다(C4ⓗ — r1 A7). 프로세스 종료 몫이다.
   const stop = new AbortController()
+  // 요청 취소는 따로 — 요청 id 마다 컨트롤러 하나(r2 B2). 취소된 id 로는 이후 메시지를 쓰지 않는다
+  // (2026-07-28 basic/utilities/cancellation: 「Servers receiving cancellation notifications SHOULD: Stop processing the cancelled request … Not send a response for the cancelled request」).
+  const inflight = new Map<string, AbortController>()
+  const cancelled = new Set<string>()
   let closed = false
   const send = (message: Outgoing) => {
     if (closed) return
+    if (readableId(message.id) && cancelled.has(idKey(message.id))) return
     options.output.write(JSON.stringify({ jsonrpc: '2.0', ...message }).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029') + '\n')
   }
   const note = (line: string) => { options.log.write(`corral mcp: ${line}\n`) }
@@ -176,9 +181,10 @@ export async function serveMcp(options: McpOptions): Promise<void> {
     era.modern ? { resultType: 'complete', ...body, ...(cache ? { ttlMs: LIST_TTL_MS, cacheScope: 'private' } : {}), _meta: { [META_SERVER]: serverInfo } } : body
 
   type CallAnswer = { kind: 'result'; result: Outgoing } | { kind: 'error'; code: number; message: string }
-  const toolCall = async (era: Era, params: Record<string, unknown>): Promise<CallAnswer> => {
+  const toolCall = async ({ era, params, signal }: { era: Era; params: Record<string, unknown>; signal: AbortSignal }): Promise<CallAnswer> => {
     const name = params.name
-    const raw = params.arguments ?? {}
+    // 칸이 없을 때만 빈 인자 — null·배열·문자열은 객체가 아니니 -32602(C4ⓕ — r2 B1).
+    const raw = params.arguments === undefined ? {} : params.arguments
     if (typeof name !== 'string') return { kind: 'error', code: INVALID_PARAMS, message: "Invalid params for tools/call: 'name' must be a string" }
     if (!isRecord(raw)) return { kind: 'error', code: INVALID_PARAMS, message: "Invalid params for tools/call: 'arguments' must be an object" }
     const tool = MCP_TOOLS.find((entry) => entry.name === name)
@@ -190,7 +196,7 @@ export async function serveMcp(options: McpOptions): Promise<void> {
     if ('problem' in mapped) return toolError({ code: 'invalid_argument', message: mapped.problem, outcome: 'not_started' })
     let response: RpcResponse
     try {
-      response = await options.call({ ...mapped, cwd: options.cwd }, stop.signal)
+      response = await options.call({ ...mapped, cwd: options.cwd }, AbortSignal.any([stop.signal, signal]))
     } catch (error) {
       const code = error instanceof RuntimeError ? error.code : 'operation_failed'
       const message = error instanceof Error ? error.message : String(error)
@@ -208,7 +214,16 @@ export async function serveMcp(options: McpOptions): Promise<void> {
     if (method === undefined && ('result' in message || 'error' in message)) { note('response ignored'); return }
     if (typeof method !== 'string' || (id !== undefined && !readableId(id))) { fail(id, INVALID_REQUEST, 'Invalid request'); return }
     // 알림(id 없음) — 답하지 않는다(schema: 「The receiver MUST NOT send a response」).
-    if (id === undefined) { note(`notification ${method}`); return }
+    if (id === undefined) {
+      note(`notification ${method}`)
+      if (method === 'notifications/cancelled') {
+        // 모르는 id·끝난 요청·모양이 틀린 알림은 무시한다(cancellation Error Handling: 「Invalid cancellation notifications SHOULD be ignored」).
+        const target = params.requestId
+        const controller = readableId(target) ? inflight.get(idKey(target)) : undefined
+        if (readableId(target) && controller !== undefined) { cancelled.add(idKey(target)); controller.abort(); note('request cancelled') }
+      }
+      return
+    }
     if (method === 'initialize') {
       const proposed = typeof params.protocolVersion === 'string' ? params.protocolVersion : ''
       legacy = LEGACY_VERSIONS.includes(proposed) ? proposed : LEGACY_VERSIONS[0]!
@@ -241,7 +256,7 @@ export async function serveMcp(options: McpOptions): Promise<void> {
         send({ id, result: result(era, { tools: MCP_TOOLS.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: inputSchema(tool) })) }, true) })
         return
       }
-      const answer = await toolCall(era, params)
+      const answer = await toolCall({ era, params, signal: inflight.get(idKey(id))?.signal ?? new AbortController().signal })
       if (answer.kind === 'error') fail(id, answer.code, answer.message)
       else send({ id, result: answer.result })
       return
@@ -255,10 +270,15 @@ export async function serveMcp(options: McpOptions): Promise<void> {
     let message: unknown
     try { message = JSON.parse(line) } catch { note('parse error'); fail(undefined, PARSE_ERROR, 'Parse error'); return }
     if (!isRecord(message) || message.jsonrpc !== '2.0') { note('invalid message'); fail(isRecord(message) ? message.id : undefined, INVALID_REQUEST, 'Invalid request'); return }
+    const key = readableId(message.id) && typeof message.method === 'string' ? idKey(message.id) : null
+    if (key !== null) inflight.set(key, new AbortController())
     const task: Promise<void> = handle(message).catch((error: unknown) => {
       note(`internal error ${error instanceof Error ? error.name : 'unknown'}`)
       fail(message.id, -32603, 'Internal error')
-    }).finally(() => { pending.delete(task) })
+    }).finally(() => {
+      pending.delete(task)
+      if (key !== null) { inflight.delete(key); cancelled.delete(key) }
+    })
     pending.add(task)
   }
   for await (const line of lines({ input: options.input, signal: options.signal })) accept(line)
@@ -276,7 +296,12 @@ export async function serveMcp(options: McpOptions): Promise<void> {
 const EOF_GRACE_MS = 2000
 const ABORT_GRACE_MS = 500
 
-function readableId(id: unknown): boolean {
+/** 문자열 id "1" 과 숫자 id 1 은 다른 요청이다. */
+function idKey(id: unknown): string {
+  return `${typeof id}:${String(id)}`
+}
+
+function readableId(id: unknown): id is string | number {
   return typeof id === 'string' || (typeof id === 'number' && Number.isInteger(id))
 }
 

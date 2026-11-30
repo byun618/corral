@@ -9,7 +9,9 @@ import { LOCAL_DB_FILE, openLocalDb } from '../local-work/db.js'
 import { LocalWorkStore } from '../local-work/store.js'
 import { startCorral } from '../work/spawn-cli.js'
 import net from 'node:net'
-import { LEGACY_VERSIONS, MCP_LEGACY_METHODS, MCP_TOOLS, MODERN_VERSIONS } from './index.js'
+import { PassThrough } from 'node:stream'
+import type { Invocation, RpcResponse } from '../contracts.js'
+import { LEGACY_VERSIONS, MCP_LEGACY_METHODS, MCP_TOOLS, MODERN_VERSIONS, serveMcp } from './index.js'
 
 const cleanups: (() => void | Promise<void>)[] = []
 afterEach(async () => {
@@ -376,4 +378,65 @@ describe('r1 fix1 — 줄 구분·EOF·응답형 메시지·공백 코멘트', (
     expect(await client.call('issue_comment_add', { issueId: 'DEMO-1', body: '  \n\t ' })).toMatchObject({ isError: true, body: { code: 'invalid_argument', outcome: 'not_started' } })
     expect((await client.call('issue_comment_list', { issueId: 'DEMO-1' })).body).toMatchObject({ comments: [] })
   }, 30_000)
+})
+
+/** 프로세스 안 서버 — 런타임 대신 가짜 `call` 로 호출 수·신호를 직접 본다(r2 B1·B2). */
+function inProcess(call: (invocation: Invocation, signal: AbortSignal) => Promise<RpcResponse>) {
+  const input = new PassThrough()
+  const output = new PassThrough()
+  let out = ''
+  output.setEncoding('utf8').on('data', (chunk: string) => { out += chunk })
+  const done = serveMcp({ input, output, log: new PassThrough(), version: 'test', cwd: '/', call })
+  const write = (message: Record<string, unknown>) => { input.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n') }
+  const finish = async (): Promise<Record<string, unknown>[]> => {
+    input.end()
+    await done
+    return out.split('\n').filter((line) => line.length > 0).map((line) => JSON.parse(line))
+  }
+  return { write, finish }
+}
+const okResponse = (result: unknown): RpcResponse => ({ id: 'x', ok: true, result, _meta: { runtimeId: 'rt', outcome: 'completed' } })
+const callParams = (name: string, args: unknown) => ({ name, ...(args === undefined ? {} : { arguments: args }), _meta: MODERN_META })
+
+describe('r2 fix2 — arguments 모양 · 요청 취소', () => {
+  it('B1 C4ⓕ — arguments 가 null·배열·문자열이면 -32602, 런타임 호출 0 · 칸이 없으면 빈 인자로 실행', async () => {
+    let calls = 0
+    const server = inProcess(async () => { calls++; return okResponse({ op: 'listSpaces', spaces: [] }) })
+    server.write({ id: 1, method: 'tools/call', params: callParams('space_list', null) })
+    server.write({ id: 2, method: 'tools/call', params: callParams('space_list', []) })
+    server.write({ id: 3, method: 'tools/call', params: callParams('space_list', 'x') })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(calls).toBe(0)
+    server.write({ id: 4, method: 'tools/call', params: callParams('space_list', undefined) })
+    const answers = await server.finish()
+    expect(answers.filter((answer) => [1, 2, 3].includes(Number(answer.id))).map((answer) => [answer.id, answer.error])).toEqual([1, 2, 3].map((id) => [id, { code: -32602, message: "Invalid params for tools/call: 'arguments' must be an object" }]))
+    expect(answers.find((answer) => answer.id === 4)).toMatchObject({ result: { isError: false } })
+    expect(calls).toBe(1)
+  })
+
+  it('B2 — notifications/cancelled: 그 id 의 호출만 신호가 끊기고 stdout 에 그 id 가 없다, 다른 진행 중 호출은 답한다', async () => {
+    const seen = new Map<string, AbortSignal>()
+    const server = inProcess((invocation, signal) => {
+      seen.set(invocation.command, signal)
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(okResponse({ op: 'listSpaces', spaces: [] })), 300)
+        signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('aborted')) }, { once: true })
+      })
+    })
+    server.write({ id: 1, method: 'tools/call', params: callParams('space_list', {}) })
+    server.write({ id: '1', method: 'tools/call', params: callParams('issue_by_key', { key: 'DEMO-1' }) })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    server.write({ method: 'notifications/cancelled', params: { requestId: 1, reason: 'test' } })
+    // 모르는 id·끝난 요청 취소는 무시된다.
+    server.write({ method: 'notifications/cancelled', params: { requestId: 77 } })
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    // stdin 을 닫기 전에 본다 — 닫으면 EOF 컨트롤러가 남은 호출을 끊는다(따로인 컨트롤러).
+    expect(seen.get('work spaces')?.aborted).toBe(true)
+    expect(seen.get('work get')?.aborted).toBe(false)
+    const answers = await server.finish()
+    expect(answers.some((answer) => answer.id === 1)).toBe(false)
+    expect(answers.filter((answer) => answer.id === '1')).toHaveLength(1)
+    expect(answers.find((answer) => answer.id === '1')).toMatchObject({ result: { isError: false } })
+    expect(answers).toHaveLength(1)
+  })
 })

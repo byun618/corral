@@ -34,6 +34,8 @@ export type World = {
   reseen: (input: { paneId: string; status: AgentStatus; at: number }) => void
   /** 렌더러 재적재 — 장부·판정 상태를 비운다(main 상태는 그대로). */
   reload: () => void
+  /** main 재연결 틈(`link.open` → `store.reset` 뒤 스냅샷 전) — 다음 묶음들에서 이 pane 들을 뺀다. `null` = 전부, `[]` = 되돌림. */
+  gap: (paneIds: string[] | null) => void
 }
 
 export function makeWorld(input: { panes: PaneSpec[]; start?: Partial<Record<string, AgentStatus>> }): World {
@@ -58,9 +60,11 @@ export function makeWorld(input: { panes: PaneSpec[]; start?: Partial<Record<str
   let shadow: UnreadModel = EMPTY_UNREAD
   let real: UnreadModel = EMPTY_UNREAD
   let model: NotifyModel = EMPTY_NOTIFY
+  let missing: string[] | null = []
+  const present = (spec: PaneSpec): boolean => missing !== null && !missing.includes(spec.id)
   const state = () =>
     inboxState({
-      repos: [repo(trees().map((path) => worktree({ path, branch: path.split('/').at(-1) ?? 'x', panes: specs.filter((spec) => spec.worktree === path).map((spec) => rows.get(spec.id)!) })))],
+      repos: [repo(trees().map((path) => worktree({ path, branch: path.split('/').at(-1) ?? 'x', panes: specs.filter((spec) => spec.worktree === path && present(spec)).map((spec) => rows.get(spec.id)!) })))],
       lineage,
     })
   // 판정 입력은 훅과 같은 조립 함수(`notifyInputOf`)로 — 조립을 여기서 복제하지 않는다(리뷰 r1 A).
@@ -126,6 +130,9 @@ export function makeWorld(input: { panes: PaneSpec[]; start?: Partial<Record<str
       shadow = EMPTY_UNREAD
       real = EMPTY_UNREAD
       model = EMPTY_NOTIFY
+    },
+    gap: (paneIds) => {
+      missing = paneIds
     },
   }
 }

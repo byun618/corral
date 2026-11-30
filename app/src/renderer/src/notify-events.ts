@@ -18,6 +18,8 @@
 //   그대로 · 같은 상태의 재발행·재동기(같은 `at`) — 마지막으로 본 시각이 같아 아무것도 세우지 않는다(S13). 사라졌다 다시 서도 같은 `at` 이면 같다.
 //          · main 재관측(`link.open` → store 초기화 — 이력 없음)으로 이미 대기로 알던 pane 이 `at` 만 바뀌어 다시 오면 기록만 갱신(r2 Q).
 //            판정이 그 사이 대기가 풀린 것을 봤으면(그 pane 의 마지막 판정이 대기가 아님) 새 대기다.
+//            재연결 틈(`store.reset` 뒤 스냅샷 전)의 빈·일부 묶음에서 빠진 pane 은 「대기로 알고 있음」 을 `WAIT_CARRY_MS` 까지,
+//            대기 중 완료는 상한까지 이어받는다 — 돌아온 묶음에 그 끝남 줄이 없거나 상한에도 없으면 버린다(r3 AC).
 //   처음 · 첫 묶음(재시작·재적재)의 줄은 본 것으로만 적는다(S12). 첫 묶음 뒤 처음 보는 pane 은 끝남 줄만 본 것으로 — 곧장 대기면 사건이다(H①).
 //          main 이 처음 본 pane 의 done(이력 없음)도 사건이 아니다.
 //
@@ -36,6 +38,9 @@ import type { Settings } from '../../shared/terminal-settings.js'
 export const LATE_MATERIAL_WAIT_MS = 3000
 /** 같은 worktree 쿨다운 (Q3). */
 export const NOTIFY_COOLDOWN_MS = 5000
+/** 묶음에서 빠진 pane 의 「대기로 알고 있음」 을 이어받는 상한(r3 AC). `link.open` 의 빈 묶음은 스냅샷 왕복(보통 1초 안)만큼이고,
+ *  다시 시도가 실패해 오래 비면 그 뒤 재관측은 새 대기로 본다 — 닫힌 pane id 가 새 pane 에 다시 쓰여 진짜 새 대기를 삼키지 않게 묶어 둔다. */
+export const WAIT_CARRY_MS = 60_000
 
 export type NotifyKind = 'completed' | 'failed' | 'interrupted' | 'input'
 
@@ -67,14 +72,15 @@ export type NotifyModel = {
   lastDone: ReadonlyMap<string, number>
   /** pane → 마지막으로 본 나를 기다림 줄 시각. */
   lastWait: ReadonlyMap<string, number>
-  /** 마지막 판정에서 나를 기다림 줄이 있던 pane — 판정이 「지금 대기로 알고 있는」 pane(r2 Q). */
-  waiting: ReadonlySet<string>
+  /** 판정이 「지금 대기로 알고 있는」 pane(r2 Q) → 묶음에서 빠지기 시작한 시각(있으면 null).
+   *  묶음에 있는 pane 은 그 줄로 다시 정하고, 빠진 pane 은 `WAIT_CARRY_MS` 동안 이어받는다(r3 AC — 재연결 틈의 빈 묶음). */
+  waiting: ReadonlyMap<string, number | null>
   pending: ReadonlyMap<string, Pending>
   /** worktree → 마지막으로 표면에 낸 시각 (쿨다운). */
   surfacedAt: ReadonlyMap<string, number>
 }
 
-export const EMPTY_NOTIFY: NotifyModel = { initialized: false, known: new Set(), lastDone: new Map(), lastWait: new Map(), waiting: new Set(), pending: new Map(), surfacedAt: new Map() }
+export const EMPTY_NOTIFY: NotifyModel = { initialized: false, known: new Set(), lastDone: new Map(), lastWait: new Map(), waiting: new Map(), pending: new Map(), surfacedAt: new Map() }
 
 /** 판정이 pane 마다 보는 사실 — 상태 묶음에서 뽑는다(`paneFactsOf`). */
 export type PaneFacts = {
@@ -188,7 +194,7 @@ export function notifyStep(model: NotifyModel, input: NotifyStepInput): { model:
       // 첫 묶음(재시작·재적재)에 이미 서 있던 대기는 본 것으로만 — 첫 묶음 뒤 새로 나타난 pane 이 곧장 대기면(워커 기동 직후 신뢰 프롬프트 등) 사건이다(S12 대기 정책).
       if (firstBatch) continue
       // main 재관측 — 이미 대기로 알던 pane 이 이력 없이(처음 본 것으로) 시각만 바뀌어 왔다. 같은 대기다(r2 Q).
-      if (model.waiting.has(row.paneId) && input.facts.get(row.paneId)?.firstSight === true) continue
+      if (knownWaiting({ model, paneId: row.paneId, now: input.now }) && input.facts.get(row.paneId)?.firstSight === true) continue
       raised.push({ id: eventId({ kind: 'input', paneId: row.paneId, at: row.at }), kind: 'input', wait: row.wait, at: row.at, row, failure: null })
       continue
     }
@@ -203,7 +209,14 @@ export function notifyStep(model: NotifyModel, input: NotifyStepInput): { model:
   }
 
   // 대기 중 완료 — 그 pane 이 지금 같은 끝남 줄이 아니면(나를 기다림이 됐다 = S5 질문, 다시 돈다, 닫혔다) 버린다.
+  // 묶음에서 빠진 pane(재연결 틈)은 상한까지 이어받는다 — 상한에도 없으면 닫힌 pane 처럼 버린다(r3 AC).
+  // 돌아온 묶음에 그 끝남 줄이 없으면(받은 함 장부도 빠진 pane 의 완료를 지운다) 버린다 — 받은 함과 같은 판정(N2).
+  const present = new Set(input.paneIds)
   for (const entry of [...pending.values()]) {
+    if (!present.has(entry.paneId)) {
+      if (input.now >= entry.deadline) pending.delete(entry.paneId)
+      continue
+    }
     const row = input.rows.find((candidate) => candidate.paneId === entry.paneId)
     if (row === undefined || row.kind !== 'done' || row.at !== entry.at) {
       pending.delete(entry.paneId)
@@ -228,9 +241,30 @@ export function notifyStep(model: NotifyModel, input: NotifyStepInput): { model:
     decisions.push({ event, outcome: reason === null ? { kind: 'surface' } : { kind: 'suppressed', reason } })
   }
   return {
-    model: { initialized: model.initialized || input.paneIds.length > 0, known, lastDone, lastWait, waiting: new Set(input.rows.filter((row) => row.kind === 'waiting').map((row) => row.paneId)), pending, surfacedAt },
+    model: { initialized: model.initialized || input.paneIds.length > 0, known, lastDone, lastWait, waiting: waitingOf({ model, input }), pending, surfacedAt },
     decisions,
   }
+}
+
+/** 다음 판정의 「대기로 알고 있음」 — 묶음에 있는 pane 은 이번 줄로(풀림을 봤으면 빠진다), 빠진 pane 은 이전 값을 `WAIT_CARRY_MS` 까지 이어받는다(r3 AC). */
+/** 판정이 그 pane 을 지금 대기로 알고 있나 — 묶음에서 빠져 이어받은 값은 `WAIT_CARRY_MS` 안에서만. */
+function knownWaiting(input: { model: NotifyModel; paneId: string; now: number }): boolean {
+  const absentSince = input.model.waiting.get(input.paneId)
+  if (absentSince === undefined) return false
+  return absentSince === null || input.now - absentSince < WAIT_CARRY_MS
+}
+
+function waitingOf(input: { model: NotifyModel; input: NotifyStepInput }): Map<string, number | null> {
+  const now = input.input.now
+  const present = new Set(input.input.paneIds)
+  const next = new Map<string, number | null>()
+  for (const row of input.input.rows) if (row.kind === 'waiting') next.set(row.paneId, null)
+  for (const [paneId, absentSince] of input.model.waiting) {
+    if (present.has(paneId)) continue
+    const since = absentSince ?? now
+    if (knownWaiting({ model: input.model, paneId, now })) next.set(paneId, since)
+  }
+  return next
 }
 
 function suppressedBy(input: { event: NotifyEvent; input: NotifyStepInput; surfacedAt: ReadonlyMap<string, number> }): NotifySuppressed | null {

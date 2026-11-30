@@ -5,7 +5,7 @@ import { workerLineage } from '../../shared/inbox.fixture.js'
 import type { InboxRow } from '../../shared/inbox.js'
 import { brief, makeWorld, NOW, type World } from './notify-events.fixture.js'
 import { DEFAULT_SETTINGS } from '../../shared/terminal-settings.js'
-import { badgeCountOf, decisionLogOf, EMPTY_NOTIFY, LATE_MATERIAL_WAIT_MS, NOTIFY_COOLDOWN_MS, notifyRequestOf, notifyStep, notifyText, type NotifyDecision } from './notify-events.js'
+import { badgeCountOf, decisionLogOf, EMPTY_NOTIFY, LATE_MATERIAL_WAIT_MS, NOTIFY_COOLDOWN_MS, notifyRequestOf, notifyStep, notifyText, WAIT_CARRY_MS, type NotifyDecision } from './notify-events.js'
 
 const A = '/fx/repo/.wt/a'
 const B = '/fx/repo/.wt/b'
@@ -325,6 +325,95 @@ describe('N1 상태 표', () => {
     expect(w.tick(T + 20_010)).toEqual([])
     w.reseen({ paneId: 'p', status: 'blocked', at: T + 1_200_000 })
     expect(brief(w.tick(T + 1_200_010))).toEqual([['input', 'p', 'surface']])
+  })
+
+  it('리뷰 r3 AC — 재연결 틈의 빈 묶음이 끼어도 재관측 대기 → 사건 없음', () => {
+    const w = world()
+    w.move({ paneId: 'p', status: 'blocked', at: T + 1000, reason: 'permission' })
+    expect(brief(w.tick(T + 1010))).toEqual([['input', 'p', 'surface']])
+    w.gap(null)
+    expect(w.tick(T + 1_200_000)).toEqual([])
+    w.gap([])
+    w.reseen({ paneId: 'p', status: 'blocked', at: T + 1_200_100 })
+    expect(w.tick(T + 1_200_110)).toEqual([])
+  })
+
+  it('리뷰 r3 AC — 일부만 있는 묶음(그 pane 만 빠짐)도 같다 · 다른 pane 의 새 대기는 그대로 사건', () => {
+    const w = world()
+    w.move({ paneId: 'p', status: 'blocked', at: T + 1000, reason: 'permission' })
+    expect(brief(w.tick(T + 1010))).toEqual([['input', 'p', 'surface']])
+    w.gap(['p'])
+    w.move({ paneId: 'r', status: 'blocked', at: T + 1_200_000, reason: 'question' })
+    expect(brief(w.tick(T + 1_200_010))).toEqual([['input', 'r', 'surface']])
+    w.gap([])
+    w.reseen({ paneId: 'p', status: 'blocked', at: T + 1_200_100 })
+    expect(w.tick(T + 1_200_110)).toEqual([])
+  })
+
+  it('리뷰 r3 AC 반대 — 빈 묶음이 껴도 판정이 풀림을 본 뒤의 재관측 대기 → 입력 필요 1', () => {
+    const w = world()
+    w.move({ paneId: 'p', status: 'blocked', at: T + 1000, reason: 'permission' })
+    expect(brief(w.tick(T + 1010))).toEqual([['input', 'p', 'surface']])
+    w.move({ paneId: 'p', status: 'working', at: T + 20_000 })
+    expect(w.tick(T + 20_010)).toEqual([])
+    w.gap(null)
+    expect(w.tick(T + 1_200_000)).toEqual([])
+    w.gap([])
+    w.reseen({ paneId: 'p', status: 'blocked', at: T + 1_200_100 })
+    expect(brief(w.tick(T + 1_200_110))).toEqual([['input', 'p', 'surface']])
+  })
+
+  it('리뷰 r3 AC 상한 — 빈 묶음이 WAIT_CARRY_MS 넘게 이어지면 이어받기를 놓는다(재관측 = 새 대기 1)', () => {
+    const w = world()
+    w.move({ paneId: 'p', status: 'blocked', at: T + 1000, reason: 'permission' })
+    expect(brief(w.tick(T + 1010))).toEqual([['input', 'p', 'surface']])
+    w.gap(null)
+    expect(w.tick(T + 100_000)).toEqual([])
+    w.gap([])
+    w.reseen({ paneId: 'p', status: 'blocked', at: T + 100_000 + WAIT_CARRY_MS })
+    expect(brief(w.tick(T + 100_010 + WAIT_CARRY_MS))).toEqual([['input', 'p', 'surface']])
+    expect(WAIT_CARRY_MS).toBe(60_000)
+  })
+
+  it('리뷰 r3 AC 완료 — 상한 안 완료 뒤 빈 묶음 → 돌아온 묶음에 그 끝남 줄이 있으면 상한에 완료 1', () => {
+    const row: InboxRow = { kind: 'done', result: 'completed', closed: false, key: 'pane:p', paneId: 'p', repoRoot: '/fx/repo', worktreePath: A, worktreeName: 'a', agent: 'claude', title: '가짜', at: T + 2000 }
+    const facts = new Map([['p', { firstSight: false, turnStart: T + 1000, turnStartSnapshot: false, outcomeAt: null, failure: null }]])
+    const base = { workers: new Set<string>(), ledger: new Map([['p', { at: T + 2000 }]]), watching: null, settings: DEFAULT_SETTINGS }
+    const first = notifyStep(EMPTY_NOTIFY, { ...base, now: T, paneIds: ['p'], facts, rows: [] })
+    const done = notifyStep(first.model, { ...base, now: T + 2010, paneIds: ['p'], facts, rows: [row] })
+    const empty = notifyStep(done.model, { ...base, now: T + 2500, paneIds: [], facts: new Map(), rows: [] })
+    expect(empty.model.pending.has('p')).toBe(true)
+    // 돌아온 pane 은 처음 본 것(이력 없음)이어도 이어받은 사건은 산다
+    const back = new Map([['p', { firstSight: true, turnStart: null, turnStartSnapshot: false, outcomeAt: null, failure: null }]])
+    const returned = notifyStep(empty.model, { ...base, now: T + 2700, paneIds: ['p'], facts: back, rows: [row] })
+    expect(returned.decisions).toEqual([])
+    const deadline = notifyStep(returned.model, { ...base, now: T + 2010 + LATE_MATERIAL_WAIT_MS, paneIds: ['p'], facts: back, rows: [row] })
+    expect(brief(deadline.decisions)).toEqual([['completed', 'p', 'surface']])
+  })
+
+  it('리뷰 r3 AC 완료 — 빈 묶음 뒤 돌아온 pane 에 끝남 줄이 없으면(받은 함도 잃음) 0 · 받은 함 0 과 같다', () => {
+    const w = world()
+    const end = turn(w, { paneId: 'p', at: T + 1000 })
+    expect(w.tick(end + 10)).toEqual([])
+    w.gap(null)
+    expect(w.tick(end + 500)).toEqual([])
+    expect(w.model().pending.has('p')).toBe(true)
+    w.gap([])
+    w.reseen({ paneId: 'p', status: 'idle', at: end + 700 })
+    expect([...w.tick(end + 710), ...w.tick(end + 10 + LATE_MATERIAL_WAIT_MS)]).toEqual([])
+    expect(w.model().pending.size).toBe(0)
+    expect(w.inbox().filter((row) => row.paneId === 'p')).toEqual([])
+  })
+
+  it('리뷰 r3 AC 완료 — 빈 묶음 뒤 pane 이 끝내 안 돌아옴 → 상한에 버린다(닫힌 pane 과 같다)', () => {
+    const w = world()
+    const end = turn(w, { paneId: 'p', at: T + 1000 })
+    expect(w.tick(end + 10)).toEqual([])
+    w.gap(['p'])
+    expect(w.tick(end + 500)).toEqual([])
+    expect(w.model().pending.has('p')).toBe(true)
+    expect(w.tick(end + 10 + LATE_MATERIAL_WAIT_MS)).toEqual([])
+    expect(w.model().pending.size).toBe(0)
   })
 
   it('리뷰 r2 R — 턴 시작이 스냅샷 관측이면 그보다 앞선 이번 턴 실패를 지난 턴으로 안 본다 → 실패', () => {

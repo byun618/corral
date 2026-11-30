@@ -242,7 +242,7 @@ description: >-
   <!-- paddock:design D7 -->
   - 빠른 확인 = worktree `app/` 에서 `npm run build && npm test` (`build` 가 typecheck 를 포함한다. mobile 을 바꿨으면 `mobile/` 에서 `npm run typecheck && npm test`).
   - 최종 관문 = 01-criteria 가 분류한 관문 명령 + `npm run lint`(전후 비교) + 네이티브 실행 1회 — **dev 실행**(작업 worktree dev 앱, `.agents/harness/corral-notes.md` 「dev 실행 관문」의 `dev-run:start`·`dev-run:stop`).
-    그 절 「예외」 블록이 줄을 내는 일감만 설치본(`npm run package:mac` 으로 만든 dmg 설치 — `app/INSTALL.md`). 예외 판정은 게이트 ⓪ 와 최종 관문 직전에 친다.
+    그 절 「예외」 일감만 설치본(`npm run package:mac` 으로 만든 dmg 설치 — `app/INSTALL.md`). 게이트 ⓪ 는 범위 목록 대조로 예상 분류(근거 한 줄 02-kickoff), 구현 고정 뒤·최종 관문 전에 「예외」 블록으로 확정 — 갈리면 게이트 ① 보고.
   <!-- /paddock:design -->
 
 ## 6. 취합·판정 — `verdict.md`

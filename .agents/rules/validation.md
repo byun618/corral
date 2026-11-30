@@ -9,14 +9,14 @@
   격리 인스턴스·fixture 실행만으로는 세지 않는다 — 격리 실행과 네이티브의 프로세스 정체가 달라 판정이 뒤집힐 수 있다.
   경량 경로여도 1회는 필요하다
 <!-- paddock:design D5 -->
-  - 이 프로젝트의 네이티브 실행은 관문에 따라 둘이다(LIFE-870). 절차·예외 판정 블록·적용 시점은 `.agents/harness/corral-notes.md` 「dev 실행 관문」.
+  - 위 고정 문구의 「네이티브 설치 경로」·「사용자 설치 도구」는 이 프로젝트에서 아래 두 실행으로 읽는다 — 관문에 따라 둘이다(LIFE-870). 절차·예외 판정 블록·적용 시점은 `.agents/harness/corral-notes.md` 「dev 실행 관문」.
     - **작업 관문 = dev 실행**: 작업 worktree 의 dev 앱(`npm run dev` — 레포 guard herdr + 분리 userData `CORRAL_USER_DATA`)을 사용자 PATH·셸·provider 로그인 그대로 띄운 실행.
-      **예외** — 그 절 「예외」 블록이 한 줄이라도 내는 일감(패키징·서명·동봉 herdr 빌드·bundle 패치·CLI shim·PATH 설치·`app.isPackaged` 분기·번들 도우미·TCC 권한)은 작업 관문도 설치본이다.
+      **예외** — 그 절 「예외」 범위에 드는 일감(패키징·서명·동봉 herdr 빌드·bundle 패치·CLI shim·PATH 설치·`app.isPackaged` 분기·번들 도우미·TCC 권한 — herdr 패치 내용 변경은 아니다)은 작업 관문도 설치본이다.
     - **출고 관문 = 설치본**: `/Applications/corral.app` 과 PATH 의 `corral`(앱 shim `~/.local/bin/corral`) — release worktree 에서 만든 dmg 로 출고마다 1회(release 스킬 §3). 설치·갱신은 `app/INSTALL.md`, 관문 방법은 corral-notes 「설치본 네이티브 관문」.
       userData·동봉 herdr 는 사용자가 실제 쓰는 것 그대로다.
     - 격리 실행(세지 않는다) = 위 둘이 아닌 것 — 창 없는 serve, fixture, XDG 를 따로 준 herdr·설치본 바이너리를 다른 userData 로 띄운 인스턴스, 사용자 PATH·셸·provider 로그인을 바꾼 실행.
       dev 실행은 userData 를 따로 주지만 격리 실행이 아니다 — 분리 userData 는 설치본 사용자 데이터를 지키려는 것이고 셸·PATH·provider 는 사용자 것 그대로다.
-    - 적용 시점(소급): 이 정의가 main 에 반영된 뒤 진행 중 일감도 **아직 돌지 않은** 네이티브 관문부터 dev 실행으로 센다 — 이미 돈 설치본 관문 원자료는 유효, 예외 일감은 설치본 유지. 그 코디가 01-criteria 관문 문구를 dev 실행으로 고치는 것은 실행 방법만 바꾸면 재승인 없이(`reviews.md` 한 줄), 통과선(기대 결과·회차)까지 바꾸면 게이트 ① 보고에서 승인받는다.
+    - 진행 중 일감에 적용하는 시점(소급)과 그 재승인은 corral-notes 「dev 실행 관문」 「적용 시점」 줄 한 곳이 원본이다.
 <!-- /paddock:design -->
   - 문서·스킬·규칙 일감의 1회는 바뀐 문서가 지시하는 명령·절차를 사용자의 실제 도구·실재료로 수행한 원자료다 —
     바뀐 명령 블록이 있으면 사용자 설치 도구로 그 블록을 실행하고, 없으면 그 일감 맥락이 없는 새 세션이 실재료에 바뀐 문서를 적용해 본다(새 독자 리허설)

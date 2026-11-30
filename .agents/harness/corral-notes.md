@@ -63,7 +63,104 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
 문자열을 `<p:…>` 로 치환해 커밋한 것이라 **문법부터 깨져 있다**(`b2-oracle-*.mjs` 3개 모두 `node --check` 실패).
 근거로 **인용**만 하고, 실행 방법은 위처럼 이 매핑에 직접 적는다.
 
+## dev 실행 관문 (작업 관문의 네이티브 실행 — LIFE-870)
+
+작업 관문의 네이티브 실행은 **작업 worktree 의 dev 앱**(`npm run dev` — 레포 guard herdr + 분리 userData)을 사용자 PATH·셸·provider 로그인 그대로 띄워 센다(validation.md D5).
+아래 「예외」에 걸리는 일감과 출고 관문은 설치본이다 — 다음 절 「설치본 네이티브 관문」. 블록은 첫 줄 표지(`# dev-run:…`)로 문서에서 그대로 꺼내 `bash <파일>` 로 친다.
+
+- **적용 시점**(LIFE-870, 소급): 이 절이 main 에 반영된 뒤에는 게이트 ⓪ 를 이미 지난 진행 중 일감도 **아직 돌지 않은** 네이티브 관문부터 dev 실행으로 센다. 이미 돈 설치본 관문 원자료는 그대로 유효하고, 예외 일감은 설치본을 유지한다.
+  그 일감의 코디가 01-criteria 의 관문 문구를 dev 실행으로 고치는 것은 **통과선을 바꾸지 않는 실행 방법 변경**이라 재승인 없이 고치고 `reviews.md` 에 한 줄 남긴다 — 통과선(기대 결과·회차)까지 바꾸면 게이트 ① 보고에 올려 승인받는다.
+- **예외 — 작업별 설치본 관문 유지.** 작업 worktree 에서 아래 블록을 쳐서 출력 줄이 하나라도 있으면 예외 일감이다(0줄이면 dev 실행 관문). 판정은 게이트 ⓪ 에서 한 번, 구현 커밋이 고정된 뒤 최종 관문 전에 다시 한 번 친다.
+  범위: 패키징·서명(`electron-builder.yml`·`package:mac`·`codesign`·`build/`), 동봉 herdr 빌드·bundle 패치(`bundle-herdr.mjs`·`build-terminal-backend.sh`·`herdr-bundle.patch`·`source.json`·`debug_assertions`), 제3자 고지(`build-notices`·`verify-notices`·`notices-lib`),
+  CLI shim·PATH 설치(`build/bin/corral`·`install-cli*.ts`·`addInstallCliMenu`), `app.isPackaged`·`resourcesPath` 분기, 번들 도우미(`helper/`·`build-dictation`·`build-footprint`·`dictationHelperPath`·`footprintHelperPath`), TCC 권한(`UsageDescription`·`systemPreferences`·`entitlements`), dmg 출고 스크립트(`scripts/release-dmg.sh`).
+  문자열 검사는 diff 의 바뀐 줄만, `.md` 는 빼고 본다 — 이 문서처럼 문자열을 설명만 하는 변경은 걸리지 않는다.
+
+  ```bash
+  # dev-run:exception — 작업 worktree 에서 친다. 출력 줄이 있으면 예외(작업별 설치본 관문), 0줄이면 dev 실행 관문. 입력: BASE(기본 main)
+  BASE="${BASE:-main}"
+  git diff --name-only "$BASE"...HEAD | grep -E '^(app/electron-builder\.yml|app/build/.*|app/helper/.*|app/backend/(herdr-bundle\.patch|source\.json)|app/scripts/(bundle-herdr\.mjs|build-terminal-backend\.sh|build-dictation\.mjs|build-footprint\.mjs|build-notices\.mjs|verify-notices\.mjs|notices-lib\.mjs)|app/src/main/install-cli(-menu)?\.ts|scripts/release-dmg\.sh)$' | sed 's/^/경로 /'
+  git diff -U0 "$BASE"...HEAD -- . ':(exclude)*.md' | grep -vE '^(\+\+\+|---) ' | grep -E '^[-+]' | grep -E 'isPackaged|resourcesPath|bundledHerdrPath|dictationHelperPath|footprintHelperPath|addInstallCliMenu|"package:mac"|debug_assertions|UsageDescription|systemPreferences|codesign|entitlements' | sed 's/^/문자열 /'
+  true
+  ```
+- **띄우기 전에 알 것**
+  - dev 창은 뜨는 순간 사용자 키 입력을 가져간다(LIFE-603 K1) — 띄우는 회차는 코디가 시각을 알리고 손 떼기(키 + 포인터 + N 분)를 받은 뒤에만 친다. 워커는 『질의응답』으로 「창 띄울 준비 됨」을 묻는다.
+  - dev 빌드는 서명이 달라 **키체인 허용 대화상자**가 뜰 수 있다 — 워커는 누르지 않고 『질의응답』으로 멈춘다. 손 떼기를 받을 때 「뜨면 허용 한 번」을 같이 알린다.
+  - `CORRAL_USER_DATA` 는 필수다 — 비우면 dev 앱의 userData 가 설치본 userData(`~/Library/Application Support/corral`)와 같다(LIFE-870 분석 F3 실측). 소켓 `<userData>/runtime/rpc.sock` 이 **100 바이트**를 넘으면 CLI 가 못 붙는다 — `~/.corral-dev/LIFE-NNN` 처럼 짧게 둔다(scratchpad 류 긴 경로 불가).
+  - 띄우는 셸에 남은 `HERDR_*`(사용자 herdr 의 소켓·pane id)·`CORRAL_*`(세션 바인딩·소켓)는 블록이 지운다 — `CORRAL_SESSION`·`CORRAL_BACKEND_SOCKET` 이 남으면 guard 대신 그 세션(사용자 herdr)에 붙는다.
+  - herdr 는 레포 guard(debug — `<git-common-dir>/corral-herdr-dev/<패치 digest 16자>/herdr-0.9.0/target/debug/herdr`, 설정 폴더 `~/.config/herdr-dev`)다. 설치본 동봉 herdr(`corral-herdr`)와 폴더가 갈린다.
+    `herdr:guard` 는 영수증이 맞으면 빌드 없이 끝나고, 패치가 바뀌었으면 새 칸을 빌드한다(처음엔 수십 분).
+  - **pane 안 `corral` 은 dev 런타임을 치지 않는다(코드 읽기 — 실측 전).** 앱이 herdr 서버를 띄울 때 `CORRAL_*` 를 env 에서 뺀다(`app/src/main/adapter/internal/server.ts` `serverEnv`) — dev 앱 pane 셸의 PATH `corral`(설치본 shim)은 기본 소켓, 즉 **설치본 런타임**에 붙는다.
+    dev 런타임을 칠 때는 어디서든 `corral --socket "$CORRAL_USER_DATA/runtime/rpc.sock" …` 로 소켓을 박는다. 이미 떠 있던 herdr 서버에 붙으면 pane env 는 그 서버를 띄운 앱의 것이다(서버를 새로 띄울 때만 env 가 정해진다).
+  - **직렬 자원** — dev herdr 서버(`herdr-dev`)는 모든 worktree 의 dev 실행이 같이 본다. 두 dev 실행을 동시에 띄웠을 때의 동작은 실측 전이라 한 번에 하나로 둔다(task-coordinate §3 D6). 블록은 guard herdr 서버가 이미 떠 있으면 띄우지 않고 멈춘다.
+- **띄우기·정리** — `dev-run:start` 는 띄운 npm 의 PID(세션·그룹 리더)와 띄우기 전 guard herdr 서버 PID 목록을 `$CORRAL_USER_DATA/dev-run.pid` 에 남기고, `dev-run:stop` 은 그 파일의 PID 만 끝낸다(`pgrep -f`·`pkill` 을 쓰지 않는다 — corral.md).
+  손 떼기 전에 `CORRAL_DEV_CHECK_ONLY=1` 로 같은 블록의 점검 부분을 실제 값으로 먼저 친다(learnings harness.md 「손 넘김 명령 블록」). 설치본 무영향 대조용으로 띄우기 전·정리 뒤 설치본 런타임 소켓 inode·`owner.json` pid 를 찍는다.
+
+  ```bash
+  # dev-run:start — 작업 worktree 의 dev 앱을 분리 userData 로 띄운다. 입력: CORRAL_USER_DATA(필수·절대경로·짧게) · WT(기본 현재 git worktree) · CORRAL_DEV_CHECK_ONLY=1 이면 점검까지만
+  set -u
+  UD="${CORRAL_USER_DATA:-}"; CHECK_ONLY="${CORRAL_DEV_CHECK_ONLY:-}"
+  for k in $(env | sed -n 's/^\(HERDR_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CORRAL_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$k"; done
+  echo "남은 HERDR_* $(env | grep -c '^HERDR_') 줄 · CORRAL_* $(env | grep -c '^CORRAL_') 줄"
+  [ "$(env | grep -c -e '^HERDR_' -e '^CORRAL_')" = 0 ] || { echo "멈춤: HERDR_*·CORRAL_* 를 지우지 못했다"; exit 3; }
+  [ -n "$UD" ] || { echo "멈춤: CORRAL_USER_DATA 가 비었다 — 비우면 설치본 userData 를 쓴다"; exit 2; }
+  case "$UD" in /*) ;; *) echo "멈춤: CORRAL_USER_DATA 는 절대경로여야 한다 ($UD)"; exit 2 ;; esac
+  INST="$HOME/Library/Application Support/corral"
+  case "${UD%/}/" in "$INST"/*) echo "멈춤: 설치본 userData 이거나 그 아래다 ($UD)"; exit 2 ;; esac
+  SOCK="${UD%/}/runtime/rpc.sock"; N="$(printf %s "$SOCK" | wc -c | tr -d ' ')"
+  [ "$N" -le 100 ] || { echo "멈춤: 소켓 경로가 $N 바이트 — 100 이하로 짧은 CORRAL_USER_DATA 를 준다 ($SOCK)"; exit 2; }
+  WT="${WT:-$(git rev-parse --show-toplevel 2>/dev/null)}"; [ -f "$WT/app/package.json" ] || { echo "멈춤: 작업 worktree 를 못 찾았다 (WT=$WT)"; exit 2; }
+  node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 12) ? 0 : 1)' || { echo "멈춤: node $(node -v 2>/dev/null) — app 은 22.12 이상이 필요하다(PATH 앞에 새 node)"; exit 2; }
+  GUARD_DIR="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)/corral-herdr-dev/"
+  guards() { ps -axo pid=,command= | awk -v d="$GUARD_DIR" 'index($2, d) == 1 && $2 ~ /\/target\/debug\/herdr$/ { print $1 }'; }
+  BEFORE="$(guards | tr '\n' ' ')"
+  [ -z "$BEFORE" ] || { echo "멈춤: guard herdr 서버가 이미 떠 있다(PID $BEFORE) — 다른 dev 실행이 쓰는 중일 수 있다(직렬 자원). 그 실행의 dev-run:stop 을 먼저 친다"; exit 5; }
+  echo "설치본 런타임(띄우기 전): 소켓 inode $(ls -i "$INST/runtime/rpc.sock" 2>/dev/null | awk '{print $1}') · owner.json $(tr -d '\n' < "$INST/runtime/owner.json" 2>/dev/null | head -c 200)"
+  echo "점검 통과 — userData $UD · 소켓 $SOCK ($N 바이트) · worktree $WT · corral $(command -v corral)"
+  [ -z "$CHECK_ONLY" ] || { echo "CORRAL_DEV_CHECK_ONLY — 띄우지 않고 끝낸다"; exit 0; }
+  [ ! -e "$UD/dev-run.pid" ] || { echo "멈춤: $UD/dev-run.pid 가 있다 — 앞 실행의 dev-run:stop 을 먼저 친다"; exit 5; }
+  mkdir -p "$UD" && chmod 700 "$UD" || exit 2
+  cd "$WT/app" || exit 2
+  [ -d node_modules ] || npm ci || { echo "멈춤: npm ci 실패"; exit 4; }
+  npm run herdr:guard || { echo "멈춤: herdr:guard 실패 — guard 없이 띄우면 로그인 셸의 herdr 에 붙는다"; exit 4; }
+  export CORRAL_USER_DATA="$UD"
+  echo "띄운다 $(date '+%F %T')"
+  perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' npm run dev > "$UD/dev-run.log" 2>&1 < /dev/null &
+  PID=$!
+  printf 'pid=%s\ncommand=%s\nguards_before=%s\nworktree=%s\n' "$PID" "$(ps -o command= -p "$PID")" "$BEFORE" "$WT" > "$UD/dev-run.pid"
+  echo "npm PID $PID (세션·그룹 리더) · 로그 $UD/dev-run.log"
+  for i in $(seq 1 90); do corral --socket "$SOCK" status --json > "$UD/dev-run.status.json" 2>/dev/null && break; sleep 2; done
+  cat "$UD/dev-run.status.json" 2>/dev/null || { echo "런타임이 180초 안에 안 떴다 — $UD/dev-run.log 를 보고 dev-run:stop 으로 정리한다"; exit 6; }
+  echo; echo "그룹 $PID 의 프로세스:"; ps -axo pid=,pgid=,command= | awk -v g="$PID" '$2 == g' | cut -c1-160
+  echo "guard herdr 서버: $(guards | tr '\n' ' ')"
+  ```
+
+  ```bash
+  # dev-run:stop — dev-run:start 가 띄운 것만 PID 로 끝낸다. 입력: CORRAL_USER_DATA(띄울 때와 같은 값)
+  set -u
+  UD="${CORRAL_USER_DATA:?띄울 때 준 CORRAL_USER_DATA}"; F="$UD/dev-run.pid"
+  [ -f "$F" ] || { echo "멈춤: $F 가 없다 — 이 userData 로 띄운 기록이 없다"; exit 2; }
+  PID="$(sed -n 's/^pid=//p' "$F")"; WT="$(sed -n 's/^worktree=//p' "$F")"; BEFORE=" $(sed -n 's/^guards_before=//p' "$F") "
+  GUARD_DIR="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)/corral-herdr-dev/"
+  guards() { ps -axo pid=,command= | awk -v d="$GUARD_DIR" 'index($2, d) == 1 && $2 ~ /\/target\/debug\/herdr$/ { print $1 }'; }
+  group() { ps -axo pid=,pgid= | awk -v g="$PID" '$2 == g { print $1 }'; }
+  LEAD="$(ps -o command= -p "$PID" 2>/dev/null)"
+  [ -z "$LEAD" ] || case "$LEAD" in *npm*|*perl*) ;; *) echo "멈춤: PID $PID 가 띄운 npm 이 아니다($LEAD) — 끝내지 않는다"; exit 7 ;; esac
+  NEW=""; for g in $(guards); do case "$BEFORE" in *" $g "*) ;; *) NEW="$NEW $g" ;; esac; done
+  echo "그룹 $PID: $(group | tr '\n' ' ') · 이 실행 뒤 생긴 guard herdr 서버:$NEW"
+  [ -z "$(group)" ] || kill -TERM -- "-$PID"
+  for i in $(seq 1 15); do [ -z "$(group)" ] && break; sleep 1; done
+  [ -z "$(group)" ] || { echo "15초 안에 안 내려가 KILL: $(group | tr '\n' ' ')"; kill -KILL -- "-$PID"; sleep 1; }
+  for g in $NEW; do kill -TERM "$g"; done
+  for i in $(seq 1 15); do L=""; for g in $NEW; do kill -0 "$g" 2>/dev/null && L="$L $g"; done; [ -z "$L" ] && break; sleep 1; done
+  echo "남은 것 — 그룹: $(group | tr '\n' ' ') · guard 서버:${L:-}"
+  INST="$HOME/Library/Application Support/corral"
+  echo "설치본 런타임(정리 뒤): 소켓 inode $(ls -i "$INST/runtime/rpc.sock" 2>/dev/null | awk '{print $1}') · owner.json $(tr -d '\n' < "$INST/runtime/owner.json" 2>/dev/null | head -c 200)"
+  [ -z "$(group)" ] && [ -z "${L:-}" ] && mv "$F" "$F.done" && echo "정리 끝 — userData $UD 는 남긴다(지울 때는 그 폴더만)"
+  ```
+
 ## 설치본 네이티브 관문 (사용자 설치본을 CDP·계측 소켓으로 조작·관측할 때)
+
+**범위**: 위 「dev 실행 관문」 의 예외 일감과 출고 관문(release §3)이다 — 그 밖의 작업 관문은 dev 실행으로 센다(LIFE-870).
 
 - **손 떼기 요청 = 키 + 포인터 + 시간.** 시작 전에 「키보드를 치지 않고, 포인터를 창 밖에 두고, N 분」을 받는다 — 창 위 포인터의 스크롤·hover 도 합성 입력과 섞여 회차를 무효로 만든다.
   실입력 칸(사용자가 창에 손을 대야 하는 회차)만 예외로 적는다. 닫힘·선택 변경을 감지하면 다투지 말고 멈춘다.

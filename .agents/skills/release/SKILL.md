@@ -41,7 +41,33 @@ description: >-
 
 ## 3. 통합 확인
 
-- release worktree(`.claude/worktrees/release-vX.Y.Z`)에서 빌드·실행해 사용자가 확인한다 — `cd <worktree>/app && npm ci && npm run dev`(또는 「빌드」). throwaway `integration/` 브랜치를 따로 만들지 않는다.
+- release worktree(`.claude/worktrees/release-vX.Y.Z`)에서 빌드·실행해 사용자가 확인한다. throwaway `integration/` 브랜치를 따로 만들지 않는다.
+  빠르게 볼 때는 dev 실행(`.agents/harness/corral-notes.md` 「dev 실행 관문」 — `npm run dev` 를 분리 userData 로)이고, 출고를 막는 확인은 아래 **출고 설치본 관문**이다.
+- **출고 설치본 관문 — 출고마다 1회, `ship` 전에** (LIFE-870 — 작업 관문은 dev 실행이라 설치본 교체는 여기서 한 번 한다. validation.md D5).
+  release worktree 에서 `app/INSTALL.md` 「빌드」로 dmg 를 만들고 설치본(`/Applications/corral.app`)을 그것으로 바꿔 한 번 확인한다.
+  이 dmg 는 태그 전이라 출고본이 아니다 — 출고본은 §6 `ship` 이 태그에서 만들고 §7 에서 다시 깐다.
+  - **확인 항목의 출처**: 모은 PR 의 일감마다 게이트 ② 기록의 「출고 설치본 관문에서 볼 것」 줄(`.agents/corral-coordinate.md` 「게이트 ② 기록」 — `handoff-main.md`)을 §4 「일감 폴더 찾기」대로 모아 목록으로 만들고,
+    공통 항목(아래 블록 끝)을 더한다. 줄이 없는 일감(LIFE-870 전 일감)은 「없음」으로 적고 그 PR 의 `pr.md`·verdict 의 네이티브 관문 항목으로 갈음한다.
+  - **교체는 사용자 확인 뒤** — 블록의 비파괴 부분(경로·버전·전제·빌드)을 먼저 치고, 교체·재기동은 `.agents/harness/corral-notes.md` 「설치본 네이티브 관문」의 교체 줄대로(종료→교체→기동 한 명령, 교체 전 GUI 잠금·형제 코디 알림) 한다.
+    설치본 앱 안 pane 에서 도는 코디·본체 세션이 있으면 그 손 넘김이다(herdr 서버는 앱과 별개라 pane 은 산다).
+  - 결과(항목마다 통과·미달과 원자료 경로)는 corral-specs `retro/vX.Y.Z.md` 에 「출고 설치본 관문」 절로 적는다. 미달이면 출고를 멈추고 그 일감 브랜치에서 고친다(§2 「출고 중 수정」).
+
+  ```bash
+  # release-install-gate — release worktree 에서 친다. 교체 전까지 비파괴. 입력: V(이번 버전 X.Y.Z)
+  set -u; V="${V:?이번 버전 X.Y.Z}"
+  RW="$(git rev-parse --show-toplevel)"; case "$RW" in */.claude/worktrees/release-v"$V") ;; *) echo "멈춤: release-v$V worktree 가 아니다 ($RW)"; exit 2 ;; esac
+  [ "$(node -p 'require(process.argv[1]).version' "$RW/app/package.json")" = "$V" ] || { echo "멈춤: app/package.json 버전이 $V 가 아니다"; exit 2; }
+  [ -z "$(git -C "$RW" status --porcelain)" ] || { echo "멈춤: release worktree 가 깨끗하지 않다"; exit 2; }
+  for t in clang swiftc perl; do command -v "$t" >/dev/null || { echo "멈춤: $t 없음 — app/INSTALL.md 「빌드」 전제"; exit 2; }; done
+  echo "설치본(교체 전): $(/Applications/corral.app/Contents/Resources/bin/corral --version 2>&1) · PATH corral $(command -v corral)"
+  cd "$RW/app" && npm ci || exit 4
+  export CORRAL_BACKEND_BUILD_ROOT="$(mktemp -d /tmp/corral-herdr-release-XXXXXX)"
+  CORRAL_BACKEND_PROFILE=release sh scripts/build-terminal-backend.sh || exit 4
+  npm run package:mac || exit 4
+  ls -l "dist/corral-$V-arm64.dmg" || exit 4
+  echo "── 여기까지 비파괴. 교체는 사용자 확인 뒤 corral-notes 「설치본 네이티브 관문」 교체 줄대로 — 바꾼 뒤 공통 항목:"
+  echo "corral --version = $V · command -v corral = ~/.local/bin/corral · corral status --json 의 runtime ready · 동봉 herdr 서버 PID 의 실행 파일 = /Applications/corral.app/Contents/Resources/backend/herdr"
+  ```
 - 빌드 산출물은 git 무시라 worktree 를 더럽히지 않는다. 추적 파일을 바꿨으면 출고 전에 되돌린다(`ship` 이 더러운 worktree 를 거절한다).
 
 ## 4. 회고 자리

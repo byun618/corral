@@ -52,8 +52,8 @@ description: >-
     설치본 앱 안 pane 에서 도는 코디·본체 세션이 있으면 그 손 넘김이다(herdr 서버는 앱과 별개라 pane 은 산다).
   - 결과(항목마다 통과·미달과 원자료 경로)는 corral-specs `retro/vX.Y.Z.md` 에 「출고 설치본 관문」 절로 적는다. 미달이면 출고를 멈추고 그 일감 브랜치에서 고친다(§2 「출고 중 수정」).
   - **비용·부작용**:
-    - herdr release 빌드 루트는 `/tmp/corral-herdr-release-v<V>` 하나로 고정한다 — 같은 셸에서 `ship` 을 치면 `release-dmg.sh` 가 그 `CORRAL_BACKEND_BUILD_ROOT` 를 받아 툴체인·패치된 트리를 다시 쓴다(패치 집합이 같을 때. 다르면 `build-terminal-backend.sh` 가 「fresh root」 로 멈춘다 — 그때만 그 폴더를 지우고 다시).
-      다른 셸에서 `ship` 하면 빌드가 처음부터 한 번 더 돈다(수십 분). 출고가 끝나면(§7) 그 폴더를 지운다 — 이 블록이 만든 경로 하나만.
+    - herdr release 빌드 루트는 `/tmp/corral-herdr-release-v<V>` 하나로 고정한다 — `ship` 명령 앞에 같은 값을 붙여 치면(§6 — 셸이 달라도 된다) `release-dmg.sh` 가 그 `CORRAL_BACKEND_BUILD_ROOT` 를 받아 툴체인·패치된 트리를 다시 쓴다(패치 집합이 같을 때. 다르면 `build-terminal-backend.sh` 가 「fresh root」 로 멈춘다 — 그때만 그 폴더를 지우고 다시).
+      값을 안 붙이고 `ship` 하면 빌드가 새 루트에서 처음부터 한 번 더 돈다(수십 분). 출고가 끝나면(§7) 그 폴더를 지운다 — 이 블록이 만든 경로 하나만.
     - ad-hoc 서명 도우미를 다시 빌드한 설치본으로 바꿀 때마다 TCC 권한(마이크 등)이 초기화된다 — 이 관문의 교체와 §7 태그 dmg 재설치로 출고마다 2번이다. 권한 확인 항목은 §7 뒤에 한 번 더 본다(corral-notes 「설치본 네이티브 관문」 TCC 줄).
     - 관문으로 교체한 뒤 `ship` 이 중단되거나 `abort` 로 접으면 설치본은 태그 없는 V 빌드로 남는다(「설치본 버전 = 태그」가 깨진다) — 직전 태그 dmg 로 되돌린다: `gh release download v<직전> --repo byun618/corral --pattern 'corral-*-arm64.dmg' --dir <폴더>` 뒤 같은 교체 줄로 설치하고 `corral --version` 을 본다.
 
@@ -68,7 +68,7 @@ description: >-
   case "$NODE_V" in 24.*) ;; 22.*) echo "⚠ node $NODE_V — 기준은 v24(release-dmg.sh 와 같다, 경고만)" ;; *) echo "멈춤: node $NODE_V — v24 를 PATH 앞에 두고 다시(release-dmg.sh 와 같은 기준)"; exit 2 ;; esac
   echo "설치본(교체 전): $(/Applications/corral.app/Contents/Resources/bin/corral --version 2>&1) · PATH corral $(command -v corral)"
   cd "$RW/app" && npm ci || exit 4
-  export CORRAL_BACKEND_BUILD_ROOT="/tmp/corral-herdr-release-v$V"; mkdir -p "$CORRAL_BACKEND_BUILD_ROOT" || exit 4   # ship 이 같은 셸에서 다시 쓴다
+  export CORRAL_BACKEND_BUILD_ROOT="/tmp/corral-herdr-release-v$V"; mkdir -p "$CORRAL_BACKEND_BUILD_ROOT" || exit 4   # ship 명령 앞에 같은 값을 붙인다(셸이 달라도 된다 — §6)
   CORRAL_BACKEND_PROFILE=release sh scripts/build-terminal-backend.sh || exit 4
   npm run package:mac || exit 4
   ls -l "dist/corral-$V-arm64.dmg" || exit 4
@@ -124,7 +124,7 @@ description: >-
 
 ## 6. 출고
 
-- `scripts/release.sh ship --notes <노트 파일> --dry-run` → `scripts/release.sh ship --notes <노트 파일>` — release 브랜치 push → release→main PR 머지
+- `scripts/release.sh ship --notes <노트 파일> --dry-run` → `CORRAL_BACKEND_BUILD_ROOT=/tmp/corral-herdr-release-v<V> scripts/release.sh ship --notes <노트 파일>`(앞의 값은 §3 출고 설치본 관문의 빌드 루트를 다시 쓰려는 것 — 없으면 새로 빌드) — release 브랜치 push → release→main PR 머지
   → 태그 → GitHub Release → 본체 ff → 원래 PR 처리 → dmg → APK → Release 에 dmg·APK·체크섬 올리기(`scripts/release-upload.sh`). PR 집합은 release 브랜치 기록에서 읽는다(다시 고르지 않는다).
 - APK 는 **매 출고** 만든다(모바일이 안 바뀐 출고도 — 폰 버전 = 맥 버전). APK 전제(JDK·Android SDK·`eas` 로그인)가 이 맥에 없으면 사용자에게 묻고,
   빼기로 하면 `--skip-apk` — 보고에 「APK 없음」을 적는다. 브랜치 APK 는 dev 빌드, 정식본은 출고 태그 빌드다.

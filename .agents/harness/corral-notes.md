@@ -98,14 +98,14 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   - dev 빌드는 서명이 달라 **키체인 허용 대화상자**가 뜰 수 있다 — 워커는 누르지 않고 『질의응답』으로 멈춘다. 손 떼기를 받을 때 「뜨면 『허용』 한 번 — **『항상 허용』은 누르지 않는다**(dev 바이너리가 그 키체인 항목의 접근 목록에 영구히 들어간다)」를 같이 알린다.
   - `CORRAL_USER_DATA` 는 필수다 — 비우면 dev 앱의 userData 가 설치본 userData(`~/Library/Application Support/corral`)와 같다(LIFE-870 분석 F3 실측). 소켓 `<userData>/runtime/rpc.sock` 이 **100 바이트**를 넘으면 CLI 가 못 붙는다 — `~/.corral-dev/LIFE-NNN` 처럼 짧게 둔다(scratchpad 류 긴 경로 불가).
     블록은 실제 경로(심링크·대소문자 — APFS 는 기본 대소문자 비구분)로 풀어 설치본 userData 와 같거나·그 아래거나·그 위(부모)면 멈추고, 이미 있는 폴더는 비었거나 이전 dev-run 흔적(`dev-run.log`)이 있을 때만 받는다. `chmod 700` 은 블록이 새로 만든 폴더에만 한다.
-  - **분리 userData 는 비어 있다** — 저장소 목록·UI 설정·토큰 같은 설치본 userData 의 재료가 없다. 일감이 그 재료에 기대면 dev 런타임에 CLI 로 심는다(예: `node <WT>/app/cli/corral.mjs --socket "$CORRAL_USER_DATA/runtime/rpc.sock" repo add <경로>`). 설치본 userData 를 복사하지 않는다.
+  - **분리 userData 는 비어 있다** — 저장소 목록·UI 설정·토큰 같은 설치본 userData 의 재료가 없다. 일감이 그 재료에 기대면 dev 저장소에 CLI 로 심는다(예: `CORRAL_USER_DATA=<dev userData> corral repo add --path <worktree>` — `repo add` 는 `--socket` 을 받지 않는 명령이라 env 로 dev 저장소를 가리킨다, 아래 backend 줄). 설치본 userData 를 복사하지 않는다.
   - 띄우는 셸에 남은 `HERDR_*`(사용자 herdr 의 소켓·pane id)·`CORRAL_*`(세션 바인딩·소켓)는 블록이 지운다 — `CORRAL_SESSION`·`CORRAL_BACKEND_SOCKET` 이 남으면 guard 대신 그 세션(사용자 herdr)에 붙는다.
   - herdr 는 레포 guard(debug — `<git-common-dir>/corral-herdr-dev/<패치 digest 16자>/herdr-0.9.0/target/debug/herdr`, 설정 폴더 `~/.config/herdr-dev`)다. 설치본 동봉 herdr(`corral-herdr`)와 폴더가 갈린다.
     `herdr:guard` 는 영수증이 맞으면 빌드 없이 끝나고, 패치가 바뀌었으면 새 칸을 빌드한다(처음엔 수십 분).
   - **어느 CLI 로 치나.** PATH 의 `corral` 은 설치본 shim 이고 **설치본에 든 CLI 번들**을 돈다 — worktree 의 CLI 코드가 아니다. CLI·orchestration·runtime 프로토콜을 바꾼 일감은 `npm --prefix <WT>/app run build:runtime` 뒤
     `node <WT>/app/cli/corral.mjs --socket "$CORRAL_USER_DATA/runtime/rpc.sock" …` 로 친다(그래야 바꾼 CLI 경로가 시험된다). 그 밖의 일감은 PATH `corral --socket …` 도 된다. 블록 안 `status` 대기는 선택 입력 `CORRAL_DEV_CLI`(기본 `corral` — 그런 일감이면 `node <WT>/app/cli/corral.mjs` 를 준다)로 친다.
   - **pane 안 `corral` 은 dev 런타임을 치지 않는다(실측 — LIFE-870 F-C4r2c).** 앱이 herdr 서버를 띄울 때 `CORRAL_*` 를 env 에서 뺀다(`app/src/main/adapter/internal/server.ts` `serverEnv`) — dev 앱 pane 셸의 `CORRAL_*` 는 0개, PATH `corral` 은 설치본 shim(`~/.local/bin/corral`)이고 `corral status` 는 기본 소켓, 즉 **설치본 런타임**에 붙는다.
-  - **바인딩 없는 dev 런타임엔 terminal backend 가 없다(실측 — F-C4r2)** — dev 실행은 동봉 backend 바인딩을 쓰지 않아(`app/src/runtime/backend.ts`) **pane 을 만들거나 관측하는 경로만** `backend_unavailable` 이다 — `terminal` 명령 전부(`app/src/runtime/terminal/index.ts:184`)와 `orchestration` 의 pane 관측(`observePanes` — `orchestration/index.ts:271`, 워커 기동의 pane 생성·reconcile 관측). **pane 경로를 바꾼 일감은 바인딩으로 띄운다** — `CORRAL_DEV_BIND=1` 이면 start 가 guard herdr 서버를 먼저 띄우고(그 PID 를 `guards=` 에 기록 — stop 이 끝낸다) `CORRAL_BACKEND_SOCKET=${XDG_CONFIG_HOME:-~/.config}/herdr-dev/herdr.sock`·`CORRAL_SESSION=default` 로 dev 앱을 띄운다: 바인딩이 있으면 GUI 의 세션 목록은 그 소켓 하나(`main/adapter/internal/sessions.ts` `listSessions`)이고 서버를 띄우지 않으며(지정 세션 — `main/backend-start.ts`), 런타임의 `terminal`·`orchestration` 도 그 소켓을 쓴다(`backendBinding` 명시 바인딩). 실측(LIFE-870 G1-C11r3): GUI 가 guard 세션에 붙고(status backend 가 그 소켓·default) `corral --socket <dev 소켓> terminal create` 의 pane 이 guard 세션에 생긴다 — 새 dev userData 엔 등록된 repo 가 없어 `current` 가 `not_found` 이니 먼저 `CORRAL_USER_DATA=<dev userData> corral repo add --path <worktree>`(`--socket` 을 받지 않는 명령 — 그 env 로 dev 저장소에만 쓴다) 뒤 `--worktree path:<worktree>` 로 만든다. 그 pane 안의 `corral` 도 설치본 런타임을 본다(위 줄). 바인딩 없이 dev 앱 pane 을 다룰 때는 guard herdr(`HERDR_SOCKET_PATH` 를 그 소켓으로 명시한 guard 바이너리의 `pane list`·`pane run` — pane env 의 `HERDR_*` 는 지우고)로 한다.
+  - **바인딩 없는 dev 런타임엔 terminal backend 가 없다(실측 — F-C4r2)** — dev 실행은 동봉 backend 바인딩을 쓰지 않아(`app/src/runtime/backend.ts`) **pane 을 만들거나 관측하는 경로만** `backend_unavailable` 이다 — `terminal` 명령 전부(`app/src/runtime/terminal/index.ts:184`)와 `orchestration` 의 pane 관측(`observePanes` — `orchestration/index.ts:271`, 워커 기동의 pane 생성·reconcile 관측). **pane 경로를 바꾼 일감은 바인딩으로 띄운다** — `CORRAL_DEV_BIND` 가 비지 않은 값이면(권장 `1` — `0` 도 켜진다) start 가 guard herdr 서버를 먼저 띄우고(그 PID 를 `guards=` 에 기록 — stop 이 끝낸다) `CORRAL_BACKEND_SOCKET=${XDG_CONFIG_HOME:-~/.config}/herdr-dev/herdr.sock`·`CORRAL_SESSION=default` 로 dev 앱을 띄운다: 바인딩이 있으면 GUI 의 세션 목록은 그 소켓 하나(`main/adapter/internal/sessions.ts` `listSessions`)이고 서버를 띄우지 않으며(지정 세션 — `main/backend-start.ts`), 런타임의 `terminal`·`orchestration` 도 그 소켓을 쓴다(`backendBinding` 명시 바인딩 — `orchestration` 쪽은 코드 읽기, 미실측: `orchestration/index.ts:270`·`:658`). 실측(LIFE-870 G1-C11r3 — `terminal` 만): GUI 가 guard 세션에 붙고(status backend 가 그 소켓·default) `corral --socket <dev 소켓> terminal create` 의 pane 이 guard 세션에 생긴다 — 새 dev userData 엔 등록된 repo 가 없어 `current` 가 `not_found` 이니 먼저 `CORRAL_USER_DATA=<dev userData> corral repo add --path <worktree>`(`--socket` 을 받지 않는 명령 — 그 env 로 dev 저장소에만 쓴다) 뒤 `--worktree path:<worktree>` 로 만든다. 그 pane 안의 `corral` 도 설치본 런타임을 본다(위 줄). **실측·시험이 만든 pane 은 stop 전에 `corral --socket <dev 소켓> terminal close --terminal <create 결과 handle>` 로 닫는다** — 안 닫으면 `herdr-dev` 의 `session.json` 에 남아 다음 guard 기동 때(바인딩이든 아니든 같은 default 세션) 재개된다. **바인딩은 `<userData>/runtime/profile.json` 에 저장된다**(`app/src/runtime/server.ts` — 다음 기동이 env 없이도 되살린다): BIND 로 쓴 userData 는 BIND 전용으로 두고(예 `~/.corral-dev/LIFE-NNN-bind`), 바인딩 없는 실행은 다른 userData 로 한다 — start 점검이 BIND 없이 바인딩 저장 userData 를 받거나 BIND 인데 저장된 소켓·세션이 다르면 exit 2 로 멈춘다(`CORRAL_DEV_CHECK_ONLY` 에서도). 바인딩 없이 dev 앱 pane 을 다룰 때는 guard herdr(`HERDR_SOCKET_PATH` 를 그 소켓으로 명시한 guard 바이너리의 `pane list`·`pane run` — pane env 의 `HERDR_*` 는 지우고)로 한다.
     dev 런타임을 칠 때는 어디서든 `--socket "$CORRAL_USER_DATA/runtime/rpc.sock"` 로 소켓을 박는다 — `open` 만은 `CORRAL_USER_DATA` 도 함께 준다(런타임 userData 와 대조해 다르면 `profile_mismatch`, 코드 읽기). 이미 떠 있던 herdr 서버에 붙으면 pane env 는 그 서버를 띄운 앱의 것이다(서버를 새로 띄울 때만 env 가 정해진다).
   - **직렬 자원** — dev herdr 서버(`herdr-dev`)는 모든 worktree 의 dev 실행이 같이 본다. 실측(LIFE-870 F-C2r4): 블록으로 띄운 dev 실행 위에 다른 userData 로 블록 밖 `npm run dev` 를 띄우면 **둘 다 뜨고**(각 런타임 ready) guard herdr 서버는 먼저 뜬 것 **하나를 같이 쓴다** — 블록의 guard 검사는 블록 밖 `npm run dev` 를 못 막는다. 그래도 한 번에 하나로 둔다(task-coordinate §3 D6): 한쪽의 `dev-run:stop` 은 자기가 띄운 공유 guard 서버를 끝내므로 다른 쪽 dev 앱의 pane 이 같이 끊긴다(코드 읽기 — 미실측). 블록은 guard herdr 서버가 이미 떠 있으면 띄우지 않고 멈춘다.
 - **띄우기·정리** — `dev-run:start` 는 띄운 npm 의 PID(세션·그룹 리더)와, 런타임이 뜬 뒤(guard 서버가 뜰 때까지 `CORRAL_DEV_GUARD_WAIT_S` 초 더 기다려) **이 실행이 띄운 guard herdr 서버 PID**(조상이 그 그룹인 것)와 guard 폴더(`guarddir=`)를 `$CORRAL_USER_DATA/dev-run.pid` 에 남긴다.
@@ -117,7 +117,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   손 떼기 전에 `CORRAL_DEV_CHECK_ONLY=1` 로 같은 블록의 점검 부분을 실제 값으로 먼저 친다(learnings harness.md 「손 넘김 명령 블록」). 설치본 무영향 대조용으로 띄우기 전·정리 뒤 설치본 런타임 소켓 inode·`owner.json` pid 를 찍는다.
 
   ```bash
-  # dev-run:start — 작업 worktree 의 dev 앱을 분리 userData 로 띄운다. 입력: CORRAL_USER_DATA(필수·절대경로·짧게) · WT(기본 현재 git worktree) · CORRAL_DEV_CHECK_ONLY=1 이면 점검까지만 · CORRAL_DEV_WAIT_S(기본 180) · CORRAL_DEV_GUARD_WAIT_S(ready 뒤 guard 기록 대기, 기본 30) · CORRAL_DEV_BIND=1 이면 guard herdr 서버를 먼저 띄워 dev 런타임을 그 default 세션에 묶는다(pane 경로) · CORRAL_DEV_CLI(기본 corral — CLI 를 바꾼 일감은 "node <WT>/app/cli/corral.mjs")
+  # dev-run:start — 작업 worktree 의 dev 앱을 분리 userData 로 띄운다. 입력: CORRAL_USER_DATA(필수·절대경로·짧게) · WT(기본 현재 git worktree) · CORRAL_DEV_CHECK_ONLY=1 이면 점검까지만 · CORRAL_DEV_WAIT_S(기본 180) · CORRAL_DEV_GUARD_WAIT_S(ready 뒤 guard 기록 대기, 기본 30) · CORRAL_DEV_BIND(비지 않은 값이면 — 권장 1) 이면 guard herdr 서버를 먼저 띄워 dev 런타임을 그 default 세션에 묶는다(pane 경로) · CORRAL_DEV_CLI(기본 corral — CLI 를 바꾼 일감은 "node <WT>/app/cli/corral.mjs")
   set -u
   UD="${CORRAL_USER_DATA:-}"; CHECK_ONLY="${CORRAL_DEV_CHECK_ONLY:-}"; WAIT_S="${CORRAL_DEV_WAIT_S:-180}"; CLI="${CORRAL_DEV_CLI:-corral}"; GW="${CORRAL_DEV_GUARD_WAIT_S:-30}"; BIND="${CORRAL_DEV_BIND:-}"
   for k in $(env | sed -n 's/^\(HERDR_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CORRAL_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$k"; done
@@ -152,9 +152,16 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
     echo "  pid 파일이 없는 서버면(dev 창을 먼저 닫음·블록 없이 띄운 npm run dev) 사람이 PID·시작 시각을 확인해 자기 것이면 그 PID 에 kill -TERM 한다 — herdr server stop 은 치지 않는다:"
     for g in $RUNNING; do ps -o pid=,lstart=,command= -p "$g" | cut -c1-160; done; exit 5; }
   [ ! -e "$UD/dev-run.pid" ] || { echo "멈춤: $UD/dev-run.pid 가 있다 — 앞 실행의 dev-run:stop 을 먼저 친다"; exit 5; }
+  HS="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-dev/herdr.sock"
+  PB="$(node -e 'const fs = require("fs"); let j; try { j = JSON.parse(fs.readFileSync(process.argv[1], "utf8")) } catch (e) { process.stdout.write(e.code === "ENOENT" ? "" : "읽을 수 없음"); process.exit(0) } const b = j && j.backend; process.stdout.write(b ? `${b.socket} · 세션 ${b.session}` : "")' "$UD/runtime/profile.json")"
+  if [ -z "$BIND" ]; then   # 바인딩은 profile.json 에 저장돼 다음 기동이 되살린다(app/src/runtime/server.ts restoreBackend) — 바인딩 없는 실행에 그 userData 를 쓰면 묶인 채 뜬다
+    [ -z "$PB" ] || { echo "멈춤: $UD/runtime/profile.json 에 바인딩이 저장돼 있다($PB) — CORRAL_DEV_BIND 로 쓴 userData 다. 바인딩 없는 실행은 다른 CORRAL_USER_DATA 로"; exit 2; }
+  else
+    [ -z "$PB" ] || [ "$PB" = "$HS · 세션 default" ] || { echo "멈춤: $UD/runtime/profile.json 의 바인딩($PB)이 이번 바인딩($HS · 세션 default)과 다르다 — 앱이 backend_conflict 로 멈춘다. 다른 CORRAL_USER_DATA 로"; exit 2; }
+  fi
   echo "설치본 런타임(띄우기 전): 소켓 inode $(ls -i "$INST/runtime/rpc.sock" 2>/dev/null | awk '{print $1}') · owner.json $(tr -d '\n' < "$INST/runtime/owner.json" 2>/dev/null | head -c 200)"
   command -v "${CLI%% *}" > /dev/null || { echo "멈춤: CLI($CLI)를 PATH 에서 못 찾는다 — 설치본 shim 을 PATH 에 두거나 CORRAL_DEV_CLI 로 worktree CLI 를 준다"; exit 2; }
-  echo "점검 통과 — userData $UD (실제 $UR) · 소켓 $SOCK ($N 바이트) · worktree $WT · node $(node -v) · CLI $CLI ($(command -v "${CLI%% *}"))"
+  echo "점검 통과 — userData $UD (실제 $UR) · 소켓 $SOCK ($N 바이트) · worktree $WT · node $(node -v) · CLI $CLI ($(command -v "${CLI%% *}")) · 바인딩 사용: $([ -n "$BIND" ] && echo 예 || echo 아니오) · 소켓 $HS"
   [ -z "$CHECK_ONLY" ] || { echo "CORRAL_DEV_CHECK_ONLY — 띄우지 않고 끝낸다"; exit 0; }
   if [ ! -e "$UD" ]; then mkdir -p "$UD" && chmod 700 "$UD" || exit 2; fi
   : >> "$UD/dev-run.log"
@@ -165,11 +172,11 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   if [ -n "$BIND" ]; then   # pane 경로 — 바인딩(CORRAL_BACKEND_SOCKET+CORRAL_SESSION)이 있으면 GUI·런타임 둘 다 그 소켓에 붙고 서버를 띄우지 않으므로 먼저 띄운다
     GBIN="$(sed -n 's/^herdr:guard: .* \(\/[^ ]*\/target\/debug\/herdr\)$/\1/p' "$UD/guard-build.log" | tail -1)"
     case "$GBIN" in "$GUARD_DIR"*) ;; *) echo "멈춤: herdr:guard 출력에서 guard 경로를 못 읽었다($GBIN)"; exit 4 ;; esac
-    HS="${XDG_CONFIG_HOME:-$HOME/.config}/herdr-dev/herdr.sock"
     perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "$GBIN" server >> "$UD/guard-server.log" 2>&1 < /dev/null &
     BPID=$!
     for i in $(seq 1 40); do [ -S "$HS" ] && "$GBIN" session list --json 2> /dev/null | grep -q '"name":"default","running":true' && break; sleep 0.5; done
-    [ -S "$HS" ] || { echo "멈춤: guard herdr 서버(PID $BPID)의 소켓 $HS 가 20초 안에 안 생겼다"; kill -TERM "$BPID"; exit 4; }
+    kill -0 "$BPID" 2> /dev/null && [ -S "$HS" ] && "$GBIN" session list --json 2> /dev/null | grep -q '"name":"default","running":true' ||
+      { echo "멈춤: guard herdr 서버(PID $BPID)가 20초 안에 소켓 $HS 의 default 세션을 running 으로 내놓지 않았다(서버가 죽었거나 남은 소켓)"; kill -TERM "$BPID" 2> /dev/null; exit 4; }
     echo "바인딩: guard herdr 서버 PID $BPID · 소켓 $HS · 세션 default"
     export CORRAL_BACKEND_SOCKET="$HS" CORRAL_SESSION=default
   fi

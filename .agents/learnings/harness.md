@@ -1,12 +1,12 @@
 # harness learnings
 
-Last reviewed: 2026-11-27
+Last reviewed: 2026-11-30
 
 ## 감독 기동의 120초 `outcome_unknown` 은 도구마다 뜻이 다르다
 
 - **Scope:** `.agents/harness/corral/` 『감독 워커 기동』·『세션 기동』 — codex·grok
 - **Learning:** codex: corral 이 만드는 argv 에 `-c check_for_update_on_startup=false` 가 없어, 업데이트 안내가 뜨는 버전 간격에서는 모델과 무관하게 기동이 주입 미확정으로 멈춘다 — 띄우기 전에 이 가능성을 본다. grok: CLI 로컬 마감으로 `outcome_unknown` 이 나와도 본문은 들어갔을 수 있다 — 다시 넣지 말고 `dispatch-show --task` 의 heartbeat 와 화면으로 확인한 뒤 완료 보고를 기다린다.
-- **Evidence:** LIFE-713 — codex 안내 화면 아래 감독 기동 3회가 멈췄다. LIFE-797·813 — grok 5회가 같은 모양이었고 5회 다 본문이 도착했다(원인은 가르지 못했다).
+- **Evidence:** LIFE-713 — codex 안내 화면 아래 감독 기동 3회가 멈췄다. LIFE-797·813·852 — grok 6회가 같은 모양이었고 6회 다 본문이 도착했다(원인은 가르지 못했다).
 - **Disposition:** corral 매핑 『감독 워커 기동』 「상황 → 행동」 — 별도 일감 후보(codex 기동 `-c`, grok 배달 확인).
 
 ## 공유 프로필에서 Run 이 둘이면 워커의 `ask` 를 쓰지 않는다
@@ -64,3 +64,10 @@ Last reviewed: 2026-11-27
 - **Learning:** 병렬 일감이 같은 순간 push 하면 `cannot lock ref` 로 거절된다. 자기 폴더만 커밋하므로 fetch 뒤 다시 push 하면 된다 — 거절을 커밋 실패로 읽고 다시 커밋하지 않는다.
 - **Evidence:** LIFE-811 — 다른 일감 세션과 겹친 첫 push 가 거절, fetch 뒤 재push 성공.
 - **Disposition:** 다시 나면 AGENTS.md 「쓰기와 커밋」 의 `index.lock` 재시도 줄 옆.
+
+## 창을 띄우는 하네스는 재실행 목록에서 id 정확 일치로만 고른다
+
+- **Scope:** 최종 관문·회귀 재실행, GUI 창을 띄우는 시험 하네스
+- **Learning:** 회귀를 다시 돌릴 때 행 id 를 패턴(접두·정규식)으로 고르면 이름이 겹치는 창 회차까지 잡혀 손 떼기 없이 창이 뜬다. 재실행은 id 정확 일치 목록으로 하고, 창을 띄우는 하네스는 목록에서 명시적으로 빼며, 하네스 머리에 「손 떼기 답 없이 실행 금지」 를 적는다. 명세의 「창 없음」 문장만으로는 막히지 않는다.
+- **Evidence:** LIFE-870 — 접두 패턴이 다른 기준 항목의 창 회차 3개를 잡았다(입력 혼입은 없었으나 사용자 확인이 필요했다).
+- **Disposition:** 다시 나면 task-coordinate references/implementation.md 의 관문 재실행 줄.

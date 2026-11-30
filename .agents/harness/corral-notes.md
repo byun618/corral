@@ -110,7 +110,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
 - **띄우기·정리** — `dev-run:start` 는 띄운 npm 의 PID(세션·그룹 리더)와, 런타임이 뜬 뒤 **이 실행이 띄운 guard herdr 서버 PID**(조상이 그 그룹인 것)를 `$CORRAL_USER_DATA/dev-run.pid` 에 남긴다.
   npm 리더의 시작 시각(`ps -o lstart`)도 같이 적는다. `dev-run:stop` 은 그 PID 의 시작 시각이 기록과 같을 때만(PID 재사용이면 exit 7) 그 파일의 그룹과, 그 그룹의 자손(그룹 밖으로 떨어져 나간 것 포함)·기록한 guard 서버 PID 만 끝낸다(`pgrep -f`·`pkill` 을 쓰지 않는다 — corral.md).
   끝에 dev 소켓이 응답하지 않고·그 자손이 없고·dev userData 를 연 프로세스가 없고·**`corral-herdr-dev/` 아래 guard 서버가 하나도 없을 때만** 「정리 끝」이다. 기록 밖 guard 서버(dev 창을 먼저 닫아 자손 사슬이 끊긴 것·블록 없이 띄운 `npm run dev` 의 것·남의 것)는 끝내지 않고 PID·시작 시각을 찍고 exit 1 — 사람이 자기 것인지 확인해 그 PID 에 `kill -TERM` 한다(`herdr server stop` 금지 — 『회수·정리』 729).
-  런타임이 `CORRAL_DEV_WAIT_S`(기본 180)초 안에 `ready` 가 아니면 start 는 exit 6 — 그때도 `dev-run:stop` 으로 정리한다.
+  런타임이 `CORRAL_DEV_WAIT_S`(기본 180)초 안에 `ready` 가 아니거나 그 전에 npm 이 끝나면(빌드 오류 등 — 기다리지 않고 바로) start 는 exit 6 — 그때도 `dev-run:stop` 으로 정리한다.
   `dev-run:stop` 은 dev 앱 안 pane 에서 치지 않는다 — 그 pane 의 셸도 앱의 자손이라 같이 끝난다. 설치본 앱 pane 이나 다른 터미널에서 친다.
   손 떼기 전에 `CORRAL_DEV_CHECK_ONLY=1` 로 같은 블록의 점검 부분을 실제 값으로 먼저 친다(learnings harness.md 「손 넘김 명령 블록」). 설치본 무영향 대조용으로 띄우기 전·정리 뒤 설치본 런타임 소켓 inode·`owner.json` pid 를 찍는다.
 
@@ -165,9 +165,9 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   echo "npm PID $PID (세션·그룹 리더) · 로그 $UD/dev-run.log"
   desc() { ps -axo pid=,ppid=,pgid= | awk -v g="$PID" '{ p[NR] = $1; pp[NR] = $2; pg[NR] = $3; if ($3 == g) s[$1] = 1 }
     END { do { c = 0; for (i = 1; i <= NR; i++) if (!(p[i] in s) && (pp[i] in s)) { s[p[i]] = 1; c = 1 } } while (c); for (i = 1; i <= NR; i++) if ((p[i] in s) && pg[i] != g) print p[i] }'; }
-  OK=0; END_AT=$(( $(date +%s) + WAIT_S ))
+  OK=0; DEAD=0; END_AT=$(( $(date +%s) + WAIT_S ))
   while [ "$(date +%s)" -lt "$END_AT" ]; do
-    kill -0 "$PID" 2>/dev/null || { echo "멈춤: npm 이 이미 끝났다 — $UD/dev-run.log 를 본다"; break; }
+    kill -0 "$PID" 2>/dev/null || { DEAD=1; break; }
     if $CLI --socket "$SOCK" status --json > "$UD/dev-run.status.json" 2>&1 \
       && node -e 'const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(j.ok === true && j.result?.runtime?.state === "ready" ? 0 : 1)' "$UD/dev-run.status.json"; then OK=1; break; fi
     sleep 2
@@ -177,6 +177,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   cat "$UD/dev-run.status.json" 2>/dev/null; echo
   echo "그룹 $PID 와 자손 (pid pgid ppid command):"; ps -axo pid=,pgid=,ppid=,command= | awk -v g="$PID" -v d=" $(desc | tr '\n' ' ') " '$2 == g || index(d, " " $1 " ") { print }' | cut -c1-160
   echo "이 실행이 띄운 guard herdr 서버:$MINE"
+  [ "$DEAD" = 0 ] || { echo "멈춤: npm(PID $PID)이 런타임 ready 전에 끝났다 — $UD/dev-run.log 를 보고 dev-run:stop 으로 정리한다"; exit 6; }
   [ "$OK" = 1 ] || { echo "멈춤: 런타임이 ${WAIT_S}초 안에 ready 가 아니다 — $UD/dev-run.log 를 보고 dev-run:stop 으로 정리한다"; exit 6; }
   echo "ready — dev 런타임 $SOCK"
   ```

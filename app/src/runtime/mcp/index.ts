@@ -81,6 +81,8 @@ export const MCP_TOOLS: Tool[] = [
       { name: 'dueAt', type: 'string', nullable: true, description: 'Due date, UTC ISO (2026-01-31T00:00:00Z); null clears it.' }, { name: 'ifVersion', type: 'string', minLength: 1, description: 'Refuse when the item version differs (conflict carries the current item).' }],
     map: (args) => {
       const changes = { title: str(args, 'title'), body: args.description === null ? '' : str(args, 'description'), priority: args.priority === null ? 'none' : str(args, 'priority'), due: args.dueAt === null ? 'none' : str(args, 'dueAt') }
+      // `none` 은 CLI 의 지움 센티널이다 — MCP 에서는 `null` 만 지운다(문자열이 날짜를 조용히 지우지 않게 — r3 E2).
+      if (typeof args.dueAt === 'string' && args.dueAt.toLowerCase() === 'none') return { problem: 'dueAt must be a UTC ISO date-time or null (null clears it).' }
       if (Object.values(changes).every((value) => value === undefined)) return { problem: 'Give at least one of title, description, priority, dueAt.' }
       return { command: 'work update', flags: flags({ ...changes, 'if-version': str(args, 'ifVersion') }), args: [str(args, 'id') ?? ''] }
     } },

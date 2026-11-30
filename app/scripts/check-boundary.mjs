@@ -11,7 +11,7 @@
 // `method: CLIENT_TYPES[2]`)은 잡지 못한다. 대조 묶음에 「알려진 미검출」 칸으로 남겨 두었다(`scripts/boundary-probes/boundary-probes.mjs` knownMiss).
 //
 // 알려진 한계(LIFE-861 fix2 B3): ④의 MCP 면제는 **구문 위치 하나**만 면제한다 — `src/runtime/mcp/index.ts` 의 최상위
-// `const MCP_LEGACY_METHODS = [...]` 배열 초기화식의 요소인 문자열 리터럴. 같은 폴더의 다른 파일, 같은 파일의 다른 식에 있는 `ping` 리터럴은 위반이다.
+// `const MCP_LEGACY_METHODS = [...]` 배열 초기화식의 요소인 문자열 리터럴이고, 그 값이 `ping` 일 때만(r3 E1). 같은 폴더의 다른 파일, 같은 파일의 다른 식에 있는 `ping` 리터럴은 위반이다.
 // 이 면제는 그 파일이 무엇을 import·적재하는지 보지 않고, 그 상수의 **값이 어디로 흐르는지**도 보지 않는다 — 다른 식·다른 파일이
 // `MCP_LEGACY_METHODS[0]` 을 리터럴 없이 받아 herdr 로 보내는 꼴은 잡지 못한다(knownMiss 칸 `p-mcp-exported-vocabulary-flow`).
 //
@@ -98,6 +98,8 @@ if (!MOBILE_TYPES.has('ping') || MOBILE_TYPES.size < 3) {
  */
 const MCP_INDEX = path.join(SRC, 'runtime/mcp/index.ts')
 const MCP_DECLARATION = 'MCP_LEGACY_METHODS'
+/** 면제할 수 있는 이름 — 옛 판 MCP 메서드 중 herdr 지문과 겹치는 것(2025-11-25 basic/utilities/ping). 선언 배열에 다른 이름(herdr 메서드)을 넣으면 위반이다(r3 E1). */
+const MCP_LEGACY_NAMES = new Set(['ping'])
 
 /** 리터럴이 `MCP_INDEX` 최상위 `const MCP_LEGACY_METHODS = [ … ]` 배열 초기화식의 직접 요소인가. */
 function mcpDeclarationElement({ literal }) {
@@ -278,7 +280,7 @@ function methodExemption({ source, index, name, zone, importsMainLog, sourceFile
     const diagnostics = parsed.parseDiagnostics
     const trusted = Array.isArray(diagnostics) && diagnostics.length === 0
     const text = trusted ? textAt({ sourceFile: parsed, pos: index }) : null
-    if (text?.literal && mcpDeclarationElement({ literal: text.literal })) return 'mcp-protocol'
+    if (MCP_LEGACY_NAMES.has(name) && text?.literal && mcpDeclarationElement({ literal: text.literal })) return 'mcp-protocol'
   }
   // ③ 모바일 어휘(LIFE-577) — fix1 R1-A5: 「mobile 폴더 + 어댑터 import 없음」 만으로는 와이어를 모른다는 근거가 아니다.
   // ① 과 같은 판정으로 좁힌다: envelope 글자(`"method":"ping"`)가 아니고, 글자 노드 **그 자체**(긴 문장 안이 아님)이며,

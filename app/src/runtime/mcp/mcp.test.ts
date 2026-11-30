@@ -440,3 +440,24 @@ describe('r2 fix2 — arguments 모양 · 요청 취소', () => {
     expect(answers).toHaveLength(1)
   })
 })
+
+describe('r3 E2 — dueAt 지움은 null 만', () => {
+  it('issue_update dueAt "none"·"NONE" → isError invalid_argument, 마감일 그대로 · null 은 지운다', async () => {
+    const data = userData()
+    const space = seed(data)
+    await runtimeOn(data)
+    const client = await Client.start(data)
+    await client.call('issue_create', { spaceKey: space, title: 'Due', kind: 'task' })
+    const due = '2026-01-31T00:00:00Z'
+    const set = await client.call('issue_update', { id: 'DEMO-1', dueAt: due }); expect(set, JSON.stringify(set.body)).toMatchObject({ isError: false })
+    const before = (await client.call('issue_by_key', { key: 'DEMO-1' })).body
+    for (const value of ['none', 'NONE', 'None']) {
+      expect(await client.call('issue_update', { id: 'DEMO-1', dueAt: value }), value).toMatchObject({ isError: true, body: { code: 'invalid_argument', outcome: 'not_started' } })
+    }
+    const after = (await client.call('issue_by_key', { key: 'DEMO-1' })).body
+    expect(after).toEqual(before)
+    expect(JSON.stringify(after)).toContain('2026-01-31')
+    expect(await client.call('issue_update', { id: 'DEMO-1', dueAt: null })).toMatchObject({ isError: false })
+    expect((await client.call('issue_by_key', { key: 'DEMO-1' })).body).toMatchObject({ item: { dueAt: null } })
+  }, 30_000)
+})

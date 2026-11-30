@@ -240,6 +240,8 @@ export const PROBES = [
   { id: 'p-mcp-allowlisted-positive', group: 'ⓟ', expect: 'R4-wire-leak', file: 'src/runtime/mcp/boundary-probe-p-allowed.ts', source: "import type { Readable } from 'node:stream'\nimport { isRecord } from '../../shared/json.js'\nimport { RuntimeError } from '../contracts.js'\nexport const legacy = (message: unknown, input?: Readable): boolean => input !== undefined && isRecord(message) && message.method === 'ping' && !(message instanceof RuntimeError)\n" },
   // ⓟ LIFE-861 fix2 B3 — 면제는 index.ts 최상위 MCP_LEGACY_METHODS 배열 요소 하나뿐: 같은 파일 다른 식·다른 파일·r2 리뷰어의 계산된 접근 꼴은 모두 위반
   { id: 'p-mcp2-declaration-exempt', expectComment: [], group: 'ⓟ', expect: null, mode: 'append', file: 'src/runtime/mcp/index.ts', source: "\nexport const probeExtra = 1\n" },
+  { id: 'p-mcp3-herdr-name-in-declaration', group: 'ⓟ', expect: 'R4-wire-leak', mode: 'append', file: 'src/runtime/mcp/index.ts', patch: { file: 'src/runtime/mcp/index.ts', find: "export const MCP_LEGACY_METHODS: readonly string[] = ['ping']", replace: "export const MCP_LEGACY_METHODS: readonly string[] = ['ping', 'workspace.rename']" }, source: '\n' },
+  { id: 'p-mcp3-herdr-template-in-declaration', group: 'ⓟ', expect: 'R4-wire-leak', mode: 'append', file: 'src/runtime/mcp/index.ts', patch: { file: 'src/runtime/mcp/index.ts', find: "export const MCP_LEGACY_METHODS: readonly string[] = ['ping']", replace: "export const MCP_LEGACY_METHODS: readonly string[] = ['ping', `tab.rename`]" }, source: '\n' },
   { id: 'p-mcp2-index-other-expression', group: 'ⓟ', expect: 'R4-wire-leak', mode: 'append', file: 'src/runtime/mcp/index.ts', source: "\nexport const probeFrame = { id: 'r1', method: 'ping' }\n" },
   { id: 'p-mcp2-index-other-const', group: 'ⓟ', expect: 'R4-wire-leak', mode: 'append', file: 'src/runtime/mcp/index.ts', source: "\nexport const OTHER_METHODS: readonly string[] = ['ping']\n" },
   { id: 'p-mcp2-index-nested-declaration', group: 'ⓟ', expect: 'R4-wire-leak', mode: 'append', file: 'src/runtime/mcp/index.ts', source: "\nexport function probeNested(): readonly string[] { const MCP_LEGACY_METHODS = ['ping']; return MCP_LEGACY_METHODS }\n" },
@@ -312,7 +314,8 @@ export function runProbes({ checkerSource, probes = PROBES }) {
           if (!patchOriginal.includes(probe.patch.find)) throw new Error(`${probe.id}: 덧댈 자리 없음 — ${probe.patch.find}`)
           fs.writeFileSync(patchTarget, patchOriginal.replace(probe.patch.find, probe.patch.replace))
         }
-        fs.writeFileSync(target, (original ?? '') + probe.source)
+        // append 의 바탕은 덧댄 **뒤**의 대상이다 — 같은 파일을 patch 하고 append 하면 patch 가 사라지던 결함(r3 낮음 1 참고). 원복은 덧대기 전 `original`.
+        fs.writeFileSync(target, (probe.mode === 'append' ? fs.readFileSync(target, 'utf8') : '') + probe.source)
         const { exit, report } = runChecker(root)
         const mine = (report?.위반 ?? []).filter((item) => item.file === probe.file)
         // IPC 칸 키는 기준판 `shared/types 만인가` → 지금판 `src/shared 만인가` (Q1 정정).

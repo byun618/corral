@@ -338,6 +338,20 @@ describe('r1 fix1 — 줄 구분·EOF·응답형 메시지·공백 코멘트', (
     expect(Date.now() - started).toBeLessThan(5000)
   }, 30_000)
 
+  it('A7 회귀 막기 — 요청을 쓰고 바로 stdin 을 닫아도 유예 안에 끝난 호출은 답한다', async () => {
+    const data = userData()
+    seed(data)
+    await runtimeOn(data)
+    const client = await Client.start(data)
+    const meta = { _meta: MODERN_META }
+    client.child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: meta }) + '\n')
+    client.child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'space_list', arguments: {}, ...meta } }) + '\n')
+    expect(await client.close()).toBe(0)
+    const answers = client.lines.map((line) => JSON.parse(line))
+    expect(answers.map((answer) => answer.id)).toEqual([1, 2])
+    expect(answers[1]).toMatchObject({ result: { isError: false } })
+  }, 30_000)
+
   it('A8 — 응답형 메시지(method 없음)에는 답하지 않고, null id 요청은 id 없는 -32600', async () => {
     const client = await Client.start(userData())
     await client.legacy()

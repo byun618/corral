@@ -262,14 +262,19 @@ export async function serveMcp(options: McpOptions): Promise<void> {
     pending.add(task)
   }
   for await (const line of lines({ input: options.input, signal: options.signal })) accept(line)
-  // stdin 이 닫혔다 — 진행 중 호출을 끊고(답할 곳이 없다) 곧 돌아간다(stdio: 「SHOULD exit promptly when their standard input is closed」).
+  // stdin 이 닫혔다(stdio: 「SHOULD exit promptly when their standard input is closed」). 유예 안에 끝난 호출은 답한다 — 요청을 쓰고 바로 stdin 을 닫는
+  // 클라이언트(`printf … | corral mcp`)도 답을 받게(fix1 관문이 잡은 회귀). 유예를 넘긴 호출은 끊고 답하지 않는다 — 걸린 런타임이 종료를 붙잡지 않게(r1 A7, C4ⓗ 5 초).
+  const settled = () => Promise.allSettled([...pending])
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms).unref())
+  await Promise.race([settled(), wait(EOF_GRACE_MS)])
   closed = true
   stop.abort()
-  await Promise.race([Promise.allSettled([...pending]), new Promise((resolve) => setTimeout(resolve, EOF_GRACE_MS).unref())])
+  await Promise.race([settled(), wait(ABORT_GRACE_MS)])
   note('stdin closed')
 }
 
-const EOF_GRACE_MS = 1000
+const EOF_GRACE_MS = 2000
+const ABORT_GRACE_MS = 500
 
 function readableId(id: unknown): boolean {
   return typeof id === 'string' || (typeof id === 'number' && Number.isInteger(id))

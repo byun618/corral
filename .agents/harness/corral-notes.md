@@ -104,9 +104,10 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
     `herdr:guard` 는 영수증이 맞으면 빌드 없이 끝나고, 패치가 바뀌었으면 새 칸을 빌드한다(처음엔 수십 분).
   - **어느 CLI 로 치나.** PATH 의 `corral` 은 설치본 shim 이고 **설치본에 든 CLI 번들**을 돈다 — worktree 의 CLI 코드가 아니다. CLI·orchestration·runtime 프로토콜을 바꾼 일감은 `npm --prefix <WT>/app run build:runtime` 뒤
     `node <WT>/app/cli/corral.mjs --socket "$CORRAL_USER_DATA/runtime/rpc.sock" …` 로 친다(그래야 바꾼 CLI 경로가 시험된다). 그 밖의 일감은 PATH `corral --socket …` 도 된다. 블록 안 `status` 대기는 선택 입력 `CORRAL_DEV_CLI`(기본 `corral` — 그런 일감이면 `node <WT>/app/cli/corral.mjs` 를 준다)로 친다.
-  - **pane 안 `corral` 은 dev 런타임을 치지 않는다(코드 읽기 — 실측 전).** 앱이 herdr 서버를 띄울 때 `CORRAL_*` 를 env 에서 뺀다(`app/src/main/adapter/internal/server.ts` `serverEnv`) — dev 앱 pane 셸의 PATH `corral`(설치본 shim)은 기본 소켓, 즉 **설치본 런타임**에 붙는다.
+  - **pane 안 `corral` 은 dev 런타임을 치지 않는다(실측 — LIFE-870 F-C4r2c).** 앱이 herdr 서버를 띄울 때 `CORRAL_*` 를 env 에서 뺀다(`app/src/main/adapter/internal/server.ts` `serverEnv`) — dev 앱 pane 셸의 `CORRAL_*` 는 0개, PATH `corral` 은 설치본 shim(`~/.local/bin/corral`)이고 `corral status` 는 기본 소켓, 즉 **설치본 런타임**에 붙는다.
+  - **dev 런타임엔 terminal backend 가 없다(실측 — F-C4r2)** — dev 실행은 동봉 backend 바인딩을 쓰지 않아(`app/src/runtime/backend.ts`) dev 소켓의 `terminal`·`orchestration` 명령은 `backend_unavailable` 이다. dev 앱 pane 은 guard herdr(`HERDR_SOCKET_PATH=~/.config/herdr-dev/herdr.sock` 를 명시한 guard 바이너리의 `pane list`·`pane run` — 사용자 herdr 를 치지 않게 pane env 의 `HERDR_*` 는 지우고)로만 다룬다.
     dev 런타임을 칠 때는 어디서든 `--socket "$CORRAL_USER_DATA/runtime/rpc.sock"` 로 소켓을 박는다 — `open` 만은 `CORRAL_USER_DATA` 도 함께 준다(런타임 userData 와 대조해 다르면 `profile_mismatch`, 코드 읽기). 이미 떠 있던 herdr 서버에 붙으면 pane env 는 그 서버를 띄운 앱의 것이다(서버를 새로 띄울 때만 env 가 정해진다).
-  - **직렬 자원** — dev herdr 서버(`herdr-dev`)는 모든 worktree 의 dev 실행이 같이 본다. 두 dev 실행을 동시에 띄웠을 때의 동작은 실측 전이라 한 번에 하나로 둔다(task-coordinate §3 D6). 블록은 guard herdr 서버가 이미 떠 있으면 띄우지 않고 멈춘다.
+  - **직렬 자원** — dev herdr 서버(`herdr-dev`)는 모든 worktree 의 dev 실행이 같이 본다. 실측(LIFE-870 F-C2r4): 블록으로 띄운 dev 실행 위에 다른 userData 로 블록 밖 `npm run dev` 를 띄우면 **둘 다 뜨고**(각 런타임 ready) guard herdr 서버는 먼저 뜬 것 **하나를 같이 쓴다** — 블록의 guard 검사는 블록 밖 `npm run dev` 를 못 막는다. 그래도 한 번에 하나로 둔다(task-coordinate §3 D6): 한쪽의 `dev-run:stop` 은 자기가 띄운 공유 guard 서버를 끝내므로 다른 쪽 dev 앱의 pane 이 같이 끊긴다(코드 읽기 — 미실측). 블록은 guard herdr 서버가 이미 떠 있으면 띄우지 않고 멈춘다.
 - **띄우기·정리** — `dev-run:start` 는 띄운 npm 의 PID(세션·그룹 리더)와, 런타임이 뜬 뒤(guard 서버가 뜰 때까지 `CORRAL_DEV_GUARD_WAIT_S` 초 더 기다려) **이 실행이 띄운 guard herdr 서버 PID**(조상이 그 그룹인 것)와 guard 폴더(`guarddir=`)를 `$CORRAL_USER_DATA/dev-run.pid` 에 남긴다.
   npm 리더의 시작 시각(`ps -o lstart`)도 같이 적는다. `dev-run:stop` 은 그 PID 의 시작 시각이 기록과 같을 때만(PID 재사용이면 exit 7) 그 파일의 그룹과, 그 그룹의 자손(그룹 밖으로 떨어져 나간 것 포함)·기록한 guard 서버 PID 만 끝낸다(`pgrep -f`·`pkill` 을 쓰지 않는다 — corral.md).
   끝에 dev 소켓이 응답하지 않고·그 자손이 없고·dev userData 를 연 프로세스가 없고·**`corral-herdr-dev/` 아래 guard 서버가 하나도 없을 때만** 「정리 끝」이다. 기록 밖 guard 서버(dev 창을 먼저 닫아 자손 사슬이 끊긴 것·블록 없이 띄운 `npm run dev` 의 것·남의 것)는 끝내지 않고 PID·시작 시각을 찍고 exit 1 — 사람이 자기 것인지 확인해 그 PID 에 `kill -TERM` 한다(`herdr server stop` 금지 — 『회수·정리』 729).
@@ -205,6 +206,9 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   [ -z "$LEAD" ] || [ "$(ps -o lstart= -p "$PID")" = "$LST" ] || { echo "멈춤: PID $PID 의 시작 시각($(ps -o lstart= -p "$PID"))이 기록($LST)과 다르다 — PID 재사용, 끝내지 않는다"; exit 7; }
   DET=" $(desc | tr '\n' ' ')"; for g in $REC; do isguard "$g" && case "$DET " in *" $g "*) ;; *) DET="$DET $g" ;; esac; done
   echo "그룹 $PID: $(group | tr '\n' ' ') · 그룹 밖 자손·기록한 guard 서버:$DET"
+  # Electron 주 프로세스를 먼저 TERM 한다 — 그룹 TERM 만으로는 15초 안에 안 내려가 KILL 로 끝나는 일이 있었다(LIFE-870 F-C2r1, 주 프로세스 직접 TERM 은 2초 — F-C2r3)
+  MAIN="$(ps -axo pid=,pgid=,command= | awk -v g="$PID" '$2 == g && /\/Contents\/MacOS\/Electron/ && !/Helper/ { print $1 }')"
+  [ -z "$MAIN" ] || { echo "Electron 주 프로세스 먼저 TERM: $MAIN"; kill -TERM $MAIN; for i in $(seq 1 10); do L=""; for m in $MAIN; do kill -0 "$m" 2>/dev/null && L="$L $m"; done; [ -z "$L" ] && break; sleep 1; done; }
   [ -z "$(group)" ] || kill -TERM -- "-$PID"
   for i in $(seq 1 15); do [ -z "$(group)" ] && break; sleep 1; done
   [ -z "$(group)" ] || { echo "15초 안에 안 내려가 KILL: $(group | tr '\n' ' ')"; kill -KILL -- "-$PID"; sleep 1; }

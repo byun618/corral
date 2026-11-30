@@ -145,7 +145,7 @@ description: >-
   <!-- paddock:design D6 -->
   - 건드리지 않는 것: 사용자가 실제 쓰는 리소스(default 세션·소켓 등) — 설치본 userData(`~/Library/Application Support/corral`),
     동봉 herdr 폴더(`~/.config/corral-herdr`·`~/.local/state/corral-herdr`), herdr 로 만든 worktree(`~/.corral-herdr/worktrees`), provider 설정.
-  - 직렬 자원: 설치본 앱(한 번에 한 관문 — `.agents/harness/corral-notes.md`), dev herdr 서버(`herdr-dev` — 모든 worktree 의 dev 실행이 같이 본다, 동시 실행 실측 전이라 한 번에 하나), 본체 checkout.
+  - 직렬 자원: 설치본 앱(한 번에 한 관문 — `.agents/harness/corral-notes.md`), dev herdr 서버(`herdr-dev` — 모든 worktree 의 dev 실행이 같이 본다. 동시 실행은 둘 다 뜨고 guard 서버 하나를 같이 써 한쪽 stop 이 다른 쪽 pane 을 끊는다 — 한 번에 하나, `.agents/harness/corral-notes.md` 「직렬 자원」), 본체 checkout.
   - 커밋하지 않는 사본: userData·herdr·provider 설정 백업.
   <!-- /paddock:design -->
 - 원자료 규칙: 로그·스냅샷·타이밍 원본을 `<본체>/../corral-specs/LIFE-NNN-<슬러그>/raw/<도구>/` 에 둔다 — 워커·리뷰어가 절대경로로 직접 쓰고

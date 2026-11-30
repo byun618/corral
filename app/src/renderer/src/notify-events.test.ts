@@ -354,13 +354,14 @@ describe('N1 상태 표', () => {
     const w = world()
     w.move({ paneId: 'p', status: 'blocked', at: T + 1000, reason: 'permission' })
     expect(brief(w.tick(T + 1010))).toEqual([['input', 'p', 'surface']])
-    w.move({ paneId: 'p', status: 'working', at: T + 20_000 })
-    expect(w.tick(T + 20_010)).toEqual([])
+    // 시각은 모두 WAIT_CARRY_MS 안 — 이어받기 상한이 풀림을 대신 지우지 않게
+    w.move({ paneId: 'p', status: 'working', at: T + 10_000 })
+    expect(w.tick(T + 10_010)).toEqual([])
     w.gap(null)
-    expect(w.tick(T + 1_200_000)).toEqual([])
+    expect(w.tick(T + 20_000)).toEqual([])
     w.gap([])
-    w.reseen({ paneId: 'p', status: 'blocked', at: T + 1_200_100 })
-    expect(brief(w.tick(T + 1_200_110))).toEqual([['input', 'p', 'surface']])
+    w.reseen({ paneId: 'p', status: 'blocked', at: T + 30_000 })
+    expect(brief(w.tick(T + 30_010))).toEqual([['input', 'p', 'surface']])
   })
 
   it('리뷰 r3 AC 상한 — 빈 묶음이 WAIT_CARRY_MS 넘게 이어지면 이어받기를 놓는다(재관측 = 새 대기 1)', () => {

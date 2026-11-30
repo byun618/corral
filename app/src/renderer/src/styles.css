@@ -1656,7 +1656,7 @@ body.is-sidebar-reorder .sidebar * { cursor: grabbing; }
 /* 「● N 대기」 (LIFE-868 C3) — 칩 옆, 줄지 않는 칸(칩 라벨이 먼저 말줄임된다). 점 6px · 입력 대기 주황. */
 .worktree-lineage-waiting {
   display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; height: 18px; margin-left: 6px;
-  font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap; color: var(--card-waiting-text);
+  font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap; color: var(--card-waiting-text); cursor: pointer;
 }
 /* 대기 꼬리가 서면 칩이 줄어든다(라벨 말줄임) — 꼬리 없는 칩은 base 그대로. */
 .worktree-lineage-chip-row:has(.worktree-lineage-waiting) .worktree-lineage-chip { min-width: 0; }

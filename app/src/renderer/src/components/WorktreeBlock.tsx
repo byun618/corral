@@ -523,7 +523,18 @@ export function WorktreeBlock({
                 </button>
                 {hiddenWaiting > 0 ? (
                   // 「● N 대기」 (LIFE-868 C3) — 칩 옆 줄지 않는 칸. 수는 칩 aria-label 이 읽으므로 여기서는 감춘다.
-                  <span className="worktree-lineage-waiting" data-lineage-waiting={hiddenWaiting} aria-hidden="true">
+                  // 누르면 칩과 같은 펼치기(C3ⓔ) — 카드 선택·끌기 시작(행 mousedown)·더블클릭 상세로 새지 않는다. 버튼 안에 넣지 않는다(칩 폭 다툼).
+                  <span
+                    className="worktree-lineage-waiting"
+                    data-lineage-waiting={hiddenWaiting}
+                    aria-hidden="true"
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      nest.onToggle()
+                    }}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                  >
                     <span className="worktree-lineage-waiting-dot" />
                     {hiddenWaiting} 대기
                   </span>

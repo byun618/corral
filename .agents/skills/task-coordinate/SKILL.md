@@ -301,8 +301,8 @@ git merge <기록된_구현_브랜치>                      # 채택 구현 → 
 - 머지 후 사용자에게 알린다: **작업 worktree 에서 통합 결과를 직접 실행·확인해 달라**
   (실행 방법을 한 줄로 같이 준다). 문제가 나오면 수정 라운드 → 재확인
   <!-- paddock:design D15 -->
-  - `cd <작업 worktree>/app && npm ci && npm run dev` (설치본으로 볼 때는 `npm run package:mac` 뒤 dmg 설치 — `app/INSTALL.md`). 모바일은 `mobile/` 의 `npm run apk:install`.
-    설치본 userData 를 건드리지 않으려면 `.agents/harness/corral-notes.md` 「dev 실행 관문」의 `dev-run:start`(분리 userData)를 준다 — 그냥 `npm run dev` 는 설치본 userData 를 같이 쓴다.
+  - `.agents/harness/corral-notes.md` 「dev 실행 관문」의 `dev-run:start` 블록을 파일로 저장해 `CORRAL_USER_DATA=~/.corral-dev/LIFE-NNN bash <파일>`(작업 worktree 에서, 끝나면 `dev-run:stop`). 설치본으로 볼 때(예외 일감)는 `npm run package:mac` 뒤 dmg 설치 — `app/INSTALL.md`. 모바일은 `mobile/` 의 `npm run apk:install`.
+    **그냥 `cd <작업 worktree>/app && npm run dev` 는 쓰지 않는다** — 설치본 userData 를 같이 쓴다(LIFE-870 F3).
   <!-- /paddock:design -->
 - **게이트 ① 사용자 수정 라운드**: 확인 중 나온 지시·결함은 범위를 `reviews.md` 의 `## 게이트 ① 수정 N` 절로 박고
   워커가 구현 브랜치에 이어 커밋(rN 태그) → 코디네이터가 diff 정독·게이트 재실행·스모크 원자료 검증 후 같은 절에 판정을

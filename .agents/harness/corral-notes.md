@@ -66,29 +66,31 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
 ## dev 실행 관문 (작업 관문의 네이티브 실행 — LIFE-870)
 
 작업 관문의 네이티브 실행은 **작업 worktree 의 dev 앱**(`npm run dev` — 레포 guard herdr + 분리 userData)을 사용자 PATH·셸·provider 로그인 그대로 띄워 센다(validation.md D5).
-아래 「예외」에 걸리는 일감과 출고 관문은 설치본이다 — 다음 절 「설치본 네이티브 관문」. 블록은 첫 줄 표지(`# dev-run:…`)로 문서에서 그대로 꺼내 `bash <파일>` 로 친다.
+아래 「예외」에 걸리는 일감과 출고 관문은 설치본이다 — 다음 절 「설치본 네이티브 관문」. 블록은 첫 줄 표지(`# dev-run:…`)로 문서에서 그대로 꺼내 — 펜스 안 블록 전체를 파일로 저장해 — `bash <파일>` 로 친다(대화형 셸에 붙이면 `exit` 가 그 셸을 닫는다).
 
 - **적용 시점**(LIFE-870, 소급 — 이 줄이 원본이고 validation.md D5 는 여기를 가리킨다): 이 절이 main 에 반영된 뒤 게이트 ⓪ 를 이미 지난 진행 중 일감은, **그 일감 사용자 재승인을 받으면** 아직 돌지 않은 네이티브 관문부터 dev 실행으로 세고, **재승인 전에는 01-criteria 의 기존 관문 문구대로** 돈다.
   01-criteria 관문 문구를 dev 실행으로 바꾸는 것은 기준 변경이라 그 일감의 코디가 갱신 문서를 커밋하고 재승인을 받는다(task-coordinate §3 「승인된 범위·기준이 바뀌면 … 재승인」 그대로). 이미 돈 설치본 관문 원자료는 그대로 유효하고, 예외 일감은 설치본을 유지한다.
+  이 변경을 main 에 머지한 본체가 열린 일감의 코디에게 이 줄을 알린다(세션 간 통신 — AGENTS.md) — 알림을 받은 코디가 main 을 작업 브랜치로 merge 해 와 재승인을 묻는다.
 - **예외 — 작업별 설치본 관문 유지.**
   - **판정 시점**: 게이트 ⓪ 에서는 구현 diff 가 없어 블록이 늘 0줄이다 — 그래서 ⓪ 는 코디가 분석의 예상 변경 범위를 아래 범위 목록과 대조한 **예상 분류**이고, 근거 한 줄을 02-kickoff 에 적는다.
     블록은 구현 커밋이 고정된 뒤·최종 관문 전에 치는 **확정 판정**이다. 예상과 확정이 갈리면 게이트 ① 보고 항목으로 올린다(관문 문구가 바뀌면 위 재승인).
   - **범위**: 패키징·서명(`electron-builder.yml`·`package:mac`·`codesign`·`build/`), 동봉 herdr 빌드(`herdr-bundle.patch`·`bundle-herdr.mjs`·`source.json` 의 upstream `tag`·`commit`·`archiveSHA256`·`platform`·`arch` 와 `herdr-bundle.patch` 항목·`build-terminal-backend.sh` 의 **빌드 방법 줄** — RUSTFLAGS·프로필·툴체인·remap 등, 아래 「herdr 패치」 줄), 제3자 고지(`build-notices`·`verify-notices`·`notices-lib`),
     CLI shim·PATH 설치(`build/bin/corral`·`install-cli*.ts`·`addInstallCliMenu`), `app.isPackaged`·`resourcesPath` 분기, 번들 도우미(`helper/`·`build-dictation`·`build-footprint`·`dictationHelperPath`·`footprintHelperPath`), TCC 권한(`UsageDescription`·`systemPreferences`·`entitlements`), dmg 출고 스크립트(`scripts/release-dmg.sh`).
-  - **herdr 패치 내용 변경·패치 추가는 예외가 아니다(dev 실행 관문)** — 감지·입력 패치 등 `app/backend/herdr-*.patch`(bundle 패치 말고)와 그것을 따라 바뀐 `source.json` 의 `patches`·`patchSHA256` 줄, `build-terminal-backend.sh` 의 패치 목록·digest·체인 줄(`herdr-*.patch` 를 언급하는 줄)과 주석(`#`)·빈 줄은 dev guard 가 같은 패치로 debug 빌드해 그대로 돈다(사용자 결정 2026-11-30). 그 스크립트에서 그 밖의 줄이 하나라도 바뀌면 빌드 방법 변경이라 예외다. debug 와 release 프로필 차이는 출고 설치본 관문이 잡는다(LIFE-870 의 대가 — 설치본에서만 나는 결함은 출고 직전에 발견된다).
+  - **herdr 패치 내용 변경·패치 추가는 예외가 아니다(dev 실행 관문)** — 감지·입력 패치 등 `app/backend/herdr-*.patch`(bundle 패치 말고)와 그것을 따라 바뀐 `source.json` 의 `patches`·`patchSHA256` 줄, `build-terminal-backend.sh` 의 패치 목록·digest·체인 줄(`herdr-*.patch` 를 언급하는 줄)과 주석(`#`)·빈 줄은 dev guard 가 같은 패치로 debug 빌드해 그대로 돈다(사용자 결정 2026-11-30). 그 스크립트에서 그 밖의 줄이 하나라도 바뀌면 빌드 방법 변경이라 예외다. 패치 이름이 든 줄(digest·`patch -p1` 체인)도 패치 경로를 지운 뒤 비교해 나머지(`patch -p1`·`shasum -a 256`·`cd` 대상 등)가 바뀌었으면 예외다. debug 와 release 프로필 차이는 출고 설치본 관문이 잡는다(LIFE-870 의 대가 — 설치본에서만 나는 결함은 출고 직전에 발견된다).
   - 문자열 검사는 diff 의 바뀐 줄만, `.md`·herdr 패치·`source.json`·`build-terminal-backend.sh` 는 빼고 본다 — 이 문서처럼 문자열을 설명만 하는 변경은 걸리지 않는다. `systemPreferences`·`entitlements` 는 지금 코드에 0줄이다 — 그것을 처음 들이는 미래 변경을 잡으려는 칸이다. 이름 변경은 옛 경로·새 경로를 둘 다 본다(`--no-renames`). 블록은 레포 루트로 옮겨 친다(cwd 와 무관).
-    `source.json` 줄은 줄 끝 쉼표만 바뀐 쌍(패치를 bundle 바로 다음에 끼울 때)을 지우고 본다. 도우미·설치 함수 이름은 호출·정의 꼴(`이름(`)만 본다 — import·destructuring 나열은 걸리지 않는다.
+    `source.json` 줄은 줄 끝 쉼표만 바뀐 쌍(패치를 bundle 바로 다음에 끼울 때)을 지우고 본다. 도우미·설치·동봉 herdr 함수 이름(`bundledServerEnv` 포함)은 호출·정의 꼴(`이름(`)만 보고, 동봉 herdr 폴더 상수 `BUNDLED_HERDR_APP_DIR` 는 이름으로 본다 — import·destructuring 나열은 걸리지 않는다. 테스트 파일(`*.test.ts`·`*.test.tsx`)은 문자열 검사에서 뺀다 — 테스트만 바꾼 변경은 설치본 동작을 바꾸지 않는다. 바뀐 줄 말고 hunk 머리(`@@ … @@ <함수 정의 줄>`)도 본다 — 그 함수 본문만 바뀐 변경(예: `bundledServerEnv` 의 filter 조건)도 걸린다.
     그래도 걸린 줄이 동작을 안 바꾸는 줄(이름 나열·주석 꼴)이면 코디가 그 줄을 보고 예외 해제 사유를 verdict 에 적고 게이트 ① 보고에 올린다.
-  - **한계**: 이 목록 밖의 설치본 전용 결함(번들 CLI·asar 구성 — `build-runtime.mjs`·`electron.vite.config.ts`·`package.json` 의 `dependencies`·`files` 등)은 dev 실행 관문으로 분류되고, 출고 설치본 관문이 잡는다 — 그런 일감은 게이트 ② 의 「출고 설치본 관문에서 볼 것」 줄에 적는다.
+  - **한계**: 이 목록 밖의 설치본 전용 결함(번들 CLI·asar 구성 — `build-runtime.mjs`·`electron.vite.config.ts`·`package.json` 의 `dependencies`·`files` 등, 동봉 herdr 배선 중 패턴으로 못 잡는 `server.ts` 의 `herdrAppDirFor`·`resolveHerdrBinary` 동봉 분기)은 dev 실행 관문으로 분류되고, 출고 설치본 관문이 잡는다 — 그런 일감은 게이트 ② 의 「출고 설치본 관문에서 볼 것」 줄에 적는다.
 
   ```bash
   # dev-run:exception — 작업 worktree 에서 친다(구현 커밋 고정 뒤 확정 판정). 출력 줄이 있으면 예외(작업별 설치본 관문), 0줄이면 dev 실행 관문. 입력: BASE(기본 main)
   cd "$(git rev-parse --show-toplevel)" || exit 2
   BASE="${BASE:-main}"
   git diff --name-only --no-renames "$BASE"...HEAD | grep -E '^(app/electron-builder\.yml|app/build/.*|app/helper/.*|app/backend/herdr-bundle\.patch|app/scripts/(bundle-herdr|build-dictation|build-footprint|build-notices|verify-notices|notices-lib)\.mjs|app/src/main/install-cli(-menu)?\.ts|scripts/release-dmg\.sh)$' | sed 's/^/경로 /'
-  git diff -U0 --no-renames "$BASE"...HEAD -- app/scripts/build-terminal-backend.sh | grep -vE '^(\+\+\+|---) ' | grep -E '^[-+]' | grep -vE '^[-+][[:space:]]*(#|$)' | grep -vE 'herdr-[a-z0-9-]+\.patch' | sed 's/^/빌드 스크립트 /'
-  git diff -U0 --no-renames "$BASE"...HEAD -- app/backend/source.json | grep -vE '^(\+\+\+|---) ' | grep -E '^[-+]' | sed 's/,[[:space:]]*$//' | awk '{ k = substr($0, 2); o[NR] = $0; if (substr($0, 1, 1) == "-") m[k]++; else p[k]++ } END { for (i = 1; i <= NR; i++) { k = substr(o[i], 2); if (!(m[k] && p[k])) print o[i] } }' | grep -E '"(upstream|tag|commit|archiveSHA256|platform|arch)":|"herdr-bundle\.patch"' | sed 's/^/source.json /'
-  git diff -U0 --no-renames "$BASE"...HEAD -- . ':(exclude)*.md' ':(exclude)app/backend/*.patch' ':(exclude)app/backend/source.json' ':(exclude)app/scripts/build-terminal-backend.sh' | grep -vE '^(\+\+\+|---) ' | grep -E '^[-+]' | grep -E 'isPackaged|resourcesPath|(bundledHerdrPath|dictationHelperPath|footprintHelperPath|addInstallCliMenu)\(|"package:mac"|UsageDescription|systemPreferences|codesign|entitlements' | sed 's/^/문자열 /'
+  pairs() { awk '{ k = substr($0, 2); o[NR] = $0; if (substr($0, 1, 1) == "-") m[k]++; else p[k]++ } END { for (i = 1; i <= NR; i++) { k = substr(o[i], 2); if (!(m[k] && p[k])) print o[i] } }'; }   # 같은 내용의 -/+ 쌍을 지운다
+  git diff -U0 --no-renames "$BASE"...HEAD -- app/scripts/build-terminal-backend.sh | grep -vE '^(\+\+\+|---) ' | grep -E '^[-+]' | grep -vE '^[-+][[:space:]]*(#|$)' | sed -E 's#[[:space:]]*&&[[:space:]]*patch -p1 < "\$repo_root/app/backend/herdr-[a-z0-9-]+\.patch"##g; s#[[:space:]]*"\$repo_root/app/backend/herdr-[a-z0-9-]+\.patch"##g' | pairs | sed 's/^/빌드 스크립트 /'
+  git diff -U0 --no-renames "$BASE"...HEAD -- app/backend/source.json | grep -vE '^(\+\+\+|---) ' | grep -E '^[-+]' | sed 's/,[[:space:]]*$//' | pairs | grep -E '"(upstream|tag|commit|archiveSHA256|platform|arch)":|"herdr-bundle\.patch"' | sed 's/^/source.json /'
+  git diff -U0 --no-renames "$BASE"...HEAD -- . ':(exclude)*.md' ':(exclude)*.test.ts' ':(exclude)*.test.tsx' ':(exclude)app/backend/*.patch' ':(exclude)app/backend/source.json' ':(exclude)app/scripts/build-terminal-backend.sh' | grep -vE '^(\+\+\+|---) ' | grep -E '^([-+]|@@)' | sed -E 's/^@@ [^@]* @@ ?/@@ /' | grep -E 'isPackaged|resourcesPath|(bundledHerdrPath|bundledServerEnv|dictationHelperPath|footprintHelperPath|addInstallCliMenu)\(|BUNDLED_HERDR_APP_DIR|"package:mac"|UsageDescription|systemPreferences|codesign|entitlements' | sed 's/^/문자열 /'
   true
   ```
 - **띄우기 전에 알 것**
@@ -165,6 +167,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
     END { do { c = 0; for (i = 1; i <= NR; i++) if (!(p[i] in s) && (pp[i] in s)) { s[p[i]] = 1; c = 1 } } while (c); for (i = 1; i <= NR; i++) if ((p[i] in s) && pg[i] != g) print p[i] }'; }
   OK=0; END_AT=$(( $(date +%s) + WAIT_S ))
   while [ "$(date +%s)" -lt "$END_AT" ]; do
+    kill -0 "$PID" 2>/dev/null || { echo "멈춤: npm 이 이미 끝났다 — $UD/dev-run.log 를 본다"; break; }
     if $CLI --socket "$SOCK" status --json > "$UD/dev-run.status.json" 2>&1 \
       && node -e 'const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(j.ok === true && j.result?.runtime?.state === "ready" ? 0 : 1)' "$UD/dev-run.status.json"; then OK=1; break; fi
     sleep 2

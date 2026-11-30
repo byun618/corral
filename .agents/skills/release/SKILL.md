@@ -58,6 +58,8 @@ description: >-
     - ad-hoc 서명 도우미를 다시 빌드한 설치본으로 바꿀 때마다 TCC 권한(마이크 등)이 초기화된다 — 이 관문의 교체와 §7 태그 dmg 재설치로 출고마다 2번이다. 권한 확인 항목은 §7 뒤에 한 번 더 본다(corral-notes 「설치본 네이티브 관문」 TCC 줄).
     - 관문으로 교체한 뒤 `ship` 이 중단되거나 `abort` 로 접으면 설치본은 태그 없는 V 빌드로 남는다(「설치본 버전 = 태그」가 깨진다) — 직전 태그 dmg 로 되돌린다: `gh release download v<직전> --repo byun618/corral --pattern 'corral-*-arm64.dmg' --dir <폴더>` 뒤 같은 교체 줄로 설치하고 `corral --version` 을 본다.
 
+  블록 전체를 파일로 저장해 `bash <파일>` 로 친다(대화형 셸에 붙이면 `exit` 가 그 셸을 닫는다).
+
   ```bash
   # release-install-gate — release worktree 에서 친다. 교체 전까지 비파괴. 입력: V(이번 버전 X.Y.Z)
   set -u; V="${V:?이번 버전 X.Y.Z}"
@@ -154,7 +156,9 @@ description: >-
 4. 남은 작업 로컬 정리가 있으면 `scripts/task-finish.sh <LIFE-NNN-슬러그>`.
    묶음 PR(head `feature/LIFE-MMM-<슬러그>`)의 feature worktree·로컬 feature 브랜치가 남았으면 `scripts/task-finish.sh feature/LIFE-MMM-<슬러그>` — 정리는 묶음 코디가 PR 생성 직후 하므로(`task-coordinate/references/bundle.md` 6) 이것은 안전망이다.
 5. `scripts/release.sh finish` — 원래 PR 이 MERGED 인지 다시 보고(head 삭제) release 브랜치(로컬·원격)·worktree 를 지운다. 13 이면 남겨 두고 보고한다.
+   §3 출고 설치본 관문의 herdr 빌드 루트 `/tmp/corral-herdr-release-v<V>` 를 그 경로 하나인지 확인(`ls -ld`)한 뒤 지운다 — 다른 `/tmp/corral-herdr-release-*` 는 건드리지 않는다.
 6. 회고 결정 기록이 있으면 §4 「결정 기록」 대로 corral-specs 에 커밋·push 한다.
 7. 보고: 태그·Release URL·출고된 PR(MERGED 여부)·LA 전이 결과·맥 설치 버전·폰 설치 결과(versionName·`lastUpdateTime`)·**APK 경로와 sha256**·**Release asset 과 digest**(ship 출력의 「✔ Release … asset」 줄, 또는 `gh release view vX.Y.Z --json assets --jq '.assets[] | "\(.name) \(.digest)"'`)·release 브랜치 정리. 빠진 단계가 있으면 그렇다고 적는다.
 
 출고를 접을 때(출고 전): `scripts/release.sh abort` — release 브랜치·worktree 만 지우고 PR 은 열린 채 남는다. 회고를 했으면 결정 기록 처리는 §4.
+§3 의 `/tmp/corral-herdr-release-v<V>` 는 다음 출고가 같은 V 면 다시 쓰고, 아니면 그 경로 하나를 확인한 뒤 지운다. 관문으로 설치본을 바꿨으면 §3 「비용·부작용」 대로 직전 태그 dmg 로 되돌린다.

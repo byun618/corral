@@ -159,6 +159,7 @@ description: >-
    §3 출고 설치본 관문의 herdr 빌드 루트 `/tmp/corral-herdr-release-v<V>` 를 그 경로 하나인지 확인(`ls -ld`)한 뒤 지운다 — 다른 `/tmp/corral-herdr-release-*` 는 건드리지 않는다.
 6. 회고 결정 기록이 있으면 §4 「결정 기록」 대로 corral-specs 에 커밋·push 한다.
 7. 보고: 태그·Release URL·출고된 PR(MERGED 여부)·LA 전이 결과·맥 설치 버전·폰 설치 결과(versionName·`lastUpdateTime`)·**APK 경로와 sha256**·**Release asset 과 digest**(ship 출력의 「✔ Release … asset」 줄, 또는 `gh release view vX.Y.Z --json assets --jq '.assets[] | "\(.name) \(.digest)"'`)·release 브랜치 정리. 빠진 단계가 있으면 그렇다고 적는다.
+   이번 출고가 규칙 문서(예: LIFE-870 의 dev 실행 관문)를 바꿨으면 열린 일감 코디에게 `.agents/harness/corral-notes.md` 「적용 시점」 줄을 알리고(세션 간 통신), 알린 일감을 보고에 적는다.
 
 출고를 접을 때(출고 전): `scripts/release.sh abort` — release 브랜치·worktree 만 지우고 PR 은 열린 채 남는다. 회고를 했으면 결정 기록 처리는 §4.
 §3 의 `/tmp/corral-herdr-release-v<V>` 는 다음 출고가 같은 V 면 다시 쓰고, 아니면 그 경로 하나를 확인한 뒤 지운다. 관문으로 설치본을 바꿨으면 §3 「비용·부작용」 대로 직전 태그 dmg 로 되돌린다.

@@ -83,7 +83,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   - **한계**: 이 목록 밖의 설치본 전용 결함(번들 CLI·asar 구성 — `build-runtime.mjs`·`electron.vite.config.ts`·`package.json` 의 `dependencies`·`files` 등, 동봉 herdr 배선 중 패턴으로 못 잡는 `server.ts` 의 `herdrAppDirFor`·`resolveHerdrBinary` 동봉 분기)은 dev 실행 관문으로 분류되고, 출고 설치본 관문이 잡는다 — 그런 일감은 게이트 ② 의 「출고 설치본 관문에서 볼 것」 줄에 적는다.
 
   ```bash
-  # dev-run:exception — 작업 worktree 에서 친다(구현 커밋 고정 뒤 확정 판정). 출력 줄이 있으면 예외(작업별 설치본 관문), 0줄이면 dev 실행 관문. 입력: BASE(기본 main)
+  # dev-run:exception — 작업 worktree 에서 친다(구현 커밋 고정 뒤 확정 판정). 출력 줄이 있으면 예외(작업별 설치본 관문), 0줄이면 dev 실행 관문. 입력: BASE(기본 main — 묶음 자식 일감은 BASE=feature/LIFE-MMM-<슬러그>, 형제 자식 변경을 세지 않게)
   cd "$(git rev-parse --show-toplevel)" || exit 2
   BASE="${BASE:-main}"
   git diff --name-only --no-renames "$BASE"...HEAD | grep -E '^(app/electron-builder\.yml|app/build/.*|app/helper/.*|app/backend/herdr-bundle\.patch|app/scripts/(bundle-herdr|build-dictation|build-footprint|build-notices|verify-notices|notices-lib)\.mjs|app/src/main/install-cli(-menu)?\.ts|scripts/release-dmg\.sh)$' | sed 's/^/경로 /'
@@ -107,7 +107,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   - **pane 안 `corral` 은 dev 런타임을 치지 않는다(코드 읽기 — 실측 전).** 앱이 herdr 서버를 띄울 때 `CORRAL_*` 를 env 에서 뺀다(`app/src/main/adapter/internal/server.ts` `serverEnv`) — dev 앱 pane 셸의 PATH `corral`(설치본 shim)은 기본 소켓, 즉 **설치본 런타임**에 붙는다.
     dev 런타임을 칠 때는 어디서든 `--socket "$CORRAL_USER_DATA/runtime/rpc.sock"` 로 소켓을 박는다 — `open` 만은 `CORRAL_USER_DATA` 도 함께 준다(런타임 userData 와 대조해 다르면 `profile_mismatch`, 코드 읽기). 이미 떠 있던 herdr 서버에 붙으면 pane env 는 그 서버를 띄운 앱의 것이다(서버를 새로 띄울 때만 env 가 정해진다).
   - **직렬 자원** — dev herdr 서버(`herdr-dev`)는 모든 worktree 의 dev 실행이 같이 본다. 두 dev 실행을 동시에 띄웠을 때의 동작은 실측 전이라 한 번에 하나로 둔다(task-coordinate §3 D6). 블록은 guard herdr 서버가 이미 떠 있으면 띄우지 않고 멈춘다.
-- **띄우기·정리** — `dev-run:start` 는 띄운 npm 의 PID(세션·그룹 리더)와, 런타임이 뜬 뒤 **이 실행이 띄운 guard herdr 서버 PID**(조상이 그 그룹인 것)를 `$CORRAL_USER_DATA/dev-run.pid` 에 남긴다.
+- **띄우기·정리** — `dev-run:start` 는 띄운 npm 의 PID(세션·그룹 리더)와, 런타임이 뜬 뒤(guard 서버가 뜰 때까지 `CORRAL_DEV_GUARD_WAIT_S` 초 더 기다려) **이 실행이 띄운 guard herdr 서버 PID**(조상이 그 그룹인 것)와 guard 폴더(`guarddir=`)를 `$CORRAL_USER_DATA/dev-run.pid` 에 남긴다.
   npm 리더의 시작 시각(`ps -o lstart`)도 같이 적는다. `dev-run:stop` 은 그 PID 의 시작 시각이 기록과 같을 때만(PID 재사용이면 exit 7) 그 파일의 그룹과, 그 그룹의 자손(그룹 밖으로 떨어져 나간 것 포함)·기록한 guard 서버 PID 만 끝낸다(`pgrep -f`·`pkill` 을 쓰지 않는다 — corral.md).
   끝에 dev 소켓이 응답하지 않고·그 자손이 없고·dev userData 를 연 프로세스가 없고·**`corral-herdr-dev/` 아래 guard 서버가 하나도 없을 때만** 「정리 끝」이다. 기록 밖 guard 서버(dev 창을 먼저 닫아 자손 사슬이 끊긴 것·블록 없이 띄운 `npm run dev` 의 것·남의 것)는 끝내지 않고 PID·시작 시각을 찍고 exit 1 — 사람이 자기 것인지 확인해 그 PID 에 `kill -TERM` 한다(`herdr server stop` 금지 — 『회수·정리』 729).
   런타임이 `CORRAL_DEV_WAIT_S`(기본 180)초 안에 `ready` 가 아니거나 그 전에 npm 이 끝나면(빌드 오류 등 — 기다리지 않고 바로) start 는 exit 6 — 그때도 `dev-run:stop` 으로 정리한다.
@@ -115,9 +115,9 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   손 떼기 전에 `CORRAL_DEV_CHECK_ONLY=1` 로 같은 블록의 점검 부분을 실제 값으로 먼저 친다(learnings harness.md 「손 넘김 명령 블록」). 설치본 무영향 대조용으로 띄우기 전·정리 뒤 설치본 런타임 소켓 inode·`owner.json` pid 를 찍는다.
 
   ```bash
-  # dev-run:start — 작업 worktree 의 dev 앱을 분리 userData 로 띄운다. 입력: CORRAL_USER_DATA(필수·절대경로·짧게) · WT(기본 현재 git worktree) · CORRAL_DEV_CHECK_ONLY=1 이면 점검까지만 · CORRAL_DEV_WAIT_S(기본 180) · CORRAL_DEV_CLI(기본 corral — CLI 를 바꾼 일감은 "node <WT>/app/cli/corral.mjs")
+  # dev-run:start — 작업 worktree 의 dev 앱을 분리 userData 로 띄운다. 입력: CORRAL_USER_DATA(필수·절대경로·짧게) · WT(기본 현재 git worktree) · CORRAL_DEV_CHECK_ONLY=1 이면 점검까지만 · CORRAL_DEV_WAIT_S(기본 180) · CORRAL_DEV_GUARD_WAIT_S(ready 뒤 guard 기록 대기, 기본 30) · CORRAL_DEV_CLI(기본 corral — CLI 를 바꾼 일감은 "node <WT>/app/cli/corral.mjs")
   set -u
-  UD="${CORRAL_USER_DATA:-}"; CHECK_ONLY="${CORRAL_DEV_CHECK_ONLY:-}"; WAIT_S="${CORRAL_DEV_WAIT_S:-180}"; CLI="${CORRAL_DEV_CLI:-corral}"
+  UD="${CORRAL_USER_DATA:-}"; CHECK_ONLY="${CORRAL_DEV_CHECK_ONLY:-}"; WAIT_S="${CORRAL_DEV_WAIT_S:-180}"; CLI="${CORRAL_DEV_CLI:-corral}"; GW="${CORRAL_DEV_GUARD_WAIT_S:-30}"
   for k in $(env | sed -n 's/^\(HERDR_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CORRAL_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$k"; done
   echo "남은 HERDR_* $(env | grep -c '^HERDR_') 줄 · CORRAL_* $(env | grep -c '^CORRAL_') 줄"
   [ "$(env | grep -c -e '^HERDR_' -e '^CORRAL_')" = 0 ] || { echo "멈춤: HERDR_*·CORRAL_* 를 지우지 못했다"; exit 3; }
@@ -131,6 +131,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   INST="$HOME/Library/Application Support/corral"
   UR="$(real "$UD")" || { echo "멈춤: 경로에 끊어진 심링크가 있다 ($UD)"; exit 2; }
   IR="$(real "$INST")" || IR="$INST"
+  UR="${UR#/System/Volumes/Data}"; IR="${IR#/System/Volumes/Data}"   # APFS firmlink 별칭(/System/Volumes/Data/Users/…)을 같은 경로로
   U="$(lc "${UR%/}")"; I="$(lc "${IR%/}")"
   case "$U/" in "$I"/*) echo "멈춤: 설치본 userData 이거나 그 아래다 ($UD → $UR)"; exit 2 ;; esac
   case "$I/" in "$U"/*) echo "멈춤: 설치본 userData 의 위(부모) 폴더다 ($UD → $UR)"; exit 2 ;; esac
@@ -150,7 +151,8 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
     for g in $RUNNING; do ps -o pid=,lstart=,command= -p "$g" | cut -c1-160; done; exit 5; }
   [ ! -e "$UD/dev-run.pid" ] || { echo "멈춤: $UD/dev-run.pid 가 있다 — 앞 실행의 dev-run:stop 을 먼저 친다"; exit 5; }
   echo "설치본 런타임(띄우기 전): 소켓 inode $(ls -i "$INST/runtime/rpc.sock" 2>/dev/null | awk '{print $1}') · owner.json $(tr -d '\n' < "$INST/runtime/owner.json" 2>/dev/null | head -c 200)"
-  echo "점검 통과 — userData $UD (실제 $UR) · 소켓 $SOCK ($N 바이트) · worktree $WT · node $(node -v) · corral $(command -v corral)"
+  command -v "${CLI%% *}" > /dev/null || { echo "멈춤: CLI($CLI)를 PATH 에서 못 찾는다 — 설치본 shim 을 PATH 에 두거나 CORRAL_DEV_CLI 로 worktree CLI 를 준다"; exit 2; }
+  echo "점검 통과 — userData $UD (실제 $UR) · 소켓 $SOCK ($N 바이트) · worktree $WT · node $(node -v) · CLI $CLI ($(command -v "${CLI%% *}"))"
   [ -z "$CHECK_ONLY" ] || { echo "CORRAL_DEV_CHECK_ONLY — 띄우지 않고 끝낸다"; exit 0; }
   if [ ! -e "$UD" ]; then mkdir -p "$UD" && chmod 700 "$UD" || exit 2; fi
   : >> "$UD/dev-run.log"
@@ -161,7 +163,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   echo "띄운다 $(date '+%F %T')"
   perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' npm run dev >> "$UD/dev-run.log" 2>&1 < /dev/null &
   PID=$!
-  printf 'pid=%s\nlstart=%s\ncommand=%s\nworktree=%s\nsocket=%s\ncli=%s\nguards=\n' "$PID" "$(ps -o lstart= -p "$PID")" "$(ps -o command= -p "$PID")" "$WT" "$SOCK" "$CLI" > "$UD/dev-run.pid"
+  printf 'pid=%s\nlstart=%s\ncommand=%s\nworktree=%s\nguarddir=%s\nsocket=%s\ncli=%s\nguards=\n' "$PID" "$(ps -o lstart= -p "$PID")" "$(ps -o command= -p "$PID")" "$WT" "$GUARD_DIR" "$SOCK" "$CLI" > "$UD/dev-run.pid"
   echo "npm PID $PID (세션·그룹 리더) · 로그 $UD/dev-run.log"
   desc() { ps -axo pid=,ppid=,pgid= | awk -v g="$PID" '{ p[NR] = $1; pp[NR] = $2; pg[NR] = $3; if ($3 == g) s[$1] = 1 }
     END { do { c = 0; for (i = 1; i <= NR; i++) if (!(p[i] in s) && (pp[i] in s)) { s[p[i]] = 1; c = 1 } } while (c); for (i = 1; i <= NR; i++) if ((p[i] in s) && pg[i] != g) print p[i] }'; }
@@ -172,7 +174,10 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
       && node -e 'const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(j.ok === true && j.result?.runtime?.state === "ready" ? 0 : 1)' "$UD/dev-run.status.json"; then OK=1; break; fi
     sleep 2
   done
-  MINE=""; for d in $(desc); do for g in $(guards); do [ "$d" != "$g" ] || MINE="$MINE $g"; done; done
+  # runtime ready 는 RPC 가 listen 한 시점이다 — guard herdr 서버는 그 뒤에 뜰 수 있어 CORRAL_DEV_GUARD_WAIT_S(기본 30)초까지 더 기다려 기록한다
+  for i in $(seq 1 "${GW:-30}"); do MINE=""; for d in $(desc); do for g in $(guards); do [ "$d" != "$g" ] || MINE="$MINE $g"; done; done
+    [ -n "$MINE" ] || [ "$OK" != 1 ] && break; sleep 1; done
+  echo "status backend: $(node -e 'try { const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(JSON.stringify(j.result?.backend ?? null)) } catch { console.log("읽지 못함") }' "$UD/dev-run.status.json")"
   sed -i '' "s/^guards=.*/guards=$MINE/" "$UD/dev-run.pid"
   cat "$UD/dev-run.status.json" 2>/dev/null; echo
   echo "그룹 $PID 와 자손 (pid pgid ppid command):"; ps -axo pid=,pgid=,ppid=,command= | awk -v g="$PID" -v d=" $(desc | tr '\n' ' ') " '$2 == g || index(d, " " $1 " ") { print }' | cut -c1-160
@@ -188,7 +193,8 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   UD="${CORRAL_USER_DATA:?띄울 때 준 CORRAL_USER_DATA}"; F="$UD/dev-run.pid"
   [ -f "$F" ] || { echo "멈춤: $F 가 없다 — 이 userData 로 띄운 기록이 없다"; exit 2; }
   PID="$(sed -n 's/^pid=//p' "$F")"; LST="$(sed -n 's/^lstart=//p' "$F")"; WT="$(sed -n 's/^worktree=//p' "$F")"; SOCK="$(sed -n 's/^socket=//p' "$F")"; REC="$(sed -n 's/^guards=//p' "$F")"; CLI="$(sed -n 's/^cli=//p' "$F")"
-  GUARD_DIR="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)/corral-herdr-dev/"
+  GUARD_DIR="$(sed -n 's/^guarddir=//p' "$F")"   # start 가 적은 값 — worktree 가 정리된 뒤에도 쓴다
+  case "$GUARD_DIR" in /*/corral-herdr-dev/) ;; *) echo "멈춤: pid 파일에 guarddir= 가 없거나 이상하다($GUARD_DIR) — guard 점검을 못 해 정리 끝을 말할 수 없다"; exit 2 ;; esac
   guards() { ps -axo pid=,command= | awk -v d="$GUARD_DIR" 'index($2, d) == 1 && $2 ~ /\/target\/debug\/herdr$/ { print $1 }'; }
   isguard() { ps -o command= -p "$1" 2>/dev/null | awk -v d="$GUARD_DIR" 'index($1, d) == 1 && $1 ~ /\/target\/debug\/herdr$/ { f = 1 } END { exit !f }'; }
   group() { ps -axo pid=,pgid= | awk -v g="$PID" '$2 == g { print $1 }'; }

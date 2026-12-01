@@ -44,7 +44,7 @@
 // 보고 있었나는 **시각으로** 판정한다 — 그 pane 을 보기 시작한 시각 `since` 가 T 이하면 보고 있던 중의 완료다. 처리가 늦게
 // 돌아도(숨은 창의 렌더러 지연) 판정이 「처리한 순간」이 아니라 「끝난 순간」에 묶인다.
 
-import type { AgentStatus } from '../../shared/types.js'
+import type { AgentStatus, AppState, PaneRow } from '../../shared/types.js'
 
 /** 문구 (K12 문구 표) — 198 `Mark read`/`Mark unread`(툴팁·메뉴 `Mark Read`/`Mark Unread`)를 한국어 UI 로. 벨 툴팁·aria·카드 메뉴가 같이 쓴다. */
 export const UNREAD_ACTION_LABEL = { read: '읽음으로 표시', unread: '안 읽음으로 표시' } as const
@@ -338,4 +338,79 @@ export function acknowledgeInput(model: UnreadModel, input: { paneId: string; wo
   const worktrees = new Set(model.worktrees)
   worktrees.delete(input.worktreePath)
   return { ...model, panes, held, worktrees }
+}
+
+// --- 상태 묶음 → 장부 입력 (LIFE-854 리뷰 r2 Y — `hooks/useUnread.ts` 에서 동작 그대로 옮김. 알림 판정이 hooks 를 import 하지 않게) ---
+
+/** main 이 transcript 를 읽는 provider (`shared/types.ts` `TranscriptAgent`). */
+const TRANSCRIPT_AGENTS: readonly string[] = ['claude', 'codex', 'grok']
+
+/**
+ * 발화로 기동 반짝임을 가를 수 있는 pane 인가 (LIFE-502) — transcript provider 이고, codex 면 통합이 깔려 있다.
+ * codex 통합이 `not-installed` 면 세션 참조가 영영 안 와서 「참조 없음 = 아직 프롬프트 없음」 이 거짓이 된다 — 판단 불가로 두고 옛 동작(센다)을 따른다(r1 R1-02).
+ */
+export function judgeableOf(input: { agent: string | null; integrations: AppState['integrations'] }): boolean {
+  if (input.agent === null || !TRANSCRIPT_AGENTS.includes(input.agent)) return false
+  if (input.agent !== 'codex') return true
+  return !input.integrations.some((row) => row.agent === 'codex' && row.state === 'not-installed')
+}
+
+/** 세션 참조의 열쇠 — 같은 참조인지 비교하는 데만 쓴다. */
+function sessionKeyOf(pane: Pick<PaneRow, 'agentSession'>): string | null {
+  if (pane.agentSession === null) return null
+  return pane.agentSession.kind === 'id' ? pane.agentSession.id : pane.agentSession.path
+}
+
+/**
+ * transcript 지문에 사람 발화가 있나 — 있으면 `true`. 없을 때 지문을 **못 읽은** 것(참조의 파일을 못 찾음·못 읽음·모양이 낯섦)이면
+ * 「발화 없음」 이 아니라 모름이다 → `null`(판단 불가 = 옛 동작, r2 R2-01). 발화가 보이면 활동 상태와 무관하게 `true` 다.
+ */
+function promptSeenOf(digest: PaneRow['digest']): boolean | null {
+  if (digest.firstPrompt !== null || digest.lastPrompt !== null) return true
+  switch (digest.activity.state) {
+    case 'unresolved':
+    case 'unreadable':
+    case 'unknown-format':
+      return null
+    case 'none':
+    case 'text':
+      return false
+  }
+}
+
+/** `observationsOf` 가 읽는 칸만 — 테스트가 상태 전체를 만들지 않아도 되게. */
+type ObservedPane = Pick<PaneRow, 'paneId' | 'agentStatus' | 'agentState' | 'agent' | 'agentSession' | 'digest'>
+type ObservedState = {
+  repos: readonly { worktrees: readonly { path: string; workspace: { tabs: readonly { panes: readonly ObservedPane[] }[] } | null }[] }[]
+  integrations: AppState['integrations']
+}
+
+/** 상태 묶음 → 관측 목록. 모든 열린 pane(셸 pane 도 — 보고로 에이전트가 붙으면 완료가 선다). */
+export function observationsOf(state: ObservedState): PaneObservation[] {
+  const rows: PaneObservation[] = []
+  for (const repo of state.repos)
+    for (const worktree of repo.worktrees)
+      for (const tab of worktree.workspace?.tabs ?? [])
+        for (const pane of tab.panes)
+          rows.push({
+            paneId: pane.paneId,
+            worktreePath: worktree.path,
+            status: pane.agentStatus,
+            enteredAt: pane.agentState.observedAt,
+            history: pane.agentState.history.map((step) => ({ status: step.status, enteredAt: step.observedAt })),
+            agent: pane.agent,
+            sessionKey: sessionKeyOf(pane),
+            promptSeen: promptSeenOf(pane.digest),
+            judgeable: judgeableOf({ agent: pane.agent, integrations: state.integrations }),
+          })
+  return rows
+}
+
+/** 상태 묶음 → 장부 입력(관측·보존 pane·레포 스캔). 데스크톱 알림(LIFE-854)의 그림자 장부도 같은 입력을 쓴다. */
+export function ledgerInputOf(state: Pick<AppState, 'repos' | 'retainedAgents' | 'integrations'>): { panes: PaneObservation[]; retainedPaneIds: ReadonlySet<string>; repos: RepoScan[] } {
+  return {
+    panes: observationsOf(state),
+    retainedPaneIds: new Set(state.retainedAgents.map((row) => row.paneId)),
+    repos: state.repos.map((repo) => ({ root: repo.root, error: repo.error !== null, worktreePaths: repo.worktrees.map((row) => row.path) })),
+  }
 }

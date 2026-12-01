@@ -19,12 +19,73 @@ export const LOCAL_CAPABILITIES: WorkCapabilities = {
   workLinkStore: { state: 'on' },
   resolution: { state: 'on' },
   querySearch: { state: 'hidden' },
+  spaceCreate: { state: 'on' },
 }
 
 /** LA 가 쓰는 접두사 — 로컬 스페이스는 이 접두사를 가질 수 없다(LA 키 `LIFE-n` 과 섞이지 않게). 대소문자 무시. */
 export const RESERVED_LOCAL_PREFIXES = ['LIFE']
 
+/** 접두사 모양 — 영대문자로 시작하는 영숫자 1~10자(대문자로 맞춘 뒤). 저장소(`insertSpace`)와 만들기 폼이 같은 값을 본다(LIFE-860). */
+export const LOCAL_PREFIX_MAX = 10
+export const LOCAL_SPACE_NAME_MAX = 200
 const PREFIX = /^[A-Z][A-Z0-9]{0,9}$/
+
+/** 접두사 입력 → 저장 모양(앞뒤 공백 제거·대문자). 폼 칸 표시와 저장소가 같은 함수를 쓴다. */
+export function normalizeLocalPrefix(raw: string): string {
+  return raw.trim().toUpperCase()
+}
+
+/**
+ * 스페이스 만들기 검사(LIFE-860 C2·C4) — 맞으면 null, 아니면 사람이 읽는 이유 한 줄. 저장소(`insertSpace`)와 폼 사전 검사가 같은 함수를 부른다.
+ * `taken` = 이미 있는 접두사(대소문자 무시로 견준다). 저장소는 같은 검사를 트랜잭션 안 DB 조회로 한 번 더 한다(경합).
+ * 검사 순서: 접두사 모양·예약 → 이름 길이 → 이미 씀.
+ */
+export function localSpaceProblem({ prefix, name, taken }: { prefix: string; name: string; taken: readonly string[] }): string | null {
+  return localPrefixProblem({ prefix, taken: [] }) ?? localNameProblem(name) ?? localPrefixProblem({ prefix, taken })
+}
+
+/** 접두사만 — 모양 → 예약 → 이미 씀. 폼은 접두사 칸 아래 줄에 쓴다. */
+export function localPrefixProblem({ prefix, taken }: { prefix: string; taken: readonly string[] }): string | null {
+  const shaped = normalizeLocalPrefix(prefix)
+  if (!PREFIX.test(shaped)) return '접두사는 영문 대문자로 시작하는 영숫자 1~10자입니다.'
+  if (RESERVED_LOCAL_PREFIXES.includes(shaped)) return `${shaped} 는 예약된 접두사입니다 — 다른 접두사를 고르세요.`
+  if (taken.some((entry) => entry.toUpperCase() === shaped)) return takenMessage(shaped)
+  return null
+}
+
+/** 이름만 — 앞뒤 공백을 뺀 길이 1~200자. */
+export function localNameProblem(name: string): string | null {
+  const trimmed = name.trim()
+  return trimmed.length === 0 || trimmed.length > LOCAL_SPACE_NAME_MAX ? `스페이스 이름을 1~${LOCAL_SPACE_NAME_MAX}자로 쓰세요.` : null
+}
+
+/** 이미 쓰는 접두사 문구 — 폼 사전 검사와 저장소의 트랜잭션 안 검사가 같은 글을 쓴다. */
+export function takenMessage(prefix: string): string {
+  return `${prefix} 접두사는 이미 쓰고 있습니다.`
+}
+
+/**
+ * 추천 접두사(LIFE-860 C3 · H2) — 이름의 ASCII 영문 낱말에서. 낱말 = 공백·`-`·`_`·`.` 로 자른 덩어리 중 **ASCII 영문자로 시작**하는 것이고,
+ * 낱말 안에서는 ASCII 영숫자만 쓴다(`Café` → `CAF`, `3D Printing` → 낱말 `Printing` 하나). 덩어리 앞뒤의 기호(문자·숫자가 아닌 것)는 먼저 뗀다(`(Demo)` → `Demo`, `#1` → `1` 은 숫자 시작이라 빠짐). 낱말이 둘 이상이면 머리글자, 하나면 앞 4자. 낱말이 없으면 null(지어내지 않는다).
+ * 예약이거나 이미 쓰는 접두사면 뒤에 2, 3, … 을 붙여 비는 것(10자를 넘지 않게 앞을 줄인다). 결과는 늘 모양 안·예약 아님·`taken` 밖이다.
+ */
+export function suggestLocalPrefix({ name, taken }: { name: string; taken: readonly string[] }): string | null {
+  const words = name.split(/[\s\-_.]+/)
+    .map((chunk) => chunk.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter((chunk) => /^[A-Za-z]/.test(chunk))
+    .map((chunk) => chunk.replace(/[^A-Za-z0-9]/g, ''))
+  if (words.length === 0) return null
+  const base = (words.length === 1 ? (words[0] ?? '').slice(0, 4) : words.map((word) => word[0] ?? '').join('')).toUpperCase().slice(0, LOCAL_PREFIX_MAX)
+  const used = new Set([...RESERVED_LOCAL_PREFIXES, ...taken.map((entry) => entry.toUpperCase())])
+  const free = (candidate: string): boolean => PREFIX.test(candidate) && !used.has(candidate)
+  if (free(base)) return base
+  for (let suffix = 2; suffix < 100_000; suffix += 1) {
+    const tail = String(suffix)
+    const candidate = `${base.slice(0, LOCAL_PREFIX_MAX - tail.length)}${tail}`
+    if (free(candidate)) return candidate
+  }
+  return null
+}
 
 /**
  * 로컬 키 모양(r1 판정 A) — **지금 있는 로컬 스페이스 접두사의 합** `(?:DEMO|ALT)-\d+`. 스페이스가 없으면 null(아무것도 맞지 않음).

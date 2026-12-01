@@ -10,7 +10,7 @@ import { TasksPageInPanel } from './TasksPage.harness.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
-const CAPS: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, 
+const CAPS: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, 
   transition: { mode: 'any' }, placement: { state: 'on' }, relations: { state: 'on' }, parentChange: { state: 'on' },
   order: { state: 'disabled', reason: '순서 도구가 없습니다 (테스트)' }, cursorPaging: { state: 'disabled', reason: '커서 없음' },
   conflictCheck: { state: 'disabled', reason: 'x' }, comments: { state: 'disabled', reason: 'x' }, history: { state: 'disabled', reason: 'x' }, workLinkStore: { state: 'disabled', reason: 'x' },
@@ -144,7 +144,9 @@ describe('불러오기·배너·빈 상태 (C5) — 분기마다 그 오류를 �
     await renderPage()
     const empty = q('[data-tasks-empty="no-connection"]')
     expect(empty?.textContent).toContain('연결된 작업 출처가 없습니다')
-    expect(empty?.textContent).toContain('설정 › 연결에서 토큰을 붙여넣으면 작업을 볼 수 있습니다.')
+    // LIFE-860 C7ⓓ · H6 — 문구에서 토큰 전제를 뺐다(이 연결은 스페이스 만들기 능력이 꺼져 있어 첫 실행 화면이 아니다).
+    expect(empty?.textContent).toContain('설정 › 연결에서 작업 출처를 연결하면 작업을 볼 수 있습니다.')
+    expect(empty?.textContent).not.toContain('토큰')
     expect(empty?.querySelector('button')?.textContent).toBe('연결 설정 열기')
   })
 

@@ -38,7 +38,7 @@ describe('settingsNavGroups — 섹션이 있는 그룹만(K3ⓑ)', () => {
   it('T6 레지스트리(LIFE-516) + Mobile(LIFE-577) + 작업 연결(LIFE-600): 그룹은 「AI 기능」·「설정 시작」·「워크플로」·「인터페이스」·「원격 호스트」 — 198 그룹 순서대로', () => {
     const groups = settingsNavGroups({ query: '' })
     expect(groups.map((group) => group.title)).toEqual(['AI 기능', '설정 시작', '워크플로', '인터페이스', '원격 호스트'])
-    expect(groups.map((group) => group.sections.map((section) => section.id))).toEqual([['agents'], ['general'], ['connections'], ['appearance', 'shortcuts'], ['mobile']])
+    expect(groups.map((group) => group.sections.map((section) => section.id))).toEqual([['agents'], ['general'], ['connections'], ['appearance', 'shortcuts', 'notifications'], ['mobile']])
     // 레지스트리의 그룹은 198 순서 8개 그대로 — 빈 그룹은 그리지 않을 뿐이다.
     expect(SETTINGS_GROUPS.map((group) => group.id)).toEqual(['capabilities', 'setup', 'workflows', 'interface', 'remote', 'security', 'advanced', 'experimental'])
   })

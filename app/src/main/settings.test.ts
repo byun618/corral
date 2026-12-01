@@ -364,3 +364,28 @@ describe('확인 대화상자 칸 셋 (LIFE-516 K1)', () => {
     expect(fresh().get()).toMatchObject({ confirmClosePinnedTab: false, skipCloseTerminalWithRunningProcessConfirm: false, terminalFontSize: 15 })
   })
 })
+
+describe('데스크톱 알림 칸 (LIFE-854 N7①)', () => {
+  const NEXT = { notifyEnabled: false, notifyTaskComplete: false, notifyInputNeeded: false, notifySuppressWhenFocused: false, notifySound: 'glass', notifySoundVolume: 35, notifyDockBadge: false } as const
+
+  it('기본값 — 전체·작업 완료·입력 필요·포커스 중 억제·배지 켬, 알림음 OS 기본, 음량 70', () => {
+    expect(fresh().get()).toMatchObject({ notifyEnabled: true, notifyTaskComplete: true, notifyInputNeeded: true, notifySuppressWhenFocused: true, notifySound: 'system', notifySoundVolume: 70, notifyDockBadge: true })
+  })
+
+  it('왕복 — 일곱 칸을 저장 → 재기동 뒤 같은 값(Settings·DEFAULT_SETTINGS·readSettingField·SETTING_KEYS·sanitizeSettingsPatch 를 다 지난다)', () => {
+    const store = fresh()
+    expect(store.update(NEXT).status).toBe('saved')
+    expect(fresh().get()).toEqual({ ...DEFAULT_SETTINGS, ...NEXT })
+    expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject(NEXT)
+  })
+
+  it('손상 격리 — 잘못된 값은 그 칸만 기본값(파일), IPC 패치는 그 칸만 버리고 나머지를 적용', () => {
+    fs.writeFileSync(file, JSON.stringify({ notifyEnabled: 'yes', notifySound: 'Glass', notifySoundVolume: 101, notifyDockBadge: false }))
+    expect(fresh().get()).toEqual({ ...DEFAULT_SETTINGS, notifyDockBadge: false })
+    fs.writeFileSync(file, JSON.stringify({ notifySoundVolume: -1, notifySound: 'tink' }))
+    expect(fresh().get()).toEqual({ ...DEFAULT_SETTINGS, notifySound: 'tink' })
+    const store = fresh()
+    expect(store.update({ notifySound: 'nope', notifySoundVolume: 20, notifyInputNeeded: 1 }).status).toBe('saved')
+    expect(store.get()).toMatchObject({ notifySound: 'tink', notifySoundVolume: 20, notifyInputNeeded: true })
+  })
+})

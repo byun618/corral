@@ -16,13 +16,14 @@ import { settingsNavGroups, settingsSectionById, type SettingsSection as Setting
 import { AgentsSection } from './AgentsSection.js'
 import { GeneralSection } from './GeneralSection.js'
 import { MobileSection } from './MobileSection.js'
+import { NotificationsSection } from './NotificationsSection.js'
 import { ConnectionsSection, type ConnectionsRepo } from './ConnectionsSection.js'
 import { SettingsSection } from './SettingsControls.js'
 import { ShortcutsSection } from './ShortcutsSection.js'
 import { TerminalAppearanceSection } from './TerminalAppearanceSection.js'
 import { StatusBarCard } from './StatusBarCard.js'
 import { WindowSidebarCard } from './WindowSidebarCard.js'
-import { ArrowLeftIcon, BotIcon, KanbanIcon, KeyboardIcon, PaletteIcon, SearchIcon, SlidersIcon, SmartphoneIcon } from './SidebarIcons.js'
+import { ArrowLeftIcon, BellIcon, BotIcon, KanbanIcon, KeyboardIcon, PaletteIcon, SearchIcon, SlidersIcon, SmartphoneIcon } from './SidebarIcons.js'
 import './settings.css'
 
 export const SETTINGS_ESCAPE_CONFIRM_MS = 2200
@@ -35,6 +36,7 @@ const SECTION_ICONS: Record<SettingsSectionId, (props: { className?: string }) =
   shortcuts: KeyboardIcon,
   mobile: SmartphoneIcon,
   connections: KanbanIcon,
+  notifications: BellIcon,
 }
 
 /** 내비 행 하나 — 아이콘 · 제목 · 배지 자리(있을 때만, 198 `SettingsSidebar.tsx:255`). */
@@ -156,6 +158,7 @@ export function SettingsPage({ section, onSelectSection, onClose, overrides, onC
               {shown.id === 'general' ? <GeneralSection /> : null}
               {shown.id === 'agents' ? <AgentsSection /> : null}
               {shown.id === 'mobile' ? <MobileSection /> : null}
+              {shown.id === 'notifications' ? <NotificationsSection /> : null}
               {shown.id === 'connections' ? <ConnectionsSection repos={repos} /> : null}
             </SettingsSection>
           )}

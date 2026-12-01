@@ -78,7 +78,13 @@ export function WorktreeBlock({
   agentLayout = 'compact',
   card = NO_CARD_ACTIONS,
   nest = NO_NEST,
+  waiting = false,
 }: {
+  /**
+   * 기다리는 카드 (LIFE-868) — 이 worktree 에 받은 함 「나를 기다림」 줄이 있다(`card-waiting.ts`). 카드 표면에 테두리 + 옅은 칠.
+   * 판정은 사이드바가 받은 함 분류로 한다 — 카드는 그리기만 한다. 기본값은 아님(옛 호출부·시험).
+   */
+  waiting?: boolean
   /** 계보 중첩 (LIFE-576) — 깊이·「N 하위」 칩·부모 카드 안에 그릴 후손·상위 지정 드롭 강조. 기본값은 중첩 없음(옛 호출부·시험). */
   nest?: CardNest
   /** 카드 메뉴 쪽 상태·손잡이 (LIFE-478) — 우클릭·rename·삭제·고정·Reveal 번쩍. 기본값은 아무 것도 안 한다(옛 호출부·시험). */
@@ -199,6 +205,8 @@ export function WorktreeBlock({
   const compact = layout === 'compact'
   const hover = compact ? compactHoverContent({ branch, title, gitStatus: worktree.gitStatus, comment: worktree.comment, parent: card.parentName }) : null
   const full = agentLayout === 'full'
+  /** 접혀 가려진 후손 중 기다리는 카드 수 (LIFE-868 C3) — 펼치면 0(후손 카드가 스스로 칠한다). */
+  const hiddenWaiting = nest.collapsed ? (nest.hiddenWaiting ?? 0) : 0
 
   const toggleFolded = (key: string): void =>
     setFoldedParents((prev) => {
@@ -287,6 +295,7 @@ export function WorktreeBlock({
         data-worktree-card-surface=""
         data-card-layout={layout}
         data-worktree-card-active={selected ? 'primary' : undefined}
+        data-worktree-waiting={waiting ? '' : undefined}
         data-chip-worktree={worktree.path}
         data-chip-value={worktree.openWorkspaceId !== null ? 'open' : 'closed'}
         onMouseEnter={() => {
@@ -500,7 +509,7 @@ export function WorktreeBlock({
                   className="worktree-lineage-chip"
                   data-lineage-toggle={worktree.path}
                   aria-expanded={!nest.collapsed}
-                  aria-label={nest.collapsed ? `하위 워크트리 ${nest.childCount}개 펼치기` : `하위 워크트리 ${nest.childCount}개 접기`}
+                  aria-label={nest.collapsed ? `하위 워크트리 ${nest.childCount}개 펼치기${hiddenWaiting > 0 ? ` · 입력 대기 ${hiddenWaiting}개` : ''}` : `하위 워크트리 ${nest.childCount}개 접기`}
                   title={nest.collapsed ? '하위 워크트리 보기' : '하위 워크트리 숨기기'}
                   onClick={(event) => {
                     event.stopPropagation()
@@ -512,6 +521,24 @@ export function WorktreeBlock({
                   <span className="worktree-lineage-chip-label">{nest.childCount} 하위</span>
                   <Chevron direction="down" className={`worktree-lineage-chip-caret ${nest.collapsed ? 'is-collapsed' : ''}`} />
                 </button>
+                {hiddenWaiting > 0 ? (
+                  // 「● N 대기」 (LIFE-868 C3) — 칩 옆 줄지 않는 칸. 수는 칩 aria-label 이 읽으므로 여기서는 감춘다.
+                  // 누르면 칩과 같은 펼치기(C3ⓔ) — 카드 선택·끌기 시작(행 mousedown)·더블클릭 상세로 새지 않는다. 버튼 안에 넣지 않는다(칩 폭 다툼).
+                  <span
+                    className="worktree-lineage-waiting"
+                    data-lineage-waiting={hiddenWaiting}
+                    aria-hidden="true"
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      nest.onToggle()
+                    }}
+                    onDoubleClick={(event) => event.stopPropagation()}
+                  >
+                    <span className="worktree-lineage-waiting-dot" />
+                    {hiddenWaiting} 대기
+                  </span>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -692,6 +719,8 @@ export type CardNest = {
   onToggle: () => void
   /** 끌어서 상위 지정의 대상(D3) — 카드 강조. */
   dropTarget: boolean
+  /** 접혀 가려진 후손(깊이 무관, 같은 구획) 중 기다리는 카드 수 (LIFE-868 C3) — `hiddenWaitingCounts`. 기본 0. */
+  hiddenWaiting?: number
   children: React.ReactNode | null
 }
 

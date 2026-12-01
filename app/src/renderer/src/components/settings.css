@@ -408,6 +408,9 @@
 .connection-spaces { display: flex; flex-direction: column; padding: 4px 16px 12px; border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
 .connection-spaces-title { padding: 10px 0 4px; font-size: 11px; font-weight: 600; color: var(--fg-muted); }
 .connection-spaces-empty { padding: 8px 0; font-size: 12px; color: var(--fg-dim); }
+/* LIFE-860 — 스페이스 목록 끝의 「+ 스페이스 만들기」 와 그 폼(연결 추가 폼 틀 그대로). */
+.connection-space-create { align-self: flex-start; padding: 10px 0 2px; font-size: 12px; }
+.connection-spaces > .space-create-form { margin-top: 10px; }
 .connection-space { display: flex; flex-wrap: wrap; align-items: center; column-gap: 10px; min-height: 36px; border-top: 1px solid color-mix(in srgb, var(--line) 40%, transparent); }
 .connection-space-dot { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 2px; }
 .connection-space-name { flex: 1; min-width: 0; font-size: 13px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

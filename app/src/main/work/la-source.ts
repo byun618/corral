@@ -125,6 +125,7 @@ export const LA_CAPABILITIES: WorkCapabilities = {
   workLinkStore: { state: 'on' },
   resolution: { state: 'on' },
   querySearch: { state: 'hidden' },
+  spaceCreate: { state: 'hidden' },
 }
 
 const KIND_LABELS: Record<'checkpoint' | 'task' | 'bug', string> = { checkpoint: 'Checkpoint', task: 'Task', bug: 'Bug' }
@@ -244,6 +245,8 @@ export class LaSource implements WorkSourceClient {
       }
       case 'searchItems':
         return unsupported('querySearch')
+      case 'createSpace':
+        return unsupported('spaceCreate')
     }
   }
 
@@ -703,7 +706,7 @@ function conflictMessage(key: string): string {
   return `${key} 이(가) 연 뒤에 바뀌었습니다 — 새로 불러오거나 덮어쓰세요.`
 }
 
-function unsupported(name: 'order' | 'querySearch'): WorkOutcome {
+function unsupported(name: 'order' | 'querySearch' | 'spaceCreate'): WorkOutcome {
   const capability = LA_CAPABILITIES[name]
   const reason = capability.state === 'disabled' ? capability.reason : 'LA 는 이 연산을 하지 않습니다.'
   return { ok: false, error: workError({ kind: 'unsupported', message: reason }) }

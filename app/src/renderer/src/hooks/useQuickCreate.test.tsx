@@ -123,7 +123,7 @@ describe('제출 직전 부모 검사 (R2-F)', () => {
 })
 
 describe('배치가 적용되지 않는 종류 (R2-H)', () => {
-  const on: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, 
+  const on: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, 
     transition: { mode: 'any' }, placement: { state: 'on' }, relations: { state: 'on' }, parentChange: { state: 'on' }, order: { state: 'on' }, cursorPaging: { state: 'on' },
     conflictCheck: { state: 'on' }, comments: { state: 'on' }, history: { state: 'on' }, workLinkStore: { state: 'on' },
   }

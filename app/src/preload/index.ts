@@ -34,6 +34,7 @@ import type {
 } from '../shared/types.js'
 import type { NotificationSound, Settings, SettingsWriteResult } from '../shared/terminal-settings.js'
 import type { DesktopNotifyEvent, DesktopNotifyRequest, NotifyDecisionLog } from '../shared/desktop-notify.js'
+import type { PhoneNotifyDecision } from '../shared/phone-notify.js'
 import type { GhosttyImportPreview } from '../shared/ghostty-import.js'
 import type { WindowChrome } from '../shared/window-chrome.js'
 import type { TerminalRevealRequest, TerminalRevealResult, TerminalSearchRequest, TerminalSearchResult } from '../shared/terminal-search.js'
@@ -188,6 +189,7 @@ const EXPOSED = [
   'notifySoundPreview',
   'openNotificationSettings',
   'notifyLog',
+  'phoneNotify',
 ]
 
 /**
@@ -458,6 +460,7 @@ const api: CorralApi = {
   notifySoundPreview: (input: { sound: NotificationSound; volume: number }) => ipcRenderer.send('corral:notifySoundPreview', input),
   openNotificationSettings: () => ipcRenderer.send('corral:openNotificationSettings'),
   notifyLog: (entry: NotifyDecisionLog) => ipcRenderer.send('corral:notifyLog', entry),
+  phoneNotify: (decision: PhoneNotifyDecision) => ipcRenderer.send('corral:phoneNotify', decision),
   onRevealPane: (listener: (paneId: string) => void) => {
     const handler = (_event: unknown, paneId: string): void => listener(paneId)
     ipcRenderer.on('corral:revealPane', handler)

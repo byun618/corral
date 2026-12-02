@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { atomicWrite } from '../../runtime/storage.js'
 import { isRecord, readNumber, readString } from '../../shared/json.js'
+import { DEFAULT_PHONE_FILTER, type PhoneNotifyFilter } from '../../shared/phone-notify.js'
 
 /** 혼동 문자(I·L·O·S·Z·0·1)를 뺀 29자 — 8자 ≈ 39비트(W10, Collie 상수). */
 export const PAIRING_ALPHABET = 'ABCDEFGHJKMNPQRTUVWXY23456789'
@@ -19,7 +20,8 @@ export const MAX_DEVICES = 5
 export const DEVICE_NAME_MAX = 64
 
 export type Device = { id: string; name: string; pairedAt: number; lastSeenAt: number | null }
-type StoredDevice = Device & { tokenHash: string }
+/** `notify` = 기기별 폰 알림 필터(LIFE-855) — 옛 등록부엔 없다(없으면 기본값). 기기 행과 같이 살고 같이 지워진다. */
+type StoredDevice = Device & { tokenHash: string; notify?: PhoneNotifyFilter }
 
 /**
  * 실패 이유(R5 A4ⓖ) — `code_expired` 만료된 코드 · `code_used` 이미 쓴 코드 · `code_invalid` 그 밖 전부
@@ -70,7 +72,8 @@ export class PairingStore {
       const pairedAt = readNumber(row, 'pairedAt')
       const lastSeenAt = readNumber(row, 'lastSeenAt')
       if (id === null || name === null || tokenHash === null || !/^[0-9a-f]{64}$/.test(tokenHash) || pairedAt === null) return []
-      return [{ id, name, tokenHash, pairedAt, lastSeenAt }]
+      const notify = readFilter(row['notify'])
+      return [notify === null ? { id, name, tokenHash, pairedAt, lastSeenAt } : { id, name, tokenHash, pairedAt, lastSeenAt, notify }]
     }).slice(0, MAX_DEVICES)
   }
 
@@ -160,6 +163,26 @@ export class PairingStore {
     return true
   }
 
+  /** 기기의 폰 알림 필터 — 칸이 없거나(옛 등록부) 모르는 기기면 기본값. */
+  notifyFilter(id: string): PhoneNotifyFilter {
+    return this.devices.find((device) => device.id === id)?.notify ?? DEFAULT_PHONE_FILTER
+  }
+
+  /**
+   * 폰 알림 필터 저장 — 그 기기 행에만 쓴다. 쓰기가 실패하면 메모리·파일 모두 그대로(기존 등록이 깨지지 않는다)이고 false.
+   * 모르는 기기(해지됨)면 false.
+   */
+  setNotifyFilter(input: { id: string; filter: PhoneNotifyFilter }): boolean {
+    if (!this.has(input.id)) return false
+    const notify = { awayOnly: input.filter.awayOnly, inputOnly: input.filter.inputOnly }
+    try {
+      this.persist(this.devices.map((device) => (device.id === input.id ? { ...device, notify } : device)))
+      return true
+    } catch {
+      return false
+    }
+  }
+
   has(id: string): boolean {
     return this.devices.some((device) => device.id === id)
   }
@@ -172,6 +195,12 @@ export class PairingStore {
     atomicWrite(this.file, { version: FILE_VERSION, devices: next })
     this.devices = next
   }
+}
+
+/** 등록부의 `notify` 칸 — 두 칸 다 불리언일 때만 쓴다. 아니면 null(기본값으로 읽는다). */
+function readFilter(value: unknown): PhoneNotifyFilter | null {
+  if (!isRecord(value) || typeof value.awayOnly !== 'boolean' || typeof value.inputOnly !== 'boolean') return null
+  return { awayOnly: value.awayOnly, inputOnly: value.inputOnly }
 }
 
 function sha256(value: string): Buffer {

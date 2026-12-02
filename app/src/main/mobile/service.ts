@@ -18,7 +18,9 @@ import { inputFileDeps } from './input-files.js'
 import { ListFeed } from './feed.js'
 import type { ListInput } from './list.js'
 import { fallbackMacName, readMacName } from './mac-name.js'
+import { NotifyHub, type AwayState } from './notify.js'
 import { MAX_DEVICES, PairingStore } from './pairing.js'
+import type { PhoneNotifyDecision } from '../../shared/phone-notify.js'
 import { pairingPayload } from './protocol.js'
 import type { AgentSessionRef } from '../../shared/types.js'
 import { resolveTranscriptFile, type TranscriptResolution } from '../transcript.js'
@@ -52,6 +54,8 @@ export type MobileServiceDeps = {
   inputSocket?: () => string | null
   /** 시험이 가짜 백엔드를 꽂는다 — 있으면 `inputSocket` 대신. */
   inputBackend?: () => InputBackend | null
+  /** 폰 알림(LIFE-855)의 자리 비움 측정 — 보낼 때마다 부른다. main 은 `powerMonitor.getSystemIdleState(180)`. 없으면 「모름」(막지 않는다). */
+  away?: () => AwayState
 }
 
 export class MobileService {
@@ -62,6 +66,7 @@ export class MobileService {
   private readonly feed: ListFeed | null
   private readonly chat: ChatHub | null
   private readonly input: InputHub | null
+  private readonly notifyHub: NotifyHub
   private herdr: { socket: string; backend: HerdrInputBackend } | null = null
   private enabled = false
   private chain: Promise<void> = Promise.resolve()
@@ -103,6 +108,14 @@ export class MobileService {
       deviceValid: (device) => this.pairing.has(device),
       ...questionSource(chat),
     })
+    // 폰 알림(LIFE-855) — 기기 필터는 기기 등록부에, 자리 비움은 보낼 때마다 잰다.
+    this.notifyHub = new NotifyHub({
+      filterOf: (device) => this.pairing.notifyFilter(device),
+      saveFilter: ({ device, filter }) => this.pairing.setNotifyFilter({ id: device, filter }),
+      away: deps.away ?? (() => 'unknown'),
+      log: deps.log,
+      now: deps.now,
+    })
     this.server = new MobileServer({
       pairing: this.pairing,
       appVersion: deps.appVersion,
@@ -113,6 +126,7 @@ export class MobileService {
       list: this.feed ?? undefined,
       chat: this.chat ?? undefined,
       input: this.input ?? undefined,
+      notify: this.notifyHub,
       accepting: () => this.exposure.exposure().kind === 'exposed',
       allowedOrigin: () => {
         const exposure = this.exposure.exposure()
@@ -214,6 +228,12 @@ export class MobileService {
     this.feed?.changed()
     // 열린 대화의 세션이 바뀌었을 수 있다(`/clear`·새 세션 — R1-A1). 열린 대화가 없으면 아무 일도 안 한다.
     this.chat?.changed()
+  }
+
+  /** 렌더러 사건 결정 하나(LIFE-855) — 폰 통로로. 꺼져 있어도 버퍼에는 둔다(켜고 재접속한 폰이 같은 기동 안이면 받는다). */
+  notify(decision: PhoneNotifyDecision): void {
+    if (this.closed) return
+    this.notifyHub.publish(decision)
   }
 
   /** 「다시 확인」 — 꺼져 있으면 읽기 점검만. */

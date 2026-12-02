@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { recordAgentTransition } from '../../../shared/agent-state.js'
 import type { DesktopNotifyEvent, DesktopNotifyRequest, NotifyDecisionLog } from '../../../shared/desktop-notify.js'
+import type { PhoneNotifyDecision } from '../../../shared/phone-notify.js'
 import { inboxState, NOW, pane, repo, worktree } from '../../../shared/inbox.fixture.js'
 import { DEFAULT_SETTINGS, type Settings } from '../../../shared/terminal-settings.js'
 import type { AgentStatus, BlockedReason, PaneRow } from '../../../shared/types.js'
@@ -25,6 +26,7 @@ Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 const A = '/fx/repo/.wt/a'
 let requests: DesktopNotifyRequest[]
 let logs: NotifyDecisionLog[]
+let phones: PhoneNotifyDecision[]
 let emit: (event: DesktopNotifyEvent) => void
 let badges: Array<number | 'clear'>
 let reveals: string[]
@@ -64,6 +66,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW)
   requests = []
   logs = []
+  phones = []
   badges = []
   reveals = []
   acks = []
@@ -79,6 +82,7 @@ beforeEach(() => {
     },
     desktopNotify: (request: DesktopNotifyRequest) => requests.push(request),
     notifyLog: (entry: NotifyDecisionLog) => logs.push(entry),
+    phoneNotify: (decision: PhoneNotifyDecision) => phones.push(decision),
     onDesktopNotifyEvent: (listener: (event: DesktopNotifyEvent) => void) => {
       emit = listener
       return () => undefined
@@ -123,6 +127,35 @@ describe('사건 → main 요청', () => {
     push()
     expect(requests).toEqual([])
     expect(logs.map((entry) => entry.decision)).toEqual(['disabled'])
+  })
+})
+
+describe('LIFE-855 C1 — 같은 결정 루프에서 폰 통로로', () => {
+  it('표면으로 낸 결정 → 폰 결정 1(같은 id·종류·대기, 누름 대상 = 받은 함 줄 key, 문구 재료)', () => {
+    move({ status: 'blocked', at: NOW + 1000, reason: 'question' })
+    push()
+    expect(phones).toEqual([{ id: `input:p:${NOW + 1000}`, kind: 'input', wait: 'question', at: NOW + 1000, decision: 'surface', channel: 'p', worktree: 'a', title: '제목 p' }])
+    expect(phones.map((decision) => decision.id)).toEqual(logs.map((entry) => entry.id))
+  })
+
+  it('억제한 결정도 사유와 함께 넘긴다 — 「전체」 끔이면 disabled(폰이 따를지는 main 이 고른다)', () => {
+    changeSettings({ notifyEnabled: false })
+    move({ status: 'blocked', at: NOW + 1000, reason: 'permission' })
+    push()
+    expect(requests).toEqual([])
+    expect(phones.map((decision) => [decision.id, decision.decision])).toEqual(logs.map((entry) => [entry.id, entry.decision]))
+    expect(phones.map((decision) => decision.decision)).toEqual(['disabled'])
+  })
+
+  it('완료 — 상한 타이머로 나간 결정도 같은 루프에서 폰으로', () => {
+    move({ status: 'working', at: NOW + 1000 })
+    push()
+    move({ status: 'idle', at: NOW + 2000 })
+    push()
+    expect(phones).toEqual([])
+    act(() => vi.advanceTimersByTime(LATE_MATERIAL_WAIT_MS + 1))
+    expect(phones.map((decision) => [decision.kind, decision.decision])).toEqual([['completed', 'surface']])
+    expect(phones.map((decision) => decision.id)).toEqual(logs.map((entry) => entry.id))
   })
 })
 

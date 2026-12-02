@@ -2,6 +2,7 @@
 // **토큰 금고(SecureStore)와 섞지 않는다** — 비밀이 아니고, 지워져도 첫 설치처럼(전부 읽음·기본 접힘) 돌아갈 뿐이다.
 import { File, Paths } from 'expo-file-system'
 import { readCollapseData, type CollapseStore } from '../core/collapse'
+import { readNotifyData, type NotifyFile } from '../core/notify'
 import { readUnreadData, type UnreadStore } from '../core/unread'
 
 function jsonFile<T>(name: string, read: (value: unknown) => T): { load(): T | null; save(data: T): void } {
@@ -30,3 +31,4 @@ function jsonFile<T>(name: string, read: (value: unknown) => T): { load(): T | n
 
 export const unreadFile: UnreadStore = jsonFile('unread.json', readUnreadData)
 export const collapseFile: CollapseStore = jsonFile('collapse.json', readCollapseData)
+export const notifyFile: NotifyFile = jsonFile('notify.json', readNotifyData)

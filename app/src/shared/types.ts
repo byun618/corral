@@ -1,5 +1,6 @@
 import type { NotificationSound, Settings, SettingsWriteResult } from './terminal-settings.js'
 import type { DesktopNotifyEvent, DesktopNotifyRequest, NotifyDecisionLog } from './desktop-notify.js'
+import type { PhoneNotifyDecision } from './phone-notify.js'
 import type { GhosttyImportPreview } from './ghostty-import.js'
 import type { Keybindings, ShortcutMatch } from './keybindings.js'
 import type { TerminalRevealRequest, TerminalRevealResult, TerminalSearchRequest, TerminalSearchResult } from './terminal-search.js'
@@ -1063,6 +1064,8 @@ export type CorralApi = {
   openNotificationSettings: () => void
   /** 사건 판정 한 줄을 앱 로그(`notify.decision`)에 — 설치본 관문의 기록기(N3·N10·N14). */
   notifyLog: (entry: NotifyDecisionLog) => void
+  /** LIFE-855 폰 알림 — 사건 판정 결정 하나(억제 포함)를 main 폰 통로로. */
+  phoneNotify: (decision: PhoneNotifyDecision) => void
   onState: (listener: (state: AppState) => void) => () => void
   addRepo: (root: string) => Promise<AddRepoResult>
   removeRepo: (root: string) => Promise<RemoveRepoResult>

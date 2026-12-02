@@ -72,8 +72,10 @@
 | `question.answer` | 인증 뒤 (LIFE-582) | `{type:'question.answer', id, channel, question:<질문 말풍선 id>, call:'<그 말풍선의 도구 호출 id>'\|null, digest:'<그 말풍선의 내용 지문 — 16진 32자>'\|null, answers:[{choices:[<0부터 선택지 번호>…], other:'<직접 입력>'\|null}…]}` — 문항 순서대로. 직접 입력은 합계 65536 UTF-8 바이트까지 |
 | `turn.stop` | 인증 뒤 (LIFE-582) | `{type:'turn.stop', id, channel}` — 지금 턴 중단 |
 | `input.pending` | 인증 뒤 (LIFE-582 r1) | `{type:'input.pending'}` — 이 기기의 끝나지 않은(`queued`·`sending`) 요청 전부를 `input.state` 로(지시는 `text` 까지) — 앱이 다시 시작해 id 를 잊었을 때의 복구(R1-A8) |
+| `notify.subscribe` | 인증 뒤 (LIFE-855) | `{type:'notify.subscribe', since:{epoch:'<1~64자>', seq:<0 이상 정수>}\|null}` — 폰 알림 구독. `since` = 이 호스트에서 마지막으로 받은 위치(없으면 다시 보내기 없이 실시간만). 다시 보내면 이전 구독을 끊는다. 아래 「폰 알림」 |
+| `notify.filter` | 인증 뒤 (LIFE-855) | `{type:'notify.filter', awayOnly:boolean, inputOnly:boolean}` — 이 기기의 폰 알림 필터 저장(기기 등록부). 연결마다 다시 보낸다 |
 
-인증 전에 `hello`·`pair` 가 아닌 것(`ping`·`list.subscribe`·`chat.*`·쓰기 메시지 포함)은 `not_authenticated` 로 닫는다. 노출이 `exposed` 가 아니면(Funnel·HTTPS 꺼짐·실패 등) `hello`·`pair` 도
+인증 전에 `hello`·`pair` 가 아닌 것(`ping`·`list.subscribe`·`chat.*`·쓰기 메시지·`notify.*` 포함)은 `not_authenticated` 로 닫는다. 노출이 `exposed` 가 아니면(Funnel·HTTPS 꺼짐·실패 등) `hello`·`pair` 도
 `unavailable` 로 닫는다(R1-A2). 서버가 거절·close 를 시작한 연결은 **그 뒤 도착한 메시지를 처리하지 않는다** — 같은 write 로 이어 온
 `pair` 가 거절된 `hello` 뒤에 통과하지 않는다(R1-A7). 인증 뒤 모르는 타입은 `unknown_type` 오류만 보내고 연결은 유지한다.
 인증 뒤 `hello`·`pair` 를 다시 보내면 `bad_message`(연결 유지).
@@ -82,15 +84,21 @@
 
 | 타입 | 언제 | 모양 |
 | --- | --- | --- |
-| `hello` | hello 성공 | `{type:'hello', ok:true, protocol:1, server:{app:'corral', version:'<app.getVersion()>', macName:'<맥 이름>'}, device:{id,name}}` |
-| `paired` | pair 성공 — 연결은 그대로 인증된다 | `{type:'paired', protocol:1, server:{app, version, macName}, token:'<기기 토큰 — 이때 한 번만>', device:{id,name}}` |
+| `hello` | hello 성공 | `{type:'hello', ok:true, protocol:1, server:{app:'corral', version:'<app.getVersion()>', macName:'<맥 이름>', features:['notify']}, device:{id,name}}` |
+| `paired` | pair 성공 — 연결은 그대로 인증된다 | `{type:'paired', protocol:1, server:{app, version, macName, features}, token:'<기기 토큰 — 이때 한 번만>', device:{id,name}}` |
 | `pong` | ping | `{type:'pong', id, at:<ms>}` |
 | `list` | `list.subscribe` 직후 1건 + 목록 내용이 바뀔 때마다 (LIFE-580) | `{type:'list', epoch, seq, at:<ms>, changedAt:<ms>, list}` — 아래 「대화방 목록」 |
 | `chat.page` | `chat.subscribe` 직후 1건(`reset`·`resume`) · `chat.older` 응답(`older`) · 세대가 바뀌면 구독자 모두에게 `reset` (LIFE-581) | `{type:'chat.page', channel, gen, cursor, mode, at, writtenAt, hasOlder, items[]}` — 아래 「대화」 |
 | `chat.items` | 기록에 새 말풍선이 생기거나 있던 것이 자랄 때 · 이어 받기가 프레임 하나를 넘칠 때 나머지 (LIFE-581) | `{type:'chat.items', channel, gen, cursor, at, readAt, writtenAt, items[]}` — 같은 `id` 는 새 값으로 바꾼다 |
 | `chat.unavailable` | 대화를 못 열 때 1건 · 열린 대화의 채널이 목록에서 사라질 때·기록을 잠깐 못 찾을 때 1건(R1-A1·R2-A4) (LIFE-581) | `{type:'chat.unavailable', channel, reason, retrying}` — `not_listed`(목록에 없음) · `no_session`(세션 참조 없음) · `no_file`(기록 파일 없음) · `not_ready`(맥이 herdr 상태를 아직 못 읽음 — 목록 연결 중 포함) · `unreadable`(읽다 실패). `retrying:true`(`no_session`·`no_file`·`not_ready`) = 구독은 살아 있고 찾으면 서버가 첫 페이지를 보낸다. `false` = 구독 끝 |
 | `input.state` | 쓰기 메시지를 받을 때·상태가 바뀔 때마다 · 같은 id 를 다시 보내거나 조회하면 지금 상태 1건 (LIFE-582) | `{type:'input.state', id, channel, op:'send'\|'answer'\|'stop'\|null, state, wait:'turn'\|'gate'\|null, reason, at}` — 아래 「쓰기」 |
+| `notify` | 폰 알림 사건 한 건 — 구독 중이고 그 기기 필터를 지날 때 (LIFE-855) | `{type:'notify', epoch, seq, event:{id, kind, wait, at, channel, worktree, title}}` — 아래 「폰 알림」 |
+| `notify.replay` | `notify.subscribe` 직후 1건(놓친 것 0건이어도) (LIFE-855) | `{type:'notify.replay', epoch, seq:<지금 마지막 seq>, events:[{seq, event}…]}` — 놓친 사건(그 기기 필터를 지난 것만) |
+| `notify.filter` | `notify.filter` 응답 (LIFE-855) | `{type:'notify.filter', ok, awayOnly, inputOnly}` — 저장된 값. 쓰기 실패면 `ok:false` 와 이전 값 |
 | `error` | 아래 표 | `{type:'error', code, message}` (`protocol_mismatch` 는 `supported:[1]` 도) |
+
+**받는 기능 `server.features`(LIFE-855)** — 이 서버가 받는 선택 메시지 묶음. `'notify'` = `notify.subscribe`·`notify.filter`. 칸이 없는 옛 서버에는 폰이 그 메시지를 보내지 않는다
+(모르는 타입의 `unknown_type` 오류에는 어느 메시지인지가 없어 목록·대화 실패로 읽힐 수 있다).
 
 **맥 이름 `server.macName`(R5 A5ⓓ, 표시용)** — 인증 뒤 `hello`·`paired` 응답에만 있다. 인증 전 응답·오류(`error`)에는 없다.
 출처(`mac-name.ts`): ① `/usr/sbin/scutil --get ComputerName`(macOS 「컴퓨터 이름」, 절대경로라 셸 PATH 없는 GUI 앱에서도 같다, 2초 타임아웃) →
@@ -438,6 +446,20 @@
 - 답·중단은 채널당 한 번에 하나(겹치면 `failed/busy`). 그 밖 이유: `empty`(정리 뒤 빈 글) · `bad_answer` · `not_ready` · `backend`(guard 오류 — 넣기 전이면 failed, 뒤면 unconfirmed) ·
   `revoked` · `target_changed`(세션·세대가 바뀜) · `mac_input`(접수 뒤 맥 입력 — LIFE-709) · `guard_outdated`(입력 revision 이 없는 guard, 또는 관리 밖 pane 인데 `unmanaged_prompt` 가 없는 guard) · `record_ambiguous`(기록 후보 둘 이상) · `record_unreadable`(커서용 기록을 못 읽음 — 넣지 않았다).
 - 로그: `mobile.input_send {bytes, sha}`(정규화 본문 sha256 앞 8자) · `mobile.input_answer {questions}` · `mobile.input_stop` · `mobile.input_state {op, state, reason}` · `mobile.input_delivered {ms}` · `mobile.input_error` — 본문은 없다.
+
+### 폰 알림 (LIFE-855 — 코드 `notify.ts`(거름·버퍼·다시 보내기) · `../phone-notify-ipc.ts`(렌더러 결정 받기) · `pairing.ts`(기기 필터), 서버 분기 `server.ts` `subscribeNotify`)
+
+- **사건 출처**: 렌더러 데스크톱 알림 판정(`renderer/src/notify-events.ts`)이 낸 결정 하나하나가 IPC `corral:phoneNotify` 로 온다 — 억제한 결정도 사유와 함께. main 은 상태에서 사건을 다시 세지 않는다(한 판정).
+- **데스크톱 결정 중 폰이 따르는 것**(`phoneFollows`): `disabled`(알림 전체 꺼짐)·`kind_off`(그 종류 꺼짐)·`worker`(워커 완료) → 폰 0. `surface`·`watching`(보고 있음)·`cooldown` → 폰으로 간다(포커스 억제 대신 기기 「자리 비움일 때만」).
+- **기기 필터** — 보낼 때(실시간·다시 보내기 모두) 그 기기 값으로: `inputOnly` 면 `kind:'input'` 만. `awayOnly` 면 그 순간 잰 맥 상태(`powerMonitor.getSystemIdleState(180)`)가 `active` 일 때 안 보낸다 — `idle`·`locked`·`unknown`·측정 실패는 보낸다.
+  값은 `devices.json` 기기 행의 `notify:{awayOnly, inputOnly}` — 칸이 없으면(옛 등록부) 기본값 `awayOnly:true, inputOnly:false`. 쓰기가 실패하면 등록부는 그대로다. 기기를 해지하면 행과 함께 지워진다.
+- **사건** `event`: `id`(= 데스크톱 `notify.decision` 로그의 id) · `kind`(`completed`·`failed`·`interrupted`·`input`) · `wait`(입력 필요 사유 — `question`·`permission`·`login`·`trust`·`update`·`other`, 아니면 null) · `at`(그 상태에 들어선 시각) ·
+  `channel`(누름 대상 — 목록 `channel.id` 와 같은 값) · `worktree`(worktree 표시 이름) · `title`(사이드바 행 제목).
+- **다시 보내기**: 호스트 메모리 버퍼 — 따르는 사건을 최근 50건·1시간까지 `epoch`(앱 기동마다 새 값)+단조 `seq` 로 둔다. `notify.subscribe` 의 `since` 가 같은 epoch 면 그 뒤 것, 아니면(앱 재기동·처음) 0건.
+  **연결된 채 기기 필터가 거른 사건은 다시 보내기에서 뺀다** — 그 기기의 놓친 것이 아니다(허브 메모리·기기별·그 사건이 버퍼에서 빠질 때까지 기억). 연결 중 보낸 사건은 기억하지 않는다(폰이 못 받았으면 워터마크가 그대로라 다시 간다).
+  끊긴 동안 난 사건은 재접속 때 그 순간 기기 값(자리 비움은 그때 잰 값)으로 건다.
+  같은 `id` 는 버퍼에 한 번만. 1건 그대로·2건 이상 요약, 이미 울린 `id` 빼기는 폰 몫이다. 폰은 받은 `epoch`·`seq` 를 호스트별로 저장한다.
+- 로그: `mobile.notify {id, kind, seq, devices}` · `mobile.notify_skip {id, reason}` · `mobile.notify_replay {device, missed, sent}` · `mobile.notify_filter_failed` · `mobile.notify_rejected` — 제목은 없다.
 
 ## 4. 오류 코드
 

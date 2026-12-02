@@ -18,7 +18,7 @@ import type { DesktopNotifyEvent } from '../../../shared/desktop-notify.js'
 import type { InboxInput } from '../../../shared/inbox.js'
 import { livePaneIdsOf } from '../../../shared/sidebar-agents.js'
 import { clickPlan } from '../inbox-model.js'
-import { badgeCountOf, decisionLogOf, EMPTY_NOTIFY, nextDeadline, notifyInputOf, notifyRequestOf, notifyStep, shadowStep, TEST_NOTIFY_ID_PREFIX, TEST_NOTIFY_TEXT, UNKNOWN_NOTIFY_TEXT, type NotifyEvent, type NotifyModel } from '../notify-events.js'
+import { badgeCountOf, decisionLogOf, EMPTY_NOTIFY, nextDeadline, notifyInputOf, notifyRequestOf, notifyStep, phoneDecisionOf, shadowStep, TEST_NOTIFY_ID_PREFIX, TEST_NOTIFY_TEXT, UNKNOWN_NOTIFY_TEXT, type NotifyEvent, type NotifyModel } from '../notify-events.js'
 import { getSettings, useSettings } from '../settings-store.js'
 import { EMPTY_UNREAD, type UnreadModel } from '../unread.js'
 import type { UnreadLedger } from './useUnread.js'
@@ -89,6 +89,8 @@ export function useDesktopNotify(input: {
     model.current = result.model
     for (const decision of result.decisions) {
       window.corral.notifyLog(decisionLogOf({ decision, now }))
+      // 폰 통로(LIFE-855) — 억제한 결정도 사유와 함께 넘긴다. 폰이 따를 사유는 main 이 고른다(판정은 여기 한 번).
+      window.corral.phoneNotify(phoneDecisionOf(decision))
       if (decision.outcome.kind === 'surface') surface(decision.event)
     }
     return nextDeadline(result.model)

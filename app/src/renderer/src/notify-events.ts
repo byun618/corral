@@ -32,6 +32,7 @@ import { inboxRows, workerPaneIds, type InboxInput, type InboxRow, type InboxWai
 import { ingest, ledgerInputOf, type UnreadModel } from './unread.js'
 import type { AppState } from '../../shared/types.js'
 import type { DesktopNotifyRequest, NotifyDecisionLog } from '../../shared/desktop-notify.js'
+import type { PhoneNotifyDecision } from '../../shared/phone-notify.js'
 import type { Settings } from '../../shared/terminal-settings.js'
 
 /** 늦은 재료(실패 결과·질문)를 기다리는 상한. transcript 판독 주기 1.5초의 두 배 — N10(숨은 창 ≤ 5초) 안. */
@@ -353,4 +354,10 @@ export function badgeCountOf(input: { count: number; settings: Pick<Settings, 'n
 export function decisionLogOf(input: { decision: NotifyDecision; now: number }): NotifyDecisionLog {
   const { event, outcome } = input.decision
   return { id: event.id, kind: event.kind, wait: event.wait, paneId: event.row.paneId, at: event.at, decidedAt: input.now, decision: outcome.kind === 'surface' ? 'surface' : outcome.reason }
+}
+
+/** 폰 통로로 넘기는 결정 (LIFE-855) — 판정 결과를 그대로 옮긴다(main 은 다시 판정하지 않는다). 누름 대상은 받은 함 줄 key(= 폰 목록 채널 id). */
+export function phoneDecisionOf(decision: NotifyDecision): PhoneNotifyDecision {
+  const { event, outcome } = decision
+  return { id: event.id, kind: event.kind, wait: event.wait, at: event.at, decision: outcome.kind === 'surface' ? 'surface' : outcome.reason, channel: event.row.key, worktree: event.row.worktreeName, title: event.row.title }
 }

@@ -6,6 +6,9 @@
 // - 재접속 다시 보내기(Q5): 메모리 버퍼(최근 50건·1시간)에 `epoch`(이 허브가 만들어진 기동)+단조 `seq` 로 둔다.
 //   폰이 `since` = 마지막으로 받은 `(epoch, seq)` 로 구독하면 그 뒤 것만 `notify.replay` 한 건으로 보낸다. epoch 가 다르면(맥 앱 재기동) 0건.
 //   1건 그대로·2건 이상 요약은 폰이 고른다(폰이 이미 울린 `id` 를 빼야 셀 수 있다).
+//   **연결된 채 기기 필터가 거른 사건은 그 기기의 「놓친 것」이 아니다**(리뷰 r1 지적 1) — 허브가 기기별로 거른 seq 를 기억하고 다시 보내기에서 뺀다.
+//   보낸 사건은 기억하지 않는다 — 반쯤 열린 연결로 보내고 폰이 못 받은 것은 폰 워터마크가 그대로라 다시 보내야 한다.
+//   이 기억은 허브 메모리뿐이다 — 맥 앱 재기동이면 epoch 가 바뀌어 다시 보내기 자체가 0, 폰 장부가 사라지면 `since` 가 없어 0.
 // - **electron 을 모른다** — 자리 비움 측정·시계는 주입받는다.
 import { randomUUID } from 'node:crypto'
 import { phoneFollows, type PhoneNotifyDecision, type PhoneNotifyEvent, type PhoneNotifyFilter } from '../../shared/phone-notify.js'
@@ -71,6 +74,8 @@ export class NotifyHub implements NotifySource {
   private seq = 0
   private buffer: Buffered[] = []
   private readonly sinks = new Set<Sink>()
+  /** 기기 → 구독 중에 기기 필터가 거른 seq(버퍼에 남은 것만). */
+  private readonly filtered = new Map<string, Set<number>>()
   private readonly deps: NotifyHubDeps
 
   constructor(deps: NotifyHubDeps) {
@@ -92,11 +97,17 @@ export class NotifyHub implements NotifySource {
     this.seq += 1
     const entry: Buffered = { seq: this.seq, storedAt: now, event }
     this.buffer.push(entry)
-    if (this.buffer.length > NOTIFY_BUFFER_LIMIT) this.buffer = this.buffer.slice(-NOTIFY_BUFFER_LIMIT)
+    if (this.buffer.length > NOTIFY_BUFFER_LIMIT) {
+      this.buffer = this.buffer.slice(-NOTIFY_BUFFER_LIMIT)
+      this.trimFiltered()
+    }
     let sent = 0
     for (const sink of [...this.sinks]) {
       const away = measureAway(this.deps.away)
-      if (!deviceAllows({ event, filter: this.deps.filterOf(sink.device), away })) continue
+      if (!deviceAllows({ event, filter: this.deps.filterOf(sink.device), away })) {
+        this.markFiltered({ device: sink.device, seq: entry.seq })
+        continue
+      }
       sink.send(JSON.stringify({ type: 'notify', epoch: this.epoch, seq: entry.seq, event }))
       sent += 1
     }
@@ -111,7 +122,8 @@ export class NotifyHub implements NotifySource {
   subscribe(input: { device: string; since: NotifyWatermark | null; sink: (text: string) => void }): () => void {
     this.prune(this.now())
     const filter = this.deps.filterOf(input.device)
-    const missed = missedSince({ buffer: this.buffer, epoch: this.epoch, since: input.since })
+    const skipped = this.filtered.get(input.device)
+    const missed = missedSince({ buffer: this.buffer, epoch: this.epoch, since: input.since }).filter((entry) => skipped === undefined || !skipped.has(entry.seq))
     const away = missed.length === 0 ? 'unknown' : measureAway(this.deps.away)
     const events = missed.filter((entry) => deviceAllows({ event: entry.event, filter, away })).map((entry) => ({ seq: entry.seq, event: entry.event }))
     const sink: Sink = { device: input.device, send: input.sink }
@@ -123,6 +135,11 @@ export class NotifyHub implements NotifySource {
     }
   }
 
+  /** 시험·관측용 — 그 기기에 대해 기억한 거른 seq 수. */
+  filteredCount(device: string): number {
+    return this.filtered.get(device)?.size ?? 0
+  }
+
   /** 기기 필터 저장 — 실패면 저장된(이전) 값을 돌려준다. */
   setFilter(input: { device: string; filter: PhoneNotifyFilter }): { ok: boolean; filter: PhoneNotifyFilter } {
     const ok = this.deps.saveFilter(input)
@@ -130,8 +147,24 @@ export class NotifyHub implements NotifySource {
     return { ok, filter: this.deps.filterOf(input.device) }
   }
 
+  private markFiltered(input: { device: string; seq: number }): void {
+    const set = this.filtered.get(input.device) ?? new Set<number>()
+    set.add(input.seq)
+    this.filtered.set(input.device, set)
+  }
+
   private prune(now: number): void {
     this.buffer = this.buffer.filter((entry) => now - entry.storedAt <= NOTIFY_BUFFER_MAX_AGE_MS)
+    this.trimFiltered()
+  }
+
+  /** 버퍼에서 빠진 seq 는 잊는다 — 기기별 기억이 버퍼 크기를 넘지 않게. 빈 기기는 지운다. */
+  private trimFiltered(): void {
+    const oldest = this.buffer[0]?.seq ?? this.seq + 1
+    for (const [device, set] of this.filtered) {
+      for (const seq of set) if (seq < oldest) set.delete(seq)
+      if (set.size === 0) this.filtered.delete(device)
+    }
   }
 
   private now(): number {

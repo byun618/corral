@@ -277,6 +277,35 @@ describe('C9 기기 필터 영속', () => {
     expect(reread.authenticate(paired.token)?.id).toBe(paired.device.id)
   })
 
+  it('같은 값이면 쓰지 않는다 — 쓸 수 없는 폴더에서도 ok(true), 파일 그대로', () => {
+    const dir = tempDir()
+    const store = new PairingStore({ dir })
+    store.load()
+    const paired = store.pair({ code: store.createCode().code, name: '폰 1' })
+    if (!paired.ok) throw new Error('pair 실패')
+    const before = fs.readFileSync(path.join(dir, 'devices.json'), 'utf8')
+    fs.chmodSync(dir, 0o500)
+    // 칸 없음(기본값)과 같은 값 · 저장한 뒤 같은 값 둘 다.
+    expect(store.setNotifyFilter({ id: paired.device.id, filter: { awayOnly: true, inputOnly: false } })).toBe(true)
+    fs.chmodSync(dir, 0o700)
+    expect(fs.readFileSync(path.join(dir, 'devices.json'), 'utf8')).toBe(before)
+    expect(store.setNotifyFilter({ id: paired.device.id, filter: { awayOnly: false, inputOnly: true } })).toBe(true)
+    const saved = fs.readFileSync(path.join(dir, 'devices.json'), 'utf8')
+    fs.chmodSync(dir, 0o500)
+    expect(store.setNotifyFilter({ id: paired.device.id, filter: { awayOnly: false, inputOnly: true } })).toBe(true)
+    fs.chmodSync(dir, 0o700)
+    expect(fs.readFileSync(path.join(dir, 'devices.json'), 'utf8')).toBe(saved)
+  })
+
+  it('같은 값이면 쓰기 실패 폴더에서도 서버 응답 ok:true', async () => {
+    const { port, store, dir } = await setup()
+    const { client } = await pairDevice({ port, store, name: '폰 1' })
+    fs.chmodSync(dir, 0o500)
+    const reply = await setFilter(client, { awayOnly: true, inputOnly: false })
+    fs.chmodSync(dir, 0o700)
+    expect(reply).toEqual({ type: 'notify.filter', ok: true, awayOnly: true, inputOnly: false })
+  })
+
   it('쓰기 실패 — 서버 응답 ok:false 와 이전 값', async () => {
     const { port, store, dir } = await setup()
     const { client } = await pairDevice({ port, store, name: '폰 1' })

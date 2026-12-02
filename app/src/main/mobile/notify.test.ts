@@ -223,6 +223,69 @@ describe('C6 재접속 다시 보내기', () => {
     expect(replayOf(away.list).events).toEqual([])
   })
 
+  it('장면 6 — 연결된 채 기기 필터가 거른 사건은 놓친 것이 아니다(active 동안 c1~c3 → idle 로 옛 워터마크 재구독 → 0)', () => {
+    let away: AwayState = 'active'
+    const { notify, attach } = hub({ filters: new Map([['dev-1', { awayOnly: true, inputOnly: false }]]), away: () => away })
+    const live = attach('dev-1')
+    for (const n of [1, 2, 3]) notify.publish(decision({ id: `completed:w1:p1:c${n}` }))
+    expect(liveIds(live.list)).toEqual([])
+    live.stop()
+    away = 'idle'
+    // 폰 워터마크는 거른 사건을 받은 적이 없어 0 그대로 — resume·재접속 재구독.
+    const again = attach('dev-1', { epoch: EPOCH, seq: 0 })
+    expect(replayOf(again.list).events).toEqual([])
+    expect(replayOf(again.list).seq).toBe(3)
+  })
+
+  it('장면 6 대조 — 끊긴 동안 난 사건은 여전히 다시 보낸다(거른 것만 빠진다)', () => {
+    let away: AwayState = 'active'
+    const { notify, attach } = hub({ filters: new Map([['dev-1', { awayOnly: true, inputOnly: false }]]), away: () => away })
+    const live = attach('dev-1')
+    notify.publish(decision({ id: 'completed:w1:p1:c1' }))
+    live.stop()
+    notify.publish(decision({ id: 'completed:w1:p1:c2' }))
+    away = 'idle'
+    const again = attach('dev-1', { epoch: EPOCH, seq: 0 })
+    expect(replayOf(again.list).events?.map((entry) => entry.event.id)).toEqual(['completed:w1:p1:c2'])
+  })
+
+  it('장면 6 대조 — 연결 중 보냈으나 폰이 못 받은 사건(워터마크 그대로)은 다시 보낸다', () => {
+    const { notify, attach } = hub({ filters: new Map([['dev-1', { awayOnly: false, inputOnly: false }]]) })
+    const live = attach('dev-1')
+    notify.publish(decision({ id: 'completed:w1:p1:1' }))
+    expect(liveIds(live.list)).toEqual(['completed:w1:p1:1'])
+    live.stop()
+    const again = attach('dev-1', { epoch: EPOCH, seq: 0 })
+    expect(replayOf(again.list).events?.map((entry) => entry.event.id)).toEqual(['completed:w1:p1:1'])
+  })
+
+  it('장면 6 — 거른 기억은 기기별이다(다른 기기의 놓친 것은 그대로)', () => {
+    let away: AwayState = 'active'
+    const { notify, attach } = hub({ filters: new Map([['on', { awayOnly: true, inputOnly: false }]]), away: () => away })
+    attach('on')
+    notify.publish(decision({ id: 'completed:w1:p1:1' }))
+    away = 'idle'
+    expect(replayOf(attach('other', { epoch: EPOCH, seq: 0 }).list).events?.map((entry) => entry.event.id)).toEqual(['completed:w1:p1:1'])
+    expect(replayOf(attach('on', { epoch: EPOCH, seq: 0 }).list).events).toEqual([])
+  })
+
+  it('거른 기억은 버퍼에서 빠지면 같이 잊는다', () => {
+    const { notify, attach } = hub({ filters: new Map([['dev-1', { awayOnly: false, inputOnly: true }]]) })
+    attach('dev-1')
+    for (let i = 1; i <= NOTIFY_BUFFER_LIMIT + 10; i += 1) notify.publish(decision({ id: `completed:w1:p1:${i}` }))
+    expect(notify.filteredCount('dev-1')).toBe(NOTIFY_BUFFER_LIMIT)
+  })
+
+  it('버퍼 나이 경계 — 정확히 1시간은 남고 1ms 넘으면 빠진다', () => {
+    let now = 0
+    const { notify, attach } = hub({ now: () => now })
+    notify.publish(decision({ id: 'completed:w1:p1:1' }))
+    now = NOTIFY_BUFFER_MAX_AGE_MS
+    expect(replayOf(attach('dev-1', { epoch: EPOCH, seq: 0 }).list).events?.map((entry) => entry.event.id)).toEqual(['completed:w1:p1:1'])
+    now = NOTIFY_BUFFER_MAX_AGE_MS + 1
+    expect(replayOf(attach('dev-2', { epoch: EPOCH, seq: 0 }).list).events).toEqual([])
+  })
+
   it('버퍼 상한 — 최근 50건, 1시간', () => {
     let now = 0
     const { notify, attach } = hub({ now: () => now })

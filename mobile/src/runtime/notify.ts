@@ -3,7 +3,7 @@
 import * as Notifications from 'expo-notifications'
 import { useRouter } from 'expo-router'
 import { useEffect, useSyncExternalStore } from 'react'
-import { Platform } from 'react-native'
+import { AppState, Platform } from 'react-native'
 import { NOTIFY_CHANNELS, NotifyStore, permissionStep, routeOf, type NotifyContent, type NotifySnapshot } from '../core/notify'
 import { connection, connectionLog, useConnection } from './connection'
 import { notifyFile } from './phone-store'
@@ -14,8 +14,11 @@ Notifications.setNotificationHandler({
 })
 
 let channelsReady: Promise<void> | null = null
-/** 채널 네 개(소리 × 배지) — 만든 뒤 소리는 바뀌지 않으므로 설정은 채널을 고르는 것으로 건다. 여러 번 불러도 한 번. */
-function ensureChannels(): Promise<void> {
+/**
+ * 채널 네 개(소리 × 배지) — 만든 뒤 소리는 바뀌지 않으므로 설정은 채널을 고르는 것으로 건다. 여러 번 불러도 성공은 한 번.
+ * 실패하면 기억을 지워 다음 호출(다음 알림·권한)이 다시 만든다(리뷰 r1 지적 3).
+ */
+export function ensureChannels(): Promise<void> {
   if (Platform.OS !== 'android') return Promise.resolve()
   channelsReady ??= Promise.all(
     NOTIFY_CHANNELS.map((channel) =>
@@ -27,7 +30,13 @@ function ensureChannels(): Promise<void> {
         showBadge: channel.badge,
       }),
     ),
-  ).then(() => undefined)
+  ).then(
+    () => undefined,
+    (error: unknown) => {
+      channelsReady = null
+      throw error
+    },
+  )
   return channelsReady
 }
 
@@ -59,6 +68,19 @@ export function usePermission(): PermissionView {
     },
     () => permission,
   )
+}
+
+/**
+ * 권한 상태만 다시 읽는다(묻지 않는다 — C7) — 앱이 앞으로 올 때. 시스템 설정에서 켜고 돌아오면 안내 줄이 사라진다(리뷰 r1 지적 4).
+ * 아직 묻지 않았고 물을 수 있으면 표시를 바꾸지 않는다(연결 때 `ensurePermission` 이 묻는다).
+ */
+export async function refreshPermission(): Promise<void> {
+  try {
+    const step = permissionStep({ status: await Notifications.getPermissionsAsync(), asked: notifyStore.permissionAsked() })
+    if (step !== 'ask') setPermission(step)
+  } catch (error) {
+    connectionLog.add('notify_permission_failed', { error: error instanceof Error ? error.name : 'unknown' })
+  }
 }
 
 /** 권한 — 한 번만 묻는다. 거절이면 설정 화면에 안내 한 줄(다시 묻지 않는다). */
@@ -105,4 +127,10 @@ export function useNotifySetup(): void {
   useEffect(() => {
     if (connected) void ensurePermission()
   }, [connected])
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void refreshPermission()
+    })
+    return () => subscription.remove()
+  }, [])
 }

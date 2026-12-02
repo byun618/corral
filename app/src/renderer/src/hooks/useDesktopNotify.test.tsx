@@ -147,6 +147,25 @@ describe('LIFE-855 C1 — 같은 결정 루프에서 폰 통로로', () => {
     expect(phones.map((decision) => decision.decision)).toEqual(['disabled'])
   })
 
+  it('kind_off — 「입력 필요」 끔이면 사유 kind_off 로 넘긴다', () => {
+    changeSettings({ notifyInputNeeded: false })
+    move({ status: 'blocked', at: NOW + 1000, reason: 'question' })
+    push()
+    expect(requests).toEqual([])
+    expect(phones.map((decision) => [decision.kind, decision.decision])).toEqual([['input', 'kind_off']])
+  })
+
+  it('cooldown — 같은 worktree 5초 안 두 번째 사건은 사유 cooldown 으로 넘긴다', () => {
+    move({ status: 'blocked', at: NOW + 1000, reason: 'question' })
+    push()
+    move({ status: 'working', at: NOW + 1500 })
+    push()
+    move({ status: 'blocked', at: NOW + 2000, reason: 'permission' })
+    push()
+    expect(phones.map((decision) => [decision.wait, decision.decision])).toEqual([['question', 'surface'], ['permission', 'cooldown']])
+    expect(phones.map((decision) => decision.id)).toEqual(logs.map((entry) => entry.id))
+  })
+
   it('완료 — 상한 타이머로 나간 결정도 같은 루프에서 폰으로', () => {
     move({ status: 'working', at: NOW + 1000 })
     push()

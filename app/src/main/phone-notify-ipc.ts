@@ -10,7 +10,7 @@ import { AWAY_IDLE_SECONDS, type AwayState } from './mobile/notify.js'
 const KINDS: readonly PhoneNotifyKind[] = ['completed', 'failed', 'interrupted', 'input']
 const WAITS: readonly InboxWait[] = ['question', 'permission', 'login', 'trust', 'update', 'other']
 const REASONS: readonly PhoneNotifyDecisionReason[] = ['surface', 'disabled', 'kind_off', 'worker', 'watching', 'cooldown']
-/** 문자열 칸 상한 — 채널 id·worktree 이름·행 제목. 넘으면 자른다(폰 프레임 16 KiB 안). */
+/** 문자열 칸 상한 — 채널 id·worktree 이름·행 제목. 넘으면 자른다(알림 한 줄에 그 이상은 안 보인다 — 다시 보내기 50건 프레임도 작게 둔다). */
 const TEXT_MAX = 300
 
 /** 렌더러가 보낸 결정 → 검증된 결정. 모양이 틀리면 null(버린다). 알려진 칸만 옮긴다. */

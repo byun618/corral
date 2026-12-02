@@ -169,11 +169,14 @@ export class PairingStore {
   }
 
   /**
-   * 폰 알림 필터 저장 — 그 기기 행에만 쓴다. 쓰기가 실패하면 메모리·파일 모두 그대로(기존 등록이 깨지지 않는다)이고 false.
+   * 폰 알림 필터 저장 — 그 기기 행에만 쓴다. 지금 값(칸이 없으면 기본값)과 같으면 쓰지 않고 true. 쓰기가 실패하면 메모리·파일 모두 그대로(기존 등록이 깨지지 않는다)이고 false.
    * 모르는 기기(해지됨)면 false.
    */
   setNotifyFilter(input: { id: string; filter: PhoneNotifyFilter }): boolean {
     if (!this.has(input.id)) return false
+    const current = this.notifyFilter(input.id)
+    // 같은 값이면 쓰지 않는다(리뷰 r1 지적 2) — 폰은 연결·복귀마다 다시 보낸다. 쓰기 실패가 값이 같은데 「저장 못 함」 으로 보이지 않게.
+    if (current.awayOnly === input.filter.awayOnly && current.inputOnly === input.filter.inputOnly) return true
     const notify = { awayOnly: input.filter.awayOnly, inputOnly: input.filter.inputOnly }
     try {
       this.persist(this.devices.map((device) => (device.id === input.id ? { ...device, notify } : device)))

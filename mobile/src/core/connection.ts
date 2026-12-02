@@ -21,6 +21,7 @@ import { hostOf, type PairingTarget } from './payload'
 import type { ChatMessage } from './chat'
 import type { InputStateMessage } from './input'
 import type { ListMessage } from './list'
+import type { NotifyMessage } from './notify'
 import { CLOSE, PROTOCOL_VERSION, parseServerMessage, serverPairFailure, type PairFailure, type ServerInfo } from './protocol'
 
 // --- 주입 ---------------------------------------------------------------------------------------------
@@ -149,6 +150,8 @@ export type SessionEvent =
   | { kind: 'chat_invalid'; attempt: number }
   /** 쓰기 결과(LIFE-582) — 지금 시도의 소켓으로 온 `input.state`. */
   | { kind: 'input'; attempt: number; message: InputStateMessage }
+  /** 폰 알림(LIFE-855) — 지금 시도의 소켓으로 온 `notify`·`notify.replay`·`notify.filter`. */
+  | { kind: 'notify'; attempt: number; message: NotifyMessage }
   /** 인증 뒤 서버 오류 — 대화가 「서버가 대화를 모른다(`unknown_type`)」 를 알 수 있게(목록 신호 `list_failed` 는 그대로). */
   | { kind: 'server_error'; attempt: number; code: string }
 
@@ -195,6 +198,8 @@ export class ConnectionManager {
   private readonly listeners = new Set<() => void>()
   private readonly sessionListeners = new Set<(event: SessionEvent) => void>()
   private record: PairingRecord | null = null
+  /** 지금 인증된 서버가 받는 선택 메시지 묶음(LIFE-855) — hello·paired 때 바뀐다. */
+  private features: readonly string[] = []
   private current: Attempt | null = null
   private attemptSeq = 0
   private pingSeq = 0
@@ -353,6 +358,11 @@ export class ConnectionManager {
     const attempt = this.current
     if (this.snapshot.conn.kind !== 'connected' || attempt === null || attempt.phase !== 'live' || attempt.ended) return null
     return attempt.seq
+  }
+
+  /** 지금 인증된 서버가 그 선택 기능을 받나(LIFE-855) — 옛 서버엔 모르는 메시지를 보내지 않는다. */
+  serverSupports(feature: string): boolean {
+    return this.features.includes(feature)
   }
 
   /** 지금 시계 차 추정 — 아직 표본이 없으면 null. 목록 수신 기록(`list_recv`)이 같이 남긴다(J5 네이티브 보정 원자료). */
@@ -536,6 +546,7 @@ export class ConnectionManager {
           }).catch((error: unknown) => this.log('vault_save_failed', { error: errorName(error) }))
         }
         this.log('hello_ok', { attempt: attempt.seq, serverVersion: message.server.version })
+        this.features = message.server.features
         this.markConnected(attempt, now)
         this.emitSession({ kind: 'live', attempt: attempt.seq, reason: 'connect' })
         return
@@ -582,6 +593,10 @@ export class ConnectionManager {
       case 'input':
         if (attempt.phase !== 'live') return
         this.emitSession({ kind: 'input', attempt: attempt.seq, message: message.message })
+        return
+      case 'notify':
+        if (attempt.phase !== 'live') return
+        this.emitSession({ kind: 'notify', attempt: attempt.seq, message: message.message })
         return
       case 'error':
         attempt.lastError = message.code
@@ -798,6 +813,7 @@ export class ConnectionManager {
     }
     this.record = record
     this.lastTarget = null
+    this.features = server.features
     this.log('paired', { attempt: attempt.seq, host: target.host, serverVersion: server.version })
     this.set({ pair: { kind: 'paired', macName: server.macName, serverVersion: server.version } })
     // 서버는 pair 성공한 연결을 그대로 인증된 연결로 둔다 — 같은 소켓을 연결 시도로 넘겨받는다.

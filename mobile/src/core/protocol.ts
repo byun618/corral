@@ -4,6 +4,7 @@
 import { parseChatMessage, type ChatMessage } from './chat'
 import { parseInputState, type InputStateMessage } from './input'
 import { parseListMessage, type ListMessage } from './list'
+import { parseNotifyMessage, type NotifyMessage } from './notify'
 
 export const PROTOCOL_VERSION = 1
 
@@ -41,7 +42,8 @@ export function serverPairFailure(code: string | null): PairFailure | null {
   return null
 }
 
-export type ServerInfo = { version: string; macName: string }
+/** `features`(LIFE-855) = 서버가 받는 선택 메시지 묶음(예 `notify`). 칸이 없는 옛 서버는 빈 배열. */
+export type ServerInfo = { version: string; macName: string; features: string[] }
 
 /** 서버 → 앱 메시지 중 앱이 읽는 것. 모르는 모양은 `other`. */
 export type ServerMessage =
@@ -58,6 +60,8 @@ export type ServerMessage =
   | { type: 'chat_invalid' }
   /** 쓰기 결과(LIFE-582). 모양이 틀리면 `other` — 앱은 그 id 를 조회로 다시 묻는다. */
   | { type: 'input'; message: InputStateMessage }
+  /** 폰 알림(LIFE-855) — `notify`·`notify.replay`·`notify.filter`. 모양이 틀리면 `other`(무시). */
+  | { type: 'notify'; message: NotifyMessage }
   | { type: 'error'; code: string; supported: number[] }
   | { type: 'other' }
 
@@ -67,7 +71,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function readServer(value: unknown): ServerInfo | null {
   if (!isRecord(value) || typeof value.version !== 'string' || typeof value.macName !== 'string') return null
-  return { version: value.version, macName: value.macName }
+  const features = Array.isArray(value.features) ? value.features.filter((item): item is string => typeof item === 'string') : []
+  return { version: value.version, macName: value.macName, features }
 }
 
 function readDevice(value: unknown): { id: string; name: string } | null {
@@ -116,6 +121,12 @@ export function parseServerMessage(text: string): ServerMessage {
     case 'input.state': {
       const message = parseInputState(parsed)
       return message === null ? { type: 'other' } : { type: 'input', message }
+    }
+    case 'notify':
+    case 'notify.replay':
+    case 'notify.filter': {
+      const message = parseNotifyMessage(parsed)
+      return message === null ? { type: 'other' } : { type: 'notify', message }
     }
     case 'error': {
       const supported = Array.isArray(parsed.supported) ? parsed.supported.filter((v): v is number => typeof v === 'number') : []

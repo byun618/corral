@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { recordAgentTransition } from '../../../shared/agent-state.js'
 import type { DesktopNotifyRequest, NotifyDecisionLog } from '../../../shared/desktop-notify.js'
+import type { PhoneNotifyDecision } from '../../../shared/phone-notify.js'
 import { inboxState, NOW, pane, repo, worktree, workerLineage } from '../../../shared/inbox.fixture.js'
 import { DEFAULT_SETTINGS, type Settings } from '../../../shared/terminal-settings.js'
 import type { AgentStatus, BlockedReason, PaneRow } from '../../../shared/types.js'
@@ -24,6 +25,7 @@ type State = ReturnType<typeof inboxState>
 
 let requests: DesktopNotifyRequest[]
 let logs: NotifyDecisionLog[]
+let phones: PhoneNotifyDecision[] = []
 let focused = true
 let rowP: PaneRow
 let rowQ: PaneRow
@@ -54,6 +56,7 @@ beforeEach(async () => {
   vi.setSystemTime(NOW)
   requests = []
   logs = []
+  phones = []
   workers = []
   focused = true
   const make = (id: string): PaneRow =>
@@ -66,6 +69,7 @@ beforeEach(async () => {
     onSettings: () => () => undefined,
     desktopNotify: (request: DesktopNotifyRequest) => requests.push(request),
     notifyLog: (entry: NotifyDecisionLog) => logs.push(entry),
+    phoneNotify: (decision: PhoneNotifyDecision) => phones.push(decision),
     onDesktopNotifyEvent: () => () => undefined,
     getUiPrefs: async () => ({ unreadWorktrees: [] }),
     setUiPrefs: () => undefined,
@@ -199,5 +203,35 @@ describe('통합 — 진짜 useUnread + useInbox + useDesktopNotify', () => {
     wait()
     expect(requests).toEqual([])
     expect(logs.map((entry) => entry.decision)).toEqual(['worker'])
+  })
+})
+
+describe('LIFE-855 C1·C2 — 실제 배선에서 폰 결정(사유 그대로)', () => {
+  const phoneOf = (): [string, string][] => phones.map((decision) => [decision.kind, decision.decision])
+
+  it('보고 있는 p 의 완료 → 데스크톱 억제(watching), 폰 결정도 watching 으로 같은 id', () => {
+    windowFocus(true)
+    rowP = move({ row: rowP, status: 'working', at: NOW + 1000 })
+    push()
+    rowP = move({ row: rowP, status: 'idle', at: NOW + 2000 })
+    push()
+    wait()
+    expect(phoneOf()).toEqual([['completed', 'watching']])
+    expect(phones.map((decision) => decision.id)).toEqual(logs.map((entry) => entry.id))
+  })
+
+  it('워커 p 완료 → worker · 워커 p 입력 필요 → surface', () => {
+    windowFocus(false)
+    workers = ['p']
+    push()
+    rowP = move({ row: rowP, status: 'working', at: NOW + 1000 })
+    push()
+    rowP = move({ row: rowP, status: 'idle', at: NOW + 2000 })
+    push()
+    wait()
+    act(() => vi.advanceTimersByTime(10_000))
+    rowP = move({ row: rowP, status: 'blocked', at: NOW + 20_000, reason: 'question' })
+    push()
+    expect(phoneOf()).toEqual([['completed', 'worker'], ['input', 'surface']])
   })
 })

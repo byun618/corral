@@ -1,9 +1,10 @@
-// 설정 D1 기본 · D2 해제 확인 시트 · D3 끊긴 동안. 맥 정보는 마지막으로 받은 값(hello). 해제는 끊긴 동안에도 된다 — 폰 토큰만 지운다.
+// 설정 D1 기본 · D2 해제 확인 시트 · D3 끊긴 동안 · 알림 4칸(LIFE-855 Q3 — 앞 둘은 맥이 기기별로 걸고, 소리·배지는 폰 채널). 맥 정보는 마지막으로 받은 값(hello). 해제는 끊긴 동안에도 된다 — 폰 토큰만 지운다.
 import { useRouter } from 'expo-router'
 import { useState } from 'react'
-import { Modal, Pressable, ScrollView, Text, View } from 'react-native'
+import { Modal, Pressable, ScrollView, Switch, Text, View } from 'react-native'
 import type { ConnState } from '../src/core/connection'
 import { connection, useConnection } from '../src/runtime/connection'
+import { notifyStore, useNotify, usePermission } from '../src/runtime/notify'
 import { Button } from '../src/ui/Button'
 import { ConnectionBand } from '../src/ui/ConnectionBand'
 import { Header } from '../src/ui/Header'
@@ -41,6 +42,37 @@ function Row({ label, value, monoValue = false, valueColor = color.fg }: { label
   )
 }
 
+function Toggle({ label, detail, value, onChange, last = false }: { label: string; detail?: string; value: boolean; onChange: (next: boolean) => void; last?: boolean }) {
+  return (
+    <View className={`min-h-[52px] flex-row items-center justify-between gap-4 px-4 py-3 ${last ? '' : 'border-b border-line'}`}>
+      <View className="flex-1 gap-0.5">
+        <Text className="text-preview text-fg">{label}</Text>
+        {detail === undefined ? null : <Text className="text-small text-fg-dim">{detail}</Text>}
+      </View>
+      <Switch accessibilityLabel={label} value={value} onValueChange={onChange} />
+    </View>
+  )
+}
+
+/** 알림 4칸 — 권한 거절이면 안내 한 줄(다시 묻지 않는다), 맥 저장 실패면 한 줄. */
+function NotifySection() {
+  const { prefs, hostSync } = useNotify()
+  const permission = usePermission()
+  return (
+    <>
+      <Text className="px-padx pb-2 pt-6 text-small font-semibold text-fg-dim">알림</Text>
+      <View className="mx-4 overflow-hidden rounded-card border border-line bg-window">
+        <Toggle label="자리 비움일 때만" detail="맥이 3분 유휴 또는 잠금" value={prefs.awayOnly} onChange={(next) => notifyStore.setPrefs({ awayOnly: next })} />
+        <Toggle label="입력 필요일 때만" value={prefs.inputOnly} onChange={(next) => notifyStore.setPrefs({ inputOnly: next })} />
+        <Toggle label="소리" value={prefs.sound} onChange={(next) => notifyStore.setPrefs({ sound: next })} />
+        <Toggle label="배지" value={prefs.badge} onChange={(next) => notifyStore.setPrefs({ badge: next })} last />
+      </View>
+      {permission === 'denied' ? <Text className="px-padx pt-2 text-small text-error">알림 권한이 꺼져 있어 알림이 보이지 않습니다 — 시스템 설정에서 켭니다</Text> : null}
+      {hostSync === 'failed' ? <Text className="px-padx pt-2 text-small text-error">맥에 알림 설정을 저장하지 못했습니다 — 다음 연결 때 다시 맞춥니다</Text> : null}
+    </>
+  )
+}
+
 export default function Settings() {
   const router = useRouter()
   const { conn, info, appVersion } = useConnection()
@@ -58,6 +90,7 @@ export default function Settings() {
           <Row label="corral" value={info?.serverVersion ?? '—'} monoValue />
           <Row label="상태" value={state.text} valueColor={state.color} />
         </View>
+        <NotifySection />
         <Text className="px-padx pb-2 pt-6 text-small font-semibold text-fg-dim">이 폰</Text>
         <View className="mx-4 overflow-hidden rounded-card border border-line bg-window">
           <Row label="앱 버전" value={appVersion} monoValue />

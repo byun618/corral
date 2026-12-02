@@ -4,6 +4,8 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+// vi.mock 은 vitest 가 import 보다 위로 끌어올린다 — 아래 가짜가 이 모듈 적재 전에 선다.
+import { ensureChannels, ensurePermission, notifyStore, useNotifySetup, usePermission } from '../src/runtime/notify'
 
 type Fake = {
   channelCalls: number
@@ -61,7 +63,6 @@ vi.mock('../src/runtime/phone-store', () => {
   return { notifyFile: { load: () => data, save: (next: unknown) => void (data = next) } }
 })
 
-import { ensureChannels, ensurePermission, notifyStore, useNotifySetup, usePermission } from '../src/runtime/notify'
 
 let container: HTMLDivElement
 let root: Root

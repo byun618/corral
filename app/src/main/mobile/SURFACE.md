@@ -456,6 +456,8 @@
 - **사건** `event`: `id`(= 데스크톱 `notify.decision` 로그의 id) · `kind`(`completed`·`failed`·`interrupted`·`input`) · `wait`(입력 필요 사유 — `question`·`permission`·`login`·`trust`·`update`·`other`, 아니면 null) · `at`(그 상태에 들어선 시각) ·
   `channel`(누름 대상 — 목록 `channel.id` 와 같은 값) · `worktree`(worktree 표시 이름) · `title`(사이드바 행 제목).
 - **다시 보내기**: 호스트 메모리 버퍼 — 따르는 사건을 최근 50건·1시간까지 `epoch`(앱 기동마다 새 값)+단조 `seq` 로 둔다. `notify.subscribe` 의 `since` 가 같은 epoch 면 그 뒤 것, 아니면(앱 재기동·처음) 0건.
+  **연결된 채 기기 필터가 거른 사건은 다시 보내기에서 뺀다** — 그 기기의 놓친 것이 아니다(허브 메모리·기기별·그 사건이 버퍼에서 빠질 때까지 기억). 연결 중 보낸 사건은 기억하지 않는다(폰이 못 받았으면 워터마크가 그대로라 다시 간다).
+  끊긴 동안 난 사건은 재접속 때 그 순간 기기 값(자리 비움은 그때 잰 값)으로 건다.
   같은 `id` 는 버퍼에 한 번만. 1건 그대로·2건 이상 요약, 이미 울린 `id` 빼기는 폰 몫이다. 폰은 받은 `epoch`·`seq` 를 호스트별로 저장한다.
 - 로그: `mobile.notify {id, kind, seq, devices}` · `mobile.notify_skip {id, reason}` · `mobile.notify_replay {device, missed, sent}` · `mobile.notify_filter_failed` · `mobile.notify_rejected` — 제목은 없다.
 

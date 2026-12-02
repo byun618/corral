@@ -276,6 +276,17 @@ describe('C6 재접속 다시 보내기', () => {
     expect(notify.filteredCount('dev-1')).toBe(NOTIFY_BUFFER_LIMIT)
   })
 
+  it('거른 기억은 나이(1시간) 정리에서도 같이 잊는다', () => {
+    let now = 0
+    const { notify, attach } = hub({ filters: new Map([['dev-1', { awayOnly: false, inputOnly: true }]]), now: () => now })
+    attach('dev-1')
+    notify.publish(decision({ id: 'completed:w1:p1:1' }))
+    expect(notify.filteredCount('dev-1')).toBe(1)
+    now = NOTIFY_BUFFER_MAX_AGE_MS + 1
+    attach('dev-2', { epoch: EPOCH, seq: 0 })
+    expect(notify.filteredCount('dev-1')).toBe(0)
+  })
+
   it('버퍼 나이 경계 — 정확히 1시간은 남고 1ms 넘으면 빠진다', () => {
     let now = 0
     const { notify, attach } = hub({ now: () => now })

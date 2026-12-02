@@ -113,6 +113,8 @@ export function stringFlag(flags: Flags, name: string, required = false): string
         throw new RuntimeError('invalid_argument', `Missing or invalid --${name}`);
     return value;
 }
+/** LIFE-861 ③: 런타임에 닿지 못했을 때(`runtime_unavailable`) CLI·`corral mcp` 가 덧붙이는 안내 — 자동으로 띄우지 않는다. */
+export const RUNTIME_START_HINT = 'corral is not running: start the app with `corral open` or a headless runtime with `corral serve`, then retry';
 export function reject(message: string): never { throw new RuntimeError('invalid_argument', message); }
 
 export function repeatedFlag(inv: Invocation, name: string): string[] {

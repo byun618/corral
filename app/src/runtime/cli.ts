@@ -3,12 +3,14 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { CommandRegistry, foundationSpecs, validateFoundation } from './registry.js'
-import { RuntimeError, stringFlag, WAITING_COMMANDS, type Invocation, type RpcResponse } from './contracts.js'
+import { RuntimeError, RUNTIME_START_HINT, stringFlag, WAITING_COMMANDS, type Invocation, type RpcResponse } from './contracts.js'
 import { defaultUserData, privateDirectory } from './storage.js'
 import { localCall, request, socketPath } from './transport.js'
 import { workspaceModule } from './workspace/index.js'
 import { terminalModule, MAX_INPUT } from './terminal/index.js'
 import { orchestrationModule } from './orchestration/index.js'
+import { workModule } from './work/index.js'
+import { serveMcp } from './mcp/index.js'
 import { randomUUID } from 'node:crypto'
 import { startRuntime } from './server.js'
 import { isRecord } from '../shared/json.js'
@@ -19,6 +21,10 @@ registry.register({ specs: foundationSpecs, validate: validateFoundation, execut
 registry.register(workspaceModule(defaultUserData()))
 registry.register(terminalModule(defaultUserData()))
 registry.register(orchestrationModule(defaultUserData()))
+// LIFE-861: 로컬 일감 명령 — 파싱·`agent-context` 용. 실행은 런타임이 한다(`work local` 은 등록하지 않는다).
+registry.register(workModule())
+/** CLI 레지스트리의 명령 이름 — 서버 레지스트리가 다 아는지 시험이 본다(LIFE-861 C7ⓑ). */
+export const cliCommands = (): string[] => registry.schema().commands.map(spec => spec.command)
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 function print(response: RpcResponse, json: boolean): void {
   if (json) console.log(JSON.stringify(response))
@@ -129,6 +135,12 @@ export async function runCli(argv: string[]): Promise<void> {
     inv.caller = { paneId: process.env.HERDR_PANE_ID ?? null, session: process.env.HERDR_SESSION ?? null, socket: process.env.HERDR_SOCKET_PATH ?? null, claudeSession: process.env.CLAUDE_CODE_SESSION_ID ?? null }
     if (inv.flags.socket) process.env.CORRAL_RUNTIME_SOCKET = String(inv.flags.socket)
     const userData = defaultUserData()
+    if (inv.command === 'mcp') {
+      // stdout 은 MCP 메시지 몫이다 — 이 갈래는 print 를 부르지 않는다. 도구 호출마다 런타임에 새로 붙는다(앱이 꺼져 있어도 서버는 뜬다).
+      const endpoint = socketPath(userData)
+      await serveMcp({ input: process.stdin, output: process.stdout, log: process.stderr, version: CORRAL_VERSION, cwd: process.cwd(), signal: controller.signal, call: (invocation, signal) => localCall(endpoint, request(invocation, undefined, 10000), undefined, AbortSignal.any([controller.signal, signal])) })
+      return
+    }
     if (inv.command === 'serve') {
       let finish = () => {}
       const serving = new Promise<void>(resolve => { finish = resolve })
@@ -143,6 +155,7 @@ export async function runCli(argv: string[]): Promise<void> {
     const response = inv.command === 'open' ? await open(userData, inv, controller.signal) : await localCall(socketPath(userData), request(inv, stringFlag(inv.flags, 'instance'), Number(inv.flags['timeout-ms'] ?? 10000)), inv.command === 'terminal wait' || WAITING_COMMANDS.has(inv.command) ? Number(inv.flags['timeout-ms'] ?? 10000) + 500 : undefined, controller.signal)
     print(response, json)
   } catch (error) {
-    print({ id: 'local', ok: false, error: { code: error instanceof RuntimeError ? error.code : 'operation_failed', message: error instanceof Error ? error.message : String(error), resources: error instanceof RuntimeError ? error.resources ?? recovery : recovery, stage: error instanceof RuntimeError ? error.stage : undefined }, _meta: { runtimeId: 'unknown', outcome: error instanceof RuntimeError && ['outcome_unknown', 'request_cancelled'].includes(error.code) ? 'unknown' : 'not_started' } }, json)
+    const message = error instanceof Error ? error.message : String(error)
+    print({ id: 'local', ok: false, error: { code: error instanceof RuntimeError ? error.code : 'operation_failed', message: error instanceof RuntimeError && error.code === 'runtime_unavailable' ? `${message} — ${RUNTIME_START_HINT}` : message, resources: error instanceof RuntimeError ? error.resources ?? recovery : recovery, stage: error instanceof RuntimeError ? error.stage : undefined }, _meta: { runtimeId: 'unknown', outcome: error instanceof RuntimeError && ['outcome_unknown', 'request_cancelled'].includes(error.code) ? 'unknown' : 'not_started' } }, json)
   } finally { process.off('SIGINT', cancel); process.off('SIGTERM', cancel) }
 }

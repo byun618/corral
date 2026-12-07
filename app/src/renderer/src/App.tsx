@@ -46,6 +46,7 @@ import { RemoveRepoConfirm } from './components/RemoveRepoConfirm.js'
 import { Sidebar } from './components/Sidebar.js'
 import { SidebarHead } from './components/SidebarHead.js'
 import { Toaster } from './components/Toaster.js'
+import { useDesktopNotify } from './hooks/useDesktopNotify.js'
 import { useWindowChrome } from './hooks/useWindowChrome.js'
 import { showsTrafficLightPad } from '../../shared/window-chrome.js'
 import { toast } from 'sonner'
@@ -86,6 +87,7 @@ import { paneToFollow, pickPane } from './pane-utils.js'
 import { requestTerminalFind } from './terminal-search-controller.js'
 import { useOpenTabEntries } from './hooks/useOpenTabEntries.js'
 import { useUnread } from './hooks/useUnread.js'
+import { useInbox } from './hooks/useInbox.js'
 import { PaneLayout, type PaneSeat } from './components/PaneLayout.js'
 import { sessionTitle, userLabel } from './session-title.js'
 import { CLOSE_CONFIRM_PENDING, closeMixedTabs, cycleAcrossGroups, mixedCloseTargets, sidebarCloseRoute, tabAtIndex, type CloseScope } from './tab-actions.js'
@@ -793,6 +795,31 @@ export function App(): React.JSX.Element {
       ? null
       : (activeGroupTab.panes.find((pane) => pane.paneId === lifecycle.selectedPane)?.paneId ?? pickPane(activeGroupTab)?.paneId ?? null)
   const unread = useUnread({ state, viewedPaneId, activeWorktree: activeWorktreeRow?.path ?? null })
+  // LIFE-853 받은 함 — 이동은 `revealPane`, 닫힌 줄은 그 worktree 카드 클릭과 같은 길(`activateWorktreeCard`).
+  const inboxActivate = ({ repoRoot, worktreePath }: { repoRoot: string; worktreePath: string }): void => {
+    const worktree = state?.repos.find((repo) => repo.root === repoRoot)?.worktrees.find((row) => row.path === worktreePath)
+    if (worktree !== undefined) activateWorktreeCard({ actions: lifecycle.actions, repoRoot, worktree, selectPane: revealPane, returnTo: returnToWorktree })
+  }
+  const inbox = useInbox({ state, unread, revealPane, activateWorktree: inboxActivate })
+  // LIFE-854 데스크톱 알림 — 받은 함과 같은 판정·같은 이동 길(OS 알림·대체 토스트 누름 = 받은 함 줄 누름).
+  // 알림 누름은 덮는 설정·작업 페이지를 닫고 간다(main 이동 요청 `onRevealPane` 과 같은 규칙 — LIFE-675).
+  const uncover = (): void => {
+    setSettingsView(null)
+    setTasksOpen(false)
+  }
+  useDesktopNotify({
+    state,
+    unread,
+    inboxCount: inbox.count,
+    revealPane: (paneId) => {
+      uncover()
+      revealPane(paneId)
+    },
+    activateWorktree: (target) => {
+      uncover()
+      inboxActivate(target)
+    },
+  })
   // LIFE-603 C11 — 사이드바 작업 줄의 제목 캐시. 작업 페이지가 닫힐 때마다 다시 받는다(페이지에서 바꾼 제목·상태).
   // LIFE-755 r1·r2 — 페이지가 닫힌 채 패널 상세에서 쓰기(연결 포함)가 성공하면 그 연결의 줄만 **기존 값을 남긴 채** 다시 받는다(`reread` — 작업 줄은 이제 페이지를 거치지 않는다).
   // 열린 페이지의 쓰기는 닫힘 갱신이 맡는다.
@@ -2959,11 +2986,11 @@ export function App(): React.JSX.Element {
             (Orca `AppWorkspaceShell.tsx` — 폭 0 칸 안의 absolute 머리). 머리는 DOM 에서 main-area 보다 앞이다 — drag 히트테스트 순서가 Orca 와 같다. */}
         {sidebarCollapsed ? (
           <div className="sidebar-column is-collapsed">
-            <SidebarHead floating trafficLightPad={showsTrafficLightPad(windowChrome)} toggleLabel="사이드바 펼치기" toggleShortcut={sidebarToggleShortcut} onToggle={toggleSidebar} controlsRef={measureFloatingHead} />
+            <SidebarHead floating trafficLightPad={showsTrafficLightPad(windowChrome)} toggleLabel="사이드바 펼치기" toggleShortcut={sidebarToggleShortcut} onToggle={toggleSidebar} controlsRef={measureFloatingHead} inbox={inbox} />
           </div>
         ) : <>
         <div className="sidebar-column">
-        <SidebarHead floating={false} trafficLightPad={showsTrafficLightPad(windowChrome)} toggleLabel="사이드바 접기" toggleShortcut={sidebarToggleShortcut} onToggle={toggleSidebar} />
+        <SidebarHead floating={false} trafficLightPad={showsTrafficLightPad(windowChrome)} toggleLabel="사이드바 접기" toggleShortcut={sidebarToggleShortcut} onToggle={toggleSidebar} inbox={inbox} />
         <Sidebar
           sidebarRef={sidebarRef}
           width={width}

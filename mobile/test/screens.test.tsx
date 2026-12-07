@@ -54,6 +54,7 @@ vi.mock('expo-router', () => ({
   useSegments: () => ctx.segments,
   Stack: () => null,
 }))
+vi.mock('../src/runtime/notify', () => ({ useNotifySetup: () => {} }))
 vi.mock('expo-status-bar', () => ({ StatusBar: () => null }))
 vi.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: ({ children }: { children: ReactNode }) => <section>{children}</section>,

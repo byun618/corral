@@ -15,6 +15,7 @@ import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks'
 import { isRecord, readNumber, readString, safeParse } from '../shared/json.js'
 import type { AddRepoResult } from '../shared/types.js'
 import { log } from './log.js'
+import type { DesktopNotifyRequest } from './desktop-notify.js'
 import { checkUnixSocketPath } from './unix-socket-path.js'
 import { listenPrivateSocket, socketMaySendSecrets } from './control-socket.js'
 
@@ -77,6 +78,8 @@ export type ControlHandlers = {
    * SIGTERM 은 첫 신호 뒤 Chromium 이 기본 처리로 되돌려 두 번째 신호가 확인 없이 프로세스를 끝낸다 — 사용자 입구가 아니라 반복 회차에 못 쓴다.
    */
   quitEntry: (via: 'quit' | 'close') => void
+  /** LIFE-854 — 제품 알림 경로(`desktop-notify.ts`)로 알림 한 건. 결과(`show`·`failed`·`click`)는 앱 로그 `notify.os` 에 남는다. 계측 실행에만 열린다. */
+  desktopNotify: (request: DesktopNotifyRequest) => void
 }
 
 /**
@@ -704,6 +707,12 @@ async function handle(line: string, socket: net.Socket, handlers: ControlHandler
         })
         log('control.notify', { supported, ...outcome, shownAt })
         reply({ ok: true, supported, ...outcome, shownAt, at: Date.now() })
+        return
+      }
+      case 'desktop-notify': {
+        const id = readString(parsed, 'id') ?? `control-${Date.now()}`
+        handlers.desktopNotify({ id, title: readString(parsed, 'title') ?? 'corral', body: readString(parsed, 'body') ?? 'LIFE-854 알림 시험', sound: 'system', volume: 70 })
+        reply({ ok: true, id, at: Date.now() })
         return
       }
       default:

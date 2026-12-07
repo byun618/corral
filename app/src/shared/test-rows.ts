@@ -4,11 +4,11 @@ import type { WorktreeWorkLink } from './work-link.js'
 
 export const TEST_GIT: GitStatusSummary = { branch: 'x', upstream: null, ahead: null, behind: null, staged: 0, unstaged: 0, untracked: 0, conflicted: 0, dirty: false, error: null }
 
-export function testDigest(input: { questions?: SessionQuestion[] | null; outcome?: TurnOutcome | null; outcomeAt?: number | null; lastActivityAt?: number | null } = {}): SessionDigest {
+export function testDigest(input: { questions?: SessionQuestion[] | null; questionsAt?: number | null; outcome?: TurnOutcome | null; outcomeAt?: number | null; lastActivityAt?: number | null } = {}): SessionDigest {
   return {
     activity: { state: 'none' }, providerTitle: null, firstPrompt: null, tool: null, lastActivityAt: input.lastActivityAt ?? 1_000,
     turnOutcome: input.outcome ?? null, turnOutcomeAt: input.outcomeAt ?? null, model: null, lastPrompt: null,
-    pendingQuestions: input.questions ?? null, lifecycle: { state: 'unknown', reason: 'no-source' },
+    pendingQuestions: input.questions ?? null, pendingQuestionsAt: input.questionsAt ?? null, lifecycle: { state: 'unknown', reason: 'no-source' },
   }
 }
 

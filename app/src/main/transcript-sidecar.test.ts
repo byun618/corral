@@ -548,3 +548,34 @@ describe('claude·codex 결과 시각 = 결과 레코드의 timestamp (fix-r3 T1
     })
   })
 })
+
+// LIFE-867 r3 B3 — 파일 → 지문 경로의 질문 시각(`pendingQuestionsAt`) — codex 본 파일 · grok 형제 파일 덮기.
+describe('질문 레코드 시각 — codex 본 파일 · grok 형제 파일 (LIFE-867 r3 B3)', () => {
+  const at = (ms: number) => new Date(ms).toISOString()
+  it('codex — function_call 레코드(6000) 뒤 task_complete(9000): pendingQuestionsAt 6000, lastActivityAt 9000', () => {
+    const file = path.join(home, '.codex', 'sessions', '2026', '09', '30', `rollout-2026-09-30T00-00-00-${SESSION_ID}.jsonl`)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const ask = { timestamp: at(6000), type: 'response_item', payload: { type: 'function_call', name: 'request_user_input_async', call_id: 'c1', arguments: JSON.stringify({ questions: [{ title: '계속?', options: ['예'] }] }) } }
+    fs.writeFileSync(file, jsonl([{ timestamp: at(4000), type: 'event_msg', payload: { type: 'task_started' } }, ask, { timestamp: at(9000), type: 'event_msg', payload: { type: 'task_complete' } }]))
+    const { digest } = readSessionDigest({ kind: 'path', agent: 'codex', source: 'herdr:codex', path: file })
+    expect(digest.pendingQuestions?.[0]?.question).toBe('계속?')
+    expect([digest.pendingQuestionsAt, digest.lastActivityAt]).toEqual([6000, 9000])
+  })
+  it('grok — updates 의 tool_call(초 단위 6) → 6999(초의 끝) · chat_history mtime(4000) 과 다른 시계 · 답하면 null', () => {
+    const dir = path.join(home, '.grok', 'sessions', '%2Ftmp%2Fl867', SESSION_ID)
+    fs.mkdirSync(dir, { recursive: true })
+    const main = path.join(dir, 'chat_history.jsonl')
+    fs.writeFileSync(main, jsonl([{ type: 'user', content: [{ type: 'text', text: '<user_query>해 줘</user_query>' }] }]))
+    fs.utimesSync(main, 4, 4)
+    const update = (timestamp: number, value: Record<string, unknown>) => ({ timestamp, method: 'session/update', params: { sessionId: 'ID', update: value } })
+    const ask = update(6, { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'ask_user_question', rawInput: { questions: [{ question: '어느 파일?', options: [{ label: 'a', description: 'x' }] }] } })
+    const side = path.join(dir, 'updates.jsonl')
+    fs.writeFileSync(side, jsonl([update(5, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'x' } }), ask]))
+    const ref: AgentSessionRef = { kind: 'id', agent: 'grok', source: 'herdr:grok', id: SESSION_ID }
+    const { digest } = readSessionDigest(ref)
+    expect(digest.pendingQuestions?.[0]?.question).toBe('어느 파일?')
+    expect([digest.pendingQuestionsAt, digest.lastActivityAt]).toEqual([6999, 4000])
+    fs.appendFileSync(side, jsonl([update(7, { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' })]))
+    expect(readSessionDigest(ref).digest.pendingQuestionsAt).toBeNull()
+  })
+})

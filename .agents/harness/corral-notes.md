@@ -42,6 +42,12 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
 - **런타임 인스턴스가 바뀌었을 때**: 공유 설치본이 재기동돼 보존한 워커 pane 재사용이 `agent_not_found`, `worker-stop` 이 `identity_unproven` 이면
   `worker-abandon` → pane 정체(paneId·화면) 확인 후 `terminal close` → 새 세션에 이전 worklog·DONE·runs 를 읽게 하는 인계 문단으로 넘긴다(LIFE-754).
 
+## 『질의응답』
+
+- **공유 프로필에 Run 이 둘 이상이면 워커의 `ask` 를 쓰지 않는다** — 바인딩은 한쪽 Run 만 가리킨다. 워커는 `send --run <Run>` 의 escalation 으로 묻고, 코디는 `check` 로 받아
+  답을 『본문 주입』(`terminal prompt --terminal <워커 handle> --wait accepted`)으로 넣는다 — `orchestration reply --id <escalation>` 은 `not_a_question` 으로 거절된다. 바인딩을 만들었으면 직후 원래 Run 으로 되돌린다.
+  Run 이 하나뿐이면 `ask`·`reply` 가 정본이다(LIFE-716·717·867).
+
 ## 『완료 감지』
 
 - **대기 루프**: 위 명령 그대로(`--block`·`--types`·`--timeout-ms` 상한 600000 안) 돌리고, 빈 결과가 너무 빨리 오거나 `ok:false` 면 루프를 멈추고 원인을 본다. 셸 `&` 가 아니라 도구의 백그라운드 실행으로 띄운다 (LIFE-769·787·795).

@@ -1,6 +1,6 @@
 # harness learnings
 
-Last reviewed: 2026-11-30
+Last reviewed: 2026-12-07
 
 ## 감독 기동의 120초 `outcome_unknown` 은 도구마다 뜻이 다르다
 
@@ -8,13 +8,6 @@ Last reviewed: 2026-11-30
 - **Learning:** codex: corral 이 만드는 argv 에 `-c check_for_update_on_startup=false` 가 없어, 업데이트 안내가 뜨는 버전 간격에서는 모델과 무관하게 기동이 주입 미확정으로 멈춘다 — 띄우기 전에 이 가능성을 본다. grok: CLI 로컬 마감으로 `outcome_unknown` 이 나와도 본문은 들어갔을 수 있다 — 다시 넣지 말고 `dispatch-show --task` 의 heartbeat 와 화면으로 확인한 뒤 완료 보고를 기다린다.
 - **Evidence:** LIFE-713 — codex 안내 화면 아래 감독 기동 3회가 멈췄다. LIFE-797·813·852 — grok 6회가 같은 모양이었고 6회 다 본문이 도착했다(원인은 가르지 못했다).
 - **Disposition:** corral 매핑 『감독 워커 기동』 「상황 → 행동」 — 별도 일감 후보(codex 기동 `-c`, grok 배달 확인).
-
-## 공유 프로필에서 Run 이 둘이면 워커의 `ask` 를 쓰지 않는다
-
-- **Scope:** `.agents/harness/corral/` 『질의응답』·『제어 문맥 격리』, 묶음 형제 동시 진행
-- **Learning:** 같은 프로필에서 두 코디가 Run 을 따로 쓰면 바인딩은 한쪽만 가리킨다. 워커의 `send` 에는 `--run` 을 붙이고, `--run` 을 받지 않는 `ask` 대신 escalation 으로 묻게 한 뒤 코디가 답을 주입한다. 바인딩은 만든 직후 원래 Run 으로 되돌린다.
-- **Evidence:** LIFE-716·717 동시 진행에서 보고가 모두 자기 Run 으로 왔다. escalation 경로는 실측 전.
-- **Disposition:** corral.md 『질의응답』 「하지 말 우회」 — escalation 경로를 한 번 실측한 뒤.
 
 ## Claude 코디의 독립 재실행은 셸 해석기 스크립트가 막힌다
 
@@ -71,3 +64,10 @@ Last reviewed: 2026-11-30
 - **Learning:** 회귀를 다시 돌릴 때 행 id 를 패턴(접두·정규식)으로 고르면 이름이 겹치는 창 회차까지 잡혀 손 떼기 없이 창이 뜬다. 재실행은 id 정확 일치 목록으로 하고, 창을 띄우는 하네스는 목록에서 명시적으로 빼며, 하네스 머리에 「손 떼기 답 없이 실행 금지」 를 적는다. 명세의 「창 없음」 문장만으로는 막히지 않는다.
 - **Evidence:** LIFE-870 — 접두 패턴이 다른 기준 항목의 창 회차 3개를 잡았다(입력 혼입은 없었으나 사용자 확인이 필요했다).
 - **Disposition:** 다시 나면 task-coordinate references/implementation.md 의 관문 재실행 줄.
+
+## 폰 통로를 dev 앱으로 볼 때는 노출 층을 먼저 본다
+
+- **Scope:** corral-notes 「dev 실행 관문」, 모바일 서버(`main/mobile/**`)를 바꾼 일감의 01-criteria
+- **Learning:** 설치본이 tailnet 노출 포트를 쥐고 있으면 dev 앱의 모바일 서버는 노출이 남의 것이라 loopback 클라이언트 인증도 거절한다. 시험 기기 회차는 기준 동결 전에 연결 한 번을 실제로 쳐 보고, 필요하면 노출 층만 가짜로 바꾼 블록 사본(셸·PATH·provider 그대로)을 기준에 적는다.
+- **Evidence:** LIFE-855 — 분석은 「loopback 으로 닿는다」였고 최종 관문 직전에 인증 거절을 만났다.
+- **Disposition:** 다시 나면 corral-notes 「dev 실행 관문」 「띄우기 전에 알 것」 한 줄.

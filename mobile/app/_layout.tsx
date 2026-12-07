@@ -5,6 +5,7 @@ import { useEffect } from 'react'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
 import { shouldGoHome, shouldGoToIntro } from '../src/core/route'
 import { startConnection, useConnection } from '../src/runtime/connection'
+import { useNotifySetup } from '../src/runtime/notify'
 import { color } from '../src/ui/tokens'
 
 startConnection()
@@ -22,6 +23,8 @@ function useUnpairedGuard() {
 
 export default function RootLayout() {
   useUnpairedGuard()
+  // 폰 알림(LIFE-855) — 누름 → 해당 대화·목록, 권한 한 번.
+  useNotifySetup()
   return (
     <SafeAreaProvider>
       <StatusBar style="light" />

@@ -41,6 +41,8 @@ export type TranscriptDigest = {
   lastPrompt: string | null
   /** LIFE-458 #7 — grok 은 `parseGrokUpdates` 가 채운다. */
   pendingQuestions: SessionQuestion[] | null
+  /** 그 질문 레코드 자신의 timestamp (LIFE-867 C3ⓔ). 시각이 없거나 질문이 없으면 null — `turnOutcomeAt` 과 같은 규칙. */
+  pendingQuestionsAt: number | null
 }
 
 export const EMPTY_DIGEST: TranscriptDigest = {
@@ -53,6 +55,7 @@ export const EMPTY_DIGEST: TranscriptDigest = {
   model: null,
   lastPrompt: null,
   pendingQuestions: null,
+  pendingQuestionsAt: null,
 }
 
 
@@ -221,7 +224,7 @@ export function parseClaudeTail(input: { chunk: string; partial: boolean; sessio
     ...outcomeFields(claudeTurnOutcome({ records, sessionId: input.sessionId })),
     model: claudeModel(records),
     lastPrompt: claudeLastPrompt({ records, sessionId: input.sessionId }),
-    pendingQuestions: claudePendingQuestions({ records, sessionId: input.sessionId }),
+    ...questionFields(claudePendingQuestion({ records, sessionId: input.sessionId })),
   }
 }
 
@@ -439,10 +442,26 @@ export function claudeLastPrompt(input: { records: readonly Record<string, unkno
  * tool_result 가 온다(실측 147 · 15, `u1-claude-sequences.txt`) — 어느 쪽이든 끝난 질문이다.
  * 사람 발화를 먼저 만나면 그 앞의 질문은 이미 지나간 것이다.
  */
-export function claudePendingQuestions(input: {
+export function claudePendingQuestions(input: { records: readonly Record<string, unknown>[]; sessionId: string | null }): SessionQuestion[] | null {
+  return claudePendingQuestion(input)?.questions ?? null
+}
+
+/** 대기 질문과 그 질문 레코드 자신의 시각 (LIFE-867 C3ⓔ) — 지문 칸 `pendingQuestions`·`pendingQuestionsAt` 의 출처. */
+type PendingHit = { questions: SessionQuestion[]; at: number | null }
+
+const questionFields = (hit: PendingHit | null): { pendingQuestions: SessionQuestion[] | null; pendingQuestionsAt: number | null } => ({
+  pendingQuestions: hit?.questions ?? null,
+  pendingQuestionsAt: hit?.at ?? null,
+})
+
+function pendingHit(input: { questions: SessionQuestion[] | null; record: Record<string, unknown> }): PendingHit | null {
+  return input.questions === null ? null : { questions: input.questions, at: readTimestamp(input.record['timestamp']) }
+}
+
+function claudePendingQuestion(input: {
   records: readonly Record<string, unknown>[]
   sessionId: string | null
-}): SessionQuestion[] | null {
+}): PendingHit | null {
   const { records } = input
   const answered = new Set<string>()
   for (let i = records.length - 1; i >= 0; i -= 1) {
@@ -469,7 +488,7 @@ export function claudePendingQuestions(input: {
       const id = readString(block, 'id')
       if (id !== null && answered.has(id)) return null // 가장 최근 질문이 답을 받았다
       const toolInput = block['input']
-      return isRecord(toolInput) ? readQuestions({ items: toolInput['questions'], textKey: 'question' }) : null
+      return pendingHit({ questions: isRecord(toolInput) ? readQuestions({ items: toolInput['questions'], textKey: 'question' }) : null, record })
     }
   }
   return null
@@ -554,7 +573,7 @@ export function parseCodexTail(input: { chunk: string; partial: boolean }): Tran
     ...outcomeFields(codexTurnOutcome(records)),
     model: codexModel(records),
     lastPrompt: codexLastPrompt(records),
-    pendingQuestions: codexPendingQuestions(records),
+    ...questionFields(codexPendingQuestion(records)),
   }
 }
 
@@ -687,6 +706,10 @@ export const CODEX_ASK_TOOL = 'request_user_input_async'
  * 선택지는 문자열 배열이고 문항 키는 `title` 이다.
  */
 export function codexPendingQuestions(records: readonly Record<string, unknown>[]): SessionQuestion[] | null {
+  return codexPendingQuestion(records)?.questions ?? null
+}
+
+function codexPendingQuestion(records: readonly Record<string, unknown>[]): PendingHit | null {
   for (let i = records.length - 1; i >= 0; i -= 1) {
     const record = records[i]
     if (record === undefined) continue
@@ -698,7 +721,7 @@ export function codexPendingQuestions(records: readonly Record<string, unknown>[
     if (!isRecord(payload) || payload['type'] !== 'function_call' || payload['name'] !== CODEX_ASK_TOOL) continue
     const args = readString(payload, 'arguments')
     const parsed = args === null ? null : safeParse(args)
-    return isRecord(parsed) ? readQuestions({ items: parsed['questions'], textKey: 'title' }) : null
+    return pendingHit({ questions: isRecord(parsed) ? readQuestions({ items: parsed['questions'], textKey: 'title' }) : null, record })
   }
   return null
 }
@@ -752,6 +775,7 @@ export function parseGrokTail(input: { chunk: string; partial: boolean }): Trans
     model: grokModel(records),
     lastPrompt: grokLastPrompt(records),
     pendingQuestions: null,
+    pendingQuestionsAt: null,
   }
 }
 
@@ -864,12 +888,15 @@ export function parseGrokUpdates(input: { chunk: string; partial: boolean }): {
   /** 그 `turn_completed` 레코드 시각의 상한(ms) — 레코드에 시각이 없거나 결과가 없으면 null (fix-r2 S1). */
   turnOutcomeAt: number | null
   pendingQuestions: SessionQuestion[] | null
+  /** 그 `tool_call` 레코드 시각의 상한(ms) — 레코드에 시각이 없거나 질문이 없으면 null (LIFE-867 C3ⓔ). */
+  pendingQuestionsAt: number | null
 } {
   const records = tailRecords({ chunk: input.chunk, partial: input.partial })
   let turnOutcome: TurnOutcome | null = null
   let turnOutcomeAt: number | null = null
   let outcomeSettled = false
   let pendingQuestions: SessionQuestion[] | null = null
+  let pendingQuestionsAt: number | null = null
   let questionSettled = false
   const settledCalls = new Set<string>()
   for (let i = records.length - 1; i >= 0 && !(outcomeSettled && questionSettled); i -= 1) {
@@ -900,9 +927,10 @@ export function parseGrokUpdates(input: { chunk: string; partial: boolean }): {
       if (callId !== null && settledCalls.has(callId)) continue
       const rawInput = update['rawInput']
       pendingQuestions = isRecord(rawInput) ? readQuestions({ items: rawInput['questions'], textKey: 'question' }) : null
+      pendingQuestionsAt = pendingQuestions === null ? null : grokRecordTimeCeiling(record['timestamp'])
     }
   }
-  return { turnOutcome, turnOutcomeAt, pendingQuestions }
+  return { turnOutcome, turnOutcomeAt, pendingQuestions, pendingQuestionsAt }
 }
 
 /**

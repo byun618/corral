@@ -108,6 +108,8 @@ type SidecarEntry = {
   /** 그 결과 레코드의 시각 상한 — 레코드에 시각이 없으면 이 파일 mtime (S1). */
   turnOutcomeAt: number | null
   pendingQuestions: SessionQuestion[] | null
+  /** 그 질문 레코드의 시각 상한 — 시각이 없으면 null(mtime 으로 메우지 않는다, LIFE-867 C3ⓔ). */
+  pendingQuestionsAt: number | null
 }
 
 /** grok `summary.json` 에서 읽은 모델과 그때의 stat (F3). */
@@ -650,6 +652,7 @@ function readDigest(input: {
       model: model?.value ?? null,
       lastPrompt: lastPrompt?.value ?? null,
       pendingQuestions: parsed.pendingQuestions,
+      pendingQuestionsAt: parsed.pendingQuestionsAt,
       // 꼬리 판독은 수명을 모른다 — `readSessionDigest` 가 누적 판독 값으로 덮는다(LIFE-462).
       lifecycle: EMPTY.lifecycle,
     },
@@ -925,6 +928,8 @@ function readOne(ref: AgentSessionRef | null): DigestRead {
             // 결과의 시각도 형제 파일에서 — `chat_history` 의 활동 시각과 섞으면 두 시계를 견주게 된다(fix-r2 S1).
             turnOutcomeAt: sidecar?.turnOutcomeAt ?? null,
             pendingQuestions: sidecar?.pendingQuestions ?? null,
+            // 질문의 시각도 질문과 같은 형제 파일에서(LIFE-867 C3ⓔ).
+            pendingQuestionsAt: sidecar?.pendingQuestionsAt ?? null,
             model: main.digest.model ?? summary?.model ?? null,
           }
     const digest: SessionDigest = { ...merged, lifecycle: life.lifecycle }

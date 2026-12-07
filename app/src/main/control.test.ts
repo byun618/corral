@@ -36,6 +36,7 @@ function handlers(createPairing: () => unknown): Handlers {
     fileWatch: { status: () => null, drop: () => undefined },
     setFileDialogStub: () => ({ asked: [] }),
     quitEntry: () => undefined,
+    desktopNotify: () => undefined,
   }
 }
 

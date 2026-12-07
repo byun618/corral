@@ -744,3 +744,24 @@ describe('C13 빈 대상', () => {
     expect(follow().file).toBe(fileOf(A))
   })
 })
+
+// LIFE-867 r3 B3 — 파일 → 지문 경로의 질문 시각(`pendingQuestionsAt`). 질문 레코드 자신의 시각이고, 뒤에 붙은 비-사람 레코드 시각이 아니다.
+describe('질문 레코드 시각 — 파일 → 지문 (LIFE-867 r3 B3)', () => {
+  const command = (sessionId: string): string =>
+    row({ type: 'user', sessionId, uuid: 'c', parentUuid: null, timestamp: '2026-01-01T00:00:09.000Z', message: { role: 'user', content: '<command-name>/cost</command-name>' } })
+  it('claude — 질문 레코드(00:03) 뒤 /cost 봉투(00:09): pendingQuestionsAt 는 00:03, lastActivityAt 은 00:09', () => {
+    fs.writeFileSync(fileOf(A), human('정해', A) + ask(A) + command(A))
+    const { digest } = readSessionDigest(refOf(A))
+    expect(digest.pendingQuestions?.[0]?.question).toBe('어느 쪽?')
+    expect([digest.pendingQuestionsAt, digest.lastActivityAt]).toEqual([Date.parse('2026-01-01T00:00:03.000Z'), Date.parse('2026-01-01T00:00:09.000Z')])
+  })
+  it('claude — 이어 간 새 파일(continued-in)의 질문도 그 레코드 시각 · 답하면 null', () => {
+    fs.writeFileSync(fileOf(A), human('옛 지시', A))
+    readSessionDigest(refOf(A))
+    fs.writeFileSync(fileOf(B), human('새 지시', B) + ask(B) + command(B))
+    fs.appendFileSync(fileOf(A), fork(B))
+    expect(readSessionDigest(refOf(A)).digest.pendingQuestionsAt).toBe(Date.parse('2026-01-01T00:00:03.000Z'))
+    fs.appendFileSync(fileOf(B), row({ type: 'user', sessionId: B, uuid: 'r', parentUuid: null, timestamp: '2026-01-01T00:00:10.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'A' }] } }))
+    expect(readSessionDigest(refOf(A)).digest.pendingQuestionsAt).toBeNull()
+  })
+})

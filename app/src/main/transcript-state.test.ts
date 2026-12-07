@@ -10,7 +10,8 @@ import fs from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { isRecord } from '../shared/json.js'
 import { EMPTY_SESSION_DIGEST } from '../shared/types.js'
-import type { SessionDigest } from '../shared/types.js'
+import type { PaneRow, SessionDigest } from '../shared/types.js'
+import { buildAgentRows } from '../shared/sidebar-agents.js'
 import {
   cleanFirstPrompt,
   cleanPromptLine,
@@ -24,6 +25,7 @@ import {
   parseGrokUpdates,
 } from './transcript-parse.js'
 import { digestsEqual } from './transcript.js'
+import { agentDot } from '../shared/agent-dot.js'
 
 const SESSION = '11111111-2222-4333-8444-555555555555'
 
@@ -463,6 +465,111 @@ describe('T5 대기 중인 질문 — 답 전/후', () => {
   })
 })
 
+// LIFE-867 C3 — agentDot 이 idle·done 에서도 대기 질문을 보게 됐다. 답·취소·새 턴 뒤에 질문이 남으면 끝난 pane 이
+// 거짓 「입력 대기」가 된다 — 판독기 출력 → agentDot 까지 provider 마다 잇는다.
+describe('C3 답·취소·새 턴 뒤 끝난 pane 은 입력 대기가 아니다 (LIFE-867)', () => {
+  const dotOf = (input: { pendingQuestions: SessionDigest['pendingQuestions']; agentStatus: 'idle' | 'done' }) =>
+    agentDot({ agentStatus: input.agentStatus, blockedReason: null, pendingQuestions: input.pendingQuestions, turnOutcome: null, lifecycle: { state: 'unknown', reason: 'no-source' }, freshness: null, asker: null })
+  it('claude — 답(tool_result)·취소(is_error tool_result 하나 — 대화상자 Esc 실측 모양)·새 사람 발화 → null, 끝난 pane 점은 done', () => {
+    const asked = [cHuman('정해'), cAsk('q1')]
+    expect(dotOf({ pendingQuestions: claude(asked).pendingQuestions, agentStatus: 'done' })).toBe('waiting')
+    for (const tail of [[cAskResult('q1', 'answered')], [cAskResult('q1', 'error')], [cHuman('다른 걸 해')]]) {
+      const { pendingQuestions } = claude([...asked, ...tail])
+      expect(pendingQuestions).toBeNull()
+      expect(dotOf({ pendingQuestions, agentStatus: 'done' })).toBe('done')
+      expect(dotOf({ pendingQuestions, agentStatus: 'idle' })).toBe('idle')
+    }
+  })
+  it('codex — 답 봉투·사람 발화 뒤 턴이 끝난 꼬리 → null, 점은 done. 호출 출력(accepted)만 오고 끝난 꼬리는 답 전이라 waiting(해석)', () => {
+    const asked = [xTaskStarted(), xUserItem('부탁'), xAssistant(), xAsk(), xCallOutput(), xAssistant()]
+    const reply = xUserItem(`<send_user_message_question_reply>\n${JSON.stringify([{ answer: '예', question: '계속할까요?', questionItemId: 'ID' }])}\n</send_user_message_question_reply>`)
+    for (const answer of [reply, xUserItem('예')]) {
+      const { pendingQuestions } = codex([...asked, answer, xAssistant(), xComplete()])
+      expect(pendingQuestions).toBeNull()
+      expect(dotOf({ pendingQuestions, agentStatus: 'done' })).toBe('done')
+    }
+    // request_user_input_async 의 function_call_output 은 즉시 오는 접수 응답이다(답이 아니다 — 위 T5 codex 묶음).
+    expect(dotOf({ pendingQuestions: codex([...asked, xComplete()]).pendingQuestions, agentStatus: 'done' })).toBe('waiting')
+  })
+  it('grok — 같은 id 의 tool_call_update status 뒤 턴이 끝난 꼬리 → null, 점은 done', () => {
+    expect(dotOf({ pendingQuestions: grokUpdates([gUserChunk(), gAsk('t1')]).pendingQuestions, agentStatus: 'done' })).toBe('waiting')
+    const { pendingQuestions } = grokUpdates([gUserChunk(), gAsk('t1'), gAskAnswered('t1'), gTurn('end_turn')])
+    expect(pendingQuestions).toBeNull()
+    expect(dotOf({ pendingQuestions, agentStatus: 'done' })).toBe('done')
+  })
+})
+
+// LIFE-867 r2 A2 — 질문 시각은 **질문 레코드 자신의** 시각이다. 재개 뒤 사람 발화가 아닌 레코드(로컬 명령·작업 통지)가 붙어도
+// 그 시각은 움직이지 않아, 질문 뒤 unknown 을 거친 pane 은 계속 입력 대기가 아니다. 판독기 출력 → agentDot 까지 잇는다.
+describe('C3ⓔ 질문 레코드 시각 — 재개 뒤 비-사람 레코드 (LIFE-867 r2 A2)', () => {
+  const T0 = Date.parse('2026-01-01T00:00:10.000Z')
+  const stamp = (record: Record<string, unknown>, at: number): Record<string, unknown> => ({ ...record, timestamp: new Date(at).toISOString() })
+  const unknownAt = (at: number) => [{ status: 'unknown' as const, observedAt: at, observedVia: 'event' as const }, { status: 'blocked' as const, observedAt: T0 + 100, observedVia: 'event' as const }]
+  const dotOf = (input: { digest: Pick<SessionDigest, 'pendingQuestions' | 'pendingQuestionsAt'>; history: ReturnType<typeof unknownAt> }) =>
+    agentDot({
+      agentStatus: 'idle', blockedReason: null, pendingQuestions: input.digest.pendingQuestions, turnOutcome: null, lifecycle: { state: 'unknown', reason: 'no-source' },
+      freshness: null, asker: { askedAt: input.digest.pendingQuestionsAt, history: input.history },
+    })
+  const asked = [stamp(cHuman('정해'), T0 - 1_000), stamp(cAsk('q1'), T0)]
+  const cost = [
+    stamp(withText(own(shape('claude.user.command')), '<command-name>/cost</command-name>'), T0 + 10_000),
+    stamp(withText(own(shape('claude.user.local_stdout')), '<local-command-stdout>Total cost: $0.01</local-command-stdout>'), T0 + 10_001),
+  ]
+  const notice = [stamp(withText(own(shape('claude.user.task_notification')), '<task-notification>done</task-notification>'), T0 + 10_000)]
+  it('판독기별 질문 시각 칸 — claude tool_use · codex function_call · grok tool_call(초의 끝) 레코드 자신의 시각, 질문 없으면 null', () => {
+    expect(claude(asked).pendingQuestionsAt).toBe(T0)
+    expect(claude([...asked, cAskResult('q1', 'answered')]).pendingQuestionsAt).toBeNull()
+    const xAsked = codex([xTaskStarted(), stamp(xAsk(), T0), stamp(xCallOutput(), T0 + 5), stamp(xComplete(), T0 + 9_000)])
+    expect([xAsked.pendingQuestions?.length, xAsked.pendingQuestionsAt, xAsked.lastActivityAt]).toEqual([1, T0, T0 + 9_000])
+    const g = gAsk('t1')
+    g['timestamp'] = 1_767_225_610 // 초 단위(실측 모양)
+    expect(grokUpdates([gUserChunk(), g]).pendingQuestionsAt).toBe(1_767_225_610_999)
+    const gNoTime = gAsk('t2')
+    delete gNoTime['timestamp']
+    expect(grokUpdates([gUserChunk(), gNoTime]).pendingQuestionsAt).toBeNull()
+    expect(grokUpdates([gUserChunk(), g, gAskAnswered('t1')]).pendingQuestionsAt).toBeNull()
+  })
+  it('재개 뒤 /cost(명령 봉투·stdout) 한 줄 — 질문은 남고 시각은 질문 그대로 → waiting 아님', () => {
+    const digest = claude([...asked, ...cost])
+    expect([digest.pendingQuestions?.length, digest.pendingQuestionsAt, digest.lastActivityAt]).toEqual([1, T0, T0 + 10_001])
+    expect(dotOf({ digest, history: unknownAt(T0 + 5_000) })).toBe('idle')
+  })
+  it('재개 뒤 task-notification 한 줄 → waiting 아님', () => {
+    const digest = claude([...asked, ...notice])
+    expect([digest.pendingQuestions?.length, digest.pendingQuestionsAt, digest.lastActivityAt]).toEqual([1, T0, T0 + 10_000])
+    expect(dotOf({ digest, history: unknownAt(T0 + 5_000) })).toBe('idle')
+  })
+  it('재개 뒤 새로 낸 질문(질문 레코드가 unknown 보다 뒤) → waiting', () => {
+    const digest = claude([...asked, ...cost, stamp(cHuman('다시'), T0 + 11_000), stamp(cAsk('q2'), T0 + 12_000)])
+    expect(digest.pendingQuestionsAt).toBe(T0 + 12_000)
+    expect(dotOf({ digest, history: unknownAt(T0 + 5_000) })).toBe('waiting')
+  })
+  it('비-사람 레코드 시각이 unknown 보다 앞(죽기 전 /cost) → 여전히 waiting 아님', () => {
+    const early = cost.map((record, index) => stamp(record, T0 + 1_000 + index))
+    expect(dotOf({ digest: claude([...asked, ...early]), history: unknownAt(T0 + 5_000) })).toBe('idle')
+  })
+  it('호출처 배선까지 — 판독 지문을 그대로 실은 pane 의 사이드바 행 점: /cost 뒤 idle, 새 질문 뒤 waiting', () => {
+    const row = (records: Record<string, unknown>[]) => {
+      const pane: PaneRow = {
+        paneId: 'p', tabId: 't', workspaceId: 'w', title: '', agent: 'claude', agentStatus: 'idle', cwd: null, focused: false, agentSession: null,
+        agentState: { blockedReason: null, observedAt: T0 + 8_000, observedVia: 'event', enteredDoneAt: null, history: unknownAt(T0 + 5_000) },
+        digest: { ...EMPTY_SESSION_DIGEST, ...claude(records) },
+      }
+      const tabs = [{ tabId: 't', workspaceId: 'w', label: '', number: 1, order: 0, agentStatus: 'idle' as const, focused: false, panes: [pane], digest: EMPTY_SESSION_DIGEST }]
+      return buildAgentRows({ tabs, retained: [], lineage: { state: 'ready', entries: [] }, livePaneIds: new Set(['p']), integrations: [], home: '/fx/home', unreadPanes: new Set() })[0]?.dot
+    }
+    expect(row([...asked, ...cost])).toBe('idle')
+    expect(row([...asked, ...notice])).toBe('idle')
+    expect(row([...asked, ...cost, stamp(cHuman('다시'), T0 + 11_000), stamp(cAsk('q2'), T0 + 12_000)])).toBe('waiting')
+  })
+  it('정상 장면 — unknown 없이 blocked → idle(좁은 폭) 은 /cost 가 붙어도 waiting', () => {
+    expect(agentDot({
+      agentStatus: 'idle', blockedReason: null, pendingQuestions: claude([...asked, ...cost]).pendingQuestions, turnOutcome: null, lifecycle: { state: 'unknown', reason: 'no-source' },
+      freshness: null, asker: { askedAt: T0, history: [{ status: 'blocked', observedAt: T0 + 100, observedVia: 'event' }] },
+    })).toBe('waiting')
+  })
+})
+
 // === T6 형식 비계약 ================================================================
 
 describe('T6 망가뜨린 입력 — 던지지 않고 칸이 null', () => {
@@ -479,7 +586,7 @@ describe('T6 망가뜨린 입력 — 던지지 않고 칸이 null', () => {
       expect(digest.lastPrompt).toBeNull()
       expect(digest.pendingQuestions).toBeNull()
     }
-    expect(parseGrokUpdates({ chunk, partial: false })).toEqual({ turnOutcome: null, turnOutcomeAt: null, pendingQuestions: null })
+    expect(parseGrokUpdates({ chunk, partial: false })).toEqual({ turnOutcome: null, turnOutcomeAt: null, pendingQuestions: null, pendingQuestionsAt: null })
   })
   it('필드 누락·타입 어긋남', () => {
     const noError = cApiError('rate_limit')
@@ -520,6 +627,7 @@ describe('T8 digestsEqual — 필드 하나만 바뀌어도 다르다', () => {
     model: 'claude-opus-5-5',
     lastPrompt: '최근 말',
     pendingQuestions: [{ question: 'q', header: null, options: [{ label: 'a', description: null }], multiSelect: null }],
+    pendingQuestionsAt: 1,
     lifecycle: { state: 'known', tasks: [], taskOverflow: 0, subagents: [], subagentOverflow: 0 },
   }
   const variants: { field: keyof SessionDigest; digest: SessionDigest }[] = [
@@ -533,6 +641,7 @@ describe('T8 digestsEqual — 필드 하나만 바뀌어도 다르다', () => {
     { field: 'model', digest: { ...base, model: 'claude-fable-5-1' } },
     { field: 'lastPrompt', digest: { ...base, lastPrompt: '다른 최근 말' } },
     { field: 'pendingQuestions', digest: { ...base, pendingQuestions: null } },
+    { field: 'pendingQuestionsAt', digest: { ...base, pendingQuestionsAt: 2 } },
     { field: 'lifecycle', digest: { ...base, lifecycle: { state: 'unknown', reason: 'catching-up' } } },
   ]
   it('모든 필드가 표에 있다', () => {

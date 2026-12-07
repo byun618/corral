@@ -36,7 +36,7 @@ export const IDLE_TIMEOUT_MS = 30_000
 /** 채널 id 길이 상한 — 목록의 id 는 pane id(`w1:p3`)·`retained:<pane id>` 라 짧다. */
 export const CHANNEL_ID_MAX = 200
 
-export const CLIENT_TYPES = ['hello', 'pair', 'ping', 'list.subscribe', 'chat.subscribe', 'chat.older', 'chat.unsubscribe', 'input.send', 'input.cancel', 'input.status', 'question.answer', 'turn.stop', 'input.pending'] as const
+export const CLIENT_TYPES = ['hello', 'pair', 'ping', 'list.subscribe', 'chat.subscribe', 'chat.older', 'chat.unsubscribe', 'input.send', 'input.cancel', 'input.status', 'question.answer', 'turn.stop', 'input.pending', 'notify.subscribe', 'notify.filter'] as const
 export type ClientType = (typeof CLIENT_TYPES)[number]
 
 /** 오류 코드 — 문서 표와 같은 목록이다(`SURFACE.md` §4). */
@@ -103,6 +103,10 @@ export type ClientMessage =
   | { type: 'turn.stop'; id: string; channel: string }
   /** 복구 조회(R1-A8) — 이 기기의 끝나지 않은 요청 전부를 `input.state` 로 받는다(폰 앱이 다시 시작해 id 를 잊었을 때). */
   | { type: 'input.pending' }
+  /** 폰 알림 구독(LIFE-855) — `since` = 이 호스트에서 마지막으로 받은 `(epoch, seq)`. 없으면 다시 보내기 없이 실시간만. 다시 보내면 이전 구독을 끊는다. */
+  | { type: 'notify.subscribe'; since: { epoch: string; seq: number } | null }
+  /** 이 기기의 폰 알림 필터(LIFE-855 Q3) — 호스트가 기기별로 영속한다. 연결마다 다시 보낸다. */
+  | { type: 'notify.filter'; awayOnly: boolean; inputOnly: boolean }
   | { type: 'unknown'; name: string }
 
 export type ParseResult = { ok: true; message: ClientMessage } | { ok: false; code: 'bad_json' | 'bad_message' }
@@ -166,6 +170,16 @@ export function parseClientMessage(text: string): ParseResult {
     case 'turn.stop':
       if (!inputId(parsed.id) || !channelId(parsed.channel)) return { ok: false, code: 'bad_message' }
       return { ok: true, message: { type: 'turn.stop', id: parsed.id, channel: parsed.channel } }
+    case 'notify.subscribe': {
+      const since = parsed.since ?? null
+      if (since === null) return { ok: true, message: { type: 'notify.subscribe', since: null } }
+      if (!isRecord(since) || typeof since.epoch !== 'string' || since.epoch.length === 0 || since.epoch.length > 64) return { ok: false, code: 'bad_message' }
+      if (typeof since.seq !== 'number' || !Number.isInteger(since.seq) || since.seq < 0) return { ok: false, code: 'bad_message' }
+      return { ok: true, message: { type: 'notify.subscribe', since: { epoch: since.epoch, seq: since.seq } } }
+    }
+    case 'notify.filter':
+      if (typeof parsed.awayOnly !== 'boolean' || typeof parsed.inputOnly !== 'boolean') return { ok: false, code: 'bad_message' }
+      return { ok: true, message: { type: 'notify.filter', awayOnly: parsed.awayOnly, inputOnly: parsed.inputOnly } }
     default:
       return { ok: true, message: { type: 'unknown', name: parsed.type.slice(0, 64) } }
   }

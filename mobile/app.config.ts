@@ -32,7 +32,8 @@ const config: ExpoConfig = {
       backgroundImage: './assets/icon/adaptive-background.png',
       monochromeImage: './assets/icon/adaptive-monochrome.png',
     },
-    permissions: ['android.permission.CAMERA'],
+    // 알림(LIFE-855) — Android 13+ 런타임 권한. expo-notifications 라이브러리 매니페스트에도 있다.
+    permissions: ['android.permission.CAMERA', 'android.permission.POST_NOTIFICATIONS'],
     blockedPermissions: ['android.permission.RECORD_AUDIO'],
   },
   plugins: [
@@ -52,6 +53,8 @@ const config: ExpoConfig = {
       },
     ],
     ['expo-camera', { cameraPermission: '맥의 corral 페어링 QR 을 찍는 데만 카메라를 씁니다.', recordAudioAndroid: false }],
+    // 폰 알림(LIFE-855) — 로컬 알림만(FCM 없음 — google-services.json 을 넣지 않는다).
+    'expo-notifications',
     ...(IS_DEV ? ['expo-dev-client'] : []),
   ],
   experiments: { typedRoutes: false },

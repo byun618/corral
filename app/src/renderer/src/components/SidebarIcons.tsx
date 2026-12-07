@@ -197,6 +197,16 @@ export function KeyboardIcon({ className }: { className?: string }): React.JSX.E
   )
 }
 
+/** lucide `Bell` — 설정 내비 「알림」(LIFE-854). */
+export function BellIcon({ className }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" aria-hidden {...STROKE}>
+      <path d="M10.268 21a2 2 0 0 0 3.464 0" />
+      <path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" />
+    </svg>
+  )
+}
+
 /** lucide `Palette` — 설정 내비 「외관」(198 `settings-navigation-interface-sections.ts`, LIFE-512). */
 export function PaletteIcon({ className }: { className?: string }): React.JSX.Element {
   return (

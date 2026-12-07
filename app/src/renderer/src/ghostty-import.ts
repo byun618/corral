@@ -24,6 +24,13 @@ export const GHOSTTY_DIFF_LABELS: Record<keyof Settings, string> = {
   statusBarUsageClaude: 'Claude 사용량',
   statusBarUsageCodex: 'Codex 사용량',
   statusBarUsageGrok: 'Grok 사용량',
+  notifyEnabled: '알림',
+  notifyTaskComplete: '작업 완료 알림',
+  notifyInputNeeded: '입력 필요 알림',
+  notifySuppressWhenFocused: '보고 있는 pane 은 알리지 않음',
+  notifySound: '알림음',
+  notifySoundVolume: '알림음 음량',
+  notifyDockBadge: 'Dock 배지',
 }
 
 export type GhosttyDiffRow =

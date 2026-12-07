@@ -1,0 +1,50 @@
+/* 받은 함 (LIFE-853) — 사이드바 머리 벨 + 수, 팝오버 목록. 색은 토큰만. 줄 꼬리(할 일·사유·시각)는 줄지 않는 칸, 제목·worktree 이름만 줄인다. */
+.inbox-button {
+  -webkit-app-region: no-drag;
+  position: relative; display: flex; align-items: center; justify-content: center; gap: 3px; height: 24px; padding: 0 6px; margin-left: 2px;
+  border: none; border-radius: 4px; background: none; color: var(--fg-muted); cursor: pointer; transition: background 150ms;
+}
+.inbox-button:hover, .inbox-button.is-open { background: var(--bg-accent); color: var(--fg); }
+.inbox-button-icon { display: block; width: 14px; height: 14px; flex-shrink: 0; }
+.inbox-button-count {
+  min-width: 14px; height: 14px; padding: 0 4px; border-radius: 7px; box-sizing: border-box;
+  background: var(--unread-bell); color: var(--fg-on-accent); font-size: var(--fs-meta); font-weight: 600; line-height: 14px; text-align: center;
+}
+.inbox-panel {
+  -webkit-app-region: no-drag;
+  position: fixed; z-index: 35; display: flex; flex-direction: column;
+  width: 380px; max-width: calc(100vw - 16px); max-height: min(70vh, 560px);
+  background: var(--bg-raised); border: 1px solid var(--line-strong); border-radius: 8px; box-shadow: var(--shadow-menu);
+  font-size: 12px; color: var(--fg-muted);
+}
+.inbox-panel:focus { outline: none; }
+.inbox-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+.inbox-panel-title { color: var(--fg); font-weight: 600; }
+.inbox-mark-all { padding: 2px 8px; border: 1px solid var(--line); border-radius: 4px; background: none; font: inherit; font-size: 11px; color: var(--fg-muted); cursor: pointer; }
+.inbox-mark-all:hover:not(:disabled) { background: var(--bg-accent); color: var(--fg); }
+.inbox-mark-all:disabled { color: var(--fg-faint); cursor: default; }
+.inbox-empty { padding: 28px 12px; text-align: center; color: var(--fg-dim); }
+.inbox-list { list-style: none; margin: 0; padding: 4px 0; overflow-y: auto; min-height: 0; }
+.inbox-row { display: flex; flex-direction: column; padding: 0 4px; }
+.inbox-row-main {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0; padding: 6px 8px; border: none; border-radius: 6px;
+  background: none; font: inherit; text-align: left; color: inherit; cursor: pointer;
+}
+.inbox-row-main:hover, .inbox-row-main:focus-visible { background: var(--bg-row-hover); outline: none; }
+.inbox-row.is-current .inbox-row-main { background: var(--bg-selected); }
+.inbox-row-line1, .inbox-row-line2 { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.inbox-row-icon { flex: 0 0 14px; display: flex; justify-content: center; }
+.inbox-row-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-weight: 600; }
+.inbox-row.is-waiting .inbox-row-title { font-weight: 500; }
+.inbox-row.is-read .inbox-row-title { font-weight: 400; color: var(--fg-muted); }
+.inbox-row-tail { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.inbox-row-todo { padding: 0 5px; border-radius: 4px; background: color-mix(in srgb, var(--agent-dot-question) 22%, transparent); color: var(--agent-dot-question); font-size: var(--fs-meta); font-weight: 600; line-height: 16px; }
+.inbox-row-note { font-size: 11px; color: var(--fg-muted); }
+.inbox-row-note.is-completed { color: var(--st-ok); }
+.inbox-row-note.is-failed, .inbox-row-note.is-interrupted { color: var(--st-error); }
+.inbox-row-time { font-size: var(--fs-meta); color: var(--fg-dim); }
+.inbox-row-line2 { padding-left: 20px; font-size: 11px; color: var(--fg-dim); }
+.inbox-row-worktree { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-row-closed { flex: 0 0 auto; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; font-size: var(--fs-meta); }
+.inbox-row-unread { align-self: flex-end; margin: 0 8px 4px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 4px; background: none; font: inherit; font-size: 11px; color: var(--fg-muted); cursor: pointer; }
+.inbox-row-unread:hover { background: var(--bg-accent); color: var(--fg); }

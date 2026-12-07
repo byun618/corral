@@ -1,4 +1,6 @@
-import type { Settings, SettingsWriteResult } from './terminal-settings.js'
+import type { NotificationSound, Settings, SettingsWriteResult } from './terminal-settings.js'
+import type { DesktopNotifyEvent, DesktopNotifyRequest, NotifyDecisionLog } from './desktop-notify.js'
+import type { PhoneNotifyDecision } from './phone-notify.js'
 import type { GhosttyImportPreview } from './ghostty-import.js'
 import type { Keybindings, ShortcutMatch } from './keybindings.js'
 import type { TerminalRevealRequest, TerminalRevealResult, TerminalSearchRequest, TerminalSearchResult } from './terminal-search.js'
@@ -375,6 +377,12 @@ export type SessionDigest = {
   /** 지금 답을 기다리는 질문 (LIFE-458 #7). 없으면 null — 빈 배열은 오지 않는다. */
   pendingQuestions: SessionQuestion[] | null
   /**
+   * `pendingQuestions` 를 낸 **질문 레코드 자신의** 시각 (epoch ms, LIFE-867 C3ⓔ) — `turnOutcomeAt` 과 같은 꼴로 질문과 같은 출처다:
+   * claude 는 그 `tool_use` 레코드, codex 는 그 `function_call` 레코드의 `timestamp`, grok 은 `updates.jsonl` 의 그 `tool_call` 레코드
+   * 시각(초 단위라 그 초의 끝). 시각이 없거나 질문이 없으면 null — 다른 레코드 시각·mtime 으로 메우지 않는다(null 이면 렌더러는 질문을 믿는다).
+   */
+  pendingQuestionsAt: number | null
+  /**
    * 지금 열려 있는 백그라운드 작업·서브에이전트 (LIFE-462 #10·#11). 꼬리 창이 아니라 기록 **누적 판독**에서 온다
    * (`main/transcript-lifecycle.ts`). monitoring 판단은 `shared/lifecycle.ts` 의 `isMonitoring` 한 곳이다.
    */
@@ -458,6 +466,7 @@ export const EMPTY_SESSION_DIGEST: SessionDigest = {
   model: null,
   lastPrompt: null,
   pendingQuestions: null,
+  pendingQuestionsAt: null,
   lifecycle: { state: 'unknown', reason: 'no-source' },
 }
 
@@ -1046,6 +1055,17 @@ export type CorralApi = {
   onTerminalFocus: (listener: (request: { id: string; paneId: string; deadlineAt: number }) => void) => () => void
   terminalFocused: (id: string, paneId: string) => void
   onRevealPane: (listener: (paneId: string) => void) => () => void
+  /** LIFE-854 데스크톱 알림 — 사건 한 건을 OS 알림으로(main `desktop-notify.ts`). 결과는 `onDesktopNotifyEvent`. */
+  desktopNotify: (request: DesktopNotifyRequest) => void
+  onDesktopNotifyEvent: (listener: (event: DesktopNotifyEvent) => void) => () => void
+  /** 설정의 알림음 미리 듣기 — 내장 소리만 소리가 난다. */
+  notifySoundPreview: (input: { sound: NotificationSound; volume: number }) => void
+  /** 시스템 설정 › 알림 화면을 연다. */
+  openNotificationSettings: () => void
+  /** 사건 판정 한 줄을 앱 로그(`notify.decision`)에 — 설치본 관문의 기록기(N3·N10·N14). */
+  notifyLog: (entry: NotifyDecisionLog) => void
+  /** LIFE-855 폰 알림 — 사건 판정 결정 하나(억제 포함)를 main 폰 통로로. */
+  phoneNotify: (decision: PhoneNotifyDecision) => void
   onState: (listener: (state: AppState) => void) => () => void
   addRepo: (root: string) => Promise<AddRepoResult>
   removeRepo: (root: string) => Promise<RemoveRepoResult>

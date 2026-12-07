@@ -106,6 +106,23 @@ export const SETTINGS_SECTIONS = [
       { title: '키보드 단축키', description: '단축키를 바꾸거나 끄고 기본값으로 되돌립니다.', keywords: ['shortcut', 'shortcuts', 'keybinding', 'keybindings', 'keyboard', 'hotkey', '키', '바인딩', '키보드'] },
     ],
   },
+  // 알림 — LIFE-854 범위 6. 「인터페이스」 그룹, 단축키 뒤.
+  {
+    id: 'notifications',
+    group: 'interface',
+    title: '알림',
+    description: '에이전트가 끝나거나 나를 기다릴 때의 OS 알림·알림음·Dock 배지.',
+    searchEntries: [
+      { title: '데스크톱 알림', description: '완료·입력 필요를 OS 알림으로 알립니다.', keywords: ['notification', 'notifications', 'notify', 'alert', 'banner', 'desktop', '알림', '데스크톱 알림', '배너', '알림센터'] },
+      { title: '작업 완료', description: '턴이 완료·실패·중단으로 끝나면 알립니다.', keywords: ['complete', 'done', 'finished', 'failed', 'interrupted', '완료', '실패', '중단', '작업 완료'] },
+      { title: '입력 필요', description: '질문·권한·로그인 대기를 알립니다.', keywords: ['input', 'question', 'permission', 'waiting', 'blocked', '입력', '질문', '권한', '대기', '입력 필요'] },
+      { title: '보고 있는 pane 은 알리지 않음', description: '포커스 중 억제.', keywords: ['focus', 'suppress', 'watching', '포커스', '억제', '보고 있는'] },
+      { title: '알림음', description: 'OS 기본·없음·내장 소리와 음량.', keywords: ['sound', 'volume', 'mute', 'silent', '소리', '알림음', '음량', '무음', '미리 듣기'] },
+      { title: 'Dock 배지', description: '받은 함 줄 수를 Dock 아이콘에.', keywords: ['dock', 'badge', 'count', '배지', '독', '받은 함'] },
+      { title: '테스트 알림', description: '지금 설정으로 알림을 한 번 보냅니다.', keywords: ['test', 'test notification', '테스트', '테스트 알림'] },
+      { title: 'macOS 알림 설정', description: '시스템 설정 알림 화면·화면 공유 중 알림 안내.', keywords: ['macos', 'system settings', 'permission', 'screen sharing', 'mirroring', '시스템 설정', '권한', '화면 공유', '미러링'] },
+    ],
+  },
   // Mobile — LIFE-577. 비어 있던 「원격 호스트」 그룹의 첫 섹션(폰이 tailnet 으로 이 맥에 붙는다). 아이콘 lucide Smartphone.
   {
     id: 'mobile',

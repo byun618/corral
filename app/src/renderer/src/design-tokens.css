@@ -155,6 +155,10 @@
   --primary-star: oklch(82.8% 0.189 84.429);
   /* LIFE-471 카드 안 읽음 벨 — Orca classic `FilledBellIcon text-amber-500`(Tailwind v4 amber-500). */
   --unread-bell: oklch(76.9% 0.188 70.08);
+  /* LIFE-868 기다리는 카드 — 입력 대기 주황(`--agent-dot-question`)의 알파 변형(시안 A: 테두리 45% · 칠 8%)과 「● N 대기」 글자(시안 #ffb27a 쪽 — 주황을 글자색에 섞어 밝힌다). 새 색상 0. */
+  --card-waiting-border: color-mix(in srgb, var(--agent-dot-question) 45%, transparent);
+  --card-waiting-fill: color-mix(in srgb, var(--agent-dot-question) 8%, transparent);
+  --card-waiting-text: color-mix(in srgb, var(--agent-dot-question) 60%, var(--fg));
   --lh-snug: 1.375;
   --pane-locate: oklch(70.7% 0.165 254.624);
   /* LIFE-493 탭 폭 — Orca `tab-width-rules.ts:3` 고정 180(창 1280 이상 220), 줄어도 72 까지. 접힘(compact 26)은 폐지 —

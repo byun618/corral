@@ -18,6 +18,7 @@ import type { AddressInfo, Socket } from 'node:net'
 import { WebSocketServer, type WebSocket, type RawData } from 'ws'
 import { isRecord } from '../../shared/json.js'
 import type { ChatResume, ChatSubscription } from './chat.js'
+import type { NotifySource } from './notify.js'
 import type { Device, PairingStore } from './pairing.js'
 import {
   AUTH_TIMEOUT_MS,
@@ -49,6 +50,8 @@ type Connection = {
   chat: ChatSubscription | null
   /** 쓰기 결과 받기(LIFE-582) — 인증 때 붙이고 연결이 끝날 때 뗀다. */
   input: (() => void) | null
+  /** 폰 알림 구독(LIFE-855) — 목록과 같은 보내기 직전 확인. 연결이 끝날 때 뗀다. */
+  notify: (() => void) | null
 }
 
 /** 목록 공급(LIFE-580 `feed.ts`) — 서버는 구독·해제만 안다. */
@@ -102,6 +105,8 @@ export type MobileServerDeps = {
   chat?: ChatSource
   /** 폰 쓰기(LIFE-582). 없으면 `input.*`·`question.answer`·`turn.stop` 은 `unknown_type`. */
   input?: InputSource
+  /** 폰 알림(LIFE-855). 없으면 `notify.*` 는 `unknown_type`. */
+  notify?: NotifySource
   /** 시험만 줄인다. */
   authTimeoutMs?: number
   /** 시험만 줄인다 — 생존 확인 주기·무수신 마감(E3). */
@@ -265,7 +270,7 @@ export class MobileServer {
 
   private accept(input: { ws: WebSocket }): void {
     const { ws } = input
-    const connection: Connection = { ws, deviceId: null, timer: null, closing: false, lastSeenAt: Date.now(), unsubscribe: null, chat: null, input: null }
+    const connection: Connection = { ws, deviceId: null, timer: null, closing: false, lastSeenAt: Date.now(), unsubscribe: null, chat: null, input: null, notify: null }
     connection.timer = setTimeout(() => this.reject(connection, 'auth_timeout', CLOSE.authTimeout), this.deps.authTimeoutMs ?? AUTH_TIMEOUT_MS)
     this.connections.add(connection)
     ws.on('message', (data, isBinary) => {
@@ -326,6 +331,14 @@ export class MobileServer {
         case 'input.pending':
           if (input === undefined) return this.send(connection.ws, { type: 'error', code: 'unknown_type', message: errorText('unknown_type') })
           return input.pending({ device })
+        case 'notify.subscribe':
+          return this.subscribeNotify({ connection, since: message.since })
+        case 'notify.filter': {
+          const notify = this.deps.notify
+          if (notify === undefined) return this.send(connection.ws, { type: 'error', code: 'unknown_type', message: errorText('unknown_type') })
+          const result = notify.setFilter({ device, filter: { awayOnly: message.awayOnly, inputOnly: message.inputOnly } })
+          return this.send(connection.ws, { type: 'notify.filter', ok: result.ok, awayOnly: result.filter.awayOnly, inputOnly: result.filter.inputOnly })
+        }
         case 'ping':
           return this.send(connection.ws, { type: 'pong', id: message.id, at: Date.now() })
         case 'list.subscribe':
@@ -395,6 +408,8 @@ export class MobileServer {
       case 'question.answer':
       case 'turn.stop':
       case 'input.pending':
+      case 'notify.subscribe':
+      case 'notify.filter':
       case 'unknown':
         return this.reject(connection, 'not_authenticated', CLOSE.unauthorized)
     }
@@ -442,6 +457,30 @@ export class MobileServer {
     this.deps.log('mobile.chat_open', { device: deviceId })
   }
 
+  /**
+   * 폰 알림 구독(LIFE-855 C5) — 목록과 같은 보내기 직전 확인(닫는 중·기기 해지). 다시 보내면 이전 구독을 끊는다.
+   * 기기 필터는 허브가 보낼 때 그 기기 값으로 건다 — 여기서는 기기 id 만 넘긴다.
+   */
+  private subscribeNotify(input: { connection: Connection; since: { epoch: string; seq: number } | null }): void {
+    const { connection } = input
+    const notify = this.deps.notify
+    if (notify === undefined) return this.send(connection.ws, { type: 'error', code: 'unknown_type', message: errorText('unknown_type') })
+    const previous = connection.notify
+    connection.notify = null
+    previous?.()
+    const deviceId = connection.deviceId
+    if (deviceId === null) return
+    connection.notify = notify.subscribe({
+      device: deviceId,
+      since: input.since,
+      sink: (text) => {
+        if (connection.closing || connection.ws.readyState !== connection.ws.OPEN) return
+        if (!this.deps.pairing.has(deviceId)) return this.reject(connection, 'revoked', CLOSE.revoked)
+        connection.ws.send(text)
+      },
+    })
+  }
+
   private unsubscribeChat(connection: Connection): void {
     const chat = connection.chat
     connection.chat = null
@@ -457,6 +496,9 @@ export class MobileServer {
     const detach = connection.input
     connection.input = null
     detach?.()
+    const stopNotify = connection.notify
+    connection.notify = null
+    stopNotify?.()
   }
 
   /** 같은 기기의 이전 연결을 닫는다(E3) — 다른 기기 연결은 건드리지 않는다. */
@@ -491,8 +533,10 @@ export class MobileServer {
   }
 
   /** 인증 뒤 응답 전용 — 맥 이름이 여기 실린다(인증 전 응답·오류에는 없다). */
-  private versions(): { protocol: number; server: { app: 'corral'; version: string; macName: string } } {
-    return { protocol: PROTOCOL_VERSION, server: { app: 'corral', version: this.deps.appVersion, macName: this.deps.macName() } }
+  private versions(): { protocol: number; server: { app: 'corral'; version: string; macName: string; features: string[] } } {
+    // `features`(LIFE-855) — 새 폰이 옛 맥에 모르는 메시지(`notify.*`)를 보내 `unknown_type` 이 다른 기능의 실패로 읽히지 않게, 받는 기능을 알린다.
+    const features = this.deps.notify === undefined ? [] : ['notify']
+    return { protocol: PROTOCOL_VERSION, server: { app: 'corral', version: this.deps.appVersion, macName: this.deps.macName(), features } }
   }
 
   private rejectProtocol(connection: Connection): void {

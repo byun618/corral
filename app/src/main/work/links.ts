@@ -548,7 +548,8 @@ export class WorkLinks {
     const session = sessionOf(pane)
     const blockedReason = pane.agentStatus === 'blocked' ? pane.agentState.blockedReason : null
     const hasQuestions = digest.pendingQuestions !== null && digest.pendingQuestions.length > 0
-    // 질문 대기 판정은 `agentDot` 과 같다 — 빈 목록은 질문이 아니다(R1-N). 권한 대기도 사람이 답할 대기라 남기되 이유를 다르게 단다.
+    // 활동 기록은 지문의 대기 질문을 **상태와 무관하게 직접** 본다 — 빈 목록은 질문이 아니다(R1-N). 권한 대기도 사람이 답할 대기라 남기되 이유를 다르게 단다.
+    // 화면 점(`agentDot`)과는 다르다: 점은 질문을 낸 프로세스가 사라진 뒤 재개된 세션의 남은 질문을 빼지만(LIFE-867 C3ⓔ), 이 기록은 그 질문도 남긴다(base 동작 그대로).
     if (hasQuestions || blockedReason === 'question' || blockedReason === 'permission') {
       const { text, reason } = waitingQuestion({ blockedReason, pendingQuestions: digest.pendingQuestions })
       // 열쇠(R1-L): 본문이 있으면 세션 + 본문 — 기다리는 동안 기록이 자라 시각이 움직여도 같다(같은 세션의 같은 본문 재질문은 하나로 합친다).

@@ -424,3 +424,20 @@ describe('r1 fix1 A9·A10 — 같은 이름 칸의 뜻 · 오류 문구', () => 
     expect(title.error?.message).toMatch(/empty title/)
   }, 30_000)
 })
+
+describe('LIFE-897 C3 새 기본 종류 — 실제 CLI · 격리 런타임', () => {
+  it('체크포인트 → 버그 → 작업 사슬 성공, 버그 아래 체크포인트는 work_rejected', async () => {
+    const data = userData()
+    const space = seed({ data })
+    await runtimeOn(data)
+    const checkpoint = itemOf(await ok(data, 'work', 'create', '--space', space, '--kind', 'checkpoint', '--title', 'Checkpoint'))
+    const bug = itemOf(await ok(data, 'work', 'create', '--space', space, '--kind', 'bug', '--title', 'Bug', '--parent', 'DEMO-1'))
+    const task = itemOf(await ok(data, 'work', 'create', '--space', space, '--kind', 'task', '--title', 'Task', '--parent', 'DEMO-2'))
+    expect([checkpoint.key, bug.key, task.key]).toEqual(['DEMO-1', 'DEMO-2', 'DEMO-3'])
+    expect([bug.parentId, task.parentId]).toEqual([checkpoint.id, bug.id])
+    const run = await corral(data, 'work', 'create', '--space', space, '--kind', 'checkpoint', '--title', 'x', '--parent', 'DEMO-2', '--json')
+    expect(run.code).toBe(1)
+    expect(jsonOf(run)).toMatchObject({ ok: false, error: { code: 'work_rejected', message: '버그 아래에는 체크포인트 를 만들 수 없습니다.' } })
+    expect(await ok(data, 'work', 'list', '--space', space)).toMatchObject({ items: [{ key: 'DEMO-1' }, { key: 'DEMO-2' }, { key: 'DEMO-3' }], nextCursor: null })
+  }, 60_000)
+})

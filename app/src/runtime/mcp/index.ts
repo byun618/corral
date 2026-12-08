@@ -66,7 +66,7 @@ export const MCP_TOOLS: Tool[] = [
   { name: 'issue_by_key', description: 'Get one local item by its key such as DEMO-1 (prefix is case-insensitive).', fields: [{ name: 'key', type: 'string', required: true, minLength: 1, description: 'Item key, PREFIX-NUMBER.' }],
     map: (args) => ({ command: 'work get', flags: {}, args: [str(args, 'key') ?? ''] }) },
   { name: 'issue_create', description: 'Create a local item. Not idempotent: if the outcome is unknown, look it up before retrying.',
-    fields: [spaceKey, { name: 'title', type: 'string', required: true, minLength: 1, description: 'Title.' }, { name: 'kind', type: 'string', required: true, minLength: 1, description: 'Kind key of the space (status_list kinds), e.g. task, bug, epic.' },
+    fields: [spaceKey, { name: 'title', type: 'string', required: true, minLength: 1, description: 'Title.' }, { name: 'kind', type: 'string', required: true, minLength: 1, description: 'Kind key of the space (status_list kinds), e.g. task, bug, checkpoint, epic.' },
       { name: 'description', type: 'string', nullable: true, description: 'Body (markdown).' }, { name: 'priority', type: 'string', nullable: true, values: WORK_PRIORITIES, description: 'Priority.' },
       { name: 'parentId', type: 'string', nullable: true, minLength: 1, description: 'Parent item id (or key); the parent kind must allow this kind.' }, { name: 'onBoard', type: 'boolean', description: 'true = board (default), false = backlog.' },
       { name: 'categoryKey', type: 'string', values: CATEGORIES, description: 'Start in the first status of this category.' }, { name: 'statusKey', type: 'string', minLength: 1, description: 'Start in this status key (status_list). Not with categoryKey.' }],

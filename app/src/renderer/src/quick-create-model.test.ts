@@ -98,3 +98,26 @@ describe('LIFE-605 C8 받지 않는 칸(accepts)', () => {
     expect(submitProblem({ form: { ...filled, body: '', priority: null }, meta: ready({ body: false, priority: false }) })).toBeNull()
   })
 })
+
+describe('LIFE-897 C6 로컬 기본 종류 — 만들기 기본 종류·부모 후보', () => {
+  const localKinds: WorkKind[] = [
+    { key: 'epic', label: '에픽', childKinds: ['task', 'bug', 'checkpoint'] },
+    { key: 'checkpoint', label: '체크포인트', childKinds: ['task', 'bug'] },
+    { key: 'task', label: '작업', childKinds: [] },
+    { key: 'bug', label: '버그', childKinds: ['task'] },
+  ]
+  const [epicKind, checkpointKind, taskKind, bugKind] = localKinds
+  if (epicKind === undefined || checkpointKind === undefined || taskKind === undefined || bugKind === undefined) throw new Error('kinds')
+  const items = [item('e1', epicKind), item('c1', checkpointKind), item('t1', taskKind), item('b1', bugKind)]
+
+  it('기본 종류 = 작업', () => {
+    expect(defaultKind(localKinds)?.key).toBe('task')
+  })
+
+  it('부모 후보 — 작업: 에픽·체크포인트·버그 / 체크포인트: 에픽 / 버그: 에픽·체크포인트 / 에픽: 없음', () => {
+    expect(parentCandidates({ items, kindKey: 'task' }).map((entry) => entry.id)).toEqual(['e1', 'c1', 'b1'])
+    expect(parentCandidates({ items, kindKey: 'checkpoint' }).map((entry) => entry.id)).toEqual(['e1'])
+    expect(parentCandidates({ items, kindKey: 'bug' }).map((entry) => entry.id)).toEqual(['e1', 'c1'])
+    expect(parentCandidates({ items, kindKey: 'epic' })).toEqual([])
+  })
+})

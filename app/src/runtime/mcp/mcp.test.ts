@@ -461,3 +461,16 @@ describe('r3 E2 — dueAt 지움은 null 만', () => {
     expect((await client.call('issue_by_key', { key: 'DEMO-1' })).body).toMatchObject({ item: { dueAt: null } })
   }, 30_000)
 })
+
+describe('LIFE-897 C3 새 기본 종류 — MCP issue_create', () => {
+  it('kind checkpoint 만들기 성공, 그 아래 bug 성공', async () => {
+    const data = userData()
+    const space = seed(data)
+    await runtimeOn(data)
+    const client = await Client.start(data)
+    const checkpoint = await client.call('issue_create', { spaceKey: space, title: 'Checkpoint', kind: 'checkpoint' })
+    expect(checkpoint).toMatchObject({ isError: false, body: { item: { key: 'DEMO-1', kind: { key: 'checkpoint', label: '체크포인트', childKinds: ['task', 'bug'] } } } })
+    const parentId = JSON.parse(JSON.stringify(checkpoint.body)).item.id
+    expect(await client.call('issue_create', { spaceKey: space, title: 'Bug', kind: 'bug', parentId })).toMatchObject({ isError: false, body: { item: { key: 'DEMO-2', parentId } } })
+  }, 30_000)
+})

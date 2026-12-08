@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { WorkCall, WorkRequest, WorkSettingsState } from '../../../shared/work.js'
+import type { WorkCall, WorkRequest } from '../../../shared/work.js'
 import { startRuntime } from '../../../runtime/server.js'
 import { LOCAL_DB_FILE, openLocalDb } from '../../../runtime/local-work/db.js'
 import { LocalWorkStore } from '../../../runtime/local-work/store.js'
@@ -75,16 +75,14 @@ async function rig(): Promise<{ calls: WorkCall[] }> {
   const connectionId = harness.store.data.connections.find((row) => row.sourceId === 'local')?.id
   if (connectionId === undefined) throw new Error('기본 로컬 연결이 없다')
   const calls: WorkCall[] = []
-  let listener: (value: WorkSettingsState) => void = () => {}
   Reflect.set(window, 'corral', {
     getUiPrefs: async () => ({ tasksPage: { space: { kind: 'space', connectionId, spaceKey }, view: 'board' } }),
     setUiPrefs: () => {},
     getWorkSettings: async () => harness.service.settings(),
-    onWorkSettings: (next: (value: WorkSettingsState) => void) => { listener = next; return () => {} },
+    onWorkSettings: () => () => {},
     workRequest: (request: WorkRequest) => { calls.push(request.call); return harness.service.request(request) },
     workActivity: async (query: unknown) => harness.service.activity(query),
   })
-  cleanups.push(() => { listener = () => {} })
   act(() => root.render(createElement(TasksPageInPanel, { open: true, repos: [], activeRepoRoot: null, shortcut: '⌘I', yieldKeys: false, onClose: () => {}, onOpenSettings: () => {}, onOpenWorktree: () => {} })))
   await settle(24)
   return { calls }

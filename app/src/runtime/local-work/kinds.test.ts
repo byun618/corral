@@ -126,11 +126,12 @@ function v1Fixture(file: string): { oldSpace: string; variants: Record<string, s
   const loose = create({ store, input: { spaceKey: oldSpace, kindKey: 'task' } })
   expect(store.answer({ call: { op: 'changeStatus', itemId: loose.id, statusKey: 'in_progress', ifVersion: null }, writeId: null })).toMatchObject({ ok: true })
   const change = ({ spaceKey, edit }: { spaceKey: string; edit: (kinds: KindRow[]) => KindRow[] }): void => plantKinds({ db: db.db, spaceKey, kinds: edit(oldKindRows(spaceKey)) })
-  const variants: Record<string, string> = { label: space({ store, prefix: 'LBL' }), childKinds: space({ store, prefix: 'CHD' }), position: space({ store, prefix: 'POS' }), extraRow: space({ store, prefix: 'EXT' }) }
+  const variants: Record<string, string> = { label: space({ store, prefix: 'LBL' }), childKinds: space({ store, prefix: 'CHD' }), position: space({ store, prefix: 'POS' }), extraRow: space({ store, prefix: 'EXT' }), key: space({ store, prefix: 'KEY' }) }
   change({ spaceKey: variants.label ?? '', edit: (kinds) => kinds.map((kind) => (kind.key === 'task' ? { ...kind, label: '할 일' } : kind)) })
   change({ spaceKey: variants.childKinds ?? '', edit: (kinds) => kinds.map((kind) => (kind.key === 'epic' ? { ...kind, childKinds: '["task"]' } : kind)) })
   change({ spaceKey: variants.position ?? '', edit: (kinds) => kinds.map((kind) => (kind.key === 'bug' ? { ...kind, position: 3 } : kind)) })
   change({ spaceKey: variants.extraRow ?? '', edit: (kinds) => [...kinds, { id: `${variants.extraRow}-story`, key: 'story', label: '스토리', childKinds: '[]', position: 3 }] })
+  change({ spaceKey: variants.key ?? '', edit: (kinds) => kinds.map((kind) => (kind.key === 'bug' ? { ...kind, key: 'defect' } : kind)) })
   db.db.close()
   return { oldSpace, variants }
 }
@@ -146,7 +147,7 @@ function snapshot({ db, spaceKeys }: { db: DatabaseSync; spaceKeys: string[] }) 
 }
 
 describe('LIFE-897 C4 이전 V2 — 옛 기본값 그대로인 스페이스만 올린다', () => {
-  it('ⓐⓑ V1 DB 를 V2 로 열면 user_version 2, 옛 기본값 스페이스만 새 4행(기존 3행 id 유지), 일감·번호·변경 기록 수는 그대로, 한 축씩 다른 스페이스 넷은 바이트 동일', () => {
+  it('ⓐⓑ V1 DB 를 V2 로 열면 user_version 2, 옛 기본값 스페이스만 새 4행(기존 3행 id 유지), 일감·번호·변경 기록 수는 그대로, 한 축씩 다른 스페이스 다섯은 바이트 동일', () => {
     const file = tempFile()
     const { oldSpace, variants } = v1Fixture(file)
     const variantKeys = Object.values(variants)
@@ -173,12 +174,40 @@ describe('LIFE-897 C4 이전 V2 — 옛 기본값 그대로인 스페이스만 �
     expect(after.kinds[variants.childKinds ?? '']).toEqual(before.kinds[variants.childKinds ?? ''])
     expect(after.kinds[variants.position ?? '']).toEqual(before.kinds[variants.position ?? ''])
     expect(after.kinds[variants.extraRow ?? '']).toEqual(before.kinds[variants.extraRow ?? ''])
+    expect(after.kinds[variants.key ?? '']).toEqual(before.kinds[variants.key ?? ''])
   })
 
   it('ⓑ 한 축씩 다른 스페이스는 각자 따로 봐도 그대로 — 라벨', () => expectUntouched('label'))
   it('ⓑ 한 축씩 다른 스페이스는 각자 따로 봐도 그대로 — child_kinds', () => expectUntouched('childKinds'))
   it('ⓑ 한 축씩 다른 스페이스는 각자 따로 봐도 그대로 — position', () => expectUntouched('position'))
   it('ⓑ 한 축씩 다른 스페이스는 각자 따로 봐도 그대로 — 행 하나 더', () => expectUntouched('extraRow'))
+  it('ⓑ 한 축씩 다른 스페이스는 각자 따로 봐도 그대로 — 키', () => expectUntouched('key'))
+
+  it('ⓕ V2 가 중간에 던지면 열기는 거절되고 user_version 1·kinds 3행·기존 id 그대로·checkpoint 0', () => {
+    const file = tempFile()
+    const v1 = open({ file, v1Only: true })
+    const spaceKeys = [space({ store: v1.store, prefix: 'ONE' }), space({ store: v1.store, prefix: 'TWO' })]
+    for (const spaceKey of spaceKeys) plantKinds({ db: v1.db.db, spaceKey, kinds: oldKindRows(spaceKey) })
+    v1.db.db.close()
+    const [first, second] = LOCAL_MIGRATIONS
+    if (first === undefined || second === undefined) throw new Error('migrations')
+    const failing = { up: (db: DatabaseSync) => { second.up(db); throw new Error('injected after V2') } }
+    expect(() => openLocalDb({ file, migrations: [first, failing] })).toThrow(/injected after V2/)
+    const raw = new DatabaseSync(file)
+    try {
+      expect(rows({ db: raw, sql: 'PRAGMA user_version' })[0]?.user_version).toBe(1)
+      for (const spaceKey of spaceKeys) {
+        expect(rows({ db: raw, sql: 'SELECT id, key, label, child_kinds, position FROM kinds WHERE space_id = ? ORDER BY position', params: [spaceKey] })).toEqual([
+          { id: `${spaceKey}-epic`, key: 'epic', label: '에픽', child_kinds: '["task","bug"]', position: 0 },
+          { id: `${spaceKey}-task`, key: 'task', label: '작업', child_kinds: '[]', position: 1 },
+          { id: `${spaceKey}-bug`, key: 'bug', label: '버그', child_kinds: '[]', position: 2 },
+        ])
+      }
+      expect(rows({ db: raw, sql: "SELECT COUNT(*) AS n FROM kinds WHERE key = 'checkpoint'" })[0]?.n).toBe(0)
+    } finally {
+      raw.close()
+    }
+  })
 
   it('ⓒ 다시 열기는 아무것도 바꾸지 않는다', () => {
     const file = tempFile()

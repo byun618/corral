@@ -66,6 +66,7 @@ import {
   type TasksFilters,
   type TasksGroup,
   type TasksRow,
+  type TasksSpace,
   type TasksView,
   type WorkingTree,
 } from '../tasks-model.js'
@@ -81,6 +82,7 @@ import type { WorkRepoDefault } from '../../../shared/work.js'
 import { InlineAddSlot, QuickCreateModal } from './QuickCreate.js'
 import { useQuickCreate } from '../hooks/useQuickCreate.js'
 import { useParentLookup } from '../hooks/useParentLookup.js'
+import { SpaceCreateForm, takenPrefixes } from './SpaceCreateForm.js'
 
 /** 사이드바 작업 줄이 여는 작업 — `itemId` 를 모르면(자동 링크) 키로 찾는다. */
 export type TasksFocus = { seq: number; connectionId: string; itemId: string | null; key: string }
@@ -109,6 +111,15 @@ const NO_TRANSITION = '워크플로에 이 전이가 없습니다'
 /** 묶기=부모 에서 다른 레인으로 놓기 — 부모 바꾸기는 이번 범위 밖이다(LIFE-745 C6, 쓰기 0). */
 const LANE_LOCKED = '부모 바꾸기는 상세에서 — 다른 부모 줄로는 옮길 수 없습니다'
 const BUSY = '앞 변경을 출처가 확인하는 중…'
+
+/** 첫 실행 빈 화면(LIFE-860 C7ⓐ) — 비개발자 문(C8). */
+const FIRST_SPACE_COPY = {
+  title: '첫 스페이스를 만들어 보세요',
+  body: '스페이스는 일감을 모아 두는 곳입니다. 이름을 정하면 일감 번호 앞에 붙일 접두사를 추천해 드립니다.',
+  action: '스페이스 만들기',
+}
+/** 연결이 없을 때(C7ⓓ · H6) — 어느 출처든 같은 말(붙여넣을 것을 전제하지 않는다). */
+const NO_CONNECTION_BODY = '설정 › 연결에서 작업 출처를 연결하면 작업을 볼 수 있습니다.'
 
 const EMPTY_COPY: Record<EmptyCause, { title: string; body: string }> = {
   space: { title: '이 스페이스는 비어 있습니다', body: '출처에서 작업을 만들면 여기에 나타납니다.' },
@@ -390,13 +401,30 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     },
   })
   const createBlocked = creator.blockedReason()
+  // 스페이스 만들기 폼(LIFE-860) — 스페이스 메뉴의 「+ 스페이스 만들기」 · 첫 실행 빈 화면이 연다. `origin` = 폼을 연 때의 스페이스(만든 뒤 전환의 적용 조건 — useTasksPage `adoptSpace`).
+  const [spaceCreate, setSpaceCreate] = useState<{ connectionId: string; origin: TasksSpace | null } | null>(null)
+  const openSpaceCreate = (connectionId: string): void => {
+    setMenu(null)
+    setSpaceCreate({ connectionId, origin: space })
+  }
+  const spaceCreateConnection = spaceCreate === null ? null : settings?.connections.find((connection) => connection.id === spaceCreate.connectionId) ?? null
+  /** 이 연결에서 스페이스를 만들 수 있나 — 능력이 켜져 있고 목록을 안다(추천이 기존 접두사와 겹치지 않게). */
+  const canCreateSpace = (connectionId: string): boolean => {
+    const connection = settings?.connections.find((entry) => entry.id === connectionId)
+    return connection !== undefined && connection.capabilities?.spaceCreate.state === 'on' && connection.spaces !== null
+  }
+  /** 폼이 만들기 답을 기다리는 중 — 그동안 배경 클릭으로 닫지 않는다(답·전환을 버리지 않게, LIFE-860 r1 H). */
+  const [spaceCreateBusy, setSpaceCreateBusy] = useState(false)
   // 페이지가 닫히면 만들기 모달·인라인 입력도 닫는다 — 보이지 않는 모달이 앱의 Esc 를 가로채지 않게(R1-I). 글은 초안으로 남는다.
+  // 스페이스 만들기 모달도 같다(LIFE-860 r1 A) — 남으면 `overlay` 가 참으로 남아 앱 단축키·터미널 포커스를 막는다. 답이 늦게 오면 폼이 없어 버려지고, 전환도 `adoptSpace` 의 열림 조건이 버린다.
   const closeCreate = creator.close
   const closeInline = creator.closeInline
   useEffect(() => {
     if (open) return
     closeCreate()
     closeInline()
+    setSpaceCreate(null)
+    setSpaceCreateBusy(false)
   }, [open, closeCreate, closeInline])
 
   // 끄는 행 — 끌기 id 는 `(연결, 작업 id)`(R1-L). 놓기 판정은 이 행을 **인자로** 받는다(R1-A: 놓기 전에 지우면 판정이 idle 로 끝났다).
@@ -540,7 +568,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   // --- 키 (C4) ---
   const viewsRef = useRef(views)
   viewsRef.current = views
-  const overlay = creator.modal !== null || starter.open
+  const overlay = creator.modal !== null || starter.open || spaceCreate !== null
   // 상세는 **선택이 있는 한 마운트를 유지**한다(r1 지적 1 — 패널 숨기기·보기 전환에 코멘트·본문 초안을 잃지 않게). 보이지 않는 동안은 host 를 hidden + inert 로
   // 두어 포커스·Tab·읽기 대상이 되지 않는다(읽기는 `detailMounted` 가 막는다, A5). 만들기·시작 모달이 열린 동안도 host 는 inert(r1 지적 4 — 옛 aside 는 `.tasks-main` 안이라 inert 였다).
   const detailHidden = selectedId !== null && !detailMounted
@@ -690,7 +718,14 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   })
 
   // --- 본문 ---
-  const noConnection = settings !== null && settings.connections.length === 0
+  // 자격 없는 연결(로컬)에 스페이스가 하나도 없으면 연결이 없는 것과 같다 — base 와 같은 안내·「연결 설정 열기」(LIFE-859 r1 판정 D).
+  // 스페이스 목록을 아직 모르면(null) 그 연결은 있는 것으로 본다. 로컬 스페이스 만들기 안내는 LIFE-860.
+  const tokenless = (sourceId: string): boolean => settings?.sources.find((source) => source.id === sourceId)?.credential === 'none'
+  const noSpaces = settings !== null && settings.connections.every((connection) => tokenless(connection.sourceId) && connection.spaces !== null && connection.spaces.length === 0)
+  // 첫 실행(LIFE-860 C7) — 연결이 자격 없는 것(로컬)뿐이고, 그 목록을 다 알며 스페이스가 0 이고, 스페이스를 만들 수 있으면 「연결 없음」 대신 만들기를 안내한다.
+  // LA·Jira 연결이 하나라도 있으면(ⓒ) 또는 목록을 아직 모르면(ⓑ) 여기 오지 않는다 — `noSpaces` 가 거짓이다.
+  const firstSpace = noSpaces && settings !== null ? settings.connections.find((connection) => connection.capabilities?.spaceCreate.state === 'on') ?? null : null
+  const noConnection = noSpaces && firstSpace === null
   const loading = (load.phase === 'loading' && load.data.length === 0) || page.choosing
   const total = view === 'working' ? workingInSpace.length : rows.length
   // 백로그는 화면에 그리는 `shelved` 를 센다 — `filtered` 를 세도 결과는 같지만(숨김뿐인 0 은 `shelvedOnly` 가 가린다) 보이는 것을 센다는 뜻을 지킨다(LIFE-702 G4).
@@ -701,15 +736,24 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const shelvedOnly = shelving && shown === 0 && rows.some((row) => isHiddenOnBoard({ item: row.item, now }))
     && !rows.some((row) => inView(row) && !isHiddenOnBoard({ item: row.item, now }))
   // 다음 쪽이 있으면 거른 결과가 0 이어도 빈 상태로 갈아 끼우지 않는다 — 「더 불러오기」·목록 도구가 남아야 한다(R2-M).
-  const empty = !noConnection && banner === null && !loading && load.phase !== 'idle' && shown === 0 && !shelvedOnly && hits.length === 0 && (view === 'working' || more?.kind !== 'cursor')
+  const empty = !noSpaces && banner === null && !loading && load.phase !== 'idle' && shown === 0 && !shelvedOnly && hits.length === 0 && (view === 'working' || more?.kind !== 'cursor')
   const cause = emptyCause({ total, afterFilter: view === 'working' ? workingAfterFilter : afterFilter, query, view })
 
   const body = ((): React.ReactNode => {
+    if (firstSpace !== null) {
+      return (
+        <div className="tasks-empty" data-tasks-empty="first-space">
+          <div className="tasks-empty-title">{FIRST_SPACE_COPY.title}</div>
+          <div className="tasks-empty-body">{FIRST_SPACE_COPY.body}</div>
+          <button type="button" className="tasks-empty-action" data-tasks-empty-create="" onClick={() => openSpaceCreate(firstSpace.id)}>{FIRST_SPACE_COPY.action}</button>
+        </div>
+      )
+    }
     if (noConnection) {
       return (
         <div className="tasks-empty" data-tasks-empty="no-connection">
           <div className="tasks-empty-title">연결된 작업 출처가 없습니다</div>
-          <div className="tasks-empty-body">설정 › 연결에서 토큰을 붙여넣으면 작업을 볼 수 있습니다.</div>
+          <div className="tasks-empty-body">{NO_CONNECTION_BODY}</div>
           <button type="button" className="tasks-empty-action" onClick={onOpenSettings}>연결 설정 열기</button>
         </div>
       )
@@ -846,6 +890,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
                       </button>
                     )
                   })}
+                  {canCreateSpace(group.connectionId) ? (
+                    <button type="button" className="tasks-menu-row is-link" data-space-create-open={group.connectionId} onClick={() => openSpaceCreate(group.connectionId)}>+ 스페이스 만들기</button>
+                  ) : null}
                 </div>
               ))}
               <div className="tasks-menu-sep" />
@@ -973,6 +1020,23 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       <div ref={fullSlotRef} className="tasks-detail-full-slot" data-detail-full-slot="" />
       </div>
       <QuickCreateModal model={creator} yieldKeys={yieldKeys} />
+      {spaceCreate !== null && spaceCreateConnection !== null ? (
+        <div className="modal-scrim" data-modal-scrim="" data-space-create-modal="" onClick={() => { if (!spaceCreateBusy) setSpaceCreate(null) }}>
+          <div className="modal modal-create" role="dialog" aria-label="스페이스 만들기" onClick={(event) => event.stopPropagation()}>
+            <SpaceCreateForm
+              connectionId={spaceCreate.connectionId}
+              taken={takenPrefixes(spaceCreateConnection.spaces)}
+              onBusyChange={setSpaceCreateBusy}
+              onCancel={() => setSpaceCreate(null)}
+              onCreated={(created) => {
+                setSpaceCreate(null)
+                setSpaceCreateBusy(false)
+                page.adoptSpace({ connectionId: spaceCreate.connectionId, spaceKey: created.key, origin: spaceCreate.origin })
+              }}
+            />
+          </div>
+        </div>
+      ) : null}
       {createPortal(
         <WorkLinksContext.Provider value={links}>
           {selectedId !== null ? (

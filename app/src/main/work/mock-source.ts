@@ -61,6 +61,7 @@ export const MOCK_DESCRIPTOR: WorkSourceDescriptor = {
   tokenPrefix: MOCK_TOKEN_PREFIX,
   keyPattern: '[A-Z][A-Z0-9]*-\\d+',
   queryPattern: null,
+  credential: 'token',
 }
 
 /** 토큰에서 읽는 행동 (LIFE-601) — 격리 실행 전용. 없으면 평시. */
@@ -143,6 +144,7 @@ export const MOCK_CAPABILITIES: WorkCapabilities = {
   resolution: { state: 'on' },
   // LIFE-605 — 질의 검색은 Jira 출처만(모의는 숨김, 계약 묶음이 꺼진 쪽을 본다).
   querySearch: { state: 'hidden' },
+  spaceCreate: { state: 'hidden' },
 }
 
 const PAIR: Record<WorkRelationKind, WorkRelationKind> = {
@@ -507,6 +509,8 @@ export class MockSource implements WorkSourceClient {
       }
       case 'searchItems':
         return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에는 질의 검색이 없습니다.' }) }
+      case 'createSpace':
+        return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에는 스페이스 만들기가 없습니다.' }) }
       case 'listHistory': {
         if (this.item(call.itemId) === null) return rejected('없는 작업입니다.')
         return { ok: true, result: { op: 'listHistory', entries: [...(this.state.history[call.itemId] ?? [])] } }

@@ -63,9 +63,10 @@ const DEFAULT_STATUSES: { key: string; label: string; category: WorkCategory }[]
   { key: 'done', label: '완료', category: 'done' },
 ]
 const DEFAULT_KINDS: WorkKind[] = [
-  { key: 'epic', label: '에픽', childKinds: ['task', 'bug'] },
+  { key: 'epic', label: '에픽', childKinds: ['task', 'bug', 'checkpoint'] },
+  { key: 'checkpoint', label: '체크포인트', childKinds: ['task', 'bug'] },
   { key: 'task', label: '작업', childKinds: [] },
-  { key: 'bug', label: '버그', childKinds: [] },
+  { key: 'bug', label: '버그', childKinds: ['task'] },
 ]
 
 type Row = Record<string, SQLOutputValue>

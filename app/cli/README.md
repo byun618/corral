@@ -482,7 +482,7 @@ Nine `work` commands read and change the local work source (the spaces and items
 - `work status <KEY|ID> (--to KEY | --to-label LABEL | --to-category CATEGORY) [--resolution completed|cancelled] [--if-version VALUE]`
 - `work comment <KEY|ID> (--body VALUE | --stdin)`
 
-An item is named by its key (`DEMO-1`; the prefix is case-insensitive) or by its id. A space is named by the `key` that `work spaces` prints — today that is the space id; a source whose spaces carry a prefix field (`keyPrefix`) also accepts the space prefix. `--kind` defaults to `task`; a child needs a parent whose kind allows it (`epic` takes `task` and `bug`). `work list` returns 100 items a page; pass `nextCursor` back as `--cursor`. Output is the corral work contract (`--json` wraps it as `result` in one JSON document). With `SPACE` set to a key from `corral work spaces`:
+An item is named by its key (`DEMO-1`; the prefix is case-insensitive) or by its id. A space is named by the `key` that `work spaces` prints — today that is the space id; a source whose spaces carry a prefix field (`keyPrefix`) also accepts the space prefix. `--kind` defaults to `task`; a child needs a parent whose kind allows it (`epic` takes `task`, `bug` and `checkpoint`; `checkpoint` takes `task` and `bug`; `bug` takes `task`; `task` takes none). `work list` returns 100 items a page; pass `nextCursor` back as `--cursor`. Output is the corral work contract (`--json` wraps it as `result` in one JSON document). With `SPACE` set to a key from `corral work spaces`:
 
 <!-- doc-run: work-ok -->
 ```sh

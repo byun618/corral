@@ -5,6 +5,7 @@
 // - 변경 기록(`changes`)은 기기 id · 기기 안 순번을 싣는다 — 순번은 메타 `device_seq` 에서 받아 같은 트랜잭션에서 올린다(재기동을 넘겨 단조 증가).
 // - 접두사는 전체 유일(대소문자 무시). `LIFE` 예약은 저장소의 스페이스 넣기가 거절한다(`store.ts` — 스키마 제약이 아니라 이 판의 규칙).
 
+import { randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 
 export type LocalMigration = { up: (db: DatabaseSync) => void }
@@ -115,4 +116,32 @@ CREATE TABLE work_links (
 ) STRICT;
 `
 
-export const LOCAL_MIGRATIONS: LocalMigration[] = [{ up: (db) => db.exec(V1) }]
+/** V2 의 대상 — V1 시절 기본 종류 3행(position 순). 이 값과 행 수·키·라벨·child_kinds 문자열·position 이 모두 같은 스페이스만 올린다(LIFE-897). */
+const V1_DEFAULT_KINDS = [
+  { key: 'epic', label: '에픽', childKinds: '["task","bug"]' },
+  { key: 'task', label: '작업', childKinds: '[]' },
+  { key: 'bug', label: '버그', childKinds: '[]' },
+]
+
+/**
+ * V2 (LIFE-897) — 옛 기본 종류 그대로인 스페이스를 새 기본 종류(에픽 → 작업·버그·체크포인트 / 체크포인트 → 작업·버그 / 버그 → 작업)로 올린다.
+ * 값은 여기 얼린다(store 의 기본값이 뒤에 또 바뀌어도 V2 는 그대로). 기존 3행의 id 는 두고 체크포인트 행만 새로 넣는다. 일감·변경 기록은 건드리지 않는다.
+ */
+function upgradeDefaultKinds(db: DatabaseSync): void {
+  const spaceIds = db.prepare('SELECT id FROM spaces ORDER BY id').all().map((row) => row.id)
+  for (const spaceId of spaceIds) {
+    if (typeof spaceId !== 'string') continue
+    const rows = db.prepare('SELECT key, label, child_kinds, position FROM kinds WHERE space_id = ? ORDER BY position, key').all(spaceId)
+    const isV1Default = rows.length === V1_DEFAULT_KINDS.length && V1_DEFAULT_KINDS.every((kind, position) => {
+      const row = rows[position]
+      return row !== undefined && row.key === kind.key && row.label === kind.label && row.child_kinds === kind.childKinds && row.position === position
+    })
+    if (!isV1Default) continue
+    db.prepare(`UPDATE kinds SET child_kinds = '["task","bug","checkpoint"]', position = 0 WHERE space_id = ? AND key = 'epic'`).run(spaceId)
+    db.prepare(`INSERT INTO kinds (id, space_id, key, label, child_kinds, position) VALUES (?, ?, 'checkpoint', '체크포인트', '["task","bug"]', 1)`).run(randomUUID(), spaceId)
+    db.prepare(`UPDATE kinds SET child_kinds = '[]', position = 2 WHERE space_id = ? AND key = 'task'`).run(spaceId)
+    db.prepare(`UPDATE kinds SET child_kinds = '["task"]', position = 3 WHERE space_id = ? AND key = 'bug'`).run(spaceId)
+  }
+}
+
+export const LOCAL_MIGRATIONS: LocalMigration[] = [{ up: (db) => db.exec(V1) }, { up: upgradeDefaultKinds }]

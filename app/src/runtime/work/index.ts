@@ -15,12 +15,13 @@ import path from 'node:path'
 import { isRecord, safeParse } from '../../shared/json.js'
 import { readWorkCall, WORK_PRIORITIES, WORK_RELATION_KINDS, WORK_RESOLUTIONS, type WorkCall, type WorkCategory, type WorkError, type WorkItem, type WorkPlacement, type WorkResult, type WorkSpace, type WorkStatus } from '../../shared/work.js'
 import { readLinkCall } from '../local-work/link-call.js'
+import type { LocalFilter } from '../local-work/store.js'
 import { RuntimeError, reject, stringFlag, type CommandModule, type CommandSpec, type Invocation } from '../contracts.js'
 
 type WorkOutcome = { ok: true; result: WorkResult } | { ok: false; error: WorkError }
 export type WorkAnswer = (request: { call: WorkCall; writeId: string | null }) => WorkOutcome
-/** 거른 목록(LIFE-901) — 저장소의 계약 밖 읽기. id 는 푼 값, 결과는 `listItems` 모양. */
-export type WorkFilter = (filter: { spaceKey: string; cursor: string | null; kindKey?: string; parentId?: string; rootId?: string; category?: WorkCategory; placement?: WorkPlacement; query?: string }) => WorkOutcome
+/** 거른 목록(LIFE-901) — 저장소의 계약 밖 읽기. id 는 푼 값, 결과는 `listItems` 모양. 타입만 가져온다(CLI 번들에 저장소가 실리지 않는다). */
+export type WorkFilter = (filter: LocalFilter) => WorkOutcome
 export type WorkStore = { answer: WorkAnswer; filter?: WorkFilter }
 
 /** 없는 일감·스페이스 — 문서·notes·MCP 가 같은 값을 쓴다. */
@@ -39,7 +40,7 @@ const KEY_NOTE = 'An item is named by its key (DEMO-1, case-insensitive prefix) 
 const DOWN_NOTE = 'Needs a running corral runtime: when the app is not running the command is refused with runtime_unavailable (exit 1) — start it with `corral open` (app) or `corral serve` (headless). The CLI never opens the database itself.'
 const RETRY_NOTE = 'Writes are not idempotent: on a timeout or outcome "unknown" do not resend — check with `corral work get`/`corral work list` first.'
 const WRITE_ID_NOTE = '--write-id (letters, digits, _ and -, 1..64) is stored as writeId on every history row this write leaves (`corral work history`).'
-const LINK_NOTE = 'A work link is one of --worktree PATH (with optional --repo-root), --branch NAME (with optional --repo-root), --pr URL (http/https, with optional --state open|merged|closed) or --session ID (with optional --agent). The same link is kind + main value + machine. Without --machine the app\'s name for this Mac (work-machine.json in the app data) is used; when the app has not written it yet the command is refused — pass --machine.'
+const LINK_NOTE = 'A work link is one of --worktree PATH (with optional --repo-root), --branch NAME (with optional --repo-root), --pr URL (http/https, with optional --state open|merged|closed) or --session ID (with optional --agent). The same link is kind + main value + machine. Without --machine the app\'s name for this Mac (work-machine.json in the app data, written when the app starts) is used; when it is missing — for example a headless `corral serve` on data the app never opened — the command is refused: pass --machine.'
 const LINK_USAGE = '(--worktree PATH | --branch NAME | --pr URL | --session ID) [--repo-root PATH] [--state open|merged|closed] [--agent NAME] [--machine NAME]'
 const ERROR_NOTE = `Errors: ${WORK_NOT_FOUND} (no such item/space), work_conflict (--if-version is stale; resources.current holds the current item, nothing saved), work_rejected / work_invalid_request (the work contract refused the input; nothing saved).`
 
@@ -117,6 +118,8 @@ export function validateWork(inv: Invocation): void {
     case 'work list':
       oneOf({ inv, name: 'placement', values: PLACEMENTS })
       atMostOne({ inv, names: ['parent', 'root'] })
+      // 빈 거르기 값은 「전부」도 「없음」도 아니다 — MCP(minLength 1)와 같게 연결 전에 거절(LIFE-901 r1 F).
+      for (const name of ['kind', 'parent', 'root', 'query']) if (inv.flags[name] === '') reject(`--${name} must not be empty`)
       return
     case 'work relate':
       if (inv.flags.relation === undefined || inv.flags.other === undefined) reject('work relate needs --relation and --other')
@@ -153,18 +156,22 @@ export function validateWork(inv: Invocation): void {
   }
 }
 
-/** 작업 링크 플래그 — 종류 하나, 그 종류의 부가 값만. 길이·빈 값은 `readLinkCall` 이 다시 본다(연결 뒤 같은 검사). */
+/**
+ * 작업 링크 플래그 — 종류 하나, 그 종류의 부가 값만. 길이·빈 값은 `readLinkCall` 이 다시 본다(연결 뒤 같은 검사).
+ * 지우기는 값(종류 + 핵심 값 + machine)으로만 찾는다 — 부가 값은 보지도 검사하지도 않는다(LA 「부가 값은 무시」, LIFE-901 r1 G).
+ */
 function validateLink(inv: Invocation): void {
   exactlyOne({ inv, names: LINK_FLAGS })
+  const pr = inv.flags.pr
+  if (typeof pr === 'string' && !/^https?:\/\/\S/i.test(pr)) reject('--pr must be an http or https URL')
+  const machine = inv.flags.machine
+  if (typeof machine === 'string' && machine.trim().length === 0) reject('--machine must not be only whitespace')
+  if (inv.command === 'work link-remove') return
   const given = (name: string) => inv.flags[name] !== undefined
   if (given('repo-root') && !given('worktree') && !given('branch')) reject('--repo-root goes with --worktree or --branch')
   if (given('state') && !given('pr')) reject('--state goes with --pr')
   if (given('agent') && !given('session')) reject('--agent goes with --session')
   oneOf({ inv, name: 'state', values: ['open', 'merged', 'closed'] })
-  const pr = inv.flags.pr
-  if (typeof pr === 'string' && !/^https?:\/\/\S/i.test(pr)) reject('--pr must be an http or https URL')
-  const machine = inv.flags.machine
-  if (typeof machine === 'string' && machine.trim().length === 0) reject('--machine must not be only whitespace')
 }
 
 function notFound(message: string): never {
@@ -206,13 +213,13 @@ export function savedMachine(userData: string): string | null {
   return name.length > 0 ? name : null
 }
 
-/** 작업 링크 플래그 → 링크 값. 모양 검사는 `readLinkCall` 이 한다. */
-function linkOf(inv: Invocation): Record<string, unknown> {
-  const repoRoot = text(inv, 'repo-root') ?? null
-  if (inv.flags.worktree !== undefined) return { kind: 'worktree', path: text(inv, 'worktree'), repoRoot }
-  if (inv.flags.branch !== undefined) return { kind: 'branch', name: text(inv, 'branch'), repoRoot }
-  if (inv.flags.pr !== undefined) return { kind: 'pull_request', url: text(inv, 'pr'), state: text(inv, 'state') ?? null }
-  return { kind: 'agent_session', sessionId: text(inv, 'session'), agent: text(inv, 'agent') ?? null }
+/** 작업 링크 플래그 → 링크 값. 모양 검사는 `readLinkCall` 이 한다. 지우기(`extras: false`)는 부가 값을 버린다 — 판별 키에 들지 않는다. */
+function linkOf({ inv, extras }: { inv: Invocation; extras: boolean }): Record<string, unknown> {
+  const extra = (name: string): string | null => extras ? text(inv, name) ?? null : null
+  if (inv.flags.worktree !== undefined) return { kind: 'worktree', path: text(inv, 'worktree'), repoRoot: extra('repo-root') }
+  if (inv.flags.branch !== undefined) return { kind: 'branch', name: text(inv, 'branch'), repoRoot: extra('repo-root') }
+  if (inv.flags.pr !== undefined) return { kind: 'pull_request', url: text(inv, 'pr'), state: extra('state') }
+  return { kind: 'agent_session', sessionId: text(inv, 'session'), agent: extra('agent') }
 }
 
 function invalid(message: string): never {
@@ -280,9 +287,9 @@ export function workModule(store?: WorkStore): CommandModule {
   }
   const workLink = (inv: Invocation, userData: string): WorkResult => {
     const target = item(inv.args[0] ?? '')
-    const machine = text(inv, 'machine') ?? savedMachine(userData) ?? invalid('This Mac has no saved machine name yet (the app writes it when it first links a worktree) — pass --machine NAME.')
+    const machine = text(inv, 'machine') ?? savedMachine(userData) ?? invalid('No saved name for this Mac in the app data (the app records it when it starts; a headless `corral serve` on data the app never opened has none) — pass --machine NAME.')
     const op = inv.command === 'work link-add' ? 'saveWorkLink' : 'removeWorkLink'
-    return ask({ op, itemId: target.id, link: linkOf(inv), machine, ...(op === 'saveWorkLink' ? { repo: text(inv, 'repo') ?? null } : {}) })
+    return ask({ op, itemId: target.id, link: linkOf({ inv, extras: op === 'saveWorkLink' }), machine, ...(op === 'saveWorkLink' ? { repo: text(inv, 'repo') ?? null } : {}) })
   }
   return {
     specs: WORK_SPECS,

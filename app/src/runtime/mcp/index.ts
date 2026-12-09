@@ -105,7 +105,7 @@ export const MCP_TOOLS: Tool[] = [
   { name: 'space_list', description: 'List local work spaces (key, name, open count).', fields: [], map: () => ({ command: 'work spaces', flags: {}, args: [] }) },
   { name: 'status_list', description: 'List the statuses and kinds of a local space.', fields: [spaceKey], map: (args) => ({ command: 'work statuses', flags: flags({ space: str(args, 'spaceKey') }), args: [] }) },
   { name: 'issue_list', description: 'List items of a local space, 100 per page, optionally filtered (all filters AND). Pass nextCursor back as cursor with the same filters.',
-    fields: [spaceKey, { name: 'cursor', type: 'string', minLength: 1, description: 'nextCursor from the previous page.' }, { name: 'kind', type: 'string', minLength: 1, description: 'Kind key (status_list kinds).' },
+    fields: [spaceKey, { name: 'cursor', type: 'string', minLength: 1, description: 'nextCursor from the previous page.' }, { name: 'kind', type: 'string', minLength: 1, description: 'Kind key of the space (status_list kinds, e.g. epic, checkpoint, task, bug); an unknown key gives an empty list.' },
       { name: 'parentId', type: 'string', minLength: 1, description: 'Direct children of this item (id or key). Not with rootId.' }, { name: 'rootId', type: 'string', minLength: 1, description: 'Every descendant of this item at any depth, the item itself excluded (id or key). Not with parentId.' },
       { name: 'categoryKey', type: 'string', values: CATEGORIES, description: 'Status category.' }, { name: 'onBoard', type: 'boolean', description: 'true = board, false = backlog.' },
       { name: 'q', type: 'string', minLength: 1, description: 'Text in the title, body or key, ignoring case.' }],
@@ -132,7 +132,7 @@ export const MCP_TOOLS: Tool[] = [
     fields: [{ name: 'id', type: 'string', required: true, minLength: 1, description: 'Item id (or key).' }, { name: 'title', type: 'string', minLength: 1, description: 'New title.' },
       { name: 'description', type: 'string', nullable: true, description: 'New body; null clears it.' }, { name: 'priority', type: 'string', nullable: true, values: WORK_PRIORITIES, description: 'New priority; null clears it.' },
       { name: 'dueAt', type: 'string', nullable: true, description: 'Due date, UTC ISO (2026-01-31T00:00:00Z); null clears it.' }, { name: 'ifVersion', type: 'string', minLength: 1, description: 'Refuse when the item version differs (conflict carries the current item).' },
-      { name: 'parentId', type: 'string', nullable: true, minLength: 1, description: 'New parent (id or key) in the same space; null detaches. Not with other changes.' }, { name: 'onBoard', type: 'boolean', description: 'true = board, false = backlog. Not with other changes.' }, clientWriteId],
+      { name: 'parentId', type: 'string', nullable: true, minLength: 1, description: 'New parent (id or key) in the same space; null detaches ("none" is refused). Not with other changes.' }, { name: 'onBoard', type: 'boolean', description: 'true = board, false = backlog. Not with other changes.' }, clientWriteId],
     map: (args) => {
       const groups = UPDATE_GROUPS.filter((group) => group.some((name) => name in args))
       if (groups.length > 1) return { problem: 'Give only one of: title/description/priority/dueAt, parentId, onBoard — they are saved separately, so one call changes one group.' }
@@ -181,10 +181,10 @@ export const MCP_TOOLS: Tool[] = [
   { name: 'issue_work_link_add', description: 'Add a work link (worktree, branch, pull request, agent session) to a local item. The same link (kind + main value + machine) keeps one row and only updates repo and extra values. The item version does not change.',
     fields: [issueId, linkField, machineField, { name: 'repo', type: 'string', nullable: true, description: 'Repository label; replaced when the same link is added again.' }],
     map: (args) => ({ command: 'work link-add', args: [str(args, 'issueId') ?? ''], flags: flags({ ...linkFlags(args), machine: str(args, 'machine'), repo: str(args, 'repo') }) }) },
-  { name: 'issue_work_link_remove', description: 'Remove a work link from a local item by value (kind + main value + machine; extra values are ignored). A link that is not there is not an error; the answer is the current list.',
+  { name: 'issue_work_link_remove', description: 'Remove a work link from a local item by value (kind + main value + machine; extra values are ignored, not checked). A link that is not there is not an error; the answer is the current list.',
     fields: [issueId, linkField, machineField],
     map: (args) => ({ command: 'work link-remove', args: [str(args, 'issueId') ?? ''], flags: flags({ ...linkFlags(args), machine: str(args, 'machine') }) }) },
-  { name: 'issue_work_link_list', description: 'List work links of a local item, oldest first.', fields: [issueId], map: (args) => ({ command: 'work links', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
+  { name: 'issue_work_link_list', description: 'List work links of a local item, oldest first: { op: "listWorkLinks", workLinks } (workLinks as in issue_get).', fields: [issueId], map: (args) => ({ command: 'work links', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
   { name: 'issue_history_list', description: 'Change history of a local item: one row per changed field, oldest first, no pages. writeId is the clientWriteId of the write that left the row.', fields: [issueId],
     map: (args) => ({ command: 'work history', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
 ]
@@ -193,7 +193,9 @@ function inputSchema(tool: Tool): Record<string, unknown> {
   const properties: Record<string, unknown> = {}
   for (const field of tool.fields) {
     if (field.type === 'link') {
-      const extras = Object.fromEntries(Object.values(LINK_KINDS).flat().map((entry) => [entry.field, { type: 'string', description: `${entry.field} (see link description)` }]))
+      // 핵심 값(종류마다 첫 칸)은 문자열, 부가 값은 문자열|null — 목록 응답의 link(부가 값 null)를 그대로 지우기에 넣을 수 있게(LIFE-901 r1 E).
+      const mains = new Set(Object.values(LINK_KINDS).map((fields) => fields[0]?.field))
+      const extras = Object.fromEntries(Object.values(LINK_KINDS).flat().map((entry) => [entry.field, { type: mains.has(entry.field) ? 'string' : ['string', 'null'], description: `${entry.field} (see link description)` }]))
       properties[field.name] = { type: 'object', description: field.description, properties: { kind: { type: 'string', enum: Object.keys(LINK_KINDS) }, ...extras }, required: ['kind'], additionalProperties: false }
       continue
     }

@@ -15,7 +15,7 @@ node cli/corral.mjs diagnostics memory --json
 
 `--help` and `agent-context` never connect or start the app. All commands support `--json`. Successful calls exit 0; errors exit 1, including a stopped runtime. JSON mode emits one JSON document on stdout (serve emits its ready document and remains in the foreground); plain errors go to stderr. These commands do not consume stdin, except `mcp`, which is an MCP server for agent clients (see MCP server). Unknown commands/options, positionals and duplicate options fail before effects. No legacy command entry or alternate environment-variable dispatch exists.
 
-The release supports local Unix sockets on macOS/Linux only. It also ships 21 local repo/project/worktree commands, 10 terminal commands, 24 orchestration commands and 9 local work commands; see `agent-context` and command `--help` for the complete options. Remote hosts, environments and pairing require LIFE-403. A per-repo worktree setup command is supported (see Repository and worktree behavior); archive hooks are not. Browser and service command groups are not registered. Existing GUI actions remain available through the palette.
+The release supports local Unix sockets on macOS/Linux only. It also ships 21 local repo/project/worktree commands, 10 terminal commands, 24 orchestration commands and 17 local work commands; see `agent-context` and command `--help` for the complete options. Remote hosts, environments and pairing require LIFE-403. A per-repo worktree setup command is supported (see Repository and worktree behavior); archive hooks are not. Browser and service command groups are not registered. Existing GUI actions remain available through the palette.
 
 ## Terminals and agents
 
@@ -473,13 +473,17 @@ a filter no row could ever match.
 
 ## Local work items
 
-Nine `work` commands read and change the local work source (the spaces and items the app keeps on this Mac). They are for people and agents; the app's own internal call is not exposed. Examples below use `corral` (the installed shim; from a checkout use `node cli/corral.mjs`).
+Seventeen `work` commands read and change the local work source (the spaces and items the app keeps on this Mac). They are for people and agents; the app's own internal call is not exposed. Examples below use `corral` (the installed shim; from a checkout use `node cli/corral.mjs`).
 
-- `work spaces` · `work statuses --space KEY` · `work list --space KEY [--cursor VALUE]`
-- `work get <KEY|ID>` · `work comments <KEY|ID>`
-- `work create --space KEY --title VALUE [--kind KEY] [--body VALUE | --stdin] [--status KEY | --category todo|in_progress|done] [--priority highest|high|medium|low|lowest] [--parent KEY|ID] [--backlog]`
-- `work update <KEY|ID> [--title VALUE] [--body VALUE | --stdin] [--priority VALUE|none] [--due ISO-UTC|none] [--if-version VALUE]`
-- `work status <KEY|ID> (--to KEY | --to-label LABEL | --to-category CATEGORY) [--resolution completed|cancelled] [--if-version VALUE]`
+- `work spaces` · `work statuses --space KEY` · `work list --space KEY [--kind KEY] [--parent KEY|ID | --root KEY|ID] [--category todo|in_progress|done] [--placement board|backlog] [--query TEXT] [--cursor VALUE]`
+- `work get <KEY|ID>` · `work comments <KEY|ID>` · `work links <KEY|ID>` · `work history <KEY|ID>`
+- `work create --space KEY --title VALUE [--kind KEY] [--body VALUE | --stdin] [--status KEY | --category todo|in_progress|done] [--priority highest|high|medium|low|lowest] [--parent KEY|ID] [--backlog] [--write-id VALUE]`
+- `work update <KEY|ID> [--title VALUE] [--body VALUE | --stdin] [--priority VALUE|none] [--due ISO-UTC|none] [--if-version VALUE] [--write-id VALUE]`
+- `work status <KEY|ID> (--to KEY | --to-label LABEL | --to-category CATEGORY) [--resolution completed|cancelled] [--if-version VALUE] [--write-id VALUE]`
+- `work parent <KEY|ID> --to KEY|ID|none [--if-version VALUE] [--write-id VALUE]` · `work placement <KEY|ID> --to board|backlog [--if-version VALUE] [--write-id VALUE]`
+- `work relate <KEY|ID> --relation is_blocked_by|blocks|duplicates|is_duplicated_by|relates_to --other KEY|ID [--write-id VALUE]` · `work unrelate <KEY|ID> --relation-id ID [--write-id VALUE]`
+- `work link-add <KEY|ID> (--worktree PATH | --branch NAME | --pr URL | --session ID) [--repo-root PATH] [--state open|merged|closed] [--agent NAME] [--machine NAME] [--repo NAME]`
+- `work link-remove <KEY|ID> (--worktree PATH | --branch NAME | --pr URL | --session ID) [--repo-root PATH] [--state open|merged|closed] [--agent NAME] [--machine NAME]`
 - `work comment <KEY|ID> (--body VALUE | --stdin)`
 
 An item is named by its key (`DEMO-1`; the prefix is case-insensitive) or by its id. A space is named by the `key` that `work spaces` prints — today that is the space id; a source whose spaces carry a prefix field (`keyPrefix`) also accepts the space prefix. `--kind` defaults to `task`; a child needs a parent whose kind allows it (`epic` takes `task`, `bug` and `checkpoint`; `checkpoint` takes `task` and `bug`; `bug` takes `task`; `task` takes none). `work list` returns 100 items a page; pass `nextCursor` back as `--cursor`. Output is the corral work contract (`--json` wraps it as `result` in one JSON document). With `SPACE` set to a key from `corral work spaces`:
@@ -501,13 +505,47 @@ corral work comments DEMO-2 --json
 
 `work status` applies any move, backward and same-status included (there is no forward-only guard); `--resolution` is only for a move to a done status and is refused otherwise. `work create` cannot start an item in a done status. A comment that is empty or only whitespace is refused.
 
-Failures exit 1 and change nothing: `not_found` for a key, id or space that does not exist; `work_conflict` when `--if-version` is stale (`resources.current` carries the item as it is now); `work_rejected` or `work_invalid_request` when the work contract refuses the input (an unknown status key, an empty title); `invalid_argument` for an unknown or missing flag, before connecting.
+**Filters.** `work list` filters combine with AND and page the filtered result the same way (pass `nextCursor` back with the same filters). `--parent` is the direct children, `--root` every descendant at any depth without the root itself (not both); `--category` is the status category; `--placement` is board or backlog; `--query` matches the title, the body and the key, ignoring case. Without a filter the list is exactly the unfiltered list above.
+
+**Parent and board.** `work parent --to none` detaches; the parent must be in the same space, must allow the item's kind and cannot be the item or one of its descendants. `work placement` moves between the board and the backlog. Moving to where the item already is changes nothing (the version stays).
+
+**Links between items.** `work relate A --relation blocks --other B` reads "A blocks B"; B shows the paired relation (`is_blocked_by`), and both items get a history row. The same link again, or its mirror (`B is_blocked_by A`), is refused. `work unrelate` takes the item and `relations[].id` from `work get`; the link goes away on both items.
+
+**Work links** (worktrees, branches, pull requests, agent sessions — not links between items). The same link is kind + main value (path, name, url or session id) + machine: adding it again keeps one row and updates `--repo` and the extra values, and `work link-remove` removes by value (a link that is not there is not an error; the same path on another machine stays). Without `--machine` the app's name for this Mac is used — the one it records when it links a worktree itself — so a link added here and the app's own link are one row; if the app has not saved that name yet the command is refused with `invalid_argument` (pass `--machine`). Work links do not change the item version and leave no history row.
+
+**History.** `work history` lists one row per changed field (status, title, body, priority, dueAt, placement, parent, relation, child), oldest first, with no pages. Creating an item, comments and work links leave no row. `--write-id VALUE` (letters, digits, `_` and `-`, 1–64) on a write is stored as `writeId` on every history row that write leaves — both items for a link — so an agent can find its own changes.
+
+<!-- doc-run: work-links-ok -->
+```sh
+corral work create --space "$SPACE" --title "Check the links" --write-id notes-3
+corral work relate DEMO-3 --relation is_blocked_by --other DEMO-2 --write-id notes-relate
+corral work parent DEMO-3 --to DEMO-1
+corral work placement DEMO-3 --to backlog
+corral work link-add DEMO-3 --branch feature/release-notes --machine "Example Mac" --repo notes
+corral work links DEMO-3
+corral work link-remove DEMO-3 --branch feature/release-notes --machine "Example Mac"
+corral work history DEMO-3 --json
+corral work list --space "$SPACE" --root DEMO-1 --category todo
+corral work list --space "$SPACE" --query "the links" --json
+corral work parent DEMO-3 --to none
+```
+
+Failures exit 1 and change nothing: `not_found` for a key, id or space that does not exist (also a missing `--parent`, `--root` or `--other`); `work_conflict` when `--if-version` is stale (`resources.current` carries the item as it is now); `work_rejected` or `work_invalid_request` when the work contract refuses the input (an unknown status key, an empty title, a link that already exists, a parent that would make a cycle); `invalid_argument` for an unknown or missing flag or a value of the wrong shape (`--parent` with `--root`, a `--write-id` outside its shape, a pull request url that is not http or https), before connecting, and for a work link without `--machine` when the app has no saved name for this Mac.
 
 <!-- doc-run: work-fail -->
 ```sh
 corral work get DEMO-404
 corral work update DEMO-2 --title "Late edit" --if-version 1
 corral work status DEMO-2 --to shipped
+```
+
+<!-- doc-run: work-links-fail -->
+```sh
+corral work relate DEMO-3 --relation is_blocked_by --other DEMO-2
+corral work list --space "$SPACE" --parent DEMO-1 --root DEMO-1
+corral work link-add DEMO-3 --pr ftp://example.com/1 --machine "Example Mac"
+corral work update DEMO-3 --title "Late edit" --write-id "not valid"
+corral work parent DEMO-1 --to DEMO-3
 ```
 
 **When the app is not running** every `work` command is refused with `runtime_unavailable` and exit 1, and the message says to start the app with `corral open` or a headless runtime with `corral serve`. Nothing is started automatically and the CLI never opens the database file itself — the running app (or `serve`) is the only writer.
@@ -539,18 +577,33 @@ Tools (inputs follow the life-assistant `issue_*` tools of the same name; result
 | --- | --- |
 | `space_list` | — |
 | `status_list` | `spaceKey` |
-| `issue_list` | `spaceKey`, `cursor` |
+| `issue_list` | `spaceKey`, `cursor`, `kind`, `parentId` or `rootId`, `categoryKey`, `onBoard`, `q` |
 | `issue_get` | `id` |
 | `issue_by_key` | `key` (`DEMO-1`) |
-| `issue_create` | `spaceKey`, `title`, `kind`, `description`, `priority`, `parentId`, `onBoard`, `categoryKey` or `statusKey` |
-| `issue_update` | `id`, `title`, `description`, `priority`, `dueAt`, `ifVersion` |
-| `issue_transition` | `id` or `key`, `toStatusLabel` or `toCategoryKey`, `resolution`, `ifVersion` |
+| `issue_create` | `spaceKey`, `title`, `kind`, `description`, `priority`, `parentId`, `onBoard`, `categoryKey` or `statusKey`, `clientWriteId` |
+| `issue_update` | `id`, then one of: `title`, `description`, `priority`, `dueAt` · `parentId` · `onBoard`; `ifVersion`, `clientWriteId` |
+| `issue_transition` | `id` or `key`, `toStatusLabel` or `toCategoryKey`, `resolution`, `ifVersion`, `clientWriteId` |
 | `issue_comment_add` | `issueId`, `body` |
 | `issue_comment_list` | `issueId` |
+| `issue_link_create` | `id` or `key`, `relation`, `otherKey`, `clientWriteId` |
+| `issue_link_delete` | `linkId`, `id` or `key`, `clientWriteId` |
+| `issue_work_link_add` | `issueId`, `link`, `machine`, `repo` |
+| `issue_work_link_remove` | `issueId`, `link`, `machine` |
+| `issue_work_link_list` | `issueId` |
+| `issue_history_list` | `issueId` |
 
-An argument the tool does not take (for example life-assistant's `goalId` or `q`) is refused, not ignored. Same-named inputs can still behave differently from life-assistant: `issue_transition` applies any move, backward and same-status included (there is no `forwardOnly`), and `resolution` is accepted only for a done target; `issue_create` with `categoryKey: "done"` is refused (a local item cannot start done); `issue_comment_add` refuses a body that is only whitespace. Failures of a call — a missing key, a stale `ifVersion`, the contract refusing input, an argument that does not fit the tool — come back as a tool result with `isError: true` whose text is `{ code, message, outcome }`, the same codes as the CLI. An unknown tool or a `tools/call` without an `arguments` object is a JSON-RPC error.
+An argument the tool does not take (for example life-assistant's `goalId`, `archived` or `limit`) is refused, not ignored — inside `link` too (`link` is an object: `worktree {path, repoRoot}`, `branch {name, repoRoot}`, `pull_request {url, state}`, `agent_session {sessionId, agent}`). Where the local source differs from life-assistant, the tool says so instead of guessing:
 
-**When the app is not running** the server still starts; every tool call answers `isError: true` with `runtime_unavailable` and the `corral open` / `corral serve` hint. Each call connects anew, so starting the app makes the next call work without restarting the client. **Retries** follow the CLI rule: after `outcome: "unknown"` look the item up with `issue_by_key` or `issue_list` before creating or changing it again. `notifications/cancelled` stops that call and its answer is never sent, but cancelling cannot undo a write that already reached the runtime — treat a cancelled write as `unknown` and look it up the same way before resending.
+- Items are named by `id` or `key` (`DEMO-1`) where life-assistant takes an integer `seq`/`otherSeq`: `issue_link_create` takes `otherKey`, and `issue_link_delete` needs the item (`id` or `key`) as well as `linkId`.
+- `issue_update` changes one group per call — the fields (`title`, `description`, `priority`, `dueAt`), or `parentId`, or `onBoard`. Mixing groups is refused before anything is saved (the local source saves each group as its own write, so a mixed call could otherwise half-apply). `parentId: null` detaches.
+- `issue_list` needs `spaceKey`; `q` matches the title, the body and the key, ignoring case; `parentId` and `rootId` take an id or a key. `archived`, `goalId`, `updatedSince`, `dueBefore`, `orderBy`, `limit` and `paginate` are not taken; pages are always 100 with `nextCursor`.
+- `issue_work_link_add`/`_remove`: an omitted `machine` means the app's name for this Mac (the call is refused when the app has not saved one), not "no machine"; `machine: null` is refused.
+- `issue_history_list` is oldest first and has no pages (`cursor`, `limit` are refused); its rows are `entries` of the corral work contract.
+- `clientWriteId` has the life-assistant shape (`^[A-Za-z0-9_-]{1,64}$`) and comes back as `writeId` on the history rows of that write.
+
+Same-named inputs can still behave differently from life-assistant: `issue_transition` applies any move, backward and same-status included (there is no `forwardOnly`), and `resolution` is accepted only for a done target; `issue_create` with `categoryKey: "done"` is refused (a local item cannot start done); `issue_comment_add` refuses a body that is only whitespace. Failures of a call — a missing key, a stale `ifVersion`, the contract refusing input, an argument that does not fit the tool — come back as a tool result with `isError: true` whose text is `{ code, message, outcome }`, the same codes as the CLI. An unknown tool or a `tools/call` without an `arguments` object is a JSON-RPC error.
+
+**When the app is not running** the server still starts; every tool call answers `isError: true` with `runtime_unavailable` and the `corral open` / `corral serve` hint. Each call connects anew, so starting the app makes the next call work without restarting the client. **Retries** follow the CLI rule: after `outcome: "unknown"` look the item up with `issue_by_key` or `issue_list` (or the writes of a `clientWriteId` with `issue_history_list`) before creating or changing it again. `notifications/cancelled` stops that call and its answer is never sent, but cancelling cannot undo a write that already reached the runtime — treat a cancelled write as `unknown` and look it up the same way before resending.
 
 To see it answer by hand:
 

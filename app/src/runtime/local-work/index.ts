@@ -9,9 +9,10 @@
 
 import { readWorkCall, type WorkCall } from '../../shared/work.js'
 import { isRecord, safeParse } from '../../shared/json.js'
-import { LOCAL_WORK_COMMAND, readWorkLinkValue } from '../../shared/local-work.js'
+import { LOCAL_WORK_COMMAND } from '../../shared/local-work.js'
 import { RuntimeError, type CommandModule, type CommandSpec, type Invocation } from '../contracts.js'
 import { localDbPath, openLocalDb, type LocalDb } from './db.js'
+import { readLinkCall } from './link-call.js'
 import { LocalWorkStore, type LocalOutcome } from './store.js'
 
 export type LocalReply = { outcome: LocalOutcome; prefixes: string[] }
@@ -50,17 +51,6 @@ export function readLocalRequest(stdin: string | undefined): LocalRequest | null
   if (!(writeId === null || (typeof writeId === 'string' && writeId.length > 0 && writeId.length <= 128))) return null
   const call = readWorkCall(value.call) ?? readLinkCall(value.call)
   return call === null ? null : { call, writeId }
-}
-
-function readLinkCall(value: unknown): WorkCall | null {
-  if (!isRecord(value) || (value.op !== 'saveWorkLink' && value.op !== 'removeWorkLink')) return null
-  const link = readWorkLinkValue(value.link)
-  const { itemId, machine } = value
-  if (link === null || typeof itemId !== 'string' || itemId.length === 0 || itemId.length > 512 || typeof machine !== 'string' || machine.trim().length === 0 || machine.length > 512) return null
-  if (value.op === 'removeWorkLink') return { op: 'removeWorkLink', itemId, link, machine }
-  const repo = value.repo ?? null
-  if (!(repo === null || (typeof repo === 'string' && repo.length <= 512))) return null
-  return { op: 'saveWorkLink', itemId, link, machine, repo }
 }
 
 export function localWorkModule(userData: string, options: LocalWorkOptions = {}): LocalWorkModule {

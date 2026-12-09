@@ -7,11 +7,12 @@ import type { ChildProcess } from 'node:child_process'
 import { startRuntime } from '../server.js'
 import { LOCAL_DB_FILE, openLocalDb } from '../local-work/db.js'
 import { LocalWorkStore } from '../local-work/store.js'
-import { startCorral } from '../work/spawn-cli.js'
+import { runCorral, startCorral } from '../work/spawn-cli.js'
 import net from 'node:net'
 import { PassThrough } from 'node:stream'
 import type { Invocation, RpcResponse } from '../contracts.js'
 import { LEGACY_VERSIONS, MCP_LEGACY_METHODS, MCP_TOOLS, MODERN_VERSIONS, serveMcp } from './index.js'
+import { keyRange, seedTree } from '../work/fixture.js'
 
 const cleanups: (() => void | Promise<void>)[] = []
 afterEach(async () => {
@@ -107,7 +108,9 @@ class Client {
 
 /** 옛 판 전용 메서드 — 제품 상수에서 받는다(시험 파일은 check:boundary MCP 면제 대상이 아니다). */
 const LEGACY_PING = MCP_LEGACY_METHODS[0] ?? ''
-const D2_TOOLS = ['space_list', 'status_list', 'issue_list', 'issue_get', 'issue_by_key', 'issue_create', 'issue_update', 'issue_transition', 'issue_comment_add', 'issue_comment_list']
+const D2_TOOLS = ['space_list', 'status_list', 'issue_list', 'issue_get', 'issue_by_key', 'issue_create', 'issue_update', 'issue_transition', 'issue_comment_add', 'issue_comment_list',
+  // LIFE-901 명령면 — 새 도구 여섯.
+  'issue_link_create', 'issue_link_delete', 'issue_work_link_add', 'issue_work_link_remove', 'issue_work_link_list', 'issue_history_list']
 
 describe('C4 corral mcp 규격 — dual-era', () => {
   it('ⓐ 옛 판 — initialize(2025-11-25·2025-06-18) → 협상 판·capabilities.tools·serverInfo, initialized 에 답 없음, tools/list·tools/call·ping', async () => {
@@ -229,7 +232,7 @@ describe('C4 corral mcp 규격 — dual-era', () => {
 })
 
 describe('C5 MCP 도구 모양', () => {
-  it('ⓐ 도구 이름 집합 = 00-analysis D2 「넣는다」', () => {
+  it('ⓐ 도구 이름 집합 = 00-analysis D2 「넣는다」 + LIFE-901 명령면', () => {
     expect(new Set(MCP_TOOLS.map((tool) => tool.name))).toEqual(new Set(D2_TOOLS))
   })
 
@@ -264,7 +267,8 @@ describe('C5 MCP 도구 모양', () => {
 
     await failure('space_list', { q: 'x' }, 'invalid_argument')
     await failure('status_list', { spaceKey: 'missing' }, 'not_found')
-    await failure('issue_list', { spaceKey: space, q: 'search' }, 'invalid_argument')
+    // LIFE-901: q 는 이제 받는다 — LA 에만 있는 다른 칸으로 거절을 본다.
+    await failure('issue_list', { spaceKey: space, goalId: 'g' }, 'invalid_argument')
     await failure('issue_get', { id: 'missing' }, 'not_found')
     await failure('issue_by_key', { key: 'DEMO-404' }, 'not_found')
     await failure('issue_create', { spaceKey: space, title: 'x', kind: 'task', goalId: 'g' }, 'invalid_argument')
@@ -472,5 +476,236 @@ describe('LIFE-897 C3 새 기본 종류 — MCP issue_create', () => {
     expect(checkpoint).toMatchObject({ isError: false, body: { item: { key: 'DEMO-1', kind: { key: 'checkpoint', label: '체크포인트', childKinds: ['task', 'bug'] } } } })
     const parentId = JSON.parse(JSON.stringify(checkpoint.body)).item.id
     expect(await client.call('issue_create', { spaceKey: space, title: 'Bug', kind: 'bug', parentId })).toMatchObject({ isError: false, body: { item: { key: 'DEMO-2', parentId } } })
+  }, 30_000)
+})
+
+// ---- LIFE-901 — 새 도구·칸 (실제 `corral mcp` · 격리 런타임) ----
+
+describe('LIFE-901 MCP 명령면', () => {
+  const start = async (data: string) => {
+    await runtimeOn(data)
+    const client = await Client.start(data)
+    const success = async (tool: string, args: Record<string, unknown>) => {
+      const answer = await client.call(tool, args)
+      expect(answer.isError, `${tool} ${JSON.stringify(answer.body)}`).toBe(false)
+      return JSON.parse(JSON.stringify(answer.body))
+    }
+    const failure = async (tool: string, args: Record<string, unknown>, code: string) => {
+      const answer = await client.call(tool, args)
+      expect(answer, `${tool} ${JSON.stringify(args)}`).toMatchObject({ isError: true, body: { code, outcome: 'not_started' } })
+      return answer.body
+    }
+    const history = async (issueId: string): Promise<{ field: string; from: string | null; to: string | null; writeId: string | null }[]> =>
+      (await success('issue_history_list', { issueId })).entries.map((entry: { field: string; from: string | null; to: string | null; writeId: string | null }) => ({ field: entry.field, from: entry.from, to: entry.to, writeId: entry.writeId }))
+    const item = async (key: string) => (await success('issue_by_key', { key })).item
+    return { client, success, failure, history, item }
+  }
+  const create = async ({ success, space, count, kind = 'task' }: { success: (tool: string, args: Record<string, unknown>) => Promise<{ item: { id: string } }>; space: string; count: number; kind?: string }) => {
+    const ids: string[] = []
+    for (let n = 1; n <= count; n++) ids.push((await success('issue_create', { spaceKey: space, title: `Item ${n}`, kind })).item.id)
+    return ids
+  }
+
+  it('C1 issue_link_create · issue_link_delete — 5종·양쪽·이력 · 중복·거울·자기·없는 상대 · 지우기 · 없는/남의 linkId · 일감 없는 delete', async () => {
+    const data = userData()
+    const space = seed(data)
+    const { success, failure, history, item } = await start(data)
+    const [a] = await create({ success, space, count: 3 })
+    const kinds = ['is_blocked_by', 'blocks', 'duplicates', 'is_duplicated_by', 'relates_to']
+    for (const relation of kinds) expect(await success('issue_link_create', { key: 'DEMO-1', relation, otherKey: 'DEMO-2' })).toMatchObject({ op: 'addRelation', relation: { kind: relation, other: { key: 'DEMO-2' } } })
+    expect((await item('DEMO-2')).relations.map((relation: { kind: string }) => relation.kind)).toEqual(['blocks', 'is_blocked_by', 'is_duplicated_by', 'duplicates', 'relates_to'])
+    expect((await history('DEMO-1')).map((row) => row.to)).toEqual(['is_blocked_by DEMO-2', 'blocks DEMO-2', 'duplicates DEMO-2', 'is_duplicated_by DEMO-2', 'relates_to DEMO-2'])
+    expect((await history('DEMO-2')).map((row) => row.to)).toEqual(['blocks DEMO-1', 'is_blocked_by DEMO-1', 'is_duplicated_by DEMO-1', 'duplicates DEMO-1', 'relates_to DEMO-1'])
+    await failure('issue_link_create', { id: a, relation: 'blocks', otherKey: 'DEMO-2' }, 'work_rejected')
+    await failure('issue_link_create', { key: 'DEMO-2', relation: 'is_blocked_by', otherKey: 'DEMO-1' }, 'work_rejected')
+    await failure('issue_link_create', { key: 'DEMO-1', relation: 'relates_to', otherKey: 'DEMO-1' }, 'work_rejected')
+    await failure('issue_link_create', { key: 'DEMO-1', relation: 'relates_to', otherKey: 'DEMO-404' }, 'not_found')
+    await failure('issue_link_create', { seq: 1, relation: 'relates_to', otherSeq: 2 }, 'invalid_argument')
+    await failure('issue_link_create', { key: 'DEMO-1', relation: 'causes', otherKey: 'DEMO-2' }, 'invalid_argument')
+    await failure('issue_link_create', { relation: 'relates_to', otherKey: 'DEMO-2' }, 'invalid_argument')
+    expect(await history('DEMO-1')).toHaveLength(5)
+
+    const linkId = (await item('DEMO-1')).relations.find((relation: { kind: string }) => relation.kind === 'duplicates').id
+    // ⓖ 일감 없이 linkId 만 — 저장 전 거절.
+    await failure('issue_link_delete', { linkId }, 'invalid_argument')
+    expect(await success('issue_link_delete', { linkId, key: 'DEMO-1' })).toEqual({ op: 'removeRelation', relationId: linkId })
+    expect((await item('DEMO-1')).relations.map((relation: { kind: string }) => relation.kind)).not.toContain('duplicates')
+    expect((await item('DEMO-2')).relations.map((relation: { kind: string }) => relation.kind)).not.toContain('is_duplicated_by')
+    expect((await history('DEMO-1')).at(-1)).toMatchObject({ field: 'relation', from: 'duplicates DEMO-2', to: null })
+    expect((await history('DEMO-2')).at(-1)).toMatchObject({ field: 'relation', from: 'is_duplicated_by DEMO-1', to: null })
+    const other = (await success('issue_link_create', { key: 'DEMO-2', relation: 'relates_to', otherKey: 'DEMO-3' })).relation.id
+    await failure('issue_link_delete', { linkId: 'no-such-link', key: 'DEMO-1' }, 'work_rejected')
+    await failure('issue_link_delete', { linkId: other, id: a }, 'work_rejected')
+    await failure('issue_link_delete', { linkId: other, id: a, key: 'DEMO-1' }, 'invalid_argument')
+    expect((await item('DEMO-3')).relations).toHaveLength(1)
+    expect(await history('DEMO-1')).toHaveLength(6)
+  }, 120_000)
+
+  it('C2 issue_work_link_add · _remove · _list — 4종 · 한 행 · 값으로 제거 · machine 생략 = work-machine.json · 없으면 거절 · 잘못된 link 거절', async () => {
+    const data = userData()
+    const space = seed(data)
+    const { client, success, failure, item } = await start(data)
+    const [id] = await create({ success, space, count: 1 })
+    const links = [
+      { kind: 'worktree', path: '/work/tree', repoRoot: '/work/repo' },
+      { kind: 'branch', name: 'feature/a', repoRoot: null },
+      { kind: 'pull_request', url: 'https://example.com/pr/1', state: 'merged' },
+      { kind: 'agent_session', sessionId: 'session-1', agent: null },
+    ]
+    for (const link of links) await success('issue_work_link_add', { issueId: 'DEMO-1', link, machine: 'Mac One', repo: 'demo' })
+    const listed = await success('issue_work_link_list', { issueId: id })
+    expect(listed.workLinks.map((row: { link: unknown; machine: string }) => [row.link, row.machine])).toEqual(links.map((link) => [link, 'Mac One']))
+    expect((await item('DEMO-1')).workLinks).toEqual(listed.workLinks)
+    expect((await success('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'feature/a' }, machine: 'Mac One', repo: 'again' })).workLinks.map((row: { repo: string }) => row.repo)).toEqual(['demo', 'again', 'demo', 'demo'])
+    expect((await success('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'feature/a', repoRoot: '/ignored' }, machine: 'Mac One' })).workLinks).toHaveLength(3)
+    expect((await success('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'feature/a' }, machine: 'Mac One' })).workLinks).toHaveLength(3)
+    expect((await success('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'worktree', path: '/work/tree' }, machine: 'Mac Two' })).workLinks).toHaveLength(3)
+
+    // D1 — 파일이 없으면 거절·파일 만들지 않음, 있으면 그 값.
+    await failure('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'feature/b' } }, 'invalid_argument')
+    expect(fs.existsSync(path.join(data, 'work-machine.json'))).toBe(false)
+    fs.writeFileSync(path.join(data, 'work-machine.json'), `${JSON.stringify({ version: 1, machine: 'Mac One' })}\n`)
+    expect((await success('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'worktree', path: '/work/tree' }, repo: null })).workLinks).toHaveLength(3)
+    expect((await success('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'worktree', path: '/work/tree' } })).workLinks).toHaveLength(2)
+
+    // 잘못된 link — 저장 0.
+    for (const link of [{ kind: 'issue', path: '/x' }, { kind: 'branch' }, { kind: 'branch', name: '' }, { kind: 'branch', name: 'a', url: 'https://x' }, { kind: 'pull_request', url: 'ftp://example.com/1' },
+      { kind: 'pull_request', url: 'https://example.com/1', state: 'draft' }, { kind: 'worktree', path: 7 }, { path: '/x' }, 'branch', null]) {
+      const answer = await client.call('issue_work_link_add', { issueId: 'DEMO-1', link, machine: 'M' })
+      expect(answer.isError, JSON.stringify(link)).toBe(true)
+      expect(['invalid_argument', 'work_invalid_request'], JSON.stringify(link)).toContain(answer.body.code)
+    }
+    await failure('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'x' }, machine: '   ' }, 'invalid_argument')
+    await failure('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'x' }, machine: null }, 'invalid_argument')
+    await failure('issue_work_link_list', { issueId: 'DEMO-404' }, 'not_found')
+    expect((await success('issue_work_link_list', { issueId: 'DEMO-1' })).workLinks).toHaveLength(2)
+  }, 120_000)
+
+  it('C3·C4·C5·C6 이력 · 부모 · 배치 · 갈래 섞기 거절(판·이력 행 수 그대로)', async () => {
+    const data = userData()
+    const space = seed(data)
+    const { success, failure, history, item } = await start(data)
+    const [epic] = await create({ success, space, count: 1, kind: 'epic' })
+    await create({ success, space, count: 2 })
+    await success('issue_transition', { key: 'DEMO-2', toCategoryKey: 'done' })
+    await success('issue_update', { id: 'DEMO-2', title: 'Renamed' })
+    expect(await success('issue_update', { id: 'DEMO-2', parentId: epic })).toMatchObject({ op: 'setParent', item: { parentId: epic, version: '4' } })
+    expect(await success('issue_update', { id: 'DEMO-2', parentId: 'DEMO-1' })).toMatchObject({ item: { version: '4' } })
+    expect(await success('issue_update', { id: 'DEMO-2', onBoard: false })).toMatchObject({ op: 'setPlacement', item: { placement: 'backlog', version: '5' } })
+    expect(await success('issue_update', { id: 'DEMO-2', onBoard: false })).toMatchObject({ item: { version: '5' } })
+    await success('issue_link_create', { key: 'DEMO-2', relation: 'blocks', otherKey: 'DEMO-3' })
+    expect(await history('DEMO-2')).toEqual([
+      { field: 'status', from: '할 일', to: '완료', writeId: null },
+      { field: 'title', from: 'Item 1', to: 'Renamed', writeId: null },
+      { field: 'parent', from: null, to: 'DEMO-1', writeId: null },
+      { field: 'placement', from: 'board', to: 'backlog', writeId: null },
+      { field: 'relation', from: null, to: 'blocks DEMO-3', writeId: null },
+    ])
+    await failure('issue_history_list', { issueId: 'DEMO-404' }, 'not_found')
+    await failure('issue_history_list', { issueId: 'DEMO-2', cursor: 'x' }, 'invalid_argument')
+    await failure('issue_history_list', { issueId: 'DEMO-2', limit: 10 }, 'invalid_argument')
+
+    // C4 순환·종류·낡은 판 · 떼기는 null 만.
+    await failure('issue_update', { id: 'DEMO-1', parentId: 'DEMO-2' }, 'work_rejected')
+    // 연결은 판을 올리지 않는다(이력만) — 지금 판은 5.
+    expect((await failure('issue_update', { id: 'DEMO-2', parentId: null, ifVersion: '1' }, 'work_conflict')).resources).toMatchObject({ current: { key: 'DEMO-2', version: '5' } })
+    await failure('issue_update', { id: 'DEMO-2', parentId: 'none' }, 'invalid_argument')
+    await failure('issue_update', { id: 'DEMO-2', parentId: 'NONE' }, 'invalid_argument')
+    await failure('issue_update', { id: 'DEMO-2', parentId: '' }, 'invalid_argument')
+    expect(await success('issue_update', { id: 'DEMO-2', parentId: null, clientWriteId: 'detach-1' })).toMatchObject({ item: { parentId: null, version: '6' } })
+    expect(await failure('issue_update', { id: 'DEMO-2', onBoard: true, ifVersion: '5' }, 'work_conflict')).toMatchObject({ resources: { current: { version: '6' } } })
+
+    // C6 갈래 섞기 — 세 조합 모두 저장 전 거절.
+    const before = { version: (await item('DEMO-2')).version, rows: (await history('DEMO-2')).length }
+    for (const args of [{ title: 'Mixed', parentId: 'DEMO-1' }, { priority: 'high', onBoard: true }, { description: null, onBoard: true }, { dueAt: null, parentId: null }, { parentId: 'DEMO-1', onBoard: true }]) {
+      const body = await failure('issue_update', { id: 'DEMO-2', ...args }, 'invalid_argument')
+      expect(String(body.message), JSON.stringify(args)).toMatch(/one group/)
+    }
+    await failure('issue_update', { id: 'DEMO-2', ifVersion: '6' }, 'invalid_argument')
+    expect({ version: (await item('DEMO-2')).version, rows: (await history('DEMO-2')).length }).toEqual(before)
+  }, 120_000)
+
+  it('C7 issue_list 거르기·검색 — 6칸·조합·자손·q·쪽 나눔 · parentId+rootId 거절 · 뺀 칸 거절 · 필터 없는 목록 = CLI 목록', async () => {
+    const data = userData()
+    const space = seedTree({ data })
+    const { success, failure } = await start(data)
+    const keys = async (args: Record<string, unknown>) => (await success('issue_list', { spaceKey: space, ...args })).items.map((entry: { key: string }) => entry.key)
+    const root = (await success('issue_by_key', { key: 'DEMO-1' })).item.id
+    expect(await keys({ kind: 'checkpoint' })).toEqual(['DEMO-2'])
+    expect(await keys({ parentId: 'DEMO-6' })).toEqual(['DEMO-7'])
+    expect(await keys({ rootId: root })).toEqual(['DEMO-2', 'DEMO-3', 'DEMO-4', 'DEMO-5'])
+    expect(await keys({ categoryKey: 'done', rootId: 'DEMO-1' })).toEqual(['DEMO-4'])
+    expect(await keys({ onBoard: false, kind: 'bug' })).toEqual(['DEMO-3'])
+    expect(await keys({ onBoard: true, categoryKey: 'todo' })).toEqual(['DEMO-1', 'DEMO-2', 'DEMO-6', 'DEMO-7', ...keyRange({ from: 9, to: 59, step: 2 })])
+    expect(await keys({ q: 'checkpoint alpha' })).toEqual(['DEMO-2'])
+    expect(await keys({ q: 'NEEDLE' })).toEqual(['DEMO-3'])
+    expect(await keys({ q: 'no such words' })).toEqual([])
+    const first = await success('issue_list', { spaceKey: space, kind: 'task' })
+    expect(first.items).toHaveLength(100)
+    const second = await success('issue_list', { spaceKey: space, kind: 'task', cursor: first.nextCursor })
+    expect(second.nextCursor).toBeNull()
+    const tasks = [...first.items, ...second.items].map((entry: { key: string }) => entry.key)
+    expect(tasks).toEqual(['DEMO-4', 'DEMO-5', ...keyRange({ from: 8, to: 160 })])
+    expect(new Set(tasks).size).toBe(tasks.length)
+    await failure('issue_list', { spaceKey: space, parentId: 'DEMO-1', rootId: 'DEMO-1' }, 'invalid_argument')
+    await failure('issue_list', { spaceKey: space, rootId: 'DEMO-404' }, 'not_found')
+    for (const extra of [{ archived: 'all' }, { goalId: 'g' }, { limit: 10 }, { paginate: true }, { orderBy: 'dueAt' }, { updatedSince: '2026-01-01T00:00:00Z' }, { dueBefore: '2026-01-01T00:00:00Z' }]) await failure('issue_list', { spaceKey: space, ...extra }, 'invalid_argument')
+    // ⓖ 필터 없는 목록은 지금 경로 그대로 — CLI 목록과 같은 결과.
+    const plain = await success('issue_list', { spaceKey: space })
+    const cli = await runCorral({ args: ['work', 'list', '--space', space, '--json'], userData: data })
+    expect(plain).toEqual(JSON.parse(cli.stdout).result)
+    expect(plain.items.map((entry: { key: string }) => entry.key)).toEqual(keyRange({ from: 1, to: 100 }))
+  }, 120_000)
+
+  it('C8 clientWriteId — 쓰기 5도구 → 이력 writeId(연결은 양쪽) · 없으면 null · 모양 밖 거절 · 저장 0', async () => {
+    const data = userData()
+    const space = seed(data)
+    const { success, failure, history, item } = await start(data)
+    await success('issue_create', { spaceKey: space, title: 'Epic', kind: 'epic' })
+    await success('issue_create', { spaceKey: space, title: 'Child', kind: 'task', parentId: 'DEMO-1', clientWriteId: 'mcp-create' })
+    await success('issue_create', { spaceKey: space, title: 'Other', kind: 'task' })
+    await success('issue_update', { id: 'DEMO-2', title: 'Child 2', clientWriteId: 'mcp-update' })
+    await success('issue_transition', { key: 'DEMO-2', toCategoryKey: 'done', clientWriteId: 'mcp-transition' })
+    const linkId = (await success('issue_link_create', { key: 'DEMO-2', relation: 'blocks', otherKey: 'DEMO-3', clientWriteId: 'mcp-link' })).relation.id
+    await success('issue_link_delete', { key: 'DEMO-2', linkId, clientWriteId: 'mcp-unlink' })
+    await success('issue_update', { id: 'DEMO-2', priority: 'low' })
+    expect((await history('DEMO-1')).map((row) => [row.field, row.writeId])).toEqual([['child', 'mcp-create']])
+    expect((await history('DEMO-2')).map((row) => [row.field, row.writeId])).toEqual([['title', 'mcp-update'], ['status', 'mcp-transition'], ['relation', 'mcp-link'], ['relation', 'mcp-unlink'], ['priority', null]])
+    expect((await history('DEMO-3')).map((row) => [row.field, row.writeId])).toEqual([['relation', 'mcp-link'], ['relation', 'mcp-unlink']])
+    const before = { version: (await item('DEMO-3')).version, rows: (await history('DEMO-3')).length, items: (await success('issue_list', { spaceKey: space })).items.length }
+    for (const bad of ['x'.repeat(65), 'has space', 'a/b', '']) {
+      await failure('issue_create', { spaceKey: space, title: 'Bad', kind: 'task', clientWriteId: bad }, 'invalid_argument')
+      await failure('issue_update', { id: 'DEMO-3', title: 'Bad', clientWriteId: bad }, 'invalid_argument')
+      await failure('issue_transition', { key: 'DEMO-3', toCategoryKey: 'done', clientWriteId: bad }, 'invalid_argument')
+      await failure('issue_link_create', { key: 'DEMO-3', relation: 'blocks', otherKey: 'DEMO-1', clientWriteId: bad }, 'invalid_argument')
+      await failure('issue_link_delete', { key: 'DEMO-3', linkId: 'x', clientWriteId: bad }, 'invalid_argument')
+    }
+    await failure('issue_update', { id: 'DEMO-3', title: 'Bad', clientWriteId: 7 }, 'invalid_argument')
+    expect({ version: (await item('DEMO-3')).version, rows: (await history('DEMO-3')).length, items: (await success('issue_list', { spaceKey: space })).items.length }).toEqual(before)
+  }, 120_000)
+
+  it('C11ⓒ tools/list — 새 도구 입력 칸 집합 · link 는 객체(모르는 칸 거절) · clientWriteId 는 pattern', async () => {
+    const data = userData()
+    const client = await Client.start(data)
+    const listed = await client.modern('tools/list')
+    const tools: { name: string; inputSchema: { properties: Record<string, { type: unknown; pattern?: string; additionalProperties?: boolean }>; required: string[] } }[] = JSON.parse(JSON.stringify(listed.result?.tools))
+    const fields = Object.fromEntries(tools.map((tool) => [tool.name, Object.keys(tool.inputSchema.properties).sort()]))
+    expect(fields).toMatchObject({
+      issue_list: ['categoryKey', 'cursor', 'kind', 'onBoard', 'parentId', 'q', 'rootId', 'spaceKey'],
+      issue_create: ['categoryKey', 'clientWriteId', 'description', 'kind', 'onBoard', 'parentId', 'priority', 'spaceKey', 'statusKey', 'title'],
+      issue_update: ['clientWriteId', 'description', 'dueAt', 'id', 'ifVersion', 'onBoard', 'parentId', 'priority', 'title'],
+      issue_transition: ['clientWriteId', 'id', 'ifVersion', 'key', 'resolution', 'toCategoryKey', 'toStatusLabel'],
+      issue_link_create: ['clientWriteId', 'id', 'key', 'otherKey', 'relation'],
+      issue_link_delete: ['clientWriteId', 'id', 'key', 'linkId'],
+      issue_work_link_add: ['issueId', 'link', 'machine', 'repo'],
+      issue_work_link_remove: ['issueId', 'link', 'machine'],
+      issue_work_link_list: ['issueId'],
+      issue_history_list: ['issueId'],
+    })
+    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool.inputSchema]))
+    expect(byName.issue_work_link_add?.properties.link).toMatchObject({ type: 'object', additionalProperties: false })
+    expect(byName.issue_work_link_add?.required).toEqual(['issueId', 'link'])
+    expect(byName.issue_link_create?.required).toEqual(['relation', 'otherKey'])
+    expect(byName.issue_update?.properties.clientWriteId?.pattern).toBe('^[A-Za-z0-9_-]{1,64}$')
   }, 30_000)
 })

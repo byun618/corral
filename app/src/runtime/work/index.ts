@@ -6,20 +6,41 @@
 // - 키(`DEMO-1`)와 id 둘 다 받는다 — 키 모양이면 저장소 `findByKey`, 아니면 `getItem`. main 의 키 모양 캐시에 기대지 않는다.
 // - 출력은 계약 결과(`WorkResult`) 그대로다. 계약이 거절하면 `work_<kind>` 오류(효과 없음 — `not_started`), 없는 일감·스페이스는 `not_found`.
 // - 쓰기는 멱등이 아니다 — 시간 초과·`outcome: unknown` 이면 다시 보내지 말고 `work get`/`work list` 로 확인한다(notes).
+// - LIFE-901: 연결·작업 링크·이력·부모·배치 명령, `work list` 거르기·검색, 쓰기 id(`--write-id` → 이력 행 `writeId`).
+//   작업 링크 연산은 렌더러 계약이 받지 않는다 — `work local` 과 같은 손검증(`readLinkCall`)을 지난다. 거르기는 계약 밖 저장소 읽기(`filter`)다.
+//   `--machine` 을 안 주면 앱이 쓰는 이 Mac 이름(userData `work-machine.json`)을 읽기만 한다 — 없거나 깨졌으면 거절(파일을 만들지 않는다).
 
-import { readWorkCall, WORK_PRIORITIES, WORK_RESOLUTIONS, type WorkCall, type WorkCategory, type WorkError, type WorkItem, type WorkResult, type WorkSpace, type WorkStatus } from '../../shared/work.js'
+import fs from 'node:fs'
+import path from 'node:path'
+import { isRecord, safeParse } from '../../shared/json.js'
+import { readWorkCall, WORK_PRIORITIES, WORK_RELATION_KINDS, WORK_RESOLUTIONS, type WorkCall, type WorkCategory, type WorkError, type WorkItem, type WorkPlacement, type WorkResult, type WorkSpace, type WorkStatus } from '../../shared/work.js'
+import { readLinkCall } from '../local-work/link-call.js'
 import { RuntimeError, reject, stringFlag, type CommandModule, type CommandSpec, type Invocation } from '../contracts.js'
 
-export type WorkAnswer = (request: { call: WorkCall; writeId: string | null }) => { ok: true; result: WorkResult } | { ok: false; error: WorkError }
+type WorkOutcome = { ok: true; result: WorkResult } | { ok: false; error: WorkError }
+export type WorkAnswer = (request: { call: WorkCall; writeId: string | null }) => WorkOutcome
+/** 거른 목록(LIFE-901) — 저장소의 계약 밖 읽기. id 는 푼 값, 결과는 `listItems` 모양. */
+export type WorkFilter = (filter: { spaceKey: string; cursor: string | null; kindKey?: string; parentId?: string; rootId?: string; category?: WorkCategory; placement?: WorkPlacement; query?: string }) => WorkOutcome
+export type WorkStore = { answer: WorkAnswer; filter?: WorkFilter }
 
 /** 없는 일감·스페이스 — 문서·notes·MCP 가 같은 값을 쓴다. */
 export const WORK_NOT_FOUND = 'not_found'
 const CATEGORIES: readonly WorkCategory[] = ['todo', 'in_progress', 'done']
+const PLACEMENTS: readonly WorkPlacement[] = ['board', 'backlog']
+/** 쓰기 id 모양 — life-assistant `clientWriteId` 와 같다. MCP 도 이 값을 쓴다. */
+export const WRITE_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/
+/** 앱이 이 Mac 의 링크 machine 이름을 두는 파일(main `work/machine.ts` 의 `MACHINE_FILE` 과 같은 이름·형식 `{ version: 1, machine }`). */
+const MACHINE_FILE = 'work-machine.json'
+const LINK_FLAGS = ['worktree', 'branch', 'pr', 'session']
+const LIST_FILTERS = ['kind', 'parent', 'root', 'category', 'placement', 'query']
 const KEY_SHAPE = /^[A-Za-z][A-Za-z0-9]*-\d{1,15}$/
 const COMMON = ['help', 'json', 'timeout-ms', 'socket', 'instance']
 const KEY_NOTE = 'An item is named by its key (DEMO-1, case-insensitive prefix) or its id. A space is named by its id from `corral work spaces`; a source whose spaces carry a prefix field (keyPrefix) also takes the space prefix.'
 const DOWN_NOTE = 'Needs a running corral runtime: when the app is not running the command is refused with runtime_unavailable (exit 1) — start it with `corral open` (app) or `corral serve` (headless). The CLI never opens the database itself.'
 const RETRY_NOTE = 'Writes are not idempotent: on a timeout or outcome "unknown" do not resend — check with `corral work get`/`corral work list` first.'
+const WRITE_ID_NOTE = '--write-id (letters, digits, _ and -, 1..64) is stored as writeId on every history row this write leaves (`corral work history`).'
+const LINK_NOTE = 'A work link is one of --worktree PATH (with optional --repo-root), --branch NAME (with optional --repo-root), --pr URL (http/https, with optional --state open|merged|closed) or --session ID (with optional --agent). The same link is kind + main value + machine. Without --machine the app\'s name for this Mac (work-machine.json in the app data) is used; when the app has not written it yet the command is refused — pass --machine.'
+const LINK_USAGE = '(--worktree PATH | --branch NAME | --pr URL | --session ID) [--repo-root PATH] [--state open|merged|closed] [--agent NAME] [--machine NAME]'
 const ERROR_NOTE = `Errors: ${WORK_NOT_FOUND} (no such item/space), work_conflict (--if-version is stale; resources.current holds the current item, nothing saved), work_rejected / work_invalid_request (the work contract refused the input; nothing saved).`
 
 function spec({ name, summary, usage, flags = [], positional = false, booleans = [], examples, notes = [] }: { name: string; summary: string; usage: string; flags?: string[]; positional?: boolean; booleans?: string[]; examples: string[]; notes?: string[] }): CommandSpec {
@@ -33,20 +54,37 @@ function spec({ name, summary, usage, flags = [], positional = false, booleans =
 export const WORK_SPECS: CommandSpec[] = [
   spec({ name: 'spaces', summary: 'List local work spaces', usage: '', examples: ['corral work spaces --json'] }),
   spec({ name: 'statuses', summary: 'List statuses and kinds of a local space', usage: '--space KEY', flags: ['space'], examples: ['corral work statuses --space <space key> --json'] }),
-  spec({ name: 'list', summary: 'List items of a local space, one page at a time', usage: '--space KEY [--cursor VALUE]', flags: ['space', 'cursor'], examples: ['corral work list --space <space key> --json'], notes: ['Pages hold 100 items; pass nextCursor back as --cursor for the next page.'] }),
+  spec({ name: 'list', summary: 'List items of a local space, one page at a time, optionally filtered', usage: '--space KEY [--kind KEY] [--parent KEY|ID | --root KEY|ID] [--category todo|in_progress|done] [--placement board|backlog] [--query TEXT] [--cursor VALUE]', flags: ['space', 'cursor', ...LIST_FILTERS],
+    examples: ['corral work list --space <space key> --json', 'corral work list --space <space key> --root DEMO-1 --category todo --json', 'corral work list --space <space key> --query "release" --json'],
+    notes: ['Pages hold 100 items; pass nextCursor back as --cursor for the next page (with the same filters).', 'Filters combine with AND. --parent = direct children; --root = every descendant at any depth, the root itself excluded (not with --parent). --query matches title, body and key, ignoring case.'] }),
   spec({ name: 'get', summary: 'Show one local item with body, relations and work links', usage: '<KEY|ID>', positional: true, examples: ['corral work get DEMO-1 --json'] }),
-  spec({ name: 'create', summary: 'Create a local item', usage: '--space KEY --title VALUE [--kind KEY] [--body VALUE | --stdin] [--status KEY | --category todo|in_progress|done] [--priority highest|high|medium|low|lowest] [--parent KEY|ID] [--backlog]', flags: ['space', 'title', 'kind', 'body', 'stdin', 'status', 'category', 'priority', 'parent', 'backlog'], booleans: ['backlog'],
+  spec({ name: 'create', summary: 'Create a local item', usage: '--space KEY --title VALUE [--kind KEY] [--body VALUE | --stdin] [--status KEY | --category todo|in_progress|done] [--priority highest|high|medium|low|lowest] [--parent KEY|ID] [--backlog] [--write-id VALUE]', flags: ['space', 'title', 'kind', 'body', 'stdin', 'status', 'category', 'priority', 'parent', 'backlog', 'write-id'], booleans: ['backlog'],
     examples: ['corral work create --space <space key> --title "Write the notes" --json', 'corral work create --space <space key> --kind epic --title "Parent"', 'corral work create --space <space key> --title "Child" --parent DEMO-1'],
-    notes: ['--kind defaults to task. A child needs a parent whose kind allows it (epic → task|bug|checkpoint, checkpoint → task|bug, bug → task). An item cannot be created in a done status (--category done is refused).', RETRY_NOTE] }),
-  spec({ name: 'update', summary: 'Change title, body, priority or due date of a local item', usage: '<KEY|ID> [--title VALUE] [--body VALUE | --stdin] [--priority VALUE|none] [--due ISO-UTC|none] [--if-version VALUE]', positional: true, flags: ['title', 'body', 'stdin', 'priority', 'due', 'if-version'],
-    examples: ['corral work update DEMO-1 --title "New title" --priority high --json'], notes: ['--if-version refuses the write when the item changed since that version.', RETRY_NOTE] }),
-  spec({ name: 'status', summary: 'Move a local item to another status', usage: '<KEY|ID> (--to KEY | --to-label LABEL | --to-category todo|in_progress|done) [--resolution completed|cancelled] [--if-version VALUE]', positional: true, flags: ['to', 'to-label', 'to-category', 'resolution', 'if-version'],
-    examples: ['corral work status DEMO-1 --to done --json'], notes: ['Status keys come from `corral work statuses`. A done status records the resolution (default completed); --resolution with a status that is not done is refused.', 'Any move is applied, backward and same-status included (there is no forward-only guard).', RETRY_NOTE] }),
+    notes: ['--kind defaults to task. A child needs a parent whose kind allows it (epic → task|bug|checkpoint, checkpoint → task|bug, bug → task). An item cannot be created in a done status (--category done is refused).', WRITE_ID_NOTE, RETRY_NOTE] }),
+  spec({ name: 'update', summary: 'Change title, body, priority or due date of a local item', usage: '<KEY|ID> [--title VALUE] [--body VALUE | --stdin] [--priority VALUE|none] [--due ISO-UTC|none] [--if-version VALUE] [--write-id VALUE]', positional: true, flags: ['title', 'body', 'stdin', 'priority', 'due', 'if-version', 'write-id'],
+    examples: ['corral work update DEMO-1 --title "New title" --priority high --json'], notes: ['--if-version refuses the write when the item changed since that version. Parent and board/backlog have their own commands (`work parent`, `work placement`).', WRITE_ID_NOTE, RETRY_NOTE] }),
+  spec({ name: 'status', summary: 'Move a local item to another status', usage: '<KEY|ID> (--to KEY | --to-label LABEL | --to-category todo|in_progress|done) [--resolution completed|cancelled] [--if-version VALUE] [--write-id VALUE]', positional: true, flags: ['to', 'to-label', 'to-category', 'resolution', 'if-version', 'write-id'],
+    examples: ['corral work status DEMO-1 --to done --json'], notes: ['Status keys come from `corral work statuses`. A done status records the resolution (default completed); --resolution with a status that is not done is refused.', 'Any move is applied, backward and same-status included (there is no forward-only guard).', WRITE_ID_NOTE, RETRY_NOTE] }),
   spec({ name: 'comment', summary: 'Add a comment to a local item', usage: '<KEY|ID> (--body VALUE | --stdin)', positional: true, flags: ['body', 'stdin'], examples: ['corral work comment DEMO-1 --body "Looks good" --json'], notes: ['A comment that is empty or only whitespace is refused.', RETRY_NOTE] }),
   spec({ name: 'comments', summary: 'List comments of a local item', usage: '<KEY|ID>', positional: true, examples: ['corral work comments DEMO-1 --json'] }),
+  spec({ name: 'relate', summary: 'Link a local item to another item (blocks, duplicates, relates to)', usage: '<KEY|ID> --relation is_blocked_by|blocks|duplicates|is_duplicated_by|relates_to --other KEY|ID [--write-id VALUE]', positional: true, flags: ['relation', 'other', 'write-id'],
+    examples: ['corral work relate DEMO-2 --relation is_blocked_by --other DEMO-1 --json'], notes: ['Reads as "<item> <relation> <other>". Both items show the link (the other side with the paired relation) and both get a history row. The same link again (or its mirror, e.g. B is_blocked_by A after A blocks B) is refused.', WRITE_ID_NOTE, RETRY_NOTE] }),
+  spec({ name: 'unrelate', summary: 'Remove a link between two local items', usage: '<KEY|ID> --relation-id ID [--write-id VALUE]', positional: true, flags: ['relation-id', 'write-id'],
+    examples: ['corral work unrelate DEMO-2 --relation-id <relations[].id> --json'], notes: ['The relation id is relations[].id of `corral work get` on that item; the link goes away on both items.', WRITE_ID_NOTE, RETRY_NOTE] }),
+  spec({ name: 'link-add', summary: 'Add a work link (worktree, branch, pull request, agent session) to a local item', usage: `<KEY|ID> ${LINK_USAGE} [--repo NAME]`, positional: true, flags: [...LINK_FLAGS, 'repo-root', 'state', 'agent', 'machine', 'repo'],
+    examples: ['corral work link-add DEMO-1 --branch feature/notes --repo notes --json', 'corral work link-add DEMO-1 --pr https://example.com/pr/1 --state open --json'], notes: [LINK_NOTE, 'Adding the same link again keeps one row and updates --repo and the extra values. The item version does not change.'] }),
+  spec({ name: 'link-remove', summary: 'Remove a work link from a local item, by value', usage: `<KEY|ID> ${LINK_USAGE}`, positional: true, flags: [...LINK_FLAGS, 'repo-root', 'state', 'agent', 'machine'],
+    examples: ['corral work link-remove DEMO-1 --branch feature/notes --json'], notes: [LINK_NOTE, 'Removing a link that is not there is not an error; the answer is the current list. The same path on another machine is kept.'] }),
+  spec({ name: 'links', summary: 'List work links of a local item', usage: '<KEY|ID>', positional: true, examples: ['corral work links DEMO-1 --json'] }),
+  spec({ name: 'history', summary: 'List the change history of a local item, oldest first', usage: '<KEY|ID>', positional: true, examples: ['corral work history DEMO-1 --json'],
+    notes: ['One row per changed field (status, title, body, priority, dueAt, placement, parent, relation, child), oldest first, no pages. writeId is the --write-id of the write that left it. Creating an item, comments and work links leave no row.'] }),
+  spec({ name: 'parent', summary: 'Move a local item under another parent, or detach it', usage: '<KEY|ID> --to KEY|ID|none [--if-version VALUE] [--write-id VALUE]', positional: true, flags: ['to', 'if-version', 'write-id'],
+    examples: ['corral work parent DEMO-3 --to DEMO-1 --json', 'corral work parent DEMO-3 --to none --json'], notes: ['--to none detaches the item. The parent must be in the same space, must allow this kind and cannot be the item itself or one of its descendants.', WRITE_ID_NOTE, RETRY_NOTE] }),
+  spec({ name: 'placement', summary: 'Move a local item between the board and the backlog', usage: '<KEY|ID> --to board|backlog [--if-version VALUE] [--write-id VALUE]', positional: true, flags: ['to', 'if-version', 'write-id'],
+    examples: ['corral work placement DEMO-3 --to backlog --json'], notes: ['Moving to where the item already is changes nothing (the version stays).', WRITE_ID_NOTE, RETRY_NOTE] }),
 ]
 
-const WRITES = new Set(['work create', 'work update', 'work status', 'work comment'])
+const WRITES = new Set(['work create', 'work update', 'work status', 'work comment', 'work relate', 'work unrelate', 'work link-add', 'work link-remove', 'work parent', 'work placement'])
 
 function exactlyOne({ inv, names }: { inv: Invocation; names: string[] }): void {
   const given = names.filter((name) => inv.flags[name] !== undefined)
@@ -73,7 +111,31 @@ export function validateWork(inv: Invocation): void {
   oneOf({ inv, name: 'to-category', values: CATEGORIES })
   oneOf({ inv, name: 'resolution', values: WORK_RESOLUTIONS })
   atMostOne({ inv, names: ['body', 'stdin'] })
+  const writeId = inv.flags['write-id']
+  if (writeId !== undefined && !(typeof writeId === 'string' && WRITE_ID_SHAPE.test(writeId))) reject('--write-id must be 1..64 letters, digits, _ or -')
   switch (inv.command) {
+    case 'work list':
+      oneOf({ inv, name: 'placement', values: PLACEMENTS })
+      atMostOne({ inv, names: ['parent', 'root'] })
+      return
+    case 'work relate':
+      if (inv.flags.relation === undefined || inv.flags.other === undefined) reject('work relate needs --relation and --other')
+      oneOf({ inv, name: 'relation', values: WORK_RELATION_KINDS })
+      return
+    case 'work unrelate':
+      if (inv.flags['relation-id'] === undefined) reject('work unrelate needs --relation-id')
+      return
+    case 'work link-add':
+    case 'work link-remove':
+      validateLink(inv)
+      return
+    case 'work parent':
+      if (inv.flags.to === undefined) reject('work parent needs --to KEY|ID|none')
+      return
+    case 'work placement':
+      if (inv.flags.to === undefined) reject('work placement needs --to board|backlog')
+      oneOf({ inv, name: 'to', values: PLACEMENTS })
+      return
     case 'work create':
       if (inv.flags.title === undefined) reject('work create needs --title')
       atMostOne({ inv, names: ['status', 'category'] })
@@ -89,6 +151,20 @@ export function validateWork(inv: Invocation): void {
       if (typeof inv.flags.body === 'string' && inv.flags.body.trim().length === 0) reject('work comment --body must not be empty or only whitespace')
       return
   }
+}
+
+/** 작업 링크 플래그 — 종류 하나, 그 종류의 부가 값만. 길이·빈 값은 `readLinkCall` 이 다시 본다(연결 뒤 같은 검사). */
+function validateLink(inv: Invocation): void {
+  exactlyOne({ inv, names: LINK_FLAGS })
+  const given = (name: string) => inv.flags[name] !== undefined
+  if (given('repo-root') && !given('worktree') && !given('branch')) reject('--repo-root goes with --worktree or --branch')
+  if (given('state') && !given('pr')) reject('--state goes with --pr')
+  if (given('agent') && !given('session')) reject('--agent goes with --session')
+  oneOf({ inv, name: 'state', values: ['open', 'merged', 'closed'] })
+  const pr = inv.flags.pr
+  if (typeof pr === 'string' && !/^https?:\/\/\S/i.test(pr)) reject('--pr must be an http or https URL')
+  const machine = inv.flags.machine
+  if (typeof machine === 'string' && machine.trim().length === 0) reject('--machine must not be only whitespace')
 }
 
 function notFound(message: string): never {
@@ -116,16 +192,43 @@ function text(inv: Invocation, name: string): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-export function workModule(answer?: WorkAnswer): CommandModule {
-  /** 계약 손검증(`readWorkCall` — 렌더러·main 과 같은 검사)을 지난 연산만 저장소에 닿는다. */
-  const run = (raw: Record<string, unknown>): ReturnType<WorkAnswer> => {
-    if (answer === undefined) throw new RuntimeError('client_command', 'work commands execute in the corral runtime')
-    const call = readWorkCall(raw)
-    if (call === null) throw new RuntimeError('work_invalid_request', invalidMessage(raw.op), undefined, undefined, 'not_started')
-    return answer({ call, writeId: null })
+/** 앱이 정한 이 Mac 의 링크 machine 이름 — 읽기만 한다. 없거나 모양이 틀리면 null(main `readSaved`·`normalizeMachine` 과 같은 규칙). */
+export function savedMachine(userData: string): string | null {
+  let raw: string
+  try {
+    raw = fs.readFileSync(path.join(userData, MACHINE_FILE), 'utf8')
+  } catch {
+    return null
   }
-  const ask = (raw: Record<string, unknown>): WorkResult => {
-    const outcome = run(raw)
+  const parsed = safeParse(raw)
+  if (!isRecord(parsed) || parsed.version !== 1 || typeof parsed.machine !== 'string') return null
+  const name = parsed.machine.trim().slice(0, 100).trim()
+  return name.length > 0 ? name : null
+}
+
+/** 작업 링크 플래그 → 링크 값. 모양 검사는 `readLinkCall` 이 한다. */
+function linkOf(inv: Invocation): Record<string, unknown> {
+  const repoRoot = text(inv, 'repo-root') ?? null
+  if (inv.flags.worktree !== undefined) return { kind: 'worktree', path: text(inv, 'worktree'), repoRoot }
+  if (inv.flags.branch !== undefined) return { kind: 'branch', name: text(inv, 'branch'), repoRoot }
+  if (inv.flags.pr !== undefined) return { kind: 'pull_request', url: text(inv, 'pr'), state: text(inv, 'state') ?? null }
+  return { kind: 'agent_session', sessionId: text(inv, 'session'), agent: text(inv, 'agent') ?? null }
+}
+
+function invalid(message: string): never {
+  throw new RuntimeError('invalid_argument', message, undefined, undefined, 'not_started')
+}
+
+export function workModule(store?: WorkStore): CommandModule {
+  /** 계약 손검증(`readWorkCall` — 렌더러·main 과 같은 검사)을 지난 연산만 저장소에 닿는다. 작업 링크 연산은 `work local` 과 같은 `readLinkCall`. */
+  const run = ({ raw, writeId = null }: { raw: Record<string, unknown>; writeId?: string | null }): WorkOutcome => {
+    if (store === undefined) throw new RuntimeError('client_command', 'work commands execute in the corral runtime')
+    const call = readWorkCall(raw) ?? readLinkCall(raw)
+    if (call === null) throw new RuntimeError('work_invalid_request', invalidMessage(raw.op), undefined, undefined, 'not_started')
+    return store.answer({ call, writeId })
+  }
+  const ask = (raw: Record<string, unknown>, writeId: string | null = null): WorkResult => {
+    const outcome = run({ raw, writeId })
     return outcome.ok ? outcome.result : refused(outcome.error)
   }
   const space = (ref: string): WorkSpace => {
@@ -142,7 +245,7 @@ export function workModule(answer?: WorkAnswer): CommandModule {
       return notFound(`No local item ${ref}`)
     }
     // 「없는 작업」은 계약 `rejected` 로 온다 — 그것만 not_found 다. 저장소 오류(`local_write` 등)는 키 경로처럼 그 kind 그대로(r1 A4).
-    const outcome = run({ op: 'getItem', itemId: ref })
+    const outcome = run({ raw: { op: 'getItem', itemId: ref } })
     if (!outcome.ok) return outcome.error.kind === 'rejected' ? notFound(`No local item ${ref}`) : refused(outcome.error)
     if (outcome.result.op !== 'getItem') return notFound(`No local item ${ref}`)
     return outcome.result.item
@@ -161,12 +264,32 @@ export function workModule(answer?: WorkAnswer): CommandModule {
   const statusKey = ({ spaceKey, label, category }: { spaceKey: string; label?: string; category?: string }): string =>
     findStatus({ spaceKey, label, category })?.key ?? label ?? category ?? ''
   const body = (inv: Invocation): string | undefined => inv.flags.stdin === true ? inv.stdin ?? '' : text(inv, 'body')
+  const writeIdOf = (inv: Invocation): string | null => text(inv, 'write-id') ?? null
+  const list = (inv: Invocation): WorkResult => {
+    const spaceKey = space(text(inv, 'space') ?? '').key
+    const cursor = text(inv, 'cursor') ?? null
+    // 거르는 칸이 하나도 없으면 지금 그대로 계약 `listItems`(LIFE-901 C7ⓖ — 결과가 base 와 같아야 한다).
+    if (!LIST_FILTERS.some((name) => inv.flags[name] !== undefined)) return ask({ op: 'listItems', spaceKey, cursor })
+    if (store?.filter === undefined) throw new RuntimeError('client_command', 'work list filters execute in the corral runtime')
+    const parent = text(inv, 'parent')
+    const root = text(inv, 'root')
+    const category = CATEGORIES.find((value) => value === text(inv, 'category'))
+    const placement = PLACEMENTS.find((value) => value === text(inv, 'placement'))
+    const outcome = store.filter({ spaceKey, cursor, kindKey: text(inv, 'kind'), parentId: parent === undefined ? undefined : item(parent).id, rootId: root === undefined ? undefined : item(root).id, category, placement, query: text(inv, 'query') })
+    return outcome.ok ? outcome.result : refused(outcome.error)
+  }
+  const workLink = (inv: Invocation, userData: string): WorkResult => {
+    const target = item(inv.args[0] ?? '')
+    const machine = text(inv, 'machine') ?? savedMachine(userData) ?? invalid('This Mac has no saved machine name yet (the app writes it when it first links a worktree) — pass --machine NAME.')
+    const op = inv.command === 'work link-add' ? 'saveWorkLink' : 'removeWorkLink'
+    return ask({ op, itemId: target.id, link: linkOf(inv), machine, ...(op === 'saveWorkLink' ? { repo: text(inv, 'repo') ?? null } : {}) })
+  }
   return {
     specs: WORK_SPECS,
     validate: validateWork,
     isMutation: (inv) => WRITES.has(inv.command),
     serialKey: () => 'local-work',
-    async execute(inv): Promise<WorkResult> {
+    async execute(inv, context): Promise<WorkResult | { op: 'listWorkLinks'; workLinks: WorkItem['workLinks'] }> {
       const ref = inv.args[0] ?? ''
       switch (inv.command) {
         case 'work spaces':
@@ -174,7 +297,7 @@ export function workModule(answer?: WorkAnswer): CommandModule {
         case 'work statuses':
           return ask({ op: 'listStatuses', spaceKey: space(text(inv, 'space') ?? '').key })
         case 'work list':
-          return ask({ op: 'listItems', spaceKey: space(text(inv, 'space') ?? '').key, cursor: text(inv, 'cursor') ?? null })
+          return list(inv)
         case 'work get':
           return { op: 'getItem', item: item(ref) }
         case 'work comments':
@@ -186,14 +309,14 @@ export function workModule(answer?: WorkAnswer): CommandModule {
           const status = category === undefined ? text(inv, 'status') : statusKey({ spaceKey: target.key, category })
           const priority = text(inv, 'priority')
           return ask({ op: 'createItem', spaceKey: target.key, parentId: parent === undefined ? null : item(parent).id, kindKey: text(inv, 'kind') ?? 'task', title: text(inv, 'title') ?? '',
-            body: body(inv), statusKey: status, priority, placement: inv.flags.backlog === true ? 'backlog' : undefined })
+            body: body(inv), statusKey: status, priority, placement: inv.flags.backlog === true ? 'backlog' : undefined }, writeIdOf(inv))
         }
         case 'work update': {
           const target = item(ref)
           const priority = text(inv, 'priority')
           const due = text(inv, 'due')
           const fields = { title: text(inv, 'title'), body: body(inv), priority: priority === 'none' ? null : priority, dueAt: due === 'none' ? null : due }
-          return ask({ op: 'updateItem', itemId: target.id, fields: Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)), ifVersion: text(inv, 'if-version') ?? null })
+          return ask({ op: 'updateItem', itemId: target.id, fields: Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)), ifVersion: text(inv, 'if-version') ?? null }, writeIdOf(inv))
         }
         case 'work status': {
           const target = item(ref)
@@ -204,7 +327,7 @@ export function workModule(answer?: WorkAnswer): CommandModule {
           const resolution = text(inv, 'resolution')
           // 갈래는 완료 분류로 갈 때만 뜻이 있다 — 다른 상태로 가며 준 갈래를 조용히 버리지 않고 거절한다(r1 A9d).
           if (resolution !== undefined && found !== null && found.category !== 'done') throw new RuntimeError('invalid_argument', `--resolution applies only when moving to a done status; ${found.key} is ${found.category}`, undefined, undefined, 'not_started')
-          return ask({ op: 'changeStatus', itemId: target.id, statusKey: found?.key ?? to ?? label ?? category ?? '', ifVersion: text(inv, 'if-version') ?? null, resolution: resolution ?? null })
+          return ask({ op: 'changeStatus', itemId: target.id, statusKey: found?.key ?? to ?? label ?? category ?? '', ifVersion: text(inv, 'if-version') ?? null, resolution: resolution ?? null }, writeIdOf(inv))
         }
         case 'work comment': {
           const comment = body(inv) ?? ''
@@ -212,6 +335,26 @@ export function workModule(answer?: WorkAnswer): CommandModule {
           if (comment.trim().length === 0) throw new RuntimeError('invalid_argument', 'Comment body must not be empty or only whitespace', undefined, undefined, 'not_started')
           return ask({ op: 'addComment', itemId: item(ref).id, body: comment })
         }
+        case 'work relate': {
+          const target = item(ref)
+          return ask({ op: 'addRelation', itemId: target.id, kind: text(inv, 'relation'), otherKey: item(text(inv, 'other') ?? '').key }, writeIdOf(inv))
+        }
+        case 'work unrelate':
+          return ask({ op: 'removeRelation', itemId: item(ref).id, relationId: text(inv, 'relation-id') }, writeIdOf(inv))
+        case 'work link-add':
+        case 'work link-remove':
+          return workLink(inv, context.userData)
+        case 'work links':
+          return { op: 'listWorkLinks', workLinks: item(ref).workLinks }
+        case 'work history':
+          return ask({ op: 'listHistory', itemId: item(ref).id })
+        case 'work parent': {
+          const target = item(ref)
+          const to = text(inv, 'to') ?? ''
+          return ask({ op: 'setParent', itemId: target.id, spaceKey: target.spaceKey, parentId: to.toLowerCase() === 'none' ? null : item(to).id, ifVersion: text(inv, 'if-version') ?? null }, writeIdOf(inv))
+        }
+        case 'work placement':
+          return ask({ op: 'setPlacement', itemId: item(ref).id, placement: text(inv, 'to'), ifVersion: text(inv, 'if-version') ?? null }, writeIdOf(inv))
       }
       throw new RuntimeError('invalid_argument', `Unknown work command ${inv.command}`)
     },

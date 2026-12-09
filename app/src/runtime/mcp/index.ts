@@ -31,7 +31,7 @@ const INSTRUCTIONS = 'Local corral work items (spaces, items, statuses, comments
 /** 작업 링크 칸(`link`)의 값 — 검증한 칸만, 문자열 또는 null. */
 type LinkArg = { kind: string; values: Record<string, string | null> }
 type Args = Record<string, string | boolean | null | LinkArg>
-type Field = { name: string; type: 'string' | 'boolean' | 'link'; nullable?: boolean; values?: readonly string[]; required?: boolean; minLength?: number; maxLength?: number; nonBlank?: boolean; pattern?: RegExp; description: string }
+type Field = { name: string; type: 'string' | 'boolean' | 'link'; nullable?: boolean; values?: readonly string[]; required?: boolean; minLength?: number; nonBlank?: boolean; pattern?: RegExp; description: string }
 type Mapped = { command: string; flags: Flags; args: string[] } | { problem: string }
 type Tool = { name: string; description: string; fields: Field[]; map(args: Args): Mapped }
 
@@ -66,7 +66,8 @@ const LINK_KINDS: Record<string, { field: string; flag: string }[]> = {
 function readLink(value: unknown): LinkArg | string {
   if (!isRecord(value)) return 'link must be an object.'
   const kind = value.kind
-  const fields = typeof kind === 'string' ? LINK_KINDS[kind] : undefined
+  // 자기 칸만 — `constructor`·`toString`·`__proto__` 같은 상속 이름이 종류로 통하지 않게(LIFE-901 r3 P).
+  const fields = typeof kind === 'string' && Object.hasOwn(LINK_KINDS, kind) ? LINK_KINDS[kind] : undefined
   if (typeof kind !== 'string' || fields === undefined) return `link.kind must be one of ${Object.keys(LINK_KINDS).join(', ')}.`
   const values: Record<string, string | null> = {}
   for (const [name, entry] of Object.entries(value)) {
@@ -86,7 +87,7 @@ function linkFlags(args: Args): Record<string, string | undefined> {
   const link = args.link
   if (link === undefined || link === null || typeof link !== 'object') return {}
   const out: Record<string, string | undefined> = {}
-  for (const field of LINK_KINDS[link.kind] ?? []) out[field.flag] = link.values[field.field] ?? undefined
+  for (const field of Object.hasOwn(LINK_KINDS, link.kind) ? LINK_KINDS[link.kind] ?? [] : []) out[field.flag] = link.values[field.field] ?? undefined
   return out
 }
 
@@ -96,7 +97,8 @@ const clientWriteId: Field = { name: 'clientWriteId', type: 'string', pattern: W
 const idField: Field = { name: 'id', type: 'string', minLength: 1, description: 'Item id.' }
 const keyField: Field = { name: 'key', type: 'string', minLength: 1, description: 'Item key such as DEMO-1 (in place of id).' }
 const linkField: Field = { name: 'link', type: 'link', required: true, description: 'Work link: worktree {path, repoRoot?} · branch {name, repoRoot?} · pull_request {url (http/https), state?: open|merged|closed} · agent_session {sessionId, agent?}.' }
-const machineField: Field = { name: 'machine', type: 'string', minLength: 1, maxLength: MACHINE_MAX, nonBlank: true, description: 'Machine of the link (part of what makes a link the same). Omitted = the app\'s name for this Mac; refused when the app has not saved one yet.' }
+// 상한은 앞뒤 공백을 뗀 길이라 스키마 maxLength(원문 길이)로 적지 않는다 — 손검증은 CLI `validateLink` 가 한다(LIFE-901 r3 U).
+const machineField: Field = { name: 'machine', type: 'string', minLength: 1, nonBlank: true, description: `Machine of the link (part of what makes a link the same): at most ${MACHINE_MAX} characters after trimming, no control characters. Omitted = the app's name for this Mac; refused when the app has not saved one yet.` }
 /** issue_update 의 갈래 — 한 호출은 한 갈래만 저장한다(LIFE-901 D2: 섞으면 저장 전에 거절 — 일부만 저장되는 일이 없게). */
 const UPDATE_GROUPS = [['title', 'description', 'priority', 'dueAt'], ['parentId'], ['onBoard']]
 
@@ -181,7 +183,7 @@ export const MCP_TOOLS: Tool[] = [
   { name: 'issue_work_link_add', description: 'Add a work link (worktree, branch, pull request, agent session) to a local item. The same link (kind + main value + machine) keeps one row and only updates repo and extra values. The item version does not change.',
     fields: [issueId, linkField, machineField, { name: 'repo', type: 'string', nullable: true, description: 'Repository label; replaced when the same link is added again.' }],
     map: (args) => ({ command: 'work link-add', args: [str(args, 'issueId') ?? ''], flags: flags({ ...linkFlags(args), machine: str(args, 'machine'), repo: str(args, 'repo') }) }) },
-  { name: 'issue_work_link_remove', description: 'Remove a work link from a local item by value (kind + main value + machine; extra values are ignored, not checked). A link that is not there is not an error; the answer is the current list.',
+  { name: 'issue_work_link_remove', description: 'Remove a work link from a local item by value (kind + main value + machine). Extra values of link (string or null) are ignored; an unknown field or a wrong type is refused. A link that is not there is not an error; the answer is the current list.',
     fields: [issueId, linkField, machineField],
     map: (args) => ({ command: 'work link-remove', args: [str(args, 'issueId') ?? ''], flags: flags({ ...linkFlags(args), machine: str(args, 'machine') }) }) },
   { name: 'issue_work_link_list', description: 'List work links of a local item, oldest first: { op: "listWorkLinks", workLinks } (workLinks as in issue_get).', fields: [issueId], map: (args) => ({ command: 'work links', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
@@ -202,7 +204,6 @@ function inputSchema(tool: Tool): Record<string, unknown> {
     const schema: Record<string, unknown> = { type: field.nullable ? [field.type, 'null'] : field.type, description: field.description }
     if (field.values !== undefined) schema.enum = field.nullable ? [...field.values, null] : [...field.values]
     if (field.minLength !== undefined) schema.minLength = field.minLength
-    if (field.maxLength !== undefined) schema.maxLength = field.maxLength
     if (field.pattern !== undefined) schema.pattern = field.pattern.source
     properties[field.name] = schema
   }
@@ -224,7 +225,6 @@ function readArgs(tool: Tool, raw: Record<string, unknown>): Args | string {
     }
     if (field.type === 'boolean' ? typeof value !== 'boolean' : typeof value !== 'string') return `${name} must be a ${field.type}${field.nullable ? ' or null' : ''}.`
     if (typeof value === 'string' && field.minLength !== undefined && value.length < field.minLength) return `${name} must not be empty.`
-    if (typeof value === 'string' && field.maxLength !== undefined && value.length > field.maxLength) return `${name} must be at most ${field.maxLength} characters.`
     if (typeof value === 'string' && field.nonBlank && value.trim().length === 0) return `${name} must not be only whitespace.`
     if (typeof value === 'string' && field.values !== undefined && !field.values.includes(value)) return `${name} must be one of ${field.values.join(', ')}.`
     if (typeof value === 'string' && field.pattern !== undefined && !field.pattern.test(value)) return `${name} must match ${field.pattern.source}.`

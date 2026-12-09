@@ -167,15 +167,29 @@ function validateLink(inv: Invocation): void {
   const pr = inv.flags.pr
   if (typeof pr === 'string' && !/^https?:\/\/\S/i.test(pr)) reject('--pr must be an http or https URL')
   const machine = inv.flags.machine
-  if (typeof machine === 'string' && machine.trim().length === 0) reject('--machine must not be only whitespace')
-  // life-assistant·앱(`normalizeMachine`)과 같은 상한 — 넘는 이름은 앱이 남긴 링크와 같은 행이 될 수 없다(D1, LIFE-901 r2 M).
-  if (typeof machine === 'string' && machine.length > MACHINE_MAX) reject(`--machine must be at most ${MACHINE_MAX} characters`)
+  if (typeof machine === 'string') {
+    // life-assistant `parseOptionalText` 와 같은 순서 — 앞뒤 공백을 뗀 값이 비지 않고 100자 이하, 제어 문자 없음(LIFE-901 r2 M·r3 U).
+    // 넘는 이름은 앱(`normalizeMachine`, 100자)이 남긴 링크와 같은 행이 될 수 없다(D1). 저장도 뗀 값이다(저장소 `trim`).
+    const name = machine.trim()
+    if (name.length === 0) reject('--machine must not be only whitespace')
+    if (name.length > MACHINE_MAX) reject(`--machine must be at most ${MACHINE_MAX} characters after trimming`)
+    if (hasControl(name)) reject('--machine must not contain control characters (line breaks, tabs, …)')
+  }
   if (inv.command === 'work link-remove') return
   const given = (name: string) => inv.flags[name] !== undefined
   if (given('repo-root') && !given('worktree') && !given('branch')) reject('--repo-root goes with --worktree or --branch')
   if (given('state') && !given('pr')) reject('--state goes with --pr')
   if (given('agent') && !given('session')) reject('--agent goes with --session')
   oneOf({ inv, name: 'state', values: ['open', 'merged', 'closed'] })
+}
+
+/** U+0000–U+001F·U+007F 가 있는가(정규식 대신 — no-control-regex). */
+function hasControl(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
 }
 
 function notFound(message: string): never {

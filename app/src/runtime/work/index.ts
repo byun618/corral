@@ -305,7 +305,8 @@ export function workModule(store?: WorkStore): CommandModule {
   }
   const workLink = (inv: Invocation, userData: string): WorkResult => {
     const target = item(inv.args[0] ?? '')
-    const machine = text(inv, 'machine') ?? savedMachine(userData) ?? invalid('No saved name for this Mac in the app data (the app records it when it starts; a headless `corral serve` on data the app never opened has none) — pass --machine NAME.')
+    // 명시 값은 뗀 값을 싣는다 — 손검증(뗀 값 1~100자)이 약속한 범위를 런타임 손검증(원문 512자)이 다시 자르지 않게(LIFE-901 r4 V). 저장소도 뗀 값을 저장한다.
+    const machine = text(inv, 'machine')?.trim() ?? savedMachine(userData) ?? invalid('No saved name for this Mac in the app data (the app records it when it starts; a headless `corral serve` on data the app never opened has none) — pass --machine NAME.')
     const op = inv.command === 'work link-add' ? 'saveWorkLink' : 'removeWorkLink'
     return ask({ op, itemId: target.id, link: linkOf({ inv, extras: op === 'saveWorkLink' }), machine, ...(op === 'saveWorkLink' ? { repo: text(inv, 'repo') ?? null } : {}) })
   }

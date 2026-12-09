@@ -612,6 +612,10 @@ describe('LIFE-901 C2 작업 링크 — CLI work link-add · link-remove · link
       await refuse({ data, args: ['link-remove', 'DEMO-1', '--machine', machine, '--branch', 'a'], code: 'invalid_argument' })
     }
     expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'links', 'DEMO-1'))).workLinks).toHaveLength(2)
+    // r4 V — 뗀 값 100자 이하·원문 513자 이상(앞뒤 공백)도 통과하고 뗀 값으로 저장된다.
+    const padded = `${' '.repeat(300)}${'p'.repeat(100)}${' '.repeat(113)}`
+    expect(padded.length).toBe(513)
+    expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'link-add', 'DEMO-1', '--machine', padded, '--branch', 'd'))).workLinks.at(-1)).toMatchObject({ link: { name: 'd' }, machine: 'p'.repeat(100) })
   }, 90_000)
 })
 

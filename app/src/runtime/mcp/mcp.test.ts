@@ -604,6 +604,11 @@ describe('LIFE-901 MCP 명령면', () => {
       await failure('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind, name: 'x' }, machine: 'M' }, 'invalid_argument')
     }
     expect((await success('issue_work_link_list', { issueId: 'DEMO-1' })).workLinks).toHaveLength(4)
+    // r4 V — 뗀 값 100자 이하·원문 513자 이상(앞뒤 공백)도 통과하고 뗀 값으로 저장된다.
+    const padded = `${' '.repeat(300)}${'q'.repeat(100)}${' '.repeat(113)}`
+    expect(padded.length).toBe(513)
+    expect((await success('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'w' }, machine: padded })).workLinks.at(-1)).toMatchObject({ link: { name: 'w' }, machine: 'q'.repeat(100) })
+    expect((await success('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'w' }, machine: padded })).workLinks).toHaveLength(4)
   }, 120_000)
 
   it('C3·C4·C5·C6 이력 · 부모 · 배치 · 갈래 섞기 거절(판·이력 행 수 그대로)', async () => {

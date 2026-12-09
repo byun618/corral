@@ -328,3 +328,36 @@ describe('r3 C2ⓘ 방어선 — FK 강제·연결 이력 양쪽', () => {
     expect(history(b.id)).toMatchObject({ entries: [{ writeId: 'add' }, { field: 'relation', from: `is_blocked_by ${a.key}`, to: null, writeId: 'rm' }] })
   })
 })
+
+describe('LIFE-901 r1 K — filterItems 성질(리팩터 회귀 막기)', () => {
+  const keys = ({ store, filter }: { store: LocalWorkStore; filter: Parameters<LocalWorkStore['filterItems']>[0] }): string[] => {
+    const outcome = store.filterItems(filter)
+    if (!outcome.ok || outcome.result.op !== 'listItems') throw new Error(outcome.ok ? outcome.result.op : outcome.error.message)
+    return outcome.result.items.map((item) => item.key)
+  }
+
+  it('q — 비ASCII 대소문자 무시(Ä↔ä·Δ↔δ)·한글 부분 일치·% 와 _ 는 글자 그대로(와일드카드 아님)', () => {
+    const { store } = open({ file: tempFile() })
+    const spaceKey = space({ store })
+    for (const title of ['Ärger mit Öl', 'Δelta plan', '한글 제목 하나', '100% done', 'plain 100 done', 'snake_case', 'snakeXcase']) create({ store, input: { spaceKey, title } })
+    const query = (text: string) => keys({ store, filter: { spaceKey, cursor: null, query: text } })
+    expect(query('äRGER MIT öl')).toEqual(['DEMO-1'])
+    expect(query('δELTA')).toEqual(['DEMO-2'])
+    expect(query('글 제')).toEqual(['DEMO-3'])
+    expect(query('%')).toEqual(['DEMO-4'])
+    expect(query('_')).toEqual(['DEMO-6'])
+    expect(query("' OR 1=1 --")).toEqual([])
+  })
+
+  it('rootId — 부모 사슬이 돌아도(DB 를 직접 고친 순환) 멈추고 루트는 빠진다', () => {
+    const { db, store } = open({ file: tempFile() })
+    const spaceKey = space({ store })
+    const a = create({ store, input: { spaceKey, title: 'A', kindKey: 'epic' } })
+    const b = create({ store, input: { spaceKey, title: 'B', kindKey: 'checkpoint', parentId: a.id } })
+    const c = create({ store, input: { spaceKey, title: 'C', kindKey: 'bug', parentId: b.id } })
+    // 쓰기 경로로는 순환을 못 만든다(setParent 가 거절) — 깨진 DB 를 흉내 내 직접 고친다.
+    db.db.prepare('UPDATE items SET parent_id = ? WHERE id = ?').run(c.id, a.id)
+    expect(keys({ store, filter: { spaceKey, cursor: null, rootId: a.id } })).toEqual(['DEMO-2', 'DEMO-3'])
+    expect(keys({ store, filter: { spaceKey, cursor: null, rootId: b.id } })).toEqual(['DEMO-1', 'DEMO-3'])
+  })
+})

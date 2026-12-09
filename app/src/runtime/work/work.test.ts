@@ -537,6 +537,9 @@ describe('LIFE-901 C2 작업 링크 — CLI work link-add · link-remove · link
     // ⓒ 값으로 제거 · 없는 링크 제거.
     expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'link-remove', 'DEMO-1', '--machine', 'Mac One', '--branch', 'feature/a'))).workLinks).toHaveLength(3)
     expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'link-remove', 'DEMO-1', '--machine', 'Mac One', '--branch', 'feature/a'))).workLinks).toHaveLength(3)
+    // r1 G — 지우기는 부가 값을 검사하지 않는다(짝 아닌·잘못된 부가 값도 무시하고 값으로 찾는다).
+    await add('--branch', 'feature/b')
+    expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'link-remove', 'DEMO-1', '--machine', 'Mac One', '--branch', 'feature/b', '--state', 'draft', '--agent', 'x'))).workLinks).toHaveLength(3)
 
     // ⓓ 다른 machine 의 같은 경로는 지우지 않는다.
     await ok(data, 'work', 'link-add', 'DEMO-1', '--machine', 'Mac Two', '--worktree', '/work/tree')
@@ -710,6 +713,8 @@ describe('LIFE-901 C7 목록 거르기·검색 — CLI work list', () => {
     await refuse({ data, args: ['list', '--space', space, '--root', 'DEMO-404'], code: WORK_NOT_FOUND })
     await refuse({ data, args: ['list', '--space', space, '--category', 'later'], code: 'invalid_argument' })
     await refuse({ data, args: ['list', '--space', space, '--limit', '10'], code: 'invalid_argument' })
+    // r1 F — 빈 거르기 값은 연결 전 거절(MCP minLength 1 과 같다).
+    for (const name of ['--kind', '--parent', '--root', '--query']) await refuse({ data, args: ['list', '--space', space, name, ''], code: 'invalid_argument' })
     // ⓖ 필터 없는 목록 — 지금 모양(첫 쪽 1..100, 본문·연결 없음, 커서 rank|id).
     const plain = JSON.parse(JSON.stringify(await ok(data, 'work', 'list', '--space', space)))
     expect(keysOf(plain)).toEqual(keyRange({ from: 1, to: 100 }))

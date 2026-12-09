@@ -560,6 +560,14 @@ describe('LIFE-901 MCP 명령면', () => {
     expect((await success('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'feature/a', repoRoot: '/ignored' }, machine: 'Mac One' })).workLinks).toHaveLength(3)
     expect((await success('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'feature/a' }, machine: 'Mac One' })).workLinks).toHaveLength(3)
     expect((await success('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'worktree', path: '/work/tree' }, machine: 'Mac Two' })).workLinks).toHaveLength(3)
+    // r1 G — 지우기는 부가 값을 검사하지 않는다(잘못된 state 도 무시하고 값으로 찾는다).
+    await success('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'pull_request', url: 'https://example.com/pr/9', state: 'open' }, machine: 'Mac One' })
+    expect((await success('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'pull_request', url: 'https://example.com/pr/9', state: 'draft' }, machine: 'Mac One' })).workLinks).toHaveLength(3)
+    // r1 E — 목록 응답의 link(부가 값 null)를 그대로 지우기 입력으로.
+    const row = (await success('issue_work_link_list', { issueId: 'DEMO-1' })).workLinks.find((entry: { link: { kind: string } }) => entry.link.kind === 'agent_session')
+    expect(row.link).toEqual({ kind: 'agent_session', sessionId: 'session-1', agent: null })
+    expect((await success('issue_work_link_remove', { issueId: 'DEMO-1', link: row.link, machine: row.machine })).workLinks).toHaveLength(2)
+    await success('issue_work_link_add', { issueId: 'DEMO-1', link: row.link, machine: row.machine, repo: 'demo' })
 
     // D1 — 파일이 없으면 거절·파일 만들지 않음, 있으면 그 값.
     await failure('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'feature/b' } }, 'invalid_argument')
@@ -668,9 +676,14 @@ describe('LIFE-901 MCP 명령면', () => {
     await success('issue_transition', { key: 'DEMO-2', toCategoryKey: 'done', clientWriteId: 'mcp-transition' })
     const linkId = (await success('issue_link_create', { key: 'DEMO-2', relation: 'blocks', otherKey: 'DEMO-3', clientWriteId: 'mcp-link' })).relation.id
     await success('issue_link_delete', { key: 'DEMO-2', linkId, clientWriteId: 'mcp-unlink' })
+    // r1 A — issue_update 의 parentId·onBoard 갈래도 clientWriteId 를 그 쓰기에 싣는다.
+    await success('issue_update', { id: 'DEMO-2', onBoard: false, clientWriteId: 'mcp-place' })
+    await success('issue_update', { id: 'DEMO-2', parentId: null, clientWriteId: 'mcp-parent' })
+    await success('issue_update', { id: 'DEMO-2', parentId: 'DEMO-1', ifVersion: '5', clientWriteId: 'mcp-reparent' })
     await success('issue_update', { id: 'DEMO-2', priority: 'low' })
     expect((await history('DEMO-1')).map((row) => [row.field, row.writeId])).toEqual([['child', 'mcp-create']])
-    expect((await history('DEMO-2')).map((row) => [row.field, row.writeId])).toEqual([['title', 'mcp-update'], ['status', 'mcp-transition'], ['relation', 'mcp-link'], ['relation', 'mcp-unlink'], ['priority', null]])
+    expect((await history('DEMO-2')).map((row) => [row.field, row.writeId])).toEqual([['title', 'mcp-update'], ['status', 'mcp-transition'], ['relation', 'mcp-link'], ['relation', 'mcp-unlink'],
+      ['placement', 'mcp-place'], ['parent', 'mcp-parent'], ['parent', 'mcp-reparent'], ['priority', null]])
     expect((await history('DEMO-3')).map((row) => [row.field, row.writeId])).toEqual([['relation', 'mcp-link'], ['relation', 'mcp-unlink']])
     const before = { version: (await item('DEMO-3')).version, rows: (await history('DEMO-3')).length, items: (await success('issue_list', { spaceKey: space })).items.length }
     for (const bad of ['x'.repeat(65), 'has space', 'a/b', '']) {
@@ -707,5 +720,9 @@ describe('LIFE-901 MCP 명령면', () => {
     expect(byName.issue_work_link_add?.required).toEqual(['issueId', 'link'])
     expect(byName.issue_link_create?.required).toEqual(['relation', 'otherKey'])
     expect(byName.issue_update?.properties.clientWriteId?.pattern).toBe('^[A-Za-z0-9_-]{1,64}$')
+    // r1 E — 부가 값은 null 도(목록 응답 그대로), 핵심 값은 문자열만.
+    const link = JSON.parse(JSON.stringify(byName.issue_work_link_remove?.properties.link))
+    for (const extra of ['repoRoot', 'state', 'agent']) expect(link.properties[extra].type, extra).toEqual(['string', 'null'])
+    for (const main of ['path', 'name', 'url', 'sessionId']) expect(link.properties[main].type, main).toBe('string')
   }, 30_000)
 })

@@ -44,6 +44,8 @@ import { isRank, rankBetween } from './rank.js'
 export type LocalOutcome = { ok: true; result: WorkResult } | { ok: false; error: WorkError }
 export type LocalSpaceInput = { prefix: string; name: string; color?: string | null; description?: string | null }
 export type LocalSpaceResult = { ok: true; space: WorkSpace } | { ok: false; error: WorkError }
+/** 목록 거르기·검색(LIFE-901) — 계약 밖 읽기. 준 칸은 모두 AND, 결과·쪽 나눔은 `listItems` 와 같은 모양. id 는 이미 푼 값(키 아님). */
+export type LocalFilter = { spaceKey: string; cursor: string | null; kindKey?: string; parentId?: string; rootId?: string; category?: WorkCategory; placement?: WorkPlacement; query?: string }
 
 export const LOCAL_PAGE_SIZE = 100
 const KEY_SHAPE = /^([A-Za-z][A-Za-z0-9]*)-(\d{1,15})$/
@@ -194,6 +196,50 @@ export class LocalWorkStore {
     } catch (error) {
       return { ok: false, error: this.errorOf(error) }
     }
+  }
+
+  /**
+   * 거른 목록(LIFE-901) — 계약 연산 `searchItems`(능력 `querySearch`)와 별개다: 그 연산은 로컬에서 닫힌 채 두고(계약 묶음·화면 검색 경로 그대로)
+   * CLI·MCP 만 이 읽기를 쓴다. 커서는 `listItems` 와 같은 (rank, id) — 커서 뒤 행을 읽어 걸러 한 쪽을 자른다(거른 결과 위에서 이어진다).
+   * `rootId` = 그 일감의 자손 전부(깊이 무관, 루트 제외). `query` = 제목·본문·키, 대소문자 무시 부분 일치.
+   */
+  filterItems(filter: LocalFilter): LocalOutcome {
+    try {
+      return this.filtered(filter)
+    } catch (error) {
+      return { ok: false, error: this.errorOf(error) }
+    }
+  }
+
+  private filtered({ spaceKey, cursor, kindKey, parentId, rootId, category, placement, query }: LocalFilter): LocalOutcome {
+    const space = this.spaceOf(spaceKey)
+    if (space === null) return rejected('없는 스페이스입니다.')
+    const after = cursor === null ? null : readCursor(cursor)
+    if (cursor !== null && after === null) return rejected('잘못된 커서입니다.')
+    const rows = after === null
+      ? this.items({ where: 'items.space_id = ?', params: [space.id] })
+      : this.items({ where: 'items.space_id = ? AND (items.rank > ? OR (items.rank = ? AND items.id > ?))', params: [space.id, after.rank, after.rank, after.id] })
+    const descendants = rootId === undefined ? null : this.descendantsOf(rootId)
+    const categories = new Map(this.statuses(space.id).map((status) => [status.key, status.category]))
+    const needle = query?.toLowerCase()
+    const matched = rows.filter((row) => (kindKey === undefined || row.kindKey === kindKey)
+      && (parentId === undefined || row.parentId === parentId)
+      && (descendants === null || descendants.has(row.id))
+      && (category === undefined || (categories.get(row.statusKey) ?? 'todo') === category)
+      && (placement === undefined || row.placement === placement)
+      && (needle === undefined || [row.title, row.body ?? '', this.keyOf(row)].some((value) => value.toLowerCase().includes(needle))))
+    const page = matched.slice(0, this.pageSize)
+    const last = page.at(-1)
+    const nextCursor = matched.length > this.pageSize && last !== undefined ? `${last.rank}|${last.id}` : null
+    return { ok: true, result: { op: 'listItems', items: page.map((item) => this.view({ item, withRelations: false })), nextCursor, truncated: false } }
+  }
+
+  /** 자손 id 전부 — 부모 사슬을 따라 내려간다(UNION 이 이미 본 행을 다시 넣지 않아 사슬이 돌아도 멈춘다). 루트는 뺀다. */
+  private descendantsOf(rootId: string): Set<string> {
+    const rows = this.db.prepare('WITH RECURSIVE tree(id) AS (SELECT id FROM items WHERE parent_id = ? UNION SELECT items.id FROM items JOIN tree ON items.parent_id = tree.id) SELECT id FROM tree').all(rootId)
+    const ids = new Set(rows.map((row) => text({ row, column: 'id' })))
+    ids.delete(rootId)
+    return ids
   }
 
   private errorOf(error: unknown): WorkError {

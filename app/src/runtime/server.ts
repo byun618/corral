@@ -121,7 +121,8 @@ export async function startRuntime(options: {
     registry.register(orchestrationModule(options.userData, { terminalDesktop: options.terminalDesktop }))
     registry.register(localWork)
     // LIFE-861: 사람·에이전트용 `work …` 명령 — `work local` 과 같은 모듈의 저장소(DB 를 한 번 연 그 인스턴스)·같은 lane(`local-work`).
-    registry.register(workModule((request) => localWork.store().answer(request)))
+    // LIFE-901: 목록 거르기·검색은 계약 밖 저장소 읽기(`filterItems`) — 같은 인스턴스·같은 lane.
+    registry.register(workModule({ answer: (request) => localWork.store().answer(request), filter: (filter) => localWork.store().filterItems(filter) }))
     const lanes = new Map<string, Promise<unknown>>()
     // One dispatcher for the socket and for in-process GUI calls (LIFE-478 K1ⓑ·K7ⓒ): same validation,
     // same serial lanes, same command bodies — the GUI never reimplements `worktree set`/`worktree rm`.

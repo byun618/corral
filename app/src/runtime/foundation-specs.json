@@ -113,7 +113,7 @@
     "notes": [
       "Started by an MCP client, not by hand: reads JSON-RPC lines on stdin and writes only JSON-RPC lines on stdout; diagnostics (method and protocol version only) go to stderr. Exits when stdin closes.",
       "Speaks both MCP eras: 2026-07-28 (server/discover, per-request _meta) and the initialize handshake (2025-11-25, 2025-06-18).",
-      "Tools: space_list, status_list, issue_list, issue_get, issue_by_key, issue_create, issue_update, issue_transition, issue_comment_add, issue_comment_list. Results are the corral work contract JSON.",
+      "Tools: space_list, status_list, issue_list, issue_get, issue_by_key, issue_create, issue_update, issue_transition, issue_comment_add, issue_comment_list, issue_link_create, issue_link_delete, issue_work_link_add, issue_work_link_remove, issue_work_link_list, issue_history_list. Results are the corral work contract JSON.",
       "Each tool call connects to the runtime anew: with the app not running the server still starts and every call answers isError with runtime_unavailable and the `corral open` / `corral serve` hint. It never opens the database.",
       "Writes are not idempotent: after a timeout or outcome \"unknown\" check with issue_by_key/issue_list before resending. corral does not edit any client configuration; register it yourself."
     ]

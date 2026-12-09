@@ -11,8 +11,9 @@
 
 import type { Readable, Writable } from 'node:stream'
 import { isRecord } from '../../shared/json.js'
-import { WORK_PRIORITIES, WORK_RESOLUTIONS } from '../../shared/work.js'
+import { WORK_PRIORITIES, WORK_RELATION_KINDS, WORK_RESOLUTIONS } from '../../shared/work.js'
 import { RuntimeError, type Flags, type Invocation, type RpcResponse } from '../contracts.js'
+import { MACHINE_MAX, WRITE_ID_SHAPE } from '../work/index.js'
 import { RUNTIME_START_HINT } from '../contracts.js'
 
 export const MODERN_VERSIONS = ['2026-07-28']
@@ -25,10 +26,12 @@ const META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities'
 const META_SERVER = 'io.modelcontextprotocol/serverInfo'
 const PARSE_ERROR = -32700, INVALID_REQUEST = -32600, METHOD_NOT_FOUND = -32601, INVALID_PARAMS = -32602, UNSUPPORTED_VERSION = -32022
 const LIST_TTL_MS = 300_000
-const INSTRUCTIONS = 'Local corral work items (spaces, items, statuses, comments). Needs the corral app (`corral open`) or a headless runtime (`corral serve`) running. Writes are not idempotent: after an unknown outcome check with issue_by_key/issue_list before resending. Cancelling a call (notifications/cancelled) only stops its answer; a write that already reached the runtime may be stored, so its result is unknown — check the same way.'
+const INSTRUCTIONS = 'Local corral work items (spaces, items, statuses, comments, links between items, work links, history). Needs the corral app (`corral open`) or a headless runtime (`corral serve`) running. Writes are not idempotent: after an unknown outcome check with issue_by_key/issue_list before resending. Cancelling a call (notifications/cancelled) only stops its answer; a write that already reached the runtime may be stored, so its result is unknown — check the same way.'
 
-type Args = Record<string, string | boolean | null>
-type Field = { name: string; type: 'string' | 'boolean'; nullable?: boolean; values?: readonly string[]; required?: boolean; minLength?: number; nonBlank?: boolean; description: string }
+/** 작업 링크 칸(`link`)의 값 — 검증한 칸만, 문자열 또는 null. */
+type LinkArg = { kind: string; values: Record<string, string | null> }
+type Args = Record<string, string | boolean | null | LinkArg>
+type Field = { name: string; type: 'string' | 'boolean' | 'link'; nullable?: boolean; values?: readonly string[]; required?: boolean; minLength?: number; nonBlank?: boolean; pattern?: RegExp; description: string }
 type Mapped = { command: string; flags: Flags; args: string[] } | { problem: string }
 type Tool = { name: string; description: string; fields: Field[]; map(args: Args): Mapped }
 
@@ -52,15 +55,67 @@ function ref(args: Args): Mapped | string {
   return id ?? key ?? ''
 }
 
+/** 작업 링크 종류마다 받는 칸 — 첫 칸이 핵심 값(필수), 나머지는 부가 값(문자열 또는 null). CLI 플래그 이름이 짝이다. 모르는 칸은 거절. */
+const LINK_KINDS: Record<string, { field: string; flag: string }[]> = {
+  worktree: [{ field: 'path', flag: 'worktree' }, { field: 'repoRoot', flag: 'repo-root' }],
+  branch: [{ field: 'name', flag: 'branch' }, { field: 'repoRoot', flag: 'repo-root' }],
+  pull_request: [{ field: 'url', flag: 'pr' }, { field: 'state', flag: 'state' }],
+  agent_session: [{ field: 'sessionId', flag: 'session' }, { field: 'agent', flag: 'agent' }],
+}
+
+function readLink(value: unknown): LinkArg | string {
+  if (!isRecord(value)) return 'link must be an object.'
+  const kind = value.kind
+  // 자기 칸만 — `constructor`·`toString`·`__proto__` 같은 상속 이름이 종류로 통하지 않게(LIFE-901 r3 P).
+  const fields = typeof kind === 'string' && Object.hasOwn(LINK_KINDS, kind) ? LINK_KINDS[kind] : undefined
+  if (typeof kind !== 'string' || fields === undefined) return `link.kind must be one of ${Object.keys(LINK_KINDS).join(', ')}.`
+  const values: Record<string, string | null> = {}
+  for (const [name, entry] of Object.entries(value)) {
+    if (name === 'kind') continue
+    const index = fields.findIndex((field) => field.field === name)
+    if (index < 0) return `Unknown link field ${name} for kind ${kind} (accepted: ${fields.map((field) => field.field).join(', ')}).`
+    if (!(typeof entry === 'string' || (entry === null && index > 0))) return `link.${name} must be a string${index > 0 ? ' or null' : ''}.`
+    values[name] = entry
+  }
+  const main = fields[0]?.field ?? ''
+  if (typeof values[main] !== 'string') return `link.${main} is required for kind ${kind}.`
+  return { kind, values }
+}
+
+/** 링크 칸 → CLI 플래그(null 부가 값은 뺀다 — 플래그가 없으면 null 이다). */
+function linkFlags(args: Args): Record<string, string | undefined> {
+  const link = args.link
+  if (link === undefined || link === null || typeof link !== 'object') return {}
+  const out: Record<string, string | undefined> = {}
+  for (const field of Object.hasOwn(LINK_KINDS, link.kind) ? LINK_KINDS[link.kind] ?? [] : []) out[field.flag] = link.values[field.field] ?? undefined
+  return out
+}
+
 const spaceKey: Field = { name: 'spaceKey', type: 'string', required: true, minLength: 1, description: 'Space key (today the space id) from space_list.' }
 const issueId: Field = { name: 'issueId', type: 'string', required: true, minLength: 1, description: 'Item id (or its key such as DEMO-1).' }
+const clientWriteId: Field = { name: 'clientWriteId', type: 'string', pattern: WRITE_ID_SHAPE, description: 'Write id (letters, digits, _ and -, 1..64). Comes back as writeId on the history rows this write leaves (issue_history_list).' }
+const idField: Field = { name: 'id', type: 'string', minLength: 1, description: 'Item id.' }
+const keyField: Field = { name: 'key', type: 'string', minLength: 1, description: 'Item key such as DEMO-1 (in place of id).' }
+const linkField: Field = { name: 'link', type: 'link', required: true, description: 'Work link: worktree {path, repoRoot?} · branch {name, repoRoot?} · pull_request {url (http/https), state?: open|merged|closed} · agent_session {sessionId, agent?}.' }
+// 상한은 앞뒤 공백을 뗀 길이라 스키마 maxLength(원문 길이)로 적지 않는다 — 손검증은 CLI `validateLink` 가 한다(LIFE-901 r3 U).
+const machineField: Field = { name: 'machine', type: 'string', minLength: 1, nonBlank: true, description: `Machine of the link (part of what makes a link the same): at most ${MACHINE_MAX} characters after trimming, no control characters. Omitted = the app's name for this Mac; refused when the app has not saved one yet.` }
+/** issue_update 의 갈래 — 한 호출은 한 갈래만 저장한다(LIFE-901 D2: 섞으면 저장 전에 거절 — 일부만 저장되는 일이 없게). */
+const UPDATE_GROUPS = [['title', 'description', 'priority', 'dueAt'], ['parentId'], ['onBoard']]
 
 /** 도구 목록 — 이름·입력 칸은 life-assistant `issue_*` 의 하위 집합 모양(같은 이름 = 같은 뜻·타입). 순서는 고정. 출력은 corral 작업 계약 JSON. */
 export const MCP_TOOLS: Tool[] = [
   { name: 'space_list', description: 'List local work spaces (key, name, open count).', fields: [], map: () => ({ command: 'work spaces', flags: {}, args: [] }) },
   { name: 'status_list', description: 'List the statuses and kinds of a local space.', fields: [spaceKey], map: (args) => ({ command: 'work statuses', flags: flags({ space: str(args, 'spaceKey') }), args: [] }) },
-  { name: 'issue_list', description: 'List items of a local space, 100 per page. Pass nextCursor back as cursor.', fields: [spaceKey, { name: 'cursor', type: 'string', minLength: 1, description: 'nextCursor from the previous page.' }],
-    map: (args) => ({ command: 'work list', flags: flags({ space: str(args, 'spaceKey'), cursor: str(args, 'cursor') }), args: [] }) },
+  { name: 'issue_list', description: 'List items of a local space, 100 per page, optionally filtered (all filters AND). Pass nextCursor back as cursor with the same filters.',
+    fields: [spaceKey, { name: 'cursor', type: 'string', minLength: 1, description: 'nextCursor from the previous page.' }, { name: 'kind', type: 'string', minLength: 1, description: 'Kind key of the space (status_list kinds, e.g. epic, checkpoint, task, bug); an unknown key gives an empty list.' },
+      { name: 'parentId', type: 'string', minLength: 1, description: 'Direct children of this item (id or key). Not with rootId.' }, { name: 'rootId', type: 'string', minLength: 1, description: 'Every descendant of this item at any depth, the item itself excluded (id or key). Not with parentId.' },
+      { name: 'categoryKey', type: 'string', values: CATEGORIES, description: 'Status category.' }, { name: 'onBoard', type: 'boolean', description: 'true = board, false = backlog.' },
+      { name: 'q', type: 'string', minLength: 1, description: 'Text in the title, body or key, ignoring case.' }],
+    map: (args) => args.parentId !== undefined && args.rootId !== undefined ? { problem: 'Give at most one of parentId or rootId.' } : {
+      command: 'work list', args: [],
+      flags: flags({ space: str(args, 'spaceKey'), cursor: str(args, 'cursor'), kind: str(args, 'kind'), parent: str(args, 'parentId'), root: str(args, 'rootId'), category: str(args, 'categoryKey'),
+        placement: typeof args.onBoard === 'boolean' ? (args.onBoard ? 'board' : 'backlog') : undefined, query: str(args, 'q') }),
+    } },
   { name: 'issue_get', description: 'Get one local item by id, with body, relations and work links.', fields: [{ name: 'id', type: 'string', required: true, minLength: 1, description: 'Item id.' }],
     map: (args) => ({ command: 'work get', flags: {}, args: [str(args, 'id') ?? ''] }) },
   { name: 'issue_by_key', description: 'Get one local item by its key such as DEMO-1 (prefix is case-insensitive).', fields: [{ name: 'key', type: 'string', required: true, minLength: 1, description: 'Item key, PREFIX-NUMBER.' }],
@@ -69,44 +124,87 @@ export const MCP_TOOLS: Tool[] = [
     fields: [spaceKey, { name: 'title', type: 'string', required: true, minLength: 1, description: 'Title.' }, { name: 'kind', type: 'string', required: true, minLength: 1, description: 'Kind key of the space (status_list kinds), e.g. task, bug, checkpoint, epic.' },
       { name: 'description', type: 'string', nullable: true, description: 'Body (markdown).' }, { name: 'priority', type: 'string', nullable: true, values: WORK_PRIORITIES, description: 'Priority.' },
       { name: 'parentId', type: 'string', nullable: true, minLength: 1, description: 'Parent item id (or key); the parent kind must allow this kind.' }, { name: 'onBoard', type: 'boolean', description: 'true = board (default), false = backlog.' },
-      { name: 'categoryKey', type: 'string', values: CATEGORIES, description: 'Start in the first status of this category.' }, { name: 'statusKey', type: 'string', minLength: 1, description: 'Start in this status key (status_list). Not with categoryKey.' }],
+      { name: 'categoryKey', type: 'string', values: CATEGORIES, description: 'Start in the first status of this category.' }, { name: 'statusKey', type: 'string', minLength: 1, description: 'Start in this status key (status_list). Not with categoryKey.' }, clientWriteId],
     map: (args) => args.categoryKey !== undefined && args.statusKey !== undefined ? { problem: 'Give at most one of categoryKey or statusKey.' } : {
       command: 'work create', args: [],
       flags: flags({ space: str(args, 'spaceKey'), title: str(args, 'title'), kind: str(args, 'kind'), body: str(args, 'description'), priority: str(args, 'priority'), parent: str(args, 'parentId'),
-        category: str(args, 'categoryKey'), status: str(args, 'statusKey'), backlog: args.onBoard === false ? true : undefined }),
+        category: str(args, 'categoryKey'), status: str(args, 'statusKey'), backlog: args.onBoard === false ? true : undefined, 'write-id': str(args, 'clientWriteId') }),
     } },
-  { name: 'issue_update', description: 'Change title, description, priority or due date of a local item. Use issue_transition for status.',
+  { name: 'issue_update', description: 'Change title, description, priority or due date of a local item — or its parent (parentId), or board/backlog (onBoard). One call changes one of those three groups; mixing them is refused before anything is saved. Use issue_transition for status.',
     fields: [{ name: 'id', type: 'string', required: true, minLength: 1, description: 'Item id (or key).' }, { name: 'title', type: 'string', minLength: 1, description: 'New title.' },
       { name: 'description', type: 'string', nullable: true, description: 'New body; null clears it.' }, { name: 'priority', type: 'string', nullable: true, values: WORK_PRIORITIES, description: 'New priority; null clears it.' },
-      { name: 'dueAt', type: 'string', nullable: true, description: 'Due date, UTC ISO (2026-01-31T00:00:00Z); null clears it.' }, { name: 'ifVersion', type: 'string', minLength: 1, description: 'Refuse when the item version differs (conflict carries the current item).' }],
+      { name: 'dueAt', type: 'string', nullable: true, description: 'Due date, UTC ISO (2026-01-31T00:00:00Z); null clears it.' }, { name: 'ifVersion', type: 'string', minLength: 1, description: 'Refuse when the item version differs (conflict carries the current item).' },
+      { name: 'parentId', type: 'string', nullable: true, minLength: 1, description: 'New parent (id or key) in the same space; null detaches ("none" is refused). Not with other changes.' }, { name: 'onBoard', type: 'boolean', description: 'true = board, false = backlog. Not with other changes.' }, clientWriteId],
     map: (args) => {
+      const groups = UPDATE_GROUPS.filter((group) => group.some((name) => name in args))
+      if (groups.length > 1) return { problem: 'Give only one of: title/description/priority/dueAt, parentId, onBoard — they are saved separately, so one call changes one group.' }
+      if (groups.length === 0) return { problem: 'Give at least one of title, description, priority, dueAt, parentId, onBoard.' }
+      const common = { 'if-version': str(args, 'ifVersion'), 'write-id': str(args, 'clientWriteId') }
+      const target = [str(args, 'id') ?? '']
+      if ('parentId' in args) {
+        // `none` 은 CLI 의 떼기 센티널이다 — MCP 에서는 `null` 만 뗀다(dueAt 과 같은 규칙).
+        if (typeof args.parentId === 'string' && args.parentId.toLowerCase() === 'none') return { problem: 'parentId must be an item id or key, or null (null detaches).' }
+        return { command: 'work parent', args: target, flags: flags({ to: args.parentId === null ? 'none' : str(args, 'parentId'), ...common }) }
+      }
+      if (typeof args.onBoard === 'boolean') return { command: 'work placement', args: target, flags: flags({ to: args.onBoard ? 'board' : 'backlog', ...common }) }
       const changes = { title: str(args, 'title'), body: args.description === null ? '' : str(args, 'description'), priority: args.priority === null ? 'none' : str(args, 'priority'), due: args.dueAt === null ? 'none' : str(args, 'dueAt') }
       // `none` 은 CLI 의 지움 센티널이다 — MCP 에서는 `null` 만 지운다(문자열이 날짜를 조용히 지우지 않게 — r3 E2).
       if (typeof args.dueAt === 'string' && args.dueAt.toLowerCase() === 'none') return { problem: 'dueAt must be a UTC ISO date-time or null (null clears it).' }
-      if (Object.values(changes).every((value) => value === undefined)) return { problem: 'Give at least one of title, description, priority, dueAt.' }
-      return { command: 'work update', flags: flags({ ...changes, 'if-version': str(args, 'ifVersion') }), args: [str(args, 'id') ?? ''] }
+      return { command: 'work update', flags: flags({ ...changes, ...common }), args: target }
     } },
   { name: 'issue_transition', description: 'Move a local item to another status, by status label or category. Exactly one of id/key and one of toStatusLabel/toCategoryKey.',
-    fields: [{ name: 'id', type: 'string', minLength: 1, description: 'Item id.' }, { name: 'key', type: 'string', minLength: 1, description: 'Item key such as DEMO-1 (in place of id).' },
+    fields: [idField, keyField,
       { name: 'toStatusLabel', type: 'string', minLength: 1, description: 'Target status label (status_list).' }, { name: 'toCategoryKey', type: 'string', values: CATEGORIES, description: 'Target category; the first status of it.' },
-      { name: 'resolution', type: 'string', nullable: true, values: WORK_RESOLUTIONS, description: 'For a done status (default completed).' }, { name: 'ifVersion', type: 'string', minLength: 1, description: 'Refuse when the item version differs.' }],
+      { name: 'resolution', type: 'string', nullable: true, values: WORK_RESOLUTIONS, description: 'For a done status (default completed).' }, { name: 'ifVersion', type: 'string', minLength: 1, description: 'Refuse when the item version differs.' }, clientWriteId],
     map: (args) => {
       const item = ref(args)
       if (typeof item !== 'string') return item
       if ((args.toStatusLabel === undefined) === (args.toCategoryKey === undefined)) return { problem: 'Give exactly one of toStatusLabel or toCategoryKey.' }
-      return { command: 'work status', args: [item], flags: flags({ 'to-label': str(args, 'toStatusLabel'), 'to-category': str(args, 'toCategoryKey'), resolution: str(args, 'resolution'), 'if-version': str(args, 'ifVersion') }) }
+      return { command: 'work status', args: [item], flags: flags({ 'to-label': str(args, 'toStatusLabel'), 'to-category': str(args, 'toCategoryKey'), resolution: str(args, 'resolution'), 'if-version': str(args, 'ifVersion'), 'write-id': str(args, 'clientWriteId') }) }
     } },
   { name: 'issue_comment_add', description: 'Add a comment to a local item. Not idempotent.', fields: [issueId, { name: 'body', type: 'string', required: true, minLength: 1, nonBlank: true, description: 'Comment text (not only whitespace).' }],
     map: (args) => ({ command: 'work comment', flags: flags({ body: str(args, 'body') }), args: [str(args, 'issueId') ?? ''] }) },
   { name: 'issue_comment_list', description: 'List comments of a local item, oldest first.', fields: [issueId], map: (args) => ({ command: 'work comments', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
+  { name: 'issue_link_create', description: 'Link two local items: "<id|key> <relation> <otherKey>". Both items show the link and get a history row. The same link again (or its mirror) is refused. Not idempotent.',
+    fields: [idField, keyField, { name: 'relation', type: 'string', required: true, values: WORK_RELATION_KINDS, description: 'Relation from this item to the other.' },
+      { name: 'otherKey', type: 'string', required: true, minLength: 1, description: 'Key of the other item such as DEMO-2.' }, clientWriteId],
+    map: (args) => {
+      const item = ref(args)
+      if (typeof item !== 'string') return item
+      return { command: 'work relate', args: [item], flags: flags({ relation: str(args, 'relation'), other: str(args, 'otherKey'), 'write-id': str(args, 'clientWriteId') }) }
+    } },
+  { name: 'issue_link_delete', description: 'Remove a link between two local items. Needs the item (id or key) as well as linkId (relations[].id of issue_get); the link goes away on both items.',
+    fields: [{ name: 'linkId', type: 'string', required: true, minLength: 1, description: 'Link id: relations[].id of issue_get / issue_by_key, or the id from issue_link_create.' }, idField, keyField, clientWriteId],
+    map: (args) => {
+      const item = ref(args)
+      if (typeof item !== 'string') return item
+      return { command: 'work unrelate', args: [item], flags: flags({ 'relation-id': str(args, 'linkId'), 'write-id': str(args, 'clientWriteId') }) }
+    } },
+  { name: 'issue_work_link_add', description: 'Add a work link (worktree, branch, pull request, agent session) to a local item. The same link (kind + main value + machine) keeps one row and only updates repo and extra values. The item version does not change.',
+    fields: [issueId, linkField, machineField, { name: 'repo', type: 'string', nullable: true, description: 'Repository label; replaced when the same link is added again.' }],
+    map: (args) => ({ command: 'work link-add', args: [str(args, 'issueId') ?? ''], flags: flags({ ...linkFlags(args), machine: str(args, 'machine'), repo: str(args, 'repo') }) }) },
+  { name: 'issue_work_link_remove', description: 'Remove a work link from a local item by value (kind + main value + machine). Extra values of link (string or null) are ignored; an unknown field or a wrong type is refused. A link that is not there is not an error; the answer is the current list.',
+    fields: [issueId, linkField, machineField],
+    map: (args) => ({ command: 'work link-remove', args: [str(args, 'issueId') ?? ''], flags: flags({ ...linkFlags(args), machine: str(args, 'machine') }) }) },
+  { name: 'issue_work_link_list', description: 'List work links of a local item, oldest first: { op: "listWorkLinks", workLinks } (workLinks as in issue_get).', fields: [issueId], map: (args) => ({ command: 'work links', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
+  { name: 'issue_history_list', description: 'Change history of a local item: one row per changed field, oldest first, no pages. writeId is the clientWriteId of the write that left the row.', fields: [issueId],
+    map: (args) => ({ command: 'work history', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
 ]
 
 function inputSchema(tool: Tool): Record<string, unknown> {
   const properties: Record<string, unknown> = {}
   for (const field of tool.fields) {
+    if (field.type === 'link') {
+      // 핵심 값(종류마다 첫 칸)은 문자열, 부가 값은 문자열|null — 목록 응답의 link(부가 값 null)를 그대로 지우기에 넣을 수 있게(LIFE-901 r1 E).
+      const mains = new Set(Object.values(LINK_KINDS).map((fields) => fields[0]?.field))
+      const extras = Object.fromEntries(Object.values(LINK_KINDS).flat().map((entry) => [entry.field, { type: mains.has(entry.field) ? 'string' : ['string', 'null'], description: `${entry.field} (see link description)` }]))
+      properties[field.name] = { type: 'object', description: field.description, properties: { kind: { type: 'string', enum: Object.keys(LINK_KINDS) }, ...extras }, required: ['kind'], additionalProperties: false }
+      continue
+    }
     const schema: Record<string, unknown> = { type: field.nullable ? [field.type, 'null'] : field.type, description: field.description }
     if (field.values !== undefined) schema.enum = field.nullable ? [...field.values, null] : [...field.values]
     if (field.minLength !== undefined) schema.minLength = field.minLength
+    if (field.pattern !== undefined) schema.pattern = field.pattern.source
     properties[field.name] = schema
   }
   return { type: 'object', properties, required: tool.fields.filter((field) => field.required).map((field) => field.name), additionalProperties: false }
@@ -119,10 +217,17 @@ function readArgs(tool: Tool, raw: Record<string, unknown>): Args | string {
     const field = tool.fields.find((entry) => entry.name === name)
     if (field === undefined) return `Unknown argument ${name} for ${tool.name} (accepted: ${tool.fields.map((entry) => entry.name).join(', ') || 'none'}).`
     if (value === null && field.nullable) { args[name] = null; continue }
+    if (field.type === 'link') {
+      const link = readLink(value)
+      if (typeof link === 'string') return link
+      args[name] = link
+      continue
+    }
     if (field.type === 'boolean' ? typeof value !== 'boolean' : typeof value !== 'string') return `${name} must be a ${field.type}${field.nullable ? ' or null' : ''}.`
     if (typeof value === 'string' && field.minLength !== undefined && value.length < field.minLength) return `${name} must not be empty.`
     if (typeof value === 'string' && field.nonBlank && value.trim().length === 0) return `${name} must not be only whitespace.`
     if (typeof value === 'string' && field.values !== undefined && !field.values.includes(value)) return `${name} must be one of ${field.values.join(', ')}.`
+    if (typeof value === 'string' && field.pattern !== undefined && !field.pattern.test(value)) return `${name} must match ${field.pattern.source}.`
     if (typeof value === 'string' || typeof value === 'boolean') args[name] = value
   }
   for (const field of tool.fields) if (field.required && !(field.name in args)) return `Missing required argument ${field.name}.`

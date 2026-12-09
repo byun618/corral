@@ -605,6 +605,13 @@ describe('LIFE-901 C2 작업 링크 — CLI work link-add · link-remove · link
     for (const [flags, code] of cases) await refuse({ data, args: ['link-add', 'DEMO-1', ...flags], code })
     expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'links', 'DEMO-1'))).workLinks).toEqual([])
     expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'link-add', 'DEMO-1', '--machine', 'm'.repeat(100), '--branch', 'a'))).workLinks).toMatchObject([{ machine: 'm'.repeat(100) }])
+    // r3 U — trim 뒤 길이(앞 공백 1 + 100자 = 통과, 뗀 값으로 저장) · 제어 문자 거절(LA parseOptionalText 와 같다).
+    expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'link-add', 'DEMO-1', '--machine', ` ${'n'.repeat(100)}`, '--branch', 'b'))).workLinks.at(-1)).toMatchObject({ machine: 'n'.repeat(100) })
+    for (const machine of ['Mac\nName', 'Mac\tName', 'Mac\u007fName']) {
+      await refuse({ data, args: ['link-add', 'DEMO-1', '--machine', machine, '--branch', 'c'], code: 'invalid_argument' })
+      await refuse({ data, args: ['link-remove', 'DEMO-1', '--machine', machine, '--branch', 'a'], code: 'invalid_argument' })
+    }
+    expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'links', 'DEMO-1'))).workLinks).toHaveLength(2)
   }, 90_000)
 })
 

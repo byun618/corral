@@ -12,6 +12,7 @@ import net from 'node:net'
 import { PassThrough } from 'node:stream'
 import type { Invocation, RpcResponse } from '../contracts.js'
 import { LEGACY_VERSIONS, MCP_LEGACY_METHODS, MCP_TOOLS, MODERN_VERSIONS, serveMcp } from './index.js'
+import { foundationSpecs } from '../registry.js'
 import { keyRange, seedTree } from '../work/fixture.js'
 
 const cleanups: (() => void | Promise<void>)[] = []
@@ -591,6 +592,18 @@ describe('LIFE-901 MCP 명령면', () => {
     await failure('issue_work_link_list', { issueId: 'DEMO-404' }, 'not_found')
     expect((await success('issue_work_link_list', { issueId: 'DEMO-1' })).workLinks).toHaveLength(2)
     expect((await success('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'x' }, machine: 'm'.repeat(100) })).workLinks).toHaveLength(3)
+    // r3 U — trim 뒤 길이·제어 문자(LA parseOptionalText 와 같다): 앞 공백 1 + 100자 = 통과(뗀 값으로 저장), 가운데 개행·탭 = 거절.
+    expect((await success('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'y' }, machine: ` ${'n'.repeat(100)}` })).workLinks.at(-1)).toMatchObject({ machine: 'n'.repeat(100) })
+    for (const machine of ['Mac\nName', 'Mac\tName', 'Mac\u007fName']) {
+      await failure('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'z' }, machine }, 'invalid_argument')
+      await failure('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'z' }, machine }, 'invalid_argument')
+    }
+    // r3 P — 상속 이름(constructor 등)은 종류가 아니다: 내부 오류(-32603)가 아니라 도구 오류 invalid_argument·not_started.
+    for (const kind of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      await failure('issue_work_link_add', { issueId: 'DEMO-1', link: { kind, path: '/x' }, machine: 'M' }, 'invalid_argument')
+      await failure('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind, name: 'x' }, machine: 'M' }, 'invalid_argument')
+    }
+    expect((await success('issue_work_link_list', { issueId: 'DEMO-1' })).workLinks).toHaveLength(4)
   }, 120_000)
 
   it('C3·C4·C5·C6 이력 · 부모 · 배치 · 갈래 섞기 거절(판·이력 행 수 그대로)', async () => {
@@ -724,10 +737,22 @@ describe('LIFE-901 MCP 명령면', () => {
     expect(byName.issue_work_link_add?.required).toEqual(['issueId', 'link'])
     expect(byName.issue_link_create?.required).toEqual(['relation', 'otherKey'])
     expect(byName.issue_update?.properties.clientWriteId?.pattern).toBe('^[A-Za-z0-9_-]{1,64}$')
-    expect(byName.issue_work_link_add?.properties.machine).toMatchObject({ type: 'string', minLength: 1, maxLength: 100 })
+    // r3 U — 상한은 앞뒤 공백을 뗀 길이라 스키마 maxLength(원문 길이)로 적지 않는다.
+    expect(byName.issue_work_link_add?.properties.machine).toMatchObject({ type: 'string', minLength: 1 })
+    expect(byName.issue_work_link_add?.properties.machine).not.toHaveProperty('maxLength')
     // r1 E — 부가 값은 null 도(목록 응답 그대로), 핵심 값은 문자열만.
     const link = JSON.parse(JSON.stringify(byName.issue_work_link_remove?.properties.link))
     for (const extra of ['repoRoot', 'state', 'agent']) expect(link.properties[extra].type, extra).toEqual(['string', 'null'])
     for (const main of ['path', 'name', 'url', 'sessionId']) expect(link.properties[main].type, main).toBe('string')
   }, 30_000)
+})
+
+describe('LIFE-901 r3 R — agent-context 의 mcp 안내 Tools 줄 = MCP_TOOLS', () => {
+  it('registry 의 mcp spec notes 「Tools:」 줄 이름 집합이 도구 목록 이름 집합과 같다', () => {
+    const note = foundationSpecs.find((spec) => spec.command === 'mcp')?.notes.find((line) => line.startsWith('Tools: '))
+    expect(note).toBeDefined()
+    const listed = (note ?? '').slice('Tools: '.length).split('.')[0]?.split(',').map((name) => name.trim()).filter((name) => name.length > 0) ?? []
+    expect(new Set(listed)).toEqual(new Set(MCP_TOOLS.map((tool) => tool.name)))
+    expect(listed).toHaveLength(MCP_TOOLS.length)
+  })
 })

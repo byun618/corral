@@ -528,7 +528,8 @@ describe('LIFE-901 MCP 명령면', () => {
 
     const linkId = (await item('DEMO-1')).relations.find((relation: { kind: string }) => relation.kind === 'duplicates').id
     // ⓖ 일감 없이 linkId 만 — 저장 전 거절.
-    await failure('issue_link_delete', { linkId }, 'invalid_argument')
+    // MCP map 층 거절임을 문구로 가른다 — 뒤 CLI 손검증도 빈 일감을 같은 code 로 거절한다(「work unrelate takes one item key or id」)(LIFE-901 final C14).
+    expect((await failure('issue_link_delete', { linkId }, 'invalid_argument')).message).toBe('Give exactly one of id or key.')
     expect(await success('issue_link_delete', { linkId, key: 'DEMO-1' })).toEqual({ op: 'removeRelation', relationId: linkId })
     expect((await item('DEMO-1')).relations.map((relation: { kind: string }) => relation.kind)).not.toContain('duplicates')
     expect((await item('DEMO-2')).relations.map((relation: { kind: string }) => relation.kind)).not.toContain('is_duplicated_by')
@@ -677,7 +678,8 @@ describe('LIFE-901 MCP 명령면', () => {
     const tasks = [...first.items, ...second.items].map((entry: { key: string }) => entry.key)
     expect(tasks).toEqual(['DEMO-4', 'DEMO-5', ...keyRange({ from: 8, to: 160 })])
     expect(new Set(tasks).size).toBe(tasks.length)
-    await failure('issue_list', { spaceKey: space, parentId: 'DEMO-1', rootId: 'DEMO-1' }, 'invalid_argument')
+    // MCP map 층 거절임을 문구로 가른다 — 뒤 CLI 손검증도 같은 code 로 거절하므로(「work list takes only one of --parent, --root」) code 만으로는 못 가른다(LIFE-901 final C14).
+    expect((await failure('issue_list', { spaceKey: space, parentId: 'DEMO-1', rootId: 'DEMO-1' }, 'invalid_argument')).message).toBe('Give at most one of parentId or rootId.')
     await failure('issue_list', { spaceKey: space, rootId: 'DEMO-404' }, 'not_found')
     for (const extra of [{ archived: 'all' }, { goalId: 'g' }, { limit: 10 }, { paginate: true }, { orderBy: 'dueAt' }, { updatedSince: '2026-01-01T00:00:00Z' }, { dueBefore: '2026-01-01T00:00:00Z' }]) await failure('issue_list', { spaceKey: space, ...extra }, 'invalid_argument')
     // ⓖ 필터 없는 목록은 지금 경로 그대로 — CLI 목록과 같은 결과.

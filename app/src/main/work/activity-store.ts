@@ -181,6 +181,7 @@ function groupOf(record: WorkActivityRecord): string {
 /**
  * 그 작업의 기록인가 — 작업 id 가 같거나, 키로 남긴 기록의 키가 같다. 키로 맞춘 기록은 그 일감이 만들어진 시각(`itemCreatedAt`)을 주면
  * 그 기록 자신의 시각(`at`)이 그보다 앞서지 않을 때만(LIFE-862 C8ⓐ — 같은 키를 쓰던 지운 일감의 기록). 시각을 안 주면 거르지 않는다.
+ * 가정: `at`(main 시계)과 `itemCreatedAt`(런타임 저장소 시계)은 같은 머신의 시계다 — 저장소가 같은 ms 연속 생성에 +1 ms 씩 미는 것보다 IPC 왕복이 길어 순서가 뒤집히지 않는다.
  */
 export function recordMatches({ record, query }: { record: WorkActivityRecord; query: ActivityQuery }): boolean {
   if (record.connectionId !== query.connectionId) return false

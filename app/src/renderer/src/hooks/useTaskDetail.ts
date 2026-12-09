@@ -362,8 +362,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   }, [gate, alive])
 
   /**
-   * 단건 읽기 거절 뒤 정말 없는지 키로 확인한다(LIFE-862 C11ⓖ) — 거절은 없는 작업만 뜻하지 않는다(일시 거절·권한). `findByKey` 가 「없음」(null)을 답할 때만
-   * 「없는 작업」 으로 그린다. 키를 모르면(목록·base 둘 다 없음) 확인하지 않는다. 떠난 회차면 `read` 가 버린다.
+   * 단건 읽기 거절 뒤 정말 없는지 키로 확인한다(LIFE-862 C11ⓖ) — 거절은 없는 작업만 뜻하지 않는다(일시 거절·권한). `findByKey` 가 「없음」(null)을 답하거나
+   * 그 키가 다른 id 의 작업일 때만 「없는 작업」 으로 그린다. 키를 모르면(목록·base 둘 다 없음) 확인하지 않는다. 떠난 회차면 `read` 가 버린다.
    */
   const confirmGone = useCallback(async ({ origin, message }: { origin: Origin; message: string }): Promise<void> => {
     const key = baseRef.current?.key ?? rowsRef.current.find((row) => row.space.connectionId === origin.target.connectionId && row.item.id === origin.target.itemId)?.item.key
@@ -372,7 +372,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     const stamp = baseStampRef.current
     const response = await read({ key: 'gone', call: { op: 'findByKey', key }, origin })
     if (baseStampRef.current !== stamp) return
-    if (response !== null && response.ok && response.result.op === 'findByKey' && response.result.item === null) setGone(message)
+    // 없음(null) · 또는 같은 키가 다른 작업(지운 뒤 같은 접두사로 다시 만든 스페이스의 새 작업 — D5)이면 열린 작업은 없다. 같은 id 면 거절은 다른 까닭이다.
+    if (response !== null && response.ok && response.result.op === 'findByKey' && (response.result.item === null || response.result.item.id !== origin.target.itemId)) setGone(message)
   }, [read])
 
   /** 단건 다시 읽기 — 진행 중으로 센다(직렬화). 받은 값(버려졌으면 null)을 돌려준다. */

@@ -88,7 +88,7 @@ function spaceKeys({ store, archived }: { store: LocalWorkStore; archived?: 'exc
 
 /**
  * 두 스페이스 무대 — DEMO: 에픽 DEMO-1 아래 작업 DEMO-2, 작업 DEMO-3(코멘트·작업 링크·상태 변경), 버그 DEMO-4. ALT: 작업 ALT-1.
- * 연결: DEMO-3 blocks DEMO-4 · DEMO-3 relates_to ALT-1(스페이스 넘김) · DEMO-1 relates_to ALT-1.
+ * 연결: DEMO-3 blocks DEMO-4 · DEMO-3 relates_to ALT-1(스페이스 넘김) · DEMO-1 relates_to ALT-1 · ALT-1 relates_to DEMO-2(다른 스페이스가 `from` — 스페이스 삭제가 양 방향을 지우는지).
  */
 function stage({ store, db }: { store: LocalWorkStore; db: DatabaseSync }) {
   const demo = space({ store, prefix: 'DEMO' })
@@ -101,6 +101,7 @@ function stage({ store, db }: { store: LocalWorkStore; db: DatabaseSync }) {
   ok({ store, call: { op: 'addRelation', itemId: loose.id, kind: 'blocks', otherKey: 'DEMO-4' } })
   ok({ store, call: { op: 'addRelation', itemId: loose.id, kind: 'relates_to', otherKey: 'ALT-1' } })
   ok({ store, call: { op: 'addRelation', itemId: epic.id, kind: 'relates_to', otherKey: 'ALT-1' } })
+  ok({ store, call: { op: 'addRelation', itemId: other.id, kind: 'relates_to', otherKey: 'DEMO-2' } })
   ok({ store, call: { op: 'addComment', itemId: loose.id, body: '코멘트 하나' } })
   ok({ store, call: { op: 'changeStatus', itemId: loose.id, statusKey: 'in_progress', ifVersion: null } })
   ok({ store, call: { op: 'saveWorkLink', itemId: loose.id, link: { kind: 'branch', name: 'feature/demo-3', repoRoot: null }, machine: 'test-mac', repo: 'demo' } })
@@ -130,7 +131,7 @@ describe('LIFE-862 C1 이전 V3', () => {
     const before = v2Database(file)
     expect(before.spaces).toHaveLength(2)
     expect(before.items).toHaveLength(5)
-    expect(before.relations).toHaveLength(3)
+    expect(before.relations).toHaveLength(4)
     expect(before.comments).toHaveLength(1)
     expect(before.work_links).toHaveLength(2)
     expect(before.items?.filter((row) => row.parent_id !== null)).toHaveLength(1)
@@ -259,7 +260,7 @@ describe('LIFE-862 C4 일감 삭제', () => {
     expect(relationLines(bug.id).at(-1)).toEqual({ from: 'is_blocked_by DEMO-3', to: null, writeId: 'w-delete' })
     expect(relationLines(other.id).at(-1)).toEqual({ from: 'relates_to DEMO-3', to: null, writeId: 'w-delete' })
     expect(item(ok({ store, call: { op: 'getItem', itemId: bug.id } })).relations).toEqual([])
-    expect(item(ok({ store, call: { op: 'getItem', itemId: other.id } })).relations?.map((relation) => relation.other.key)).toEqual(['DEMO-1'])
+    expect(item(ok({ store, call: { op: 'getItem', itemId: other.id } })).relations?.map((relation) => relation.other.key)).toEqual(['DEMO-1', 'DEMO-2'])
     // 지운 일감 몫이 아닌 행은 그대로(상대 이력에 더한 두 줄과 meta 순번 말고).
     const after = dump(db.db)
     expect(after.items).toEqual(before.items?.filter((row) => row.id !== loose.id))
@@ -373,6 +374,9 @@ describe('LIFE-862 C7 스페이스 삭제', () => {
     const before = dump(db.db)
     const demoItemIds = (before.items ?? []).filter((row) => row.space_id === demo).map((row) => String(row.id))
     expect(demoItemIds).toHaveLength(4)
+    // 무대에 두 방향이 다 있다 — 이 스페이스가 `from` 인 줄과 다른 스페이스가 `from` 인 줄.
+    expect((before.relations ?? []).some((row) => row.from_id === other.id && demoItemIds.includes(String(row.to_id)))).toBe(true)
+    expect((before.relations ?? []).some((row) => demoItemIds.includes(String(row.from_id)) && row.to_id === other.id)).toBe(true)
     const result = ok({ store, call: { op: 'deleteSpace', spaceKey: demo, confirmPrefix: 'demo' }, writeId: 'w-space' })
     expect(result.op === 'deleteSpace' ? { spaceKey: result.spaceKey, keys: result.removedItems.map((entry) => entry.key).sort() } : null).toEqual({ spaceKey: demo, keys: ['DEMO-1', 'DEMO-2', 'DEMO-3', 'DEMO-4'] })
     const after = dump(db.db)
@@ -390,6 +394,7 @@ describe('LIFE-862 C7 스페이스 삭제', () => {
     const removed = history.op === 'listHistory' ? history.entries.filter((entry) => entry.writeId === 'w-space').map((entry) => ({ field: entry.field, from: entry.from, to: entry.to })) : []
     expect(removed.sort((a, b) => String(a.from).localeCompare(String(b.from)))).toEqual([
       { field: 'relation', from: 'relates_to DEMO-1', to: null },
+      { field: 'relation', from: 'relates_to DEMO-2', to: null },
       { field: 'relation', from: 'relates_to DEMO-3', to: null },
     ])
     expect(store.prefixes()).toEqual(['ALT'])

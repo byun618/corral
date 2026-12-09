@@ -7,6 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { WorkCall, WorkCapabilities, WorkRequest, WorkSettingsState } from '../../../shared/work.js'
 import { LOCAL_WORK_COMMAND } from '../../../shared/local-work.js'
@@ -38,7 +39,7 @@ afterEach(async () => {
 })
 
 /** 스페이스 하나(DEMO) — DEMO-1 에픽 · DEMO-2 그 자식 · DEMO-3 따로. 런타임을 띄우기 전에 저장소로 심는다. */
-function seed(file: string): string {
+function seed({ file, archived }: { file: string; archived: number }): string {
   const opened = openLocalDb({ file })
   try {
     const store = new LocalWorkStore({ db: opened.db, deviceId: opened.deviceId })
@@ -52,19 +53,36 @@ function seed(file: string): string {
     const epic = make({ parentId: null, kindKey: 'epic', title: 'Epic one' })
     make({ parentId: epic, kindKey: 'task', title: 'Child two' })
     make({ parentId: null, kindKey: 'task', title: 'Loose three' })
+    // 보관 일감 더미(「더 보기」 시험) — DEMO-4 부터.
+    for (let index = 0; index < archived; index += 1) {
+      const id = make({ parentId: null, kindKey: 'task', title: `Shelved ${index + 1}` })
+      const outcome = store.answer({ call: { op: 'archiveItem', itemId: id }, writeId: null })
+      if (!outcome.ok) throw new Error(outcome.error.message)
+    }
     return inserted.space.key
   } finally {
     opened.db.close()
   }
 }
 
-type Rig = { calls: WorkCall[]; spaceKey: string; invoke: (call: WorkCall) => Promise<void>; send: (call: WorkCall) => Promise<void>; idOf: (key: string) => Promise<string> }
+type Rig = {
+  calls: WorkCall[]
+  spaceKey: string
+  invoke: (call: WorkCall) => Promise<void>
+  send: (call: WorkCall) => Promise<void>
+  idOf: (key: string) => Promise<string>
+  /** 접두사로 스페이스 키(id)를 찾는다. */
+  spaceOfPrefix: (prefix: string) => Promise<string>
+  /** 이 작업 id 의 단건 읽기(getItem)를 출처가 거절한 것처럼 답한다 — 거절이 「없음」 이 아닌 장면. */
+  refuseGet: Set<string>
+}
 
 /** `hide` — 설정이 보이는 능력을 LA·Jira 처럼 숨긴다(새 능력 다섯 hidden). 화면은 능력만 본다. */
-async function rig({ view = 'page', hide = false }: { view?: 'page' | 'settings'; hide?: boolean } = {}): Promise<Rig> {
+async function rig({ view = 'page', hide = false, archived = 0 }: { view?: 'page' | 'settings'; hide?: boolean; archived?: number } = {}): Promise<Rig> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l862r-'))
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const spaceKey = seed(path.join(dir, LOCAL_DB_FILE))
+  const spaceKey = seed({ file: path.join(dir, LOCAL_DB_FILE), archived })
+  const refuseGet = new Set<string>()
   const env = { socket: process.env.CORRAL_RUNTIME_SOCKET, session: process.env.CORRAL_SESSION, backend: process.env.CORRAL_BACKEND_SOCKET, registry: process.env.CORRAL_REGISTRY }
   delete process.env.CORRAL_RUNTIME_SOCKET
   delete process.env.CORRAL_SESSION
@@ -102,7 +120,11 @@ async function rig({ view = 'page', hide = false }: { view?: 'page' | 'settings'
     setUiPrefs: () => {},
     getWorkSettings: async () => masked(await harness.service.settings()),
     onWorkSettings: (listener: (next: WorkSettingsState) => void) => { listeners.push(listener); return () => { listeners = listeners.filter((entry) => entry !== listener) } },
-    workRequest: (request: WorkRequest) => { calls.push(request.call); return harness.service.request(request) },
+    workRequest: (request: WorkRequest) => {
+      calls.push(request.call)
+      if (request.call.op === 'getItem' && refuseGet.has(request.call.itemId)) return Promise.resolve({ requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'rejected', message: '잠시 거절', status: null } })
+      return harness.service.request(request)
+    },
     workActivity: async (query: unknown) => harness.service.activity(query),
     setWorkSpaceHidden: async (input: unknown) => harness.service.setSpaceHidden(input),
     testWorkConnection: async (input: unknown) => harness.service.testConnection(input),
@@ -120,13 +142,24 @@ async function rig({ view = 'page', hide = false }: { view?: 'page' | 'settings'
     if (!response.ok || response.result.op !== 'findByKey' || response.result.item === null) throw new Error(key)
     return response.result.item.id
   }
+  // 읽기 전용으로 DB 를 직접 본다 — 앱(WorkService)의 listSpaces 는 설정을 고쳐 밀어 화면을 움직인다(CLI 만 쓴 장면을 흐리지 않게).
+  const spaceOfPrefix = async (prefix: string): Promise<string> => {
+    const db = new DatabaseSync(path.join(dir, LOCAL_DB_FILE), { readOnly: true })
+    try {
+      const found = db.prepare('SELECT id FROM spaces WHERE prefix = ?').get(prefix)
+      if (found === undefined || typeof found.id !== 'string') throw new Error(prefix)
+      return found.id
+    } finally {
+      db.close()
+    }
+  }
   // 앱의 다른 화면(설정 등)이 보낸 것처럼 — WorkService 로 보내고 설정 push 를 화면에 흘린다.
   const send = async (call: WorkCall): Promise<void> => {
     const response = await harness.service.request({ requestId: `side-${Date.now()}`, connectionId, call })
     if (!response.ok) throw new Error(response.error.message)
     await settle()
   }
-  return { calls, spaceKey, invoke, send, idOf }
+  return { calls, spaceKey, invoke, send, idOf, spaceOfPrefix, refuseGet }
 }
 
 let pump: () => void = () => {}
@@ -264,6 +297,62 @@ describe('LIFE-862 C11 앱 화면', () => {
     expect(gone.textContent).toContain('없는 작업')
     expect(gone.textContent).toContain('DEMO-3')
     expect(document.querySelector('[data-issue-detail="DEMO-3"]')).toBeNull()
+  }, 60_000)
+
+  it('ⓖ 같은 접두사로 다시 만든 스페이스의 같은 키(DEMO-3)가 다른 작업이면 옛 상세는 「없는 작업」 — 편집 화면이 남지 않는다', async () => {
+    const { invoke, idOf, spaceKey, spaceOfPrefix } = await rig()
+    await openDetail('DEMO-3')
+    const oldId = await idOf('DEMO-3')
+    click('[data-tasks-board] [data-issue-card="DEMO-3"]')
+    await settle()
+    // CLI 길 — 스페이스를 지우고 같은 접두사로 다시 만들어 DEMO-1~3 을 새로 만든다(보드는 아직 옛 목록).
+    await invoke({ op: 'deleteSpace', spaceKey, confirmPrefix: 'DEMO' })
+    await invoke({ op: 'createSpace', name: 'Demo again', prefix: 'DEMO' })
+    const again = await spaceOfPrefix('DEMO')
+    for (const title of ['New one', 'New two', 'New three']) await invoke({ op: 'createItem', spaceKey: again, parentId: null, kindKey: 'task', title })
+    const newId = await idOf('DEMO-3')
+    expect(newId).not.toBe(oldId)
+    click('[data-tasks-board] [data-issue-card="DEMO-3"]')
+    await settle(16)
+    expect(el('[data-issue-gone="DEMO-3"]').textContent).toContain('없는 작업')
+    expect(document.querySelector('[data-issue-detail="DEMO-3"]')).toBeNull()
+    expect(document.querySelector('[data-issue-title], [data-issue-body]')).toBeNull()
+  }, 60_000)
+
+  it('ⓖ 음성 대조 — 단건 읽기가 거절돼도 키로 찾은 작업이 같은 id 면 「없는 작업」 이 아니다(읽기 오류 안내)', async () => {
+    const { idOf, refuseGet } = await rig()
+    await openDetail('DEMO-3')
+    click('[data-tasks-board] [data-issue-card="DEMO-3"]')
+    await settle()
+    refuseGet.add(await idOf('DEMO-3'))
+    click('[data-tasks-board] [data-issue-card="DEMO-3"]')
+    await settle(16)
+    expect(document.querySelector('[data-issue-gone]')).toBeNull()
+    expect(document.querySelector('[data-issue-detail="DEMO-3"]')).not.toBeNull()
+    expect(el('[data-issue-load-error]').textContent).toContain('잠시 거절')
+  }, 60_000)
+
+  it('ⓓ 「보관된 작업」 보기의 「더 보기」 — 둘째 쪽 일감이 보이고 꺼낼 수 있다', async () => {
+    const { calls } = await rig({ archived: 101 })
+    click('[data-archived-open]')
+    await settle(16)
+    expect(document.querySelectorAll('[data-archived-row]')).toHaveLength(100)
+    expect(document.querySelector('[data-archived-row="DEMO-104"]')).toBeNull()
+    click('[data-archived-more]')
+    await settle(16)
+    expect(document.querySelectorAll('[data-archived-row]')).toHaveLength(101)
+    expect(document.querySelector('[data-archived-more]')).toBeNull()
+    const more = ops(calls, 'listItems').filter((call) => call.op === 'listItems' && call.archived === 'only' && call.cursor !== null)
+    expect(more).toHaveLength(1)
+    click('[data-archived-row="DEMO-104"]')
+    await settle()
+    expect(document.querySelector('[data-issue-detail="DEMO-104"] [data-issue-archived]')).not.toBeNull()
+    click('[data-issue-more]')
+    click('[data-issue-manage="unarchive"]')
+    await settle(16)
+    expect(ops(calls, 'unarchiveItem')).toHaveLength(1)
+    expect(document.querySelectorAll('[data-archived-row]')).toHaveLength(100)
+    expect(document.querySelector('[data-archived-row="DEMO-104"]')).toBeNull()
   }, 60_000)
 
   it('ⓗ 능력이 hidden 인 연결(LA·Jira 와 같은 능력 표)에서는 ⋯ 메뉴·「보관된 작업」·스페이스 고치기·보관·삭제가 보이지 않는다', async () => {

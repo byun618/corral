@@ -657,10 +657,13 @@ export class WorkService {
       if (checked.ok) {
         if (writeId !== null) this.record({ connectionId, call, result: checked.result, writeId })
         this.remember({ connectionId, result: checked.result })
+        this.forget({ connectionId, result: checked.result })
       }
-      this.settle({ claim, outcome: checked })
+      this.settle({ claim, outcome: checked, call })
       // 만든 스페이스를 붙일 목록을 아직 모르면(받기 전) 목록을 받아 온다 — 연결 테스트를 누르지 않아도 새 스페이스가 보이게(LIFE-860 C5).
       if (checked.ok && checked.result.op === 'createSpace' && this.runtime.get(connectionId)?.spaces === null) void this.run({ connectionId, call: { op: 'listSpaces' }, announce: false })
+      // 꺼낸 스페이스는 목록 자리(만든 순서)를 이 서비스가 모른다 — 끝에 붙여 두고 목록을 다시 받아 자리를 맞춘다(LIFE-862).
+      if (checked.ok && checked.result.op === 'unarchiveSpace') void this.run({ connectionId, call: { op: 'listSpaces' }, announce: false })
       return checked
     } finally {
       if (progress !== null) this.endProgress({ connectionId, progress })
@@ -680,6 +683,27 @@ export class WorkService {
     const items = this.seenItems.get(connectionId) ?? new Map<string, WorkItem>()
     items.set(item.id, item)
     this.seenItems.set(connectionId, items)
+  }
+
+  /**
+   * 지운 일감·스페이스의 흔적을 지운다(LIFE-862 C8) — 그 일감들의 활동 기록(작업 id·키로 남긴 줄)·기억한 단건, 스페이스면 설정의 그 스페이스 키
+   * (`hiddenSpaceKeys`·레포 기본 스페이스). 같은 키·접두사로 다시 만든 것에 옛 흔적이 붙지 않게.
+   */
+  private forget({ connectionId, result }: { connectionId: string; result: WorkResult }): void {
+    const removed = result.op === 'deleteItem' ? [{ id: result.itemId, key: result.key }] : result.op === 'deleteSpace' ? result.removedItems : null
+    if (removed === null) return
+    this.deps.activity?.purgeItems({ connectionId, itemIds: removed.map((item) => item.id), itemKeys: removed.map((item) => item.key) })
+    const seen = this.seenItems.get(connectionId)
+    for (const item of removed) seen?.delete(item.id)
+    if (result.op !== 'deleteSpace') return
+    const data = this.deps.store.get()
+    const stored = data.connections.find((row) => row.id === connectionId)
+    const repoDefaults = Object.fromEntries(Object.entries(data.repoDefaults).filter(([, entry]) => !(entry.connectionId === connectionId && entry.spaceKey === result.spaceKey)))
+    const hiddenChanged = stored?.hiddenSpaceKeys.includes(result.spaceKey) ?? false
+    if (!hiddenChanged && Object.keys(repoDefaults).length === Object.keys(data.repoDefaults).length) return
+    const connections = data.connections.map((row) => (row.id === connectionId ? { ...row, hiddenSpaceKeys: row.hiddenSpaceKeys.filter((key) => key !== result.spaceKey) } : row))
+    const written = this.deps.store.write({ ...data, connections, repoDefaults })
+    log('work.space_delete_settings', { ok: written.ok, hidden: hiddenChanged, repoDefaults: Object.keys(data.repoDefaults).length - Object.keys(repoDefaults).length })
   }
 
   /** 성공한 쓰기 → 활동 기록(칸마다 한 줄, 같은 쓰기 id). 순서만 바꾼 것은 남기지 않는다. */
@@ -771,14 +795,17 @@ export class WorkService {
    * 결과로 확정 상태를 정한다 — 성공 = ok, 연결 계열 오류 = 그 상태, 연산 하나의 실패(거절·어긋남 등)는 확정 상태를 바꾸지 않는다.
    * 바꿀 자격이 없는 결과(`owns` 거짓 — 해제·교체 뒤, 또는 확정 상태를 정한 요청보다 먼저 시작한 요청)는 아무것도 바꾸지 않는다(R2-B·R3-A).
    */
-  private settle({ claim, outcome }: { claim: Claim; outcome: WorkOutcome }): void {
+  private settle({ claim, outcome, call }: { claim: Claim; outcome: WorkOutcome; call?: WorkCall }): void {
     if (claim.generation !== this.generation(claim.connectionId)) return
     const { connectionId, ticket } = claim
     const before = this.runtime.get(connectionId) ?? freshRuntime()
+    // 보관 스페이스를 실은 목록(LIFE-862 `archived` 가 exclude 아님)은 연결의 스페이스 목록이 아니다 — 받지 않는다.
+    const defaultList = call === undefined || call.op !== 'listSpaces' || (call.archived ?? 'exclude') === 'exclude'
     // 데이터 — 스페이스 목록은 상태 순번과 따로 센다(R4-C). auth 이전에 시작한 요청의 목록은 받지 않는다.
-    const current = outcome.ok && outcome.result.op === 'listSpaces' && ticket > before.spacesTicket && ticket > before.authFloor
+    const current = outcome.ok && outcome.result.op === 'listSpaces' && defaultList && ticket > before.spacesTicket && ticket > before.authFloor
       ? { ...before, spaces: outcome.result.spaces, capabilities: outcome.result.capabilities, spacesTicket: ticket }
-      : outcome.ok && outcome.result.op === 'createSpace' ? withCreatedSpace({ runtime: before, space: outcome.result.space, ticket }) : before
+      : outcome.ok && outcome.result.op === 'createSpace' ? withCreatedSpace({ runtime: before, space: outcome.result.space, ticket })
+        : outcome.ok ? withSpaceWrite({ runtime: before, result: outcome.result, ticket }) : before
     if (!this.owns(claim)) {
       if (current !== before) {
         this.runtime.set(connectionId, current)
@@ -952,6 +979,13 @@ function isWrite(call: WorkCall): boolean {
     case 'saveWorkLink':
     case 'removeWorkLink':
     case 'createSpace':
+    case 'archiveItem':
+    case 'unarchiveItem':
+    case 'deleteItem':
+    case 'updateSpace':
+    case 'archiveSpace':
+    case 'unarchiveSpace':
+    case 'deleteSpace':
       return true
     case 'listSpaces':
     case 'listStatuses':
@@ -995,6 +1029,8 @@ function checkWriteShape(outcome: WorkOutcome): WorkOutcome {
     case 'reorder':
     case 'updateItem':
     case 'createItem':
+    case 'archiveItem':
+    case 'unarchiveItem':
       if (result.item.relations !== null) return outcome
       return { ok: false, error: { ...workError({ kind: 'invalid_response', message: `${result.op === 'createItem' ? '만들어졌는지' : '적용됐는지'} 모릅니다 — 출처의 결과가 단건 모양이 아닙니다(본문·연결을 싣지 않음). 다시 보내지 말고 새로 읽으세요.` }), maybeApplied: true } }
     default:
@@ -1046,11 +1082,19 @@ export function changesOf({ call, result, statusLabel, seen }: {
       return call.parentId === null ? [created] : [created, { itemId: call.parentId, change: { field: 'child', childKey: result.item.key, childTitle: result.item.title } }]
     }
     // 스페이스 만들기(createSpace)는 일감 활동이 아니다(활동 기록은 일감 단위 — LIFE-860 H4).
+    // 보관·꺼내기는 출처 이력에 한 줄이 남는다(LIFE-862) — 활동에 따로 남기지 않는다. 삭제·스페이스 쓰기는 남길 일감이 없다.
     case 'reorder':
     case 'addComment':
     case 'saveWorkLink':
     case 'removeWorkLink':
     case 'createSpace':
+    case 'archiveItem':
+    case 'unarchiveItem':
+    case 'deleteItem':
+    case 'updateSpace':
+    case 'archiveSpace':
+    case 'unarchiveSpace':
+    case 'deleteSpace':
     case 'listSpaces':
     case 'listStatuses':
     case 'listItems':
@@ -1073,6 +1117,27 @@ export function changesOf({ call, result, statusLabel, seen }: {
 function withCreatedSpace({ runtime, space, ticket }: { runtime: Runtime; space: WorkSpace; ticket: number }): Runtime {
   if (runtime.spaces === null || runtime.spaces.some((entry) => entry.key === space.key)) return runtime
   return { ...runtime, spaces: [...runtime.spaces, space], spacesTicket: Math.max(runtime.spacesTicket, ticket) }
+}
+
+/**
+ * 스페이스 쓰기를 연결의 스페이스 목록에 반영한다(LIFE-862) — 수정은 그 자리 바꾸기, 보관·삭제는 빼기, 꺼내기는 끝에 붙이기(뒤따르는 목록 읽기가 자리를 맞춘다).
+ * 목록을 모르면 그대로. 목록 순번을 이 쓰기 순번으로 올린다 — 쓰기보다 먼저 시작한 목록 읽기(옛 목록)가 늦게 와도 덮지 못하게(`withCreatedSpace` 와 같은 규칙).
+ */
+function withSpaceWrite({ runtime, result, ticket }: { runtime: Runtime; result: WorkResult; ticket: number }): Runtime {
+  if (runtime.spaces === null) return runtime
+  const spacesTicket = Math.max(runtime.spacesTicket, ticket)
+  switch (result.op) {
+    case 'updateSpace':
+      return { ...runtime, spaces: runtime.spaces.map((entry) => (entry.key === result.space.key ? result.space : entry)), spacesTicket }
+    case 'archiveSpace':
+      return { ...runtime, spaces: runtime.spaces.filter((entry) => entry.key !== result.space.key), spacesTicket }
+    case 'deleteSpace':
+      return { ...runtime, spaces: runtime.spaces.filter((entry) => entry.key !== result.spaceKey), spacesTicket }
+    case 'unarchiveSpace':
+      return runtime.spaces.some((entry) => entry.key === result.space.key) ? runtime : { ...runtime, spaces: [...runtime.spaces, result.space], spacesTicket }
+    default:
+      return runtime
+  }
 }
 
 function resultMatches({ call, result }: { call: string; result: string }): boolean {

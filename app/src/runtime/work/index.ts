@@ -9,11 +9,13 @@
 // - LIFE-901: 연결·작업 링크·이력·부모·배치 명령, `work list` 거르기·검색, 쓰기 id(`--write-id` → 이력 행 `writeId`).
 //   작업 링크 연산은 렌더러 계약이 받지 않는다 — `work local` 과 같은 손검증(`readLinkCall`)을 지난다. 거르기는 계약 밖 저장소 읽기(`filter`)다.
 //   `--machine` 을 안 주면 앱이 쓰는 이 Mac 이름(userData `work-machine.json`)을 읽기만 한다 — 없거나 깨졌으면 거절(파일을 만들지 않는다).
+// - LIFE-862: 보관·꺼내기·삭제(`work archive`·`unarchive`·`delete`)와 스페이스 수정·보관·꺼내기·삭제(`work space-*`), 목록의 보관 선택(`--archived`).
+//   삭제는 되돌릴 수 없어 확인 값(`--confirm` = 일감 키 · 스페이스 접두사)을 받는다 — 비교는 저장소가 한다(한 자리). 스페이스는 보관된 것도 이름으로 찾는다.
 
 import fs from 'node:fs'
 import path from 'node:path'
 import { isRecord, safeParse } from '../../shared/json.js'
-import { readWorkCall, WORK_PRIORITIES, WORK_RELATION_KINDS, WORK_RESOLUTIONS, type WorkCall, type WorkCategory, type WorkError, type WorkItem, type WorkPlacement, type WorkResult, type WorkSpace, type WorkStatus } from '../../shared/work.js'
+import { readWorkCall, WORK_ARCHIVED_FILTERS, WORK_PRIORITIES, WORK_RELATION_KINDS, WORK_RESOLUTIONS, type WorkCall, type WorkCategory, type WorkError, type WorkItem, type WorkPlacement, type WorkResult, type WorkSpace, type WorkStatus } from '../../shared/work.js'
 import { readLinkCall } from '../local-work/link-call.js'
 import type { LocalFilter } from '../local-work/store.js'
 import { RuntimeError, reject, stringFlag, type CommandModule, type CommandSpec, type Invocation } from '../contracts.js'
@@ -44,6 +46,8 @@ const RETRY_NOTE = 'Writes are not idempotent: on a timeout or outcome "unknown"
 const WRITE_ID_NOTE = '--write-id (letters, digits, _ and -, 1..64) is stored as writeId on every history row this write leaves (`corral work history`).'
 const LINK_NOTE = 'A work link is one of --worktree PATH (with optional --repo-root), --branch NAME (with optional --repo-root), --pr URL (http/https, with optional --state open|merged|closed) or --session ID (with optional --agent). The same link is kind + main value + machine. Without --machine the app\'s name for this Mac (work-machine.json in the app data, written when the app starts) is used; when it is missing — for example a headless `corral serve` on data the app never opened — the command is refused: pass --machine.'
 const LINK_USAGE = '(--worktree PATH | --branch NAME | --pr URL | --session ID) [--repo-root PATH] [--state open|merged|closed] [--agent NAME] [--machine NAME]'
+const ARCHIVED_NOTE = '--archived exclude (default) leaves archived ones out, only lists just the archived ones, all lists both. Archived ones carry archived: true.'
+const DELETE_NOTE = 'Deleting cannot be undone — there is no trash. --confirm must repeat the target (item key or space prefix, case-insensitive); otherwise nothing is deleted (work_rejected).'
 const ERROR_NOTE = `Errors: ${WORK_NOT_FOUND} (no such item/space), work_conflict (--if-version is stale; resources.current holds the current item, nothing saved), work_rejected / work_invalid_request (the work contract refused the input; nothing saved).`
 
 function spec({ name, summary, usage, flags = [], positional = false, booleans = [], examples, notes = [] }: { name: string; summary: string; usage: string; flags?: string[]; positional?: boolean; booleans?: string[]; examples: string[]; notes?: string[] }): CommandSpec {
@@ -55,11 +59,11 @@ function spec({ name, summary, usage, flags = [], positional = false, booleans =
 }
 
 export const WORK_SPECS: CommandSpec[] = [
-  spec({ name: 'spaces', summary: 'List local work spaces', usage: '', examples: ['corral work spaces --json'] }),
+  spec({ name: 'spaces', summary: 'List local work spaces', usage: '[--archived exclude|only|all]', flags: ['archived'], examples: ['corral work spaces --json', 'corral work spaces --archived only --json'], notes: [ARCHIVED_NOTE] }),
   spec({ name: 'statuses', summary: 'List statuses and kinds of a local space', usage: '--space KEY', flags: ['space'], examples: ['corral work statuses --space <space key> --json'] }),
-  spec({ name: 'list', summary: 'List items of a local space, one page at a time, optionally filtered', usage: '--space KEY [--kind KEY] [--parent KEY|ID | --root KEY|ID] [--category todo|in_progress|done] [--placement board|backlog] [--query TEXT] [--cursor VALUE]', flags: ['space', 'cursor', ...LIST_FILTERS],
-    examples: ['corral work list --space <space key> --json', 'corral work list --space <space key> --root DEMO-1 --category todo --json', 'corral work list --space <space key> --query "release" --json'],
-    notes: ['Pages hold 100 items; pass nextCursor back as --cursor for the next page (with the same filters).', 'Filters combine with AND. --parent = direct children; --root = every descendant at any depth, the root itself excluded (not with --parent). --query matches title, body and key, ignoring case.'] }),
+  spec({ name: 'list', summary: 'List items of a local space, one page at a time, optionally filtered', usage: '--space KEY [--kind KEY] [--parent KEY|ID | --root KEY|ID] [--category todo|in_progress|done] [--placement board|backlog] [--query TEXT] [--archived exclude|only|all] [--cursor VALUE]', flags: ['space', 'cursor', 'archived', ...LIST_FILTERS],
+    examples: ['corral work list --space <space key> --json', 'corral work list --space <space key> --root DEMO-1 --category todo --json', 'corral work list --space <space key> --query "release" --json', 'corral work list --space <space key> --archived only --json'],
+    notes: ['Pages hold 100 items; pass nextCursor back as --cursor for the next page (with the same filters).', 'Filters combine with AND. --parent = direct children; --root = every descendant at any depth, the root itself excluded (not with --parent). --query matches title, body and key, ignoring case.', ARCHIVED_NOTE] }),
   spec({ name: 'get', summary: 'Show one local item with body, relations and work links', usage: '<KEY|ID>', positional: true, examples: ['corral work get DEMO-1 --json'] }),
   spec({ name: 'create', summary: 'Create a local item', usage: '--space KEY --title VALUE [--kind KEY] [--body VALUE | --stdin] [--status KEY | --category todo|in_progress|done] [--priority highest|high|medium|low|lowest] [--parent KEY|ID] [--backlog] [--write-id VALUE]', flags: ['space', 'title', 'kind', 'body', 'stdin', 'status', 'category', 'priority', 'parent', 'backlog', 'write-id'], booleans: ['backlog'],
     examples: ['corral work create --space <space key> --title "Write the notes" --json', 'corral work create --space <space key> --kind epic --title "Parent"', 'corral work create --space <space key> --title "Child" --parent DEMO-1'],
@@ -85,9 +89,23 @@ export const WORK_SPECS: CommandSpec[] = [
     examples: ['corral work parent DEMO-3 --to DEMO-1 --json', 'corral work parent DEMO-3 --to none --json'], notes: ['--to none detaches the item. The parent must be in the same space, must allow this kind and cannot be the item itself or one of its descendants.', WRITE_ID_NOTE, RETRY_NOTE] }),
   spec({ name: 'placement', summary: 'Move a local item between the board and the backlog', usage: '<KEY|ID> --to board|backlog [--if-version VALUE] [--write-id VALUE]', positional: true, flags: ['to', 'if-version', 'write-id'],
     examples: ['corral work placement DEMO-3 --to backlog --json'], notes: ['Moving to where the item already is changes nothing (the version stays).', WRITE_ID_NOTE, RETRY_NOTE] }),
+  spec({ name: 'archive', summary: 'Archive a local item (hide it from lists; it can be unarchived)', usage: '<KEY|ID> [--write-id VALUE]', positional: true, flags: ['write-id'],
+    examples: ['corral work archive DEMO-3 --json'], notes: ['Only that item is archived — its children stay listed. An archived item leaves default lists, children lists and open counts; get/history still read it. Archiving an archived item is refused. Leaves one history row.', WRITE_ID_NOTE, RETRY_NOTE] }),
+  spec({ name: 'unarchive', summary: 'Bring an archived local item back to the lists, in the same place', usage: '<KEY|ID> [--write-id VALUE]', positional: true, flags: ['write-id'],
+    examples: ['corral work unarchive DEMO-3 --json'], notes: ['The item comes back with the same status, order and board/backlog. Unarchiving an item that is not archived is refused. Leaves one history row.', WRITE_ID_NOTE, RETRY_NOTE] }),
+  spec({ name: 'delete', summary: 'Delete a local item for good (cannot be undone)', usage: '<KEY|ID> --confirm KEY [--write-id VALUE]', positional: true, flags: ['confirm', 'write-id'],
+    examples: ['corral work delete DEMO-3 --confirm DEMO-3 --json'], notes: [DELETE_NOTE, 'Its comments, history, work links and links to other items go with it; each linked item gets a history row. An item with children (archived ones too) is refused — move or delete the children first. The number is not reused.', WRITE_ID_NOTE, RETRY_NOTE] }),
+  spec({ name: 'space-update', summary: 'Rename a local space or change its description', usage: '--space KEY [--name VALUE] [--description VALUE|none]', flags: ['space', 'name', 'description'],
+    examples: ['corral work space-update --space DEMO --name "Demo board" --json'], notes: ['The prefix never changes (item keys stay). --description none clears it. A name is 1..200 characters after trimming.', RETRY_NOTE] }),
+  spec({ name: 'space-archive', summary: 'Archive a local space (hide it; new items cannot be created in it)', usage: '--space KEY', flags: ['space'],
+    examples: ['corral work space-archive --space DEMO --json'], notes: ['Its items stay readable by key or id and with `work list --space`. `work spaces --archived only` lists archived spaces.', RETRY_NOTE] }),
+  spec({ name: 'space-unarchive', summary: 'Bring an archived local space back', usage: '--space KEY', flags: ['space'], examples: ['corral work space-unarchive --space DEMO --json'], notes: [RETRY_NOTE] }),
+  spec({ name: 'space-delete', summary: 'Delete a local space with every item in it, for good (cannot be undone)', usage: '--space KEY --confirm PREFIX [--write-id VALUE]', flags: ['space', 'confirm', 'write-id'],
+    examples: ['corral work space-delete --space DEMO --confirm DEMO --json'], notes: [DELETE_NOTE, 'Statuses, kinds and every item of the space (with their comments, history, work links and links) go with it; items of other spaces that were linked get a history row. The prefix becomes free again: a new space with it starts at number 1.', WRITE_ID_NOTE, RETRY_NOTE] }),
 ]
 
-const WRITES = new Set(['work create', 'work update', 'work status', 'work comment', 'work relate', 'work unrelate', 'work link-add', 'work link-remove', 'work parent', 'work placement'])
+const WRITES = new Set(['work create', 'work update', 'work status', 'work comment', 'work relate', 'work unrelate', 'work link-add', 'work link-remove', 'work parent', 'work placement',
+  'work archive', 'work unarchive', 'work delete', 'work space-update', 'work space-archive', 'work space-unarchive', 'work space-delete'])
 
 function exactlyOne({ inv, names }: { inv: Invocation; names: string[] }): void {
   const given = names.filter((name) => inv.flags[name] !== undefined)
@@ -113,6 +131,7 @@ export function validateWork(inv: Invocation): void {
   oneOf({ inv, name: 'category', values: CATEGORIES })
   oneOf({ inv, name: 'to-category', values: CATEGORIES })
   oneOf({ inv, name: 'resolution', values: WORK_RESOLUTIONS })
+  oneOf({ inv, name: 'archived', values: WORK_ARCHIVED_FILTERS })
   atMostOne({ inv, names: ['body', 'stdin'] })
   const writeId = inv.flags['write-id']
   if (writeId !== undefined && !(typeof writeId === 'string' && WRITE_ID_SHAPE.test(writeId))) reject('--write-id must be 1..64 letters, digits, _ or -')
@@ -154,6 +173,13 @@ export function validateWork(inv: Invocation): void {
     case 'work comment':
       exactlyOne({ inv, names: ['body', 'stdin'] })
       if (typeof inv.flags.body === 'string' && inv.flags.body.trim().length === 0) reject('work comment --body must not be empty or only whitespace')
+      return
+    case 'work delete':
+    case 'work space-delete':
+      if (typeof inv.flags.confirm !== 'string' || inv.flags.confirm.trim().length === 0) reject(`${inv.command} needs --confirm ${inv.command === 'work delete' ? 'KEY (the item key again)' : 'PREFIX (the space prefix again)'}`)
+      return
+    case 'work space-update':
+      if (inv.flags.name === undefined && inv.flags.description === undefined) reject('work space-update needs at least one of --name, --description')
       return
   }
 }
@@ -208,6 +234,7 @@ function invalidMessage(op: unknown): string {
     case 'createItem': return `${prefix} — check for an empty title or a title/body over the length limit.`
     case 'updateItem': return `${prefix} — check for an empty title, a title/body over the length limit or a due date that is not UTC ISO (2026-01-31T00:00:00Z).`
     case 'addComment': return `${prefix} — a comment must be 1..65536 characters.`
+    case 'updateSpace': return `${prefix} — check the name and description length.`
     default: return `${prefix} — check the key, id or cursor.`
   }
 }
@@ -257,7 +284,8 @@ export function workModule(store?: WorkStore): CommandModule {
     return outcome.ok ? outcome.result : refused(outcome.error)
   }
   const space = (ref: string): WorkSpace => {
-    const listed = ask({ op: 'listSpaces' })
+    // 보관된 스페이스도 찾는다(LIFE-862 — 꺼내기·삭제·그 안 일감 읽기). 보관 스페이스에 만들기는 저장소가 거절한다.
+    const listed = ask({ op: 'listSpaces', archived: 'all' })
     const spaces = listed.op === 'listSpaces' ? listed.spaces : []
     // 지금은 스페이스 id 로 찾는다. 출처가 스페이스에 문자열 `keyPrefix` 칸을 실어 줄 때만 접두사로도(대소문자 무시) — 칸이 없으면 추측하지 않는다.
     const found = spaces.find((entry) => entry.key === ref) ?? spaces.find((entry) => 'keyPrefix' in entry && typeof entry.keyPrefix === 'string' && entry.keyPrefix.toUpperCase() === ref.toUpperCase())
@@ -294,13 +322,15 @@ export function workModule(store?: WorkStore): CommandModule {
     const spaceKey = space(text(inv, 'space') ?? '').key
     const cursor = text(inv, 'cursor') ?? null
     // 거르는 칸이 하나도 없으면 지금 그대로 계약 `listItems`(LIFE-901 C7ⓖ — 결과가 base 와 같아야 한다).
-    if (!LIST_FILTERS.some((name) => inv.flags[name] !== undefined)) return ask({ op: 'listItems', spaceKey, cursor })
+    const archived = text(inv, 'archived')
+    if (!LIST_FILTERS.some((name) => inv.flags[name] !== undefined)) return ask(archived === undefined ? { op: 'listItems', spaceKey, cursor } : { op: 'listItems', spaceKey, cursor, archived })
     if (store?.filter === undefined) throw new RuntimeError('client_command', 'work list filters execute in the corral runtime')
     const parent = text(inv, 'parent')
     const root = text(inv, 'root')
     const category = CATEGORIES.find((value) => value === text(inv, 'category'))
     const placement = PLACEMENTS.find((value) => value === text(inv, 'placement'))
-    const outcome = store.filter({ spaceKey, cursor, kindKey: text(inv, 'kind'), parentId: parent === undefined ? undefined : item(parent).id, rootId: root === undefined ? undefined : item(root).id, category, placement, query: text(inv, 'query') })
+    const outcome = store.filter({ spaceKey, cursor, kindKey: text(inv, 'kind'), parentId: parent === undefined ? undefined : item(parent).id, rootId: root === undefined ? undefined : item(root).id, category, placement, query: text(inv, 'query'),
+      archived: WORK_ARCHIVED_FILTERS.find((value) => value === archived) })
     return outcome.ok ? outcome.result : refused(outcome.error)
   }
   const workLink = (inv: Invocation, userData: string): WorkResult => {
@@ -318,8 +348,10 @@ export function workModule(store?: WorkStore): CommandModule {
     async execute(inv, context): Promise<WorkResult | { op: 'listWorkLinks'; workLinks: WorkItem['workLinks'] }> {
       const ref = inv.args[0] ?? ''
       switch (inv.command) {
-        case 'work spaces':
-          return ask({ op: 'listSpaces' })
+        case 'work spaces': {
+          const archived = text(inv, 'archived')
+          return ask(archived === undefined ? { op: 'listSpaces' } : { op: 'listSpaces', archived })
+        }
         case 'work statuses':
           return ask({ op: 'listStatuses', spaceKey: space(text(inv, 'space') ?? '').key })
         case 'work list':
@@ -381,6 +413,20 @@ export function workModule(store?: WorkStore): CommandModule {
         }
         case 'work placement':
           return ask({ op: 'setPlacement', itemId: item(ref).id, placement: text(inv, 'to'), ifVersion: text(inv, 'if-version') ?? null }, writeIdOf(inv))
+        case 'work archive':
+        case 'work unarchive':
+          return ask({ op: inv.command === 'work archive' ? 'archiveItem' : 'unarchiveItem', itemId: item(ref).id }, writeIdOf(inv))
+        case 'work delete':
+          return ask({ op: 'deleteItem', itemId: item(ref).id, confirmKey: text(inv, 'confirm') }, writeIdOf(inv))
+        case 'work space-update': {
+          const description = text(inv, 'description')
+          return ask({ op: 'updateSpace', spaceKey: space(text(inv, 'space') ?? '').key, name: text(inv, 'name'), description: description === 'none' ? null : description })
+        }
+        case 'work space-archive':
+        case 'work space-unarchive':
+          return ask({ op: inv.command === 'work space-archive' ? 'archiveSpace' : 'unarchiveSpace', spaceKey: space(text(inv, 'space') ?? '').key })
+        case 'work space-delete':
+          return ask({ op: 'deleteSpace', spaceKey: space(text(inv, 'space') ?? '').key, confirmPrefix: text(inv, 'confirm') }, writeIdOf(inv))
       }
       throw new RuntimeError('invalid_argument', `Unknown work command ${inv.command}`)
     },

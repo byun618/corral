@@ -12,6 +12,8 @@
 //   (다음 쓰기가 덮어 지우지 않게 — 하나만 보존, 이전 `.corrupt` 는 덮는다).
 // **보존 상한**: 작업 하나당 최근 200줄 · 전체 5,000줄(넘으면 오래된 것부터 버린다). 파일 크기 상한은 대략 5,000 × 수백 바이트.
 // **연결 해제**: 그 연결의 줄을 지운다(`purgeConnection`) — 해제한 계정의 흔적을 남기지 않는다.
+// **일감·스페이스 삭제(LIFE-862)**: 앱이 지운 일감의 줄(작업 id 또는 키로 남긴 것)을 지운다(`purgeItems`). 앱 밖(CLI)에서 지운 것은 main 이 모르므로
+//   읽을 때 거른다 — 키로 남긴 줄은 그 일감이 만들어진 시각(`itemCreatedAt`)보다 앞서면 그 일감 것이 아니다(`recordMatches`).
 // 쓰기 실패는 기록만 잃는다 — 작업 쓰기 결과는 바꾸지 않는다(메모리에는 남아 이번 실행 동안은 보인다).
 
 import fs from 'node:fs'
@@ -80,8 +82,19 @@ export type ActivityPort = {
   append(record: WorkActivityRecord): boolean
   /** 이미 남긴 사건의 내용을 바꾼다(R1-M). 그 열쇠의 줄이 없거나(밀려났거나) 같으면 false. */
   refresh(input: { eventKey: string; change: WorkActivityChange }): boolean
-  list(query: { connectionId: string; itemId: string; itemKey?: string }): WorkActivityRecord[]
+  list(query: ActivityQuery): WorkActivityRecord[]
   purgeConnection(connectionId: string): void
+  /** 지운 일감들의 줄을 지운다(LIFE-862) — 작업 id 가 같거나 키로 남긴 줄의 키가 같으면. 지웠으면 true. */
+  purgeItems(input: { connectionId: string; itemIds: string[]; itemKeys: string[] }): boolean
+}
+
+type ActivityQuery = { connectionId: string; itemId: string; itemKey?: string; itemCreatedAt?: string }
+
+/** 지운 일감의 줄인가 — 그 연결에서 작업 id 가 목록에 있거나, 키로 남긴 줄(작업 id 빈 것)의 키가 목록에 있다. */
+function purgedBy({ record, connectionId, itemIds, itemKeys }: { record: WorkActivityRecord; connectionId: string; itemIds: Set<string>; itemKeys: Set<string> }): boolean {
+  if (record.connectionId !== connectionId) return false
+  if (record.itemId !== '' && itemIds.has(record.itemId)) return true
+  return record.itemId === '' && record.itemKey !== undefined && itemKeys.has(record.itemKey)
 }
 
 const str = (value: unknown): value is string => typeof value === 'string'
@@ -165,11 +178,16 @@ function groupOf(record: WorkActivityRecord): string {
   return `${record.connectionId}\n${record.itemId === '' ? `key:${record.itemKey ?? ''}` : record.itemId}`
 }
 
-/** 그 작업의 기록인가 — 작업 id 가 같거나, 키로 남긴 기록의 키가 같다. */
-export function recordMatches({ record, query }: { record: WorkActivityRecord; query: { connectionId: string; itemId: string; itemKey?: string } }): boolean {
+/**
+ * 그 작업의 기록인가 — 작업 id 가 같거나, 키로 남긴 기록의 키가 같다. 키로 맞춘 기록은 그 일감이 만들어진 시각(`itemCreatedAt`)을 주면
+ * 그 기록 자신의 시각(`at`)이 그보다 앞서지 않을 때만(LIFE-862 C8ⓐ — 같은 키를 쓰던 지운 일감의 기록). 시각을 안 주면 거르지 않는다.
+ */
+export function recordMatches({ record, query }: { record: WorkActivityRecord; query: ActivityQuery }): boolean {
   if (record.connectionId !== query.connectionId) return false
   if (record.itemId !== '' && record.itemId === query.itemId) return true
-  return query.itemKey !== undefined && record.itemKey !== undefined && record.itemKey === query.itemKey
+  if (query.itemKey === undefined || record.itemKey === undefined || record.itemKey !== query.itemKey) return false
+  const createdAt = query.itemCreatedAt === undefined ? Number.NaN : Date.parse(query.itemCreatedAt)
+  return Number.isNaN(createdAt) || record.at >= createdAt
 }
 
 /** 상한을 지킨다 — 작업마다 최근 `perItem` 줄, 전체 최근 `total` 줄. 순서(오래된 것부터)는 그대로. */
@@ -254,8 +272,18 @@ export class WorkActivityStore implements ActivityPort {
     return true
   }
 
-  list(query: { connectionId: string; itemId: string; itemKey?: string }): WorkActivityRecord[] {
+  list(query: ActivityQuery): WorkActivityRecord[] {
     return this.records.filter((record) => recordMatches({ record, query })).map((record) => ({ ...record, change: { ...record.change } }))
+  }
+
+  purgeItems({ connectionId, itemIds, itemKeys }: { connectionId: string; itemIds: string[]; itemKeys: string[] }): boolean {
+    const ids = new Set(itemIds)
+    const keys = new Set(itemKeys)
+    const next = this.records.filter((record) => !purgedBy({ record, connectionId, itemIds: ids, itemKeys: keys }))
+    if (next.length === this.records.length) return false
+    this.records = next
+    this.save()
+    return true
   }
 
   purgeConnection(connectionId: string): void {
@@ -310,8 +338,16 @@ export class MemoryActivity implements ActivityPort {
     return true
   }
 
-  list(query: { connectionId: string; itemId: string; itemKey?: string }): WorkActivityRecord[] {
+  list(query: ActivityQuery): WorkActivityRecord[] {
     return this.records.filter((record) => recordMatches({ record, query }))
+  }
+
+  purgeItems({ connectionId, itemIds, itemKeys }: { connectionId: string; itemIds: string[]; itemKeys: string[] }): boolean {
+    const ids = new Set(itemIds)
+    const keys = new Set(itemKeys)
+    const before = this.records.length
+    this.records = this.records.filter((record) => !purgedBy({ record, connectionId, itemIds: ids, itemKeys: keys }))
+    return this.records.length !== before
   }
 
   purgeConnection(connectionId: string): void {

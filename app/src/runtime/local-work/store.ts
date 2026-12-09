@@ -6,6 +6,8 @@
 // - 부모 바꾸기는 같은 스페이스 안만, 자기 자손 아래로는 못 간다(순환 거절).
 // - 연결 기록은 양쪽 일감에 남는다(한쪽만 남기지 않는다).
 // - 시각은 이 프로세스 안에서 늘 앞으로 간다(같은 밀리초의 연속 쓰기도 순서가 보이게).
+// - 보관(LIFE-862)은 `archived_at` 표시 — 기본 읽기(목록·자식·거른 목록·열린 수·스페이스 목록)에서 빠지고 단건·키로 찾기는 표시와 함께 준다.
+//   삭제는 FK(`foreign_keys=ON`, `ON DELETE` 없음) 때문에 딸린 행(연결·코멘트·변경 기록·작업 링크)을 먼저 지우고 일감을 지운다 — 한 트랜잭션.
 
 import { randomUUID } from 'node:crypto'
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from 'node:sqlite'
@@ -14,6 +16,7 @@ import {
   readWorkPriority,
   readWorkRelationKind,
   WORK_HISTORY_FIELDS,
+  type WorkArchivedFilter,
   type WorkCall,
   type WorkCategory,
   type WorkComment,
@@ -37,7 +40,7 @@ import {
   type WorkSpace,
   type WorkStatus,
 } from '../../shared/work.js'
-import { LOCAL_CAPABILITIES, localSpaceProblem, normalizeLocalPrefix, readWorkLinkValue, takenMessage, workLinkIdentity } from '../../shared/local-work.js'
+import { LOCAL_CAPABILITIES, LOCAL_SPACE_DESCRIPTION_MAX, localNameProblem, localSpaceProblem, normalizeLocalPrefix, readWorkLinkValue, takenMessage, workLinkIdentity } from '../../shared/local-work.js'
 import { isBusy, transaction } from './db.js'
 import { isRank, rankBetween } from './rank.js'
 
@@ -45,7 +48,7 @@ export type LocalOutcome = { ok: true; result: WorkResult } | { ok: false; error
 export type LocalSpaceInput = { prefix: string; name: string; color?: string | null; description?: string | null }
 export type LocalSpaceResult = { ok: true; space: WorkSpace } | { ok: false; error: WorkError }
 /** 목록 거르기·검색(LIFE-901) — 계약 밖 읽기. 준 칸은 모두 AND, 결과·쪽 나눔은 `listItems` 와 같은 모양. id 는 이미 푼 값(키 아님). */
-export type LocalFilter = { spaceKey: string; cursor: string | null; kindKey?: string; parentId?: string; rootId?: string; category?: WorkCategory; placement?: WorkPlacement; query?: string }
+export type LocalFilter = { spaceKey: string; cursor: string | null; kindKey?: string; parentId?: string; rootId?: string; category?: WorkCategory; placement?: WorkPlacement; query?: string; archived?: WorkArchivedFilter }
 
 export const LOCAL_PAGE_SIZE = 100
 const KEY_SHAPE = /^([A-Za-z][A-Za-z0-9]*)-(\d{1,15})$/
@@ -72,11 +75,11 @@ const DEFAULT_KINDS: WorkKind[] = [
 ]
 
 type Row = Record<string, SQLOutputValue>
-type SpaceRow = { id: string; prefix: string; name: string; color: string | null; description: string | null; nextNumber: number }
+type SpaceRow = { id: string; prefix: string; name: string; color: string | null; description: string | null; nextNumber: number; archivedAt: string | null }
 type ItemRow = {
   id: string; spaceId: string; prefix: string; number: number; kindKey: string; title: string; body: string | null; statusKey: string
   resolution: WorkResolution | null; doneAt: string | null; priority: WorkPriority | null; dueAt: string | null; parentId: string | null
-  placement: WorkPlacement; rank: string; version: number; updatedAt: string
+  placement: WorkPlacement; rank: string; version: number; updatedAt: string; createdAt: string; archivedAt: string | null
 }
 type Change = { itemId: string; field: WorkHistoryField; from: string | null; to: string | null }
 
@@ -130,6 +133,15 @@ function readHistoryField(value: string): WorkHistoryField | null {
   return WORK_HISTORY_FIELDS.find((field) => field === value) ?? null
 }
 
+/** 보관 읽기 선택 → `items` 조건 조각(LIFE-862). 없으면 보관 빼기. */
+function archivedWhere(filter: WorkArchivedFilter | undefined): string {
+  switch (filter ?? 'exclude') {
+    case 'exclude': return ' AND items.archived_at IS NULL'
+    case 'only': return ' AND items.archived_at IS NOT NULL'
+    case 'all': return ''
+  }
+}
+
 function readChildKinds(value: string): string[] {
   try {
     const parsed: unknown = JSON.parse(value)
@@ -146,6 +158,8 @@ export class LocalWorkStore {
   private lastAt = 0
   /** 시험용 — 변경 기록을 쓰기 직전에 부른다(던지면 그 쓰기 전체가 되돌아가는지 본다, C2ⓔ). */
   beforeChange: (() => void) | null = null
+  /** 시험용 — 삭제(LIFE-862)가 표 하나의 행을 지우기 직전에 표 이름으로 부른다(던지면 그 삭제 전체가 되돌아가는지 본다, C4ⓖ·C7ⓔ). */
+  beforeRemove: ((table: string) => void) | null = null
 
   constructor({ db, deviceId, pageSize = LOCAL_PAGE_SIZE }: { db: DatabaseSync; deviceId: string; pageSize?: number }) {
     this.db = db
@@ -211,14 +225,15 @@ export class LocalWorkStore {
     }
   }
 
-  private filtered({ spaceKey, cursor, kindKey, parentId, rootId, category, placement, query }: LocalFilter): LocalOutcome {
+  private filtered({ spaceKey, cursor, kindKey, parentId, rootId, category, placement, query, archived }: LocalFilter): LocalOutcome {
     const space = this.spaceOf(spaceKey)
     if (space === null) return rejected('없는 스페이스입니다.')
     const after = cursor === null ? null : readCursor(cursor)
     if (cursor !== null && after === null) return rejected('잘못된 커서입니다.')
+    const kept = archivedWhere(archived)
     const rows = after === null
-      ? this.items({ where: 'items.space_id = ?', params: [space.id] })
-      : this.items({ where: 'items.space_id = ? AND (items.rank > ? OR (items.rank = ? AND items.id > ?))', params: [space.id, after.rank, after.rank, after.id] })
+      ? this.items({ where: `items.space_id = ?${kept}`, params: [space.id] })
+      : this.items({ where: `items.space_id = ? AND (items.rank > ? OR (items.rank = ? AND items.id > ?))${kept}`, params: [space.id, after.rank, after.rank, after.id] })
     const descendants = rootId === undefined ? null : this.descendantsOf(rootId)
     const categories = new Map(this.statuses(space.id).map((status) => [status.key, status.category]))
     const needle = query?.toLowerCase()
@@ -251,14 +266,14 @@ export class LocalWorkStore {
   private decide({ call, writeId }: { call: WorkCall; writeId: string | null }): LocalOutcome {
     switch (call.op) {
       case 'listSpaces':
-        return { ok: true, result: { op: 'listSpaces', spaces: this.spaces().map((space) => this.workSpace(space)), capabilities: LOCAL_CAPABILITIES } }
+        return { ok: true, result: { op: 'listSpaces', spaces: this.spaces(call.archived).map((space) => this.workSpace(space)), capabilities: LOCAL_CAPABILITIES } }
       case 'listStatuses': {
         const space = this.spaceOf(call.spaceKey)
         if (space === null) return rejected('없는 스페이스입니다.')
         return { ok: true, result: { op: 'listStatuses', statuses: this.statuses(space.id), kinds: this.kinds(space.id) } }
       }
       case 'listItems':
-        return this.listItems({ spaceKey: call.spaceKey, cursor: call.cursor })
+        return this.listItems({ spaceKey: call.spaceKey, cursor: call.cursor, archived: call.archived })
       case 'getItem': {
         const item = this.item(call.itemId)
         return item === null ? rejected('없는 작업입니다.') : { ok: true, result: { op: 'getItem', item: this.view({ item, withRelations: true }) } }
@@ -279,7 +294,7 @@ export class LocalWorkStore {
       case 'listChildren': {
         const item = this.item(call.itemId)
         if (item === null) return rejected('없는 작업입니다.')
-        const children = this.items({ where: 'items.parent_id = ?', params: [item.id] })
+        const children = this.items({ where: `items.parent_id = ?${archivedWhere('exclude')}`, params: [item.id] })
         return { ok: true, result: { op: 'listChildren', items: children.map((row) => this.view({ item: row, withRelations: false })) } }
       }
       case 'getCreateMeta': {
@@ -331,29 +346,51 @@ export class LocalWorkStore {
         const made = this.insertSpace({ prefix: call.prefix, name: call.name })
         return made.ok ? { ok: true, result: { op: 'createSpace', space: made.space } } : { ok: false, error: made.error }
       }
+      case 'archiveItem':
+      case 'unarchiveItem':
+        return this.archiveItem({ itemId: call.itemId, archive: call.op === 'archiveItem', writeId })
+      case 'deleteItem':
+        return this.deleteItem({ itemId: call.itemId, confirmKey: call.confirmKey, writeId })
+      case 'updateSpace':
+        return this.updateSpace(call)
+      case 'archiveSpace':
+      case 'unarchiveSpace':
+        return this.archiveSpace({ spaceKey: call.spaceKey, archive: call.op === 'archiveSpace' })
+      case 'deleteSpace':
+        return this.deleteSpace({ spaceKey: call.spaceKey, confirmPrefix: call.confirmPrefix, writeId })
     }
   }
 
   // --- 읽기 ---
 
-  private spaces(): SpaceRow[] {
-    return this.db.prepare('SELECT id, prefix, name, color, description, next_number FROM spaces ORDER BY created_at, prefix').all().map((row) => this.spaceRow(row))
+  /** 스페이스 목록 — 보관 선택(LIFE-862, 기본 보관 빼기). */
+  private spaces(archived?: WorkArchivedFilter): SpaceRow[] {
+    const where = (() => {
+      switch (archived ?? 'exclude') {
+        case 'exclude': return ' WHERE spaces.archived_at IS NULL'
+        case 'only': return ' WHERE spaces.archived_at IS NOT NULL'
+        case 'all': return ''
+      }
+    })()
+    return this.db.prepare(`SELECT id, prefix, name, color, description, next_number, archived_at FROM spaces${where} ORDER BY created_at, prefix`).all().map((row) => this.spaceRow(row))
   }
 
   private spaceOf(id: string): SpaceRow | null {
-    const row = this.db.prepare('SELECT id, prefix, name, color, description, next_number FROM spaces WHERE id = ?').get(id)
+    const row = this.db.prepare('SELECT id, prefix, name, color, description, next_number, archived_at FROM spaces WHERE id = ?').get(id)
     return row === undefined ? null : this.spaceRow(row)
   }
 
   private spaceRow(row: Row): SpaceRow {
-    return { id: text({ row, column: 'id' }), prefix: text({ row, column: 'prefix' }), name: text({ row, column: 'name' }), color: nullableText({ row, column: 'color' }), description: nullableText({ row, column: 'description' }), nextNumber: integer({ row, column: 'next_number' }) }
+    return { id: text({ row, column: 'id' }), prefix: text({ row, column: 'prefix' }), name: text({ row, column: 'name' }), color: nullableText({ row, column: 'color' }), description: nullableText({ row, column: 'description' }), nextNumber: integer({ row, column: 'next_number' }), archivedAt: nullableText({ row, column: 'archived_at' }) }
   }
 
+  /** 열린 수는 보관 일감을 세지 않는다(LIFE-862 「정의」). 보관된 스페이스만 `archived` 칸을 싣는다. */
   private workSpace(space: SpaceRow): WorkSpace {
     const open = this.db.prepare(
-      'SELECT COUNT(*) AS open FROM items JOIN statuses ON statuses.space_id = items.space_id AND statuses.key = items.status_key WHERE items.space_id = ? AND statuses.category <> \'done\'',
+      'SELECT COUNT(*) AS open FROM items JOIN statuses ON statuses.space_id = items.space_id AND statuses.key = items.status_key WHERE items.space_id = ? AND statuses.category <> \'done\' AND items.archived_at IS NULL',
     ).get(space.id)
-    return { key: space.id, name: space.name, color: space.color, description: space.description, openCount: open === undefined ? 0 : integer({ row: open, column: 'open' }), role: 'regular', capabilities: {}, keyPrefix: space.prefix }
+    const view: WorkSpace = { key: space.id, name: space.name, color: space.color, description: space.description, openCount: open === undefined ? 0 : integer({ row: open, column: 'open' }), role: 'regular', capabilities: {}, keyPrefix: space.prefix }
+    return space.archivedAt === null ? view : { ...view, archived: true }
   }
 
   private statuses(spaceId: string): WorkStatus[] {
@@ -368,13 +405,14 @@ export class LocalWorkStore {
 
   private items({ where, params, limit }: { where: string; params: SQLInputValue[]; limit?: number }): ItemRow[] {
     const sql = `SELECT items.id, items.space_id, spaces.prefix, items.number, items.kind_key, items.title, items.body, items.status_key, items.resolution, items.done_at,
-      items.priority, items.due_at, items.parent_id, items.placement, items.rank, items.version, items.updated_at
+      items.priority, items.due_at, items.parent_id, items.placement, items.rank, items.version, items.updated_at, items.created_at, items.archived_at
       FROM items JOIN spaces ON spaces.id = items.space_id WHERE ${where} ORDER BY items.rank, items.id${limit === undefined ? '' : ` LIMIT ${limit}`}`
     return this.db.prepare(sql).all(...params).map((row) => ({
       id: text({ row, column: 'id' }), spaceId: text({ row, column: 'space_id' }), prefix: text({ row, column: 'prefix' }), number: integer({ row, column: 'number' }), kindKey: text({ row, column: 'kind_key' }), title: text({ row, column: 'title' }),
       body: nullableText({ row, column: 'body' }), statusKey: text({ row, column: 'status_key' }), resolution: readResolution(nullableText({ row, column: 'resolution' })), doneAt: nullableText({ row, column: 'done_at' }),
       priority: readWorkPriority(nullableText({ row, column: 'priority' })), dueAt: nullableText({ row, column: 'due_at' }), parentId: nullableText({ row, column: 'parent_id' }), placement: readPlacement(text({ row, column: 'placement' })),
       rank: text({ row, column: 'rank' }), version: integer({ row, column: 'version' }), updatedAt: text({ row, column: 'updated_at' }),
+      createdAt: text({ row, column: 'created_at' }), archivedAt: nullableText({ row, column: 'archived_at' }),
     }))
   }
 
@@ -399,15 +437,16 @@ export class LocalWorkStore {
     return this.statuses(item.spaceId).find((status) => status.key === item.statusKey) ?? null
   }
 
-  private listItems({ spaceKey, cursor }: { spaceKey: string; cursor: string | null }): LocalOutcome {
+  private listItems({ spaceKey, cursor, archived }: { spaceKey: string; cursor: string | null; archived?: WorkArchivedFilter }): LocalOutcome {
     const space = this.spaceOf(spaceKey)
     if (space === null) return rejected('없는 스페이스입니다.')
     // 커서 = 앞 쪽 마지막 행의 (rank, id) — 그 뒤부터. 중간에 끼우거나 지워도 쪽이 밀리지 않는다.
     const after = cursor === null ? null : readCursor(cursor)
     if (cursor !== null && after === null) return rejected('잘못된 커서입니다.')
+    const kept = archivedWhere(archived)
     const rows = after === null
-      ? this.items({ where: 'items.space_id = ?', params: [space.id], limit: this.pageSize + 1 })
-      : this.items({ where: 'items.space_id = ? AND (items.rank > ? OR (items.rank = ? AND items.id > ?))', params: [space.id, after.rank, after.rank, after.id], limit: this.pageSize + 1 })
+      ? this.items({ where: `items.space_id = ?${kept}`, params: [space.id], limit: this.pageSize + 1 })
+      : this.items({ where: `items.space_id = ? AND (items.rank > ? OR (items.rank = ? AND items.id > ?))${kept}`, params: [space.id, after.rank, after.rank, after.id], limit: this.pageSize + 1 })
     const page = rows.slice(0, this.pageSize)
     const last = page.at(-1)
     const nextCursor = rows.length > this.pageSize && last !== undefined ? `${last.rank}|${last.id}` : null
@@ -447,7 +486,7 @@ export class LocalWorkStore {
     const relations = this.relationsOf(item)
     const openBlockers = relations.filter((relation) => relation.kind === 'is_blocked_by' && relation.other.category !== 'done').map((relation) => ({ id: relation.other.id, key: relation.other.key, title: relation.other.title }))
     const kind = this.kinds(item.spaceId).find((entry) => entry.key === item.kindKey) ?? { key: item.kindKey, label: item.kindKey, childKinds: [] }
-    return {
+    const view: WorkItem = {
       id: item.id,
       key: this.keyOf(item),
       spaceKey: item.spaceId,
@@ -470,7 +509,9 @@ export class LocalWorkStore {
       relations: withRelations ? relations : null,
       workLinks: withRelations ? this.workLinksOf(item.id) : [],
       bodyLock: null,
+      createdAt: item.createdAt,
     }
+    return item.archivedAt === null ? view : { ...view, archived: true }
   }
 
   private history(itemId: string): WorkHistoryEntry[] {
@@ -577,6 +618,7 @@ export class LocalWorkStore {
     transaction({ db: this.db, run: () => {
       const space = this.spaceOf(call.spaceKey)
       if (space === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 스페이스입니다.' }))
+      if (space.archivedAt !== null) throw new Refusal(fail({ kind: 'rejected', message: '보관된 스페이스에는 작업을 만들 수 없습니다 — 먼저 스페이스를 꺼내세요.' }))
       const kinds = this.kinds(space.id)
       const parent = call.parentId === null ? null : this.item(call.parentId)
       if (call.parentId !== null && (parent === null || parent.spaceId !== space.id)) throw new Refusal(fail({ kind: 'rejected', message: '부모로 쓸 수 없는 작업입니다.' }))
@@ -697,6 +739,117 @@ export class LocalWorkStore {
         .run(randomUUID(), item.id, identity, JSON.stringify(call.link), call.machine.trim(), call.repo, this.now())
     } })
     return { ok: true, result: { op: call.op, workLinks: this.workLinksOf(item.id) } }
+  }
+
+  // --- 보관·삭제·스페이스 수정 (LIFE-862) ---
+
+  /** 일감 보관·꺼내기 — 그 일감만(자식은 그대로, D3). 자리(rank·배치·상태)는 건드리지 않는다. 이력에 한 줄. */
+  private archiveItem({ itemId, archive, writeId }: { itemId: string; archive: boolean; writeId: string | null }): LocalOutcome {
+    transaction({ db: this.db, run: () => {
+      const item = this.item(itemId)
+      if (item === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 작업입니다.' }))
+      if (archive && item.archivedAt !== null) throw new Refusal(fail({ kind: 'rejected', message: `${this.keyOf(item)} 은(는) 이미 보관된 작업입니다.` }))
+      if (!archive && item.archivedAt === null) throw new Refusal(fail({ kind: 'rejected', message: `${this.keyOf(item)} 은(는) 보관된 작업이 아닙니다.` }))
+      this.db.prepare('UPDATE items SET archived_at = ? WHERE id = ?').run(archive ? this.now() : null, item.id)
+      this.touch({ item, writeId, changes: [{ itemId: item.id, field: 'archive', from: archive ? null : '보관함', to: archive ? '보관함' : null }] })
+    } })
+    const after = this.item(itemId)
+    if (after === null) return rejected('없는 작업입니다.')
+    return { ok: true, result: { op: archive ? 'archiveItem' : 'unarchiveItem', item: this.view({ item: after, withRelations: true }) } }
+  }
+
+  /**
+   * 일감 삭제(D2·D6) — 확인 키(대소문자 무시)가 대상 키와 같고 자식(보관된 자식 포함)이 없을 때만. 연결이 있던 상대 일감에는 `removeRelation` 과 같은 모양의
+   * 연결 제거 줄을 남기고, 그 일감의 연결(양쪽)·코멘트·변경 기록·작업 링크·일감 행을 이 순서로 지운다(FK). 번호(`next_number`)는 그대로.
+   */
+  private deleteItem({ itemId, confirmKey, writeId }: { itemId: string; confirmKey: string; writeId: string | null }): LocalOutcome {
+    const removed = transaction({ db: this.db, run: () => {
+      const item = this.item(itemId)
+      if (item === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 작업입니다.' }))
+      const key = this.keyOf(item)
+      if (confirmKey.trim().toUpperCase() !== key.toUpperCase()) throw new Refusal(fail({ kind: 'rejected', message: `확인 키가 지울 작업의 키(${key})와 다릅니다 — 아무것도 지우지 않았습니다.` }))
+      const children = this.db.prepare('SELECT COUNT(*) AS children FROM items WHERE parent_id = ?').get(item.id)
+      const count = children === undefined ? 0 : integer({ row: children, column: 'children' })
+      if (count > 0) throw new Refusal(fail({ kind: 'rejected', message: `하위 작업 ${count}개를 먼저 옮기거나 지우세요 — ${key} 을(를) 지우지 않았습니다.` }))
+      for (const relation of this.relationsOf(item)) {
+        this.record({ change: { itemId: relation.other.id, field: 'relation', from: `${PAIR[relation.kind]} ${key}`, to: null }, writeId })
+      }
+      this.removeRows({ table: 'relations', sql: 'DELETE FROM relations WHERE from_id = ? OR to_id = ?', params: [item.id, item.id] })
+      this.removeRows({ table: 'comments', sql: 'DELETE FROM comments WHERE item_id = ?', params: [item.id] })
+      this.removeRows({ table: 'changes', sql: 'DELETE FROM changes WHERE item_id = ?', params: [item.id] })
+      this.removeRows({ table: 'work_links', sql: 'DELETE FROM work_links WHERE item_id = ?', params: [item.id] })
+      this.removeRows({ table: 'items', sql: 'DELETE FROM items WHERE id = ?', params: [item.id] })
+      return { itemId: item.id, key }
+    } })
+    return { ok: true, result: { op: 'deleteItem', itemId: removed.itemId, key: removed.key } }
+  }
+
+  /** 표 하나의 행 지우기 — 시험 주입(`beforeRemove`)을 먼저 부른다. */
+  private removeRows({ table, sql, params }: { table: string; sql: string; params: SQLInputValue[] }): void {
+    this.beforeRemove?.(table)
+    this.db.prepare(sql).run(...params)
+  }
+
+  /** 스페이스 수정(D7) — 이름(앞뒤 공백 뗀 1~200자)·설명(뗀 글, 빈 글 = 지움, 1,000자까지). 접두사는 받지 않는다. */
+  private updateSpace(call: Extract<WorkCall, { op: 'updateSpace' }>): LocalOutcome {
+    const name = call.name?.trim()
+    if (name !== undefined) {
+      const problem = localNameProblem(name)
+      if (problem !== null) return rejected(problem)
+    }
+    const description = call.description === undefined ? undefined : call.description === null ? null : call.description.trim()
+    if (typeof description === 'string' && description.length > LOCAL_SPACE_DESCRIPTION_MAX) return rejected(`스페이스 설명은 ${LOCAL_SPACE_DESCRIPTION_MAX}자까지 씁니다.`)
+    transaction({ db: this.db, run: () => {
+      const space = this.spaceOf(call.spaceKey)
+      if (space === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 스페이스입니다.' }))
+      if (name !== undefined) this.db.prepare('UPDATE spaces SET name = ? WHERE id = ?').run(name, space.id)
+      if (description !== undefined) this.db.prepare('UPDATE spaces SET description = ? WHERE id = ?').run(description === '' ? null : description, space.id)
+    } })
+    const after = this.spaceOf(call.spaceKey)
+    return after === null ? rejected('없는 스페이스입니다.') : { ok: true, result: { op: 'updateSpace', space: this.workSpace(after) } }
+  }
+
+  /** 스페이스 보관·꺼내기 — 표시만 바꾼다(안의 일감은 그대로). 겹친 보관·꺼내기는 거절. */
+  private archiveSpace({ spaceKey, archive }: { spaceKey: string; archive: boolean }): LocalOutcome {
+    transaction({ db: this.db, run: () => {
+      const space = this.spaceOf(spaceKey)
+      if (space === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 스페이스입니다.' }))
+      if (archive && space.archivedAt !== null) throw new Refusal(fail({ kind: 'rejected', message: `${space.prefix} 스페이스는 이미 보관됐습니다.` }))
+      if (!archive && space.archivedAt === null) throw new Refusal(fail({ kind: 'rejected', message: `${space.prefix} 스페이스는 보관된 스페이스가 아닙니다.` }))
+      this.db.prepare('UPDATE spaces SET archived_at = ? WHERE id = ?').run(archive ? this.now() : null, space.id)
+    } })
+    const after = this.spaceOf(spaceKey)
+    return after === null ? rejected('없는 스페이스입니다.') : { ok: true, result: { op: archive ? 'archiveSpace' : 'unarchiveSpace', space: this.workSpace(after) } }
+  }
+
+  /**
+   * 스페이스 삭제(D4·D5·D6) — 확인 접두사(대소문자 무시)가 같을 때만. 다른 스페이스 일감과의 연결은 상대 쪽에 연결 제거 줄을 남기고,
+   * 그 스페이스 일감의 연결·코멘트·변경 기록·작업 링크·일감, 상태·종류, 스페이스 행을 한 트랜잭션에서 지운다. 접두사는 풀린다(다시 만들면 번호 1부터).
+   */
+  private deleteSpace({ spaceKey, confirmPrefix, writeId }: { spaceKey: string; confirmPrefix: string; writeId: string | null }): LocalOutcome {
+    const removed = transaction({ db: this.db, run: () => {
+      const space = this.spaceOf(spaceKey)
+      if (space === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 스페이스입니다.' }))
+      if (normalizeLocalPrefix(confirmPrefix) !== space.prefix) throw new Refusal(fail({ kind: 'rejected', message: `확인 접두사가 지울 스페이스의 접두사(${space.prefix})와 다릅니다 — 아무것도 지우지 않았습니다.` }))
+      const items = this.items({ where: 'items.space_id = ?', params: [space.id] })
+      for (const item of items) {
+        for (const relation of this.relationsOf(item)) {
+          if (relation.other.spaceKey === space.id) continue
+          this.record({ change: { itemId: relation.other.id, field: 'relation', from: `${PAIR[relation.kind]} ${this.keyOf(item)}`, to: null }, writeId })
+        }
+      }
+      const inSpace = 'SELECT id FROM items WHERE space_id = ?'
+      this.removeRows({ table: 'relations', sql: `DELETE FROM relations WHERE from_id IN (${inSpace}) OR to_id IN (${inSpace})`, params: [space.id, space.id] })
+      this.removeRows({ table: 'comments', sql: `DELETE FROM comments WHERE item_id IN (${inSpace})`, params: [space.id] })
+      this.removeRows({ table: 'changes', sql: `DELETE FROM changes WHERE item_id IN (${inSpace})`, params: [space.id] })
+      this.removeRows({ table: 'work_links', sql: `DELETE FROM work_links WHERE item_id IN (${inSpace})`, params: [space.id] })
+      this.removeRows({ table: 'items', sql: 'DELETE FROM items WHERE space_id = ?', params: [space.id] })
+      this.removeRows({ table: 'statuses', sql: 'DELETE FROM statuses WHERE space_id = ?', params: [space.id] })
+      this.removeRows({ table: 'kinds', sql: 'DELETE FROM kinds WHERE space_id = ?', params: [space.id] })
+      this.removeRows({ table: 'spaces', sql: 'DELETE FROM spaces WHERE id = ?', params: [space.id] })
+      return items.map((item) => ({ id: item.id, key: this.keyOf(item) }))
+    } })
+    return { ok: true, result: { op: 'deleteSpace', spaceKey, removedItems: removed } }
   }
 
   /** 이 프로세스 안에서 늘 앞으로 가는 시각(ISO). */

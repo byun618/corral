@@ -113,6 +113,12 @@ export const JIRA_CAPABILITIES: WorkCapabilities = {
   resolution: { state: 'disabled', reason: 'Jira 의 해결(resolution) 값은 워크플로가 정합니다 — corral 은 「완료함/취소함」 을 고르지 않습니다.' },
   querySearch: { state: 'on' },
   spaceCreate: { state: 'hidden' },
+  // LIFE-862 D1 — 보관·삭제·스페이스 수정은 로컬만. 이 출처는 숨김(그 서비스에서 한다).
+  itemArchive: { state: 'hidden' },
+  itemDelete: { state: 'hidden' },
+  spaceUpdate: { state: 'hidden' },
+  spaceArchive: { state: 'hidden' },
+  spaceDelete: { state: 'hidden' },
 }
 
 /**
@@ -302,6 +308,13 @@ export class JiraSource implements WorkSourceClient {
         return closed('workLinkStore')
       case 'searchItems': return this.searchItems({ spaceKeys: call.spaceKeys, query: call.query })
       case 'createSpace': return closed('spaceCreate')
+      case 'archiveItem':
+      case 'unarchiveItem': return closed('itemArchive')
+      case 'deleteItem': return closed('itemDelete')
+      case 'updateSpace': return closed('spaceUpdate')
+      case 'archiveSpace':
+      case 'unarchiveSpace': return closed('spaceArchive')
+      case 'deleteSpace': return closed('spaceDelete')
     }
   }
 
@@ -977,7 +990,7 @@ export class JiraSource implements WorkSourceClient {
 
 // --- 도움 ---
 
-function closed(name: 'conflictCheck' | 'placement' | 'resolution' | 'workLinkStore' | 'spaceCreate'): WorkOutcome {
+function closed(name: 'conflictCheck' | 'placement' | 'resolution' | 'workLinkStore' | 'spaceCreate' | 'itemArchive' | 'itemDelete' | 'spaceUpdate' | 'spaceArchive' | 'spaceDelete'): WorkOutcome {
   const capability = JIRA_CAPABILITIES[name]
   return { ok: false, error: workError({ kind: 'unsupported', message: capability.state === 'disabled' ? capability.reason : `Jira 에는 ${name} 능력이 없습니다.` }) }
 }

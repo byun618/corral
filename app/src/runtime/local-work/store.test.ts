@@ -361,3 +361,27 @@ describe('LIFE-901 r1 K — filterItems 성질(리팩터 회귀 막기)', () => 
     expect(keys({ store, filter: { spaceKey, cursor: null, rootId: b.id } })).toEqual(['DEMO-1', 'DEMO-3'])
   })
 })
+
+describe('LIFE-901 r2 N ⓐ — filterItems 쪽 경계(listItems 의 +1 규칙과 같다)', () => {
+  it('거른 결과가 정확히 100건이면 nextCursor null, 101건이면 첫 쪽 100 + 다음 쪽 1', () => {
+    const { store } = open({ file: tempFile() })
+    const spaceKey = space({ store })
+    create({ store, input: { spaceKey, title: 'Not a task', kindKey: 'epic' } })
+    for (let n = 1; n <= 100; n++) create({ store, input: { spaceKey, title: `Task ${n}` } })
+    const page = (cursor: string | null) => {
+      const outcome = store.filterItems({ spaceKey, cursor, kindKey: 'task' })
+      if (!outcome.ok || outcome.result.op !== 'listItems') throw new Error('filter')
+      return outcome.result
+    }
+    const exact = page(null)
+    expect(exact.items).toHaveLength(100)
+    expect(exact.nextCursor).toBeNull()
+    create({ store, input: { spaceKey, title: 'Task 101' } })
+    const first = page(null)
+    expect(first.items).toHaveLength(100)
+    expect(first.nextCursor).not.toBeNull()
+    const second = page(first.nextCursor)
+    expect(second.items.map((item) => item.title)).toEqual(['Task 101'])
+    expect(second.nextCursor).toBeNull()
+  })
+})

@@ -585,8 +585,12 @@ describe('LIFE-901 MCP 명령면', () => {
     }
     await failure('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'x' }, machine: '   ' }, 'invalid_argument')
     await failure('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'x' }, machine: null }, 'invalid_argument')
+    // r2 M — machine 상한 100자.
+    await failure('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'x' }, machine: 'm'.repeat(101) }, 'invalid_argument')
+    await failure('issue_work_link_remove', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'x' }, machine: 'm'.repeat(101) }, 'invalid_argument')
     await failure('issue_work_link_list', { issueId: 'DEMO-404' }, 'not_found')
     expect((await success('issue_work_link_list', { issueId: 'DEMO-1' })).workLinks).toHaveLength(2)
+    expect((await success('issue_work_link_add', { issueId: 'DEMO-1', link: { kind: 'branch', name: 'x' }, machine: 'm'.repeat(100) })).workLinks).toHaveLength(3)
   }, 120_000)
 
   it('C3·C4·C5·C6 이력 · 부모 · 배치 · 갈래 섞기 거절(판·이력 행 수 그대로)', async () => {
@@ -720,6 +724,7 @@ describe('LIFE-901 MCP 명령면', () => {
     expect(byName.issue_work_link_add?.required).toEqual(['issueId', 'link'])
     expect(byName.issue_link_create?.required).toEqual(['relation', 'otherKey'])
     expect(byName.issue_update?.properties.clientWriteId?.pattern).toBe('^[A-Za-z0-9_-]{1,64}$')
+    expect(byName.issue_work_link_add?.properties.machine).toMatchObject({ type: 'string', minLength: 1, maxLength: 100 })
     // r1 E — 부가 값은 null 도(목록 응답 그대로), 핵심 값은 문자열만.
     const link = JSON.parse(JSON.stringify(byName.issue_work_link_remove?.properties.link))
     for (const extra of ['repoRoot', 'state', 'agent']) expect(link.properties[extra].type, extra).toEqual(['string', 'null'])

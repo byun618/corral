@@ -545,6 +545,9 @@ describe('LIFE-901 C2 작업 링크 — CLI work link-add · link-remove · link
     await ok(data, 'work', 'link-add', 'DEMO-1', '--machine', 'Mac Two', '--worktree', '/work/tree')
     const left = JSON.parse(JSON.stringify(await ok(data, 'work', 'link-remove', 'DEMO-1', '--machine', 'Mac One', '--worktree', '/work/tree'))).workLinks
     expect(left.map((row: { link: { kind: string }; machine: string }) => [row.link.kind, row.machine])).toEqual([['pull_request', 'Mac One'], ['agent_session', 'Mac One'], ['worktree', 'Mac Two']])
+    // r2 N ⓑ — 잘못된 부가 값(--state draft)을 줘도 값으로 찾아 지운다(부가 값은 링크에 싣지 않는다).
+    const afterPr = JSON.parse(JSON.stringify(await ok(data, 'work', 'link-remove', 'DEMO-1', '--machine', 'Mac One', '--pr', 'https://example.com/pr/1', '--state', 'draft'))).workLinks
+    expect(afterPr.map((row: { link: { kind: string }; machine: string }) => [row.link.kind, row.machine])).toEqual([['agent_session', 'Mac One'], ['worktree', 'Mac Two']])
   }, 120_000)
 
   it('ⓔ machine 생략 = 앱이 남긴 work-machine.json 값 — 앱이 같은 값으로 남긴 행과 한 행', async () => {
@@ -596,9 +599,12 @@ describe('LIFE-901 C2 작업 링크 — CLI work link-add · link-remove · link
       [['--machine', 'M', '--worktree', '/t', '--agent', 'x'], 'invalid_argument'],
       [['--machine', '   ', '--branch', 'a'], 'invalid_argument'],
       [['--machine', 'M', '--branch', ''], 'work_invalid_request'],
+      // r2 M — machine 상한 100자(life-assistant·앱과 같다).
+      [['--machine', 'm'.repeat(101), '--branch', 'a'], 'invalid_argument'],
     ]
     for (const [flags, code] of cases) await refuse({ data, args: ['link-add', 'DEMO-1', ...flags], code })
     expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'links', 'DEMO-1'))).workLinks).toEqual([])
+    expect(JSON.parse(JSON.stringify(await ok(data, 'work', 'link-add', 'DEMO-1', '--machine', 'm'.repeat(100), '--branch', 'a'))).workLinks).toMatchObject([{ machine: 'm'.repeat(100) }])
   }, 90_000)
 })
 
@@ -657,7 +663,8 @@ describe('LIFE-901 C4·C5 부모 · 배치 — CLI work parent · placement', ()
     expect(stale.error?.resources).toMatchObject({ current: { key: 'DEMO-3', version: '2' } })
     expect(await historyOf(data, 'DEMO-3')).toHaveLength(1)
     // ⓑ 떼기.
-    expect(itemOf(await ok(data, 'work', 'parent', 'DEMO-3', '--to', 'none', '--if-version', '2'))).toMatchObject({ parentId: null, version: '3' })
+    // r2 N ⓒ — 떼기 표기는 대소문자 무시(NONE).
+    expect(itemOf(await ok(data, 'work', 'parent', 'DEMO-3', '--to', 'NONE', '--if-version', '2'))).toMatchObject({ parentId: null, version: '3' })
     expect((await historyOf(data, 'DEMO-3')).at(-1)).toEqual({ field: 'parent', from: 'DEMO-2', to: null, writeId: null })
   }, 120_000)
 

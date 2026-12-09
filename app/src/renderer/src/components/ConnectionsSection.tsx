@@ -18,6 +18,7 @@ import type {
 import { connectionStatusOf } from '../../../shared/work.js'
 import { SettingsSubsectionHeader, SettingsSwitch } from './SettingsControls.js'
 import { SpaceCreateForm, takenPrefixes } from './SpaceCreateForm.js'
+import { ArchivedSpaces, SpaceActions } from './SpaceManage.js'
 
 export type ConnectionsRepo = { root: string; name: string }
 
@@ -184,7 +185,7 @@ function StatusPill({ connection }: { connection: WorkConnectionSummary }): Reac
   )
 }
 
-function SpaceRow({ connection, space, index, visibleCount }: { connection: WorkConnectionSummary; space: WorkSpaceToggle; index: number; visibleCount: number }): React.JSX.Element {
+function SpaceRow({ connection, space, index, visibleCount, onManaged }: { connection: WorkConnectionSummary; space: WorkSpaceToggle; index: number; visibleCount: number; onManaged: () => void }): React.JSX.Element {
   const on = !space.hidden
   const last = on && visibleCount === 1
   const [error, setError] = useState<string | null>(null)
@@ -203,6 +204,7 @@ function SpaceRow({ connection, space, index, visibleCount }: { connection: Work
         <SettingsSwitch checked={on} label={`${space.name} 보이기`} disabled={last} onChange={(next) => void toggle(next)} />
       </span>
       {error === null ? null : <span className="connection-space-error" role="alert">{error}</span>}
+      <SpaceActions connectionId={connection.id} capabilities={connection.capabilities} space={{ key: space.key, name: space.name, prefix: space.keyPrefix ?? space.key }} archived={false} onDone={onManaged} />
     </div>
   )
 }
@@ -266,6 +268,9 @@ function ConnectionCard({ connection, source, claimAutoTest, onReplaceToken, onR
   // 스페이스 만들기(LIFE-860 C5) — 능력이 켜진 연결이고 목록을 알 때만(추천 접두사가 기존 것과 겹치지 않게). 만든 뒤 목록은 main push 로 갱신된다 — 전환하지 않는다(H5).
   const canCreateSpace = connection.capabilities?.spaceCreate.state === 'on' && spaces !== null
   const [creatingSpace, setCreatingSpace] = useState(false)
+  // 스페이스 고치기·보관·삭제 뒤(LIFE-862) — 보관 목록을 다시 읽는다. 기본 목록은 main 이 설정을 다시 밀어 준다.
+  const [managed, setManaged] = useState(0)
+  const archivedSeq = `${managed}:${(spaces ?? []).map((space) => space.key).join(',')}`
   return (
     <div className="connection-card" data-connection-card={connection.id}>
       <div className="connection-card-head">
@@ -309,8 +314,9 @@ function ConnectionCard({ connection, source, claimAutoTest, onReplaceToken, onR
         {spaces === null ? (
           <div className="connection-spaces-empty" data-connection-spaces-empty>{connection.status === 'testing' ? '스페이스 목록을 받는 중…' : '스페이스 목록을 아직 받지 못했습니다 — 연결 테스트로 받아 옵니다.'}</div>
         ) : (
-          spaces.map((space, index) => <SpaceRow key={space.key} connection={connection} space={space} index={index} visibleCount={visibleCount} />)
+          spaces.map((space, index) => <SpaceRow key={space.key} connection={connection} space={space} index={index} visibleCount={visibleCount} onManaged={() => setManaged((value) => value + 1)} />)
         )}
+        {spaces === null ? null : <ArchivedSpaces connectionId={connection.id} capabilities={connection.capabilities} seq={archivedSeq} onDone={() => setManaged((value) => value + 1)} />}
         {canCreateSpace && !creatingSpace ? <button type="button" className="connection-link connection-space-create" data-space-create-open={connection.id} onClick={() => setCreatingSpace(true)}>+ 스페이스 만들기</button> : null}
         {canCreateSpace && creatingSpace ? <SpaceCreateForm connectionId={connection.id} taken={takenPrefixes(spaces)} onCreated={() => setCreatingSpace(false)} onCancel={() => setCreatingSpace(false)} /> : null}
       </div>

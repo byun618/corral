@@ -6,6 +6,7 @@
 // `Esc` 단계(C1): 열린 메뉴·확인 팝오버(여기 `escapeRef`) → 입력 blur → 상세 닫기 → 페이지 닫기(앞 셋은 작업 페이지 키 처리기가 차례로 묻는다).
 // 편집기·제목 칸의 Esc 는 그 칸이 먼저 받아 「버림」 으로 끝낸다(기본 동작을 막아 페이지가 다시 처리하지 않는다).
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { WORK_PRIORITIES, type WorkCall, type WorkFieldPatch, type WorkItem, type WorkRelation, type WorkRelationKind, type WorkStatus } from '../../../shared/work.js'
 import type { EditSlot, TaskDetailModel } from '../hooks/useTaskDetail.js'
 import {
@@ -36,14 +37,17 @@ import { MarkdownEditor } from './MarkdownEditor.js'
 import { MarkdownView } from './MarkdownView.js'
 import { KindIcon, SpaceDot, StatusCircle } from './TasksViews.js'
 
-type Menu = 'status' | 'priority' | null
+type Menu = 'status' | 'priority' | 'more' | null
+
+/** 보관·꺼내기·삭제(LIFE-862) — 작업 페이지가 보내고 목록을 다시 읽는다. 실패면 그 문구, 성공이면 null. */
+export type DetailManage = { send: (call: WorkCall) => Promise<string | null> }
 
 /** 상세를 받기 전에 보낸 입력 — 보내지 않았음을 그 자리에 알린다(R3-E: 화면에만 남지 않게). */
 const NOT_READY = '상세를 받는 중이라 보내지 않았습니다 — 받은 뒤 다시 하세요.'
 
 const NO_TREES: LinkedTree[] = []
 
-export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose, spaceOf, work }: {
+export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose, spaceOf, work, manage }: {
   detail: TaskDetailModel
   full: boolean
   now: number
@@ -55,6 +59,8 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
   spaceOf: (spaceKey: string) => { name: string; color: string | null; index: number } | null
   /** 작업 버튼·실행 영역(LIFE-603). 없으면 그리지 않는다. */
   work?: DetailWorkActions
+  /** 보관·꺼내기·삭제(LIFE-862). 없으면 ⋯ 메뉴를 그리지 않는다. */
+  manage?: DetailManage
 }): React.JSX.Element | null {
   const { item, base, phase, statuses, descriptor, connection, blocked, conflict } = detail
   const [menu, setMenu] = useState<Menu>(null)
@@ -63,6 +69,9 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
   const [bodySaving, setBodySaving] = useState(false)
   const [bodyError, setBodyError] = useState<string | null>(null)
   const [bodyNote, setBodyNote] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [manageBusy, setManageBusy] = useState(false)
+  const [manageError, setManageError] = useState<string | null>(null)
   const keyPattern = descriptor?.keyPattern ?? null
   const sourceName = descriptor?.name ?? connection?.name ?? '출처'
   const links = useContext(WorkLinksContext)
@@ -86,6 +95,8 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
     setBodySaving(false)
     setBodyError(null)
     setBodyNote(null)
+    setDeleting(false)
+    setManageError(null)
   }, [detail.uid])
   // 같은 작업의 새 열기 회차(연결 세대 변경) — 앞 회차의 저장은 결과를 받지 않으므로 「저장 중」 만 풀고 초안은 둔다(R2-C).
   const savingRef = useRef(bodySaving)
@@ -102,6 +113,7 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
   useEffect(() => { if (!editing) detail.dropBasis('body') }, [editing])
 
   escapeRef.current = () => {
+    if (deleting) { if (!manageBusy) setDeleting(false); return true }
     if (confirm !== null) { setConfirm(null); return true }
     if (menu !== null) { setMenu(null); return true }
     return false
@@ -118,6 +130,28 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
       </div>
     </div>
   )
+
+  // 출처가 단건을 거절했다(LIFE-862 C11ⓖ — 다른 곳에서 지운 작업). 편집 화면 대신 안내만 — 목록 값으로 그리지 않는다.
+  if (detail.gone !== null) {
+    return (
+      <aside className={`issue-detail${full ? ' is-full' : ''}`} data-issue-detail="" data-issue-gone={item?.key ?? ''} aria-label="없는 작업">
+        <div className="issue-detail-head">
+          <span className="issue-detail-key">{item?.key ?? ''}</span>
+          <span className="issue-detail-head-spacer" />
+          <button type="button" className="issue-detail-icon" onClick={onClose} aria-label="상세 닫기">✕</button>
+        </div>
+        <div className="issue-detail-scroll">
+          <div className="issue-detail-inner">
+            <div className="issue-gone" role="status">
+              <div className="issue-gone-title">없는 작업</div>
+              <div className="issue-gone-body">{item === null ? '이 작업' : `${item.key} 「${item.title}」`} 은(는) 출처에 없습니다 — 다른 곳에서 지웠을 수 있습니다.</div>
+              <div className="issue-gone-note">{detail.gone}</div>
+            </div>
+          </div>
+        </div>
+      </aside>
+    )
+  }
 
   if (item === null) {
     return (
@@ -138,6 +172,26 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
   const status = statuses?.find((entry) => entry.key === item.statusKey) ?? null
   const space = spaceOf(item.spaceKey)
   const versionOf = detail.versionOf
+  // ⋯ 메뉴(LIFE-862) — 능력이 숨김이면 그 줄이 없고(LA·Jira), 흐림이면 이유와 함께 막힌다. 줄이 하나도 없으면 단추도 없다.
+  const archived = item.archived === true
+  const manageRows = manage === undefined ? [] : [
+    { cap: detail.caps?.itemArchive, id: archived ? 'unarchive' : 'archive', label: archived ? '꺼내기' : '보관', danger: false },
+    { cap: detail.caps?.itemDelete, id: 'delete', label: '삭제…', danger: true },
+  ].filter((row) => row.cap !== undefined && row.cap.state !== 'hidden')
+  const runManage = async (call: WorkCall): Promise<void> => {
+    if (manage === undefined || manageBusy) return
+    setManageBusy(true)
+    setManageError(null)
+    const failed = await manage.send(call)
+    setManageBusy(false)
+    setManageError(failed)
+    if (failed === null) setDeleting(false)
+  }
+  const pickManage = (id: string): void => {
+    setMenu(null)
+    if (id === 'delete') { setManageError(null); setDeleting(true); return }
+    void runManage(id === 'archive' ? { op: 'archiveItem', itemId: item.id } : { op: 'unarchiveItem', itemId: item.id })
+  }
   /** 쓸 수 있는가 — hook 의 막힘에는 「상세를 아직 받지 않음」 도 들어 있다(R3-E: 제목·필드·연결·자식도 받은 뒤에만). */
   const writable = blocked === null
   /** 상세(본문 포함)를 출처에서 받았는가 — 받기 전에는 본문 편집·체크 칸을 막는다(R1-B: 목록 값엔 본문이 없어 빈 본문을 저장할 수 있다). */
@@ -252,13 +306,41 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
           {space === null ? null : <SpaceDot color={space.color} index={space.index} />}
           {space?.name ?? item.spaceKey} · {sourceName}
         </span>
+        {archived ? <span className="issue-archived-chip" data-issue-archived="">보관됨</span> : null}
         <span className="issue-detail-head-spacer" />
+        {manageRows.length === 0 ? null : (
+          <div className="issue-more-anchor" data-detail-menu="">
+            <button type="button" className="issue-detail-icon" data-issue-more="" aria-expanded={menu === 'more'} title="더 보기" aria-label="더 보기" onClick={() => setMenu(menu === 'more' ? null : 'more')}>⋯</button>
+            {menu === 'more' ? (
+              <div className="tasks-menu issue-more-menu" data-tasks-menu="more" role="menu">
+                {manageRows.map((row) => {
+                  const reason = row.cap?.state === 'disabled' ? row.cap.reason : blocked
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      role="menuitem"
+                      className={`tasks-menu-row${row.danger ? ' is-danger' : ''}${reason === null ? '' : ' is-disabled'}`}
+                      data-issue-manage={row.id}
+                      aria-disabled={reason === null ? undefined : true}
+                      title={reason ?? undefined}
+                      onClick={() => { if (reason === null && !manageBusy) pickManage(row.id) }}
+                    >
+                      <span className="tasks-menu-name">{row.label}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            ) : null}
+          </div>
+        )}
         <button type="button" className="issue-detail-icon" data-issue-full={full ? 'full' : 'panel'} onClick={onToggleFull} title={full ? '패널로' : '페이지 전체로'} aria-label={full ? '패널로' : '페이지 전체로'}>⤢</button>
         <button type="button" className="issue-detail-icon" data-issue-close="" onClick={onClose} title="닫기 (Esc)" aria-label="상세 닫기">✕</button>
       </div>
       <div className="issue-detail-scroll">
         <div className="issue-detail-inner" onMouseDown={(event) => { if (menu !== null && !(event.target instanceof Element && event.target.closest('[data-detail-menu]'))) setMenu(null) }}>
           {loadError}
+          {manageError === null || deleting ? null : <div className="issue-conflict is-error" data-issue-manage-error="" role="alert"><div className="issue-conflict-text">{manageError}</div></div>}
           {conflict === null ? null : (
             <div className="issue-conflict" data-issue-conflict="" role="status">
               <div className="issue-conflict-text">
@@ -366,6 +448,26 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
           <Activity detail={detail} statuses={statuses ?? []} sourceName={sourceName} now={now} keyPattern={keyPattern} />
         </div>
       </div>
+      {/* 삭제 확인(LIFE-862 C11ⓑ) — 상세 패널 밖(body)에 띄운다. 확인 키는 이 작업의 키 그대로 보낸다(저장소가 다시 견준다). */}
+      {deleting ? createPortal(
+        <div className="modal-scrim" data-modal-scrim="" onClick={() => { if (!manageBusy) setDeleting(false) }}>
+          <div className="modal modal-confirm" role="dialog" aria-label="작업 삭제 확인" data-issue-delete-confirm={item.key} onClick={(event) => event.stopPropagation()}>
+            <div className="modal-head modal-head-plain">
+              <h2 className="modal-title">{item.key} 작업을 지울까요?</h2>
+              <button type="button" className="modal-close" aria-label="닫기" disabled={manageBusy} onClick={() => setDeleting(false)}>✕</button>
+            </div>
+            <div className="modal-body">
+              <p className="modal-desc">「{item.title}」 과 그 코멘트·변경 기록·연결·작업 링크를 함께 지웁니다. 되돌릴 수 없습니다.</p>
+            </div>
+            {manageError === null ? null : <p className="modal-note" data-issue-delete-error="" role="alert">{manageError}</p>}
+            <div className="modal-footer">
+              <button type="button" className="btn-ghost" data-delete-cancel="" disabled={manageBusy} onClick={() => setDeleting(false)}>취소</button>
+              <button type="button" className="btn-danger" data-delete-ok="" disabled={manageBusy} onClick={() => void runManage({ op: 'deleteItem', itemId: item.id, confirmKey: item.key })}>{manageBusy ? '지우는 중…' : '삭제'}</button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      ) : null}
     </aside>
   )
 }

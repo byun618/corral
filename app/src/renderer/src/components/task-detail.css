@@ -193,3 +193,14 @@
 
 /* LIFE-605 C6 — 본문에 바꿀 수 없는 요소가 있을 때 편집 전 안내. */
 .issue-body-lock { margin: 0 0 8px; padding: 6px 10px; border-radius: 6px; background: var(--bg-input); font-size: 12px; line-height: 1.5; color: var(--fg-muted); }
+
+/* LIFE-862 — ⋯ 메뉴(보관·꺼내기·삭제) · 보관됨 표지 · 없는 작업 안내 */
+.issue-more-anchor { position: relative; }
+.issue-more-menu { right: 0; left: auto; top: calc(100% + 4px); min-width: 140px; }
+.issue-more-menu .tasks-menu-row.is-danger { color: var(--st-error); }
+.issue-more-menu .tasks-menu-row.is-disabled { opacity: 0.5; cursor: default; }
+.issue-archived-chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--bg-chip); color: var(--fg-muted); }
+.issue-gone { padding: 24px 4px; }
+.issue-gone-title { font-weight: 600; margin-bottom: 6px; }
+.issue-gone-body { color: var(--fg-muted); }
+.issue-gone-note { margin-top: 6px; font-size: 12px; color: var(--fg-faint); }

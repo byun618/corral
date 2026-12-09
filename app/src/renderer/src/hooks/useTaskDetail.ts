@@ -247,6 +247,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   /** 살아 있는 되돌리기 토스트 — 다음 쓰기·판 변화에 사라진다. */
   const undosRef = useRef<UndoEntry[]>([])
   const [phase, setPhase] = useState<DetailPhase>({ state: 'idle', message: null })
+  /** 단건 읽기를 출처가 거절했다(LIFE-862 C11ⓖ — 다른 곳에서 지운 작업 등). 상세는 「없는 작업」 안내로 그린다. 단건을 다시 받으면 풀린다. */
+  const [gone, setGone] = useState<string | null>(null)
   const [statuses, setStatuses] = useState<WorkStatus[] | null>(null)
   const statusesRef = useRef(statuses)
   statusesRef.current = statuses
@@ -343,6 +345,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     confirmedRef.current = stamp
     setUnconfirmed(false)
     setPhase(recovered)
+    setGone(null)
     putBase(value)
     setItem(value)
     slideBases({ next: value, mine: null })
@@ -364,6 +367,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     run: async () => {
       const stamp = tick()
       const response = await read({ key: 'refresh', call: { op: 'getItem', itemId: origin.target.itemId }, origin })
+      if (response !== null && !response.ok && response.error.kind === 'rejected') setGone(response.error.message)
       if (response === null || !response.ok || response.result.op !== 'getItem') return null
       return acceptItem({ value: response.result.item, stamp })
     },
@@ -378,6 +382,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       if (response === null) return
       if (!response.ok || response.result.op !== 'getItem') {
         setPhase({ state: 'error', message: response.ok ? '출처 응답 모양이 다릅니다.' : response.error.message })
+        if (!response.ok && response.error.kind === 'rejected') setGone(response.error.message)
         return
       }
       acceptItem({ value: response.result.item, stamp })
@@ -396,8 +401,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       // 활동 조회 실패는 활동만 비운다 — 상세는 그대로(preload 가 없거나 거절해도 던지지 않는다).
       // LIFE-603 — 자동 연결된 worktree 의 사건은 작업 id 를 모르고 키로 남는다. 키를 같이 묻는다(목록 행 · 받은 단건).
       Promise.resolve().then(() => {
-        const itemKey = baseRef.current?.key ?? rowsRef.current.find((row) => row.space.connectionId === target.connectionId && row.item.id === target.itemId)?.item.key
-        return window.corral.workActivity({ connectionId: target.connectionId, itemId: target.itemId, ...(itemKey === undefined ? {} : { itemKey }) })
+        const known = baseRef.current ?? rowsRef.current.find((row) => row.space.connectionId === target.connectionId && row.item.id === target.itemId)?.item
+        const itemKey = known?.key
+        // LIFE-862 — 지운 작업과 같은 키를 다시 쓴 새 작업에 옛 키 기록이 붙지 않게 생성 시각을 같이 묻는다(그보다 앞선 키 기록은 main 이 뺀다).
+        const itemCreatedAt = known?.createdAt
+        return window.corral.workActivity({ connectionId: target.connectionId, itemId: target.itemId, ...(itemKey === undefined ? {} : { itemKey }), ...(itemCreatedAt === undefined ? {} : { itemCreatedAt }) })
       }).catch(() => null),
       historyGate === null ? request({ requestId: `history-${started}-${mine}`, connectionId: target.connectionId, call: { op: 'listHistory', itemId: target.itemId } }) : Promise.resolve(null),
     ])
@@ -452,6 +460,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     confirmedRef.current = 0
     fenceRef.current = 0
     setUnconfirmed(false)
+    setGone(null)
     basesRef.current.clear()
     baseRef.current = null
     if (target === null) { setBase(null); setItem(null); setPhase({ state: 'idle', message: null }); return }
@@ -507,6 +516,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       if (!alive(origin.session) || response === null) return
       if (!response.ok || response.result.op !== 'getItem') {
         setPhase({ state: 'error', message: response.ok ? '출처 응답 모양이 다릅니다.' : response.error.message })
+        if (!response.ok && response.error.kind === 'rejected') setGone(response.error.message)
         extrasDueRef.current = origin
         return
       }
@@ -758,7 +768,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   const commentsGate = useMemo(() => gateOf(caps?.comments), [caps])
 
   return {
-    target, uid, session, item, base, phase, statuses, parents, children, comments, history, records, conflict, transitions, transitionBlocks,
+    target, uid, session, item, base, phase, gone, statuses, parents, children, comments, history, records, conflict, transitions, transitionBlocks,
     caps, descriptor, connection, blocked, busy, commentsGate, canReload,
     write, finalOf, versionOf, reloadFromServer, refreshLinks, reloadActivity, overrideConflict, loadTransitions, openKey, openItem, lookupKey, holdBasis, dropBasis,
   }

@@ -7,7 +7,14 @@ workContractSuite({
   name: '모의 Jira 형',
   setup: async () => {
     const state = seedMockState()
-    const harness = workHarness({ entries: [mockSourceEntry({ state, defect: process.env.L600_BREAK === 'mock-transition' ? 'transition-ignored' : 'none' })] })
+    // 출처 클라이언트 호출 수(LIFE-860 C1ⓒ) — 꺼진 능력(스페이스 만들기)의 연산이 클라이언트에 닿지 않았음을 센다.
+    let calls = 0
+    const entry = mockSourceEntry({ state, defect: process.env.L600_BREAK === 'mock-transition' ? 'transition-ignored' : 'none' })
+    const counted = { ...entry, create: (credentials: Parameters<typeof entry.create>[0]) => {
+      const client = entry.create(credentials)
+      return { capabilities: () => client.capabilities(), close: () => client.close(), call: (...args: Parameters<typeof client.call>) => { calls += 1; return client.call(...args) } }
+    } }
+    const harness = workHarness({ entries: [counted] })
     const added = await harness.service.addConnection({ sourceId: 'mock-jira', token: FAKE_MOCK_TOKEN, replaceId: null })
     if (!added.ok) throw new Error(`연결 실패: ${added.error.kind} ${added.error.message}`)
     return {
@@ -20,6 +27,8 @@ workContractSuite({
         return () => { item.body = before }
       },
       workLinkStore: 'on',
+      spaceCreate: 'off',
+      sourceRequests: () => calls,
       declared: { cursorPaging: 'on', comments: 'on', history: 'on' },
       // LIFE-635 — 다른 machine 의 링크를 상태에 직접(모의 출처의 판별 규칙 = LA 와 같은 축).
       plantWorkLink: ({ itemId, link, machine, repo }) => {

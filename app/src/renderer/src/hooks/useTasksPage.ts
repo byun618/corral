@@ -467,6 +467,25 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     setPrefs({ space: next })
   }, [setPrefs])
 
+  // 만든 스페이스로 전환(LIFE-860 C6 · H5) — 만들기 답과 설정 push(새 스페이스가 든 목록)는 어느 쪽이 먼저 올지 모른다. 그래서 답이 오면 「전환할 곳」 만 적어 두고,
+  // **적용 시점에** ① 페이지가 아직 열려 있고 ② 지금 스페이스가 폼을 열 때의 스페이스 그대로이며(그사이 사용자가 다른 스페이스로 갔으면 버린다)
+  // ③ 새 스페이스가 목록에 보일 때 고른다(coding.md 비동기 상태 규칙 — 상태 표는 worklog). 목록에 아직 없으면 다음 push 까지 기다린다.
+  const [adopting, setAdopting] = useState<{ target: Extract<TasksSpace, { kind: 'space' }>; origin: TasksSpace | null } | null>(null)
+  const adoptSpace = useCallback(({ connectionId, spaceKey, origin }: { connectionId: string; spaceKey: string; origin: TasksSpace | null }) => {
+    setAdopting({ target: { kind: 'space', connectionId, spaceKey }, origin })
+  }, [])
+  useEffect(() => {
+    if (adopting === null) return
+    if (!open || !sameSpace(space, adopting.origin)) {
+      setAdopting(null)
+      return
+    }
+    const target = adopting.target
+    if (!groups.some((group) => group.rows.some((row) => row.connectionId === target.connectionId && row.key === target.spaceKey))) return
+    setAdopting(null)
+    chooseSpace(target)
+  }, [adopting, open, space, groups, chooseSpace])
+
   // --- 불러오기 ---
   const targets = useMemo((): { connectionId: string; spaceKey: string; spaceName: string; color: string | null; colorIndex: number }[] => {
     if (space === null || settings === null) return []
@@ -1217,6 +1236,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   return {
     prefs, setPrefs, prefsReady,
     settings, groups, space, chooseSpace, choosing,
+    /** 만든 스페이스로 전환(LIFE-860) — 적용 시점 규칙은 위 주석. */
+    adoptSpace,
     query, setQuery, selectedId, setSelectedId,
     load, rows, banner, connectionStatus, readSeq,
     reload, retry, loadMore, invalidateMore,

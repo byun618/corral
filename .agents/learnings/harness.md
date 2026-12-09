@@ -26,8 +26,8 @@ Last reviewed: 2026-12-07
 ## 공유 프로필의 대기는 소켓 주인 재기동을 견디게 돈다
 
 - **Scope:** corral 매핑 『완료 감지』 — `orchestration check --block`
-- **Learning:** 같은 프로필의 다른 일감이 설치본을 재기동하면 소켓 주인이 바뀌어 긴 `check --block` 이 `outcome_unknown` 으로 끝난다. ack 없는 대기는 다시 불러도 안전하니 짧은 재연결 루프로 감싸고, 끊김을 손실·워커 이상으로 읽지 않는다. ack 만 하는 대기에도 `--types` 를 붙여 heartbeat 배치가 새 Delivery 로 따라오지 않게 한다. `rpc.sock` 만 사라져 `runtime_unavailable` 이 오래 가면 워커는 보고를 재시도 스크립트로 남기고 코디가 복구 뒤 한 번 돌린다 — 재기동으로 고치지 않는다.
-- **Evidence:** LIFE-626 — 병렬 재기동마다 대기가 끊겼고 `--types` 없는 ack 가 heartbeat 배치를 열었다. LIFE-754 — 재시도 110회 소켓 없음, 복구 뒤 전송.
+- **Learning:** 같은 프로필의 다른 일감이 설치본을 재기동하면 소켓 주인이 바뀌어 긴 `check --block` 이 `outcome_unknown` 으로 끝난다. ack 없는 대기는 다시 불러도 안전하니 짧은 재연결 루프로 감싸고, 끊김을 손실·워커 이상으로 읽지 않는다. ack 만 하는 대기에도 `--types` 를 붙인다. ack 안 한 지난 배달은 필터와 무관하게 다시 온다(`deliveryReplayed`) — heartbeat 뿐이면 `--ack <id> --peek` 로 넘기고 계속 기다린다. `rpc.sock` 만 사라져 `runtime_unavailable` 이 오래 가면 워커는 보고를 재시도 스크립트로 남기고 코디가 복구 뒤 한 번 돌린다 — 재기동으로 고치지 않는다.
+- **Evidence:** LIFE-626 — 병렬 재기동마다 대기가 끊겼고 `--types` 없는 ack 가 heartbeat 배치를 열었다. LIFE-754 — 재시도 110회 소켓 없음, 복구 뒤 전송. LIFE-861 — 재설치 뒤 heartbeat 재배달에 대기가 바로 끝났다.
 - **Disposition:** `.agents/harness/corral/` 『완료 감지』 복구 절.
 
 ## 설치본 관문의 「쓰기 0」 은 main 쪽 trace 와 양성 대조로

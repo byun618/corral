@@ -10,6 +10,11 @@
 // 문장 간 값 흐름은 추적하지 않는다. type 자리에서 허용된 값을 다른 식에서 `method` 로 쓰는 꼴(`method: msg.type` ·
 // `method: CLIENT_TYPES[2]`)은 잡지 못한다. 대조 묶음에 「알려진 미검출」 칸으로 남겨 두었다(`scripts/boundary-probes/boundary-probes.mjs` knownMiss).
 //
+// 알려진 한계(LIFE-861 fix2 B3): ④의 MCP 면제는 **구문 위치 하나**만 면제한다 — `src/runtime/mcp/index.ts` 의 최상위
+// `const MCP_LEGACY_METHODS = [...]` 배열 초기화식의 요소인 문자열 리터럴이고, 그 값이 `ping` 일 때만(r3 E1). 같은 폴더의 다른 파일, 같은 파일의 다른 식에 있는 `ping` 리터럴은 위반이다.
+// 이 면제는 그 파일이 무엇을 import·적재하는지 보지 않고, 그 상수의 **값이 어디로 흐르는지**도 보지 않는다 — 다른 식·다른 파일이
+// `MCP_LEGACY_METHODS[0]` 을 리터럴 없이 받아 herdr 로 보내는 꼴은 잡지 못한다(knownMiss 칸 `p-mcp-exported-vocabulary-flow`).
+//
 // 무효 조건(샘플링 금지)을 지키려고 `src/**` 의 .ts/.tsx 를 **한 파일도 빼지 않고** 읽는다.
 // 읽은 파일 목록을 결과에 그대로 실어서, 덮은 범위가 결과만 보고 확인되게 한다.
 
@@ -82,6 +87,30 @@ const MOBILE_TYPES = derivedList({ file: 'main/mobile/protocol.ts', block: /expo
 if (!MOBILE_TYPES.has('ping') || MOBILE_TYPES.size < 3) {
   console.error(`지문 파생 실패: 모바일 프로토콜 어휘 ${[...MOBILE_TYPES].join(',') || '(없음)'}`)
   process.exit(2)
+}
+
+/**
+ * LIFE-861 — `corral mcp`(stdio MCP 서버)는 옛 판 MCP 의 `ping`(2025-11-25 basic/utilities/ping)을 JSON-RPC method 로 받는다. 이름이 herdr 메서드
+ * 지문과 겹쳐서 ④ 를 둔다. 면제 대상은 `MCP_INDEX` 파일의 최상위 `MCP_LEGACY_METHODS` 선언의 배열 초기화식 요소인 문자열 리터럴 **뿐이다**(AST 로 확인,
+ * 파싱 진단이 있으면 면제하지 않는다). fix2 B3 — fix1 의 「파일 자격」(import 허용 목록·동적 적재 정규식)은 지웠다: 철자 목록은 계산된 접근을
+ * 끝내 다 막지 못했고(r2 리뷰어 재현), 구문 위치 규칙에서는 그 파일의 다른 자리 리터럴이 이미 위반이라 판정에 쓰이지 않는다.
+ * 모바일 면제(③)와 달리 이 한 자리는 method 자리여도 면제한다 — 그 배열이 MCP 메서드 어휘이기 때문이다.
+ */
+const MCP_INDEX = path.join(SRC, 'runtime/mcp/index.ts')
+const MCP_DECLARATION = 'MCP_LEGACY_METHODS'
+/** 면제할 수 있는 이름 — 옛 판 MCP 메서드 중 herdr 지문과 겹치는 것(2025-11-25 basic/utilities/ping). 선언 배열에 다른 이름(herdr 메서드)을 넣으면 위반이다(r3 E1). */
+const MCP_LEGACY_NAMES = new Set(['ping'])
+
+/** 리터럴이 `MCP_INDEX` 최상위 `const MCP_LEGACY_METHODS = [ … ]` 배열 초기화식의 직접 요소인가. */
+function mcpDeclarationElement({ literal }) {
+  const array = literal.parent
+  if (!array || !ts.isArrayLiteralExpression(array)) return false
+  const declaration = array.parent
+  if (!declaration || !ts.isVariableDeclaration(declaration) || declaration.initializer !== array) return false
+  if (!ts.isIdentifier(declaration.name) || declaration.name.text !== MCP_DECLARATION) return false
+  const list = declaration.parent
+  const statement = list?.parent
+  return Boolean(list && ts.isVariableDeclarationList(list) && (list.flags & ts.NodeFlags.Const) !== 0 && statement && ts.isVariableStatement(statement) && statement.parent && ts.isSourceFile(statement.parent))
 }
 
 /**
@@ -245,6 +274,14 @@ function mobileTypePosition({ literal }) {
  */
 function methodExemption({ source, index, name, zone, importsMainLog, sourceFile, file, importsAdapter }) {
   const before = source.slice(Math.max(0, index - 80), index)
+  // ④ MCP 옛 판 메서드(LIFE-861 fix2 B3) — 위 MCP_INDEX 주석. 선언 자리 하나만.
+  if (zone === 'main' && file === MCP_INDEX) {
+    const parsed = sourceFile()
+    const diagnostics = parsed.parseDiagnostics
+    const trusted = Array.isArray(diagnostics) && diagnostics.length === 0
+    const text = trusted ? textAt({ sourceFile: parsed, pos: index }) : null
+    if (MCP_LEGACY_NAMES.has(name) && text?.literal && mcpDeclarationElement({ literal: text.literal })) return 'mcp-protocol'
+  }
   // ③ 모바일 어휘(LIFE-577) — fix1 R1-A5: 「mobile 폴더 + 어댑터 import 없음」 만으로는 와이어를 모른다는 근거가 아니다.
   // ① 과 같은 판정으로 좁힌다: envelope 글자(`"method":"ping"`)가 아니고, 글자 노드 **그 자체**(긴 문장 안이 아님)이며,
   // 같은 식 안에서 `method` 자리와 묶이지 않은 값(`{type:'ping'}`·`message.type === 'ping'`·`case 'ping'` 의 switch 대상이 type)만.

@@ -361,17 +361,31 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     return gate.accepts({ key, requestId }) && alive(origin.session) ? response : null
   }, [gate, alive])
 
+  /**
+   * 단건 읽기 거절 뒤 정말 없는지 키로 확인한다(LIFE-862 C11ⓖ) — 거절은 없는 작업만 뜻하지 않는다(일시 거절·권한). `findByKey` 가 「없음」(null)을 답할 때만
+   * 「없는 작업」 으로 그린다. 키를 모르면(목록·base 둘 다 없음) 확인하지 않는다. 떠난 회차면 `read` 가 버린다.
+   */
+  const confirmGone = useCallback(async ({ origin, message }: { origin: Origin; message: string }): Promise<void> => {
+    const key = baseRef.current?.key ?? rowsRef.current.find((row) => row.space.connectionId === origin.target.connectionId && row.item.id === origin.target.itemId)?.item.key
+    if (key === undefined) return
+    // 확인하는 동안 단건을 받았으면(base 시각이 올랐으면) 그 값이 이긴다 — 늦은 「없음」 으로 받은 작업을 덮지 않는다.
+    const stamp = baseStampRef.current
+    const response = await read({ key: 'gone', call: { op: 'findByKey', key }, origin })
+    if (baseStampRef.current !== stamp) return
+    if (response !== null && response.ok && response.result.op === 'findByKey' && response.result.item === null) setGone(message)
+  }, [read])
+
   /** 단건 다시 읽기 — 진행 중으로 센다(직렬화). 받은 값(버려졌으면 null)을 돌려준다. */
   const refreshItem = useCallback((origin: Origin): Promise<WorkItem | null> => tracked({
     origin,
     run: async () => {
       const stamp = tick()
       const response = await read({ key: 'refresh', call: { op: 'getItem', itemId: origin.target.itemId }, origin })
-      if (response !== null && !response.ok && response.error.kind === 'rejected') setGone(response.error.message)
+      if (response !== null && !response.ok && response.error.kind === 'rejected') void confirmGone({ origin, message: response.error.message })
       if (response === null || !response.ok || response.result.op !== 'getItem') return null
       return acceptItem({ value: response.result.item, stamp })
     },
-  }), [read, acceptItem, tick, tracked])
+  }), [read, acceptItem, tick, tracked, confirmGone])
 
   /** 순서 가드 뒤 정본 다시 받기(R3-A) — `refreshItem` 과 같되 실패를 상세 오류로 남긴다(「다시 시도」). 받으면 `acceptItem` 이 미확인을 푼다. */
   const reconcile = useCallback((origin: Origin): Promise<void> => tracked({
@@ -382,12 +396,12 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       if (response === null) return
       if (!response.ok || response.result.op !== 'getItem') {
         setPhase({ state: 'error', message: response.ok ? '출처 응답 모양이 다릅니다.' : response.error.message })
-        if (!response.ok && response.error.kind === 'rejected') setGone(response.error.message)
+        if (!response.ok && response.error.kind === 'rejected') void confirmGone({ origin, message: response.error.message })
         return
       }
       acceptItem({ value: response.result.item, stamp })
     },
-  }), [read, acceptItem, tick, tracked])
+  }), [read, acceptItem, tick, tracked, confirmGone])
 
   /** 활동 묶음(corral 기록 + 출처 이력) — 묶음의 마지막 요청·같은 회차만 적용한다(R2-H). */
   const refreshActivity = useCallback(async (origin: Origin): Promise<void> => {
@@ -516,7 +530,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       if (!alive(origin.session) || response === null) return
       if (!response.ok || response.result.op !== 'getItem') {
         setPhase({ state: 'error', message: response.ok ? '출처 응답 모양이 다릅니다.' : response.error.message })
-        if (!response.ok && response.error.kind === 'rejected') setGone(response.error.message)
+        if (!response.ok && response.error.kind === 'rejected') void confirmGone({ origin, message: response.error.message })
         extrasDueRef.current = origin
         return
       }

@@ -9,7 +9,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import type { WorkCall, WorkCapabilities, WorkRequest, WorkSettingsState } from '../../../shared/work.js'
+import type { WorkCall, WorkCapabilities, WorkRequest, WorkResponse, WorkSettingsState } from '../../../shared/work.js'
 import { LOCAL_WORK_COMMAND } from '../../../shared/local-work.js'
 import { startRuntime } from '../../../runtime/server.js'
 import { LOCAL_DB_FILE, openLocalDb } from '../../../runtime/local-work/db.js'
@@ -75,6 +75,8 @@ type Rig = {
   spaceOfPrefix: (prefix: string) => Promise<string>
   /** 이 작업 id 의 단건 읽기(getItem)를 출처가 거절한 것처럼 답한다 — 거절이 「없음」 이 아닌 장면. */
   refuseGet: Set<string>
+  /** 요청 가로채기 — 답(또는 답의 약속)을 주면 그것이 답이다. null 이면 WorkService 로 간다. `pass` 는 그 요청을 WorkService 로 보낸 답. */
+  intercept: { current: ((request: WorkRequest, pass: () => Promise<WorkResponse>) => Promise<WorkResponse> | null) | null }
 }
 
 /** `hide` — 설정이 보이는 능력을 LA·Jira 처럼 숨긴다(새 능력 다섯 hidden). 화면은 능력만 본다. */
@@ -83,6 +85,7 @@ async function rig({ view = 'page', hide = false, archived = 0 }: { view?: 'page
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
   const spaceKey = seed({ file: path.join(dir, LOCAL_DB_FILE), archived })
   const refuseGet = new Set<string>()
+  const intercept: Rig['intercept'] = { current: null }
   const env = { socket: process.env.CORRAL_RUNTIME_SOCKET, session: process.env.CORRAL_SESSION, backend: process.env.CORRAL_BACKEND_SOCKET, registry: process.env.CORRAL_REGISTRY }
   delete process.env.CORRAL_RUNTIME_SOCKET
   delete process.env.CORRAL_SESSION
@@ -123,7 +126,8 @@ async function rig({ view = 'page', hide = false, archived = 0 }: { view?: 'page
     workRequest: (request: WorkRequest) => {
       calls.push(request.call)
       if (request.call.op === 'getItem' && refuseGet.has(request.call.itemId)) return Promise.resolve({ requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'rejected', message: '잠시 거절', status: null } })
-      return harness.service.request(request)
+      const taken = intercept.current?.(request, () => harness.service.request(request)) ?? null
+      return taken ?? harness.service.request(request)
     },
     workActivity: async (query: unknown) => harness.service.activity(query),
     setWorkSpaceHidden: async (input: unknown) => harness.service.setSpaceHidden(input),
@@ -159,7 +163,7 @@ async function rig({ view = 'page', hide = false, archived = 0 }: { view?: 'page
     if (!response.ok) throw new Error(response.error.message)
     await settle()
   }
-  return { calls, spaceKey, invoke, send, idOf, spaceOfPrefix, refuseGet }
+  return { calls, spaceKey, invoke, send, idOf, spaceOfPrefix, refuseGet, intercept }
 }
 
 let pump: () => void = () => {}
@@ -353,6 +357,78 @@ describe('LIFE-862 C11 앱 화면', () => {
     expect(ops(calls, 'unarchiveItem')).toHaveLength(1)
     expect(document.querySelectorAll('[data-archived-row]')).toHaveLength(100)
     expect(document.querySelector('[data-archived-row="DEMO-104"]')).toBeNull()
+  }, 60_000)
+
+  // 「더 보기」 다음 쪽 요청인가 — 보관만 읽기 + 커서 있음.
+  const nextPage = (request: WorkRequest): boolean => request.call.op === 'listItems' && request.call.archived === 'only' && request.call.cursor !== null
+  const rowKeys = (): string[] => [...document.querySelectorAll('[data-archived-row]')].map((row) => row.getAttribute('data-archived-row') ?? '')
+
+  it('ⓓ 「더 보기」 답을 늦춘 사이 꺼내기로 목록을 다시 읽으면 늦게 온 옛 쪽은 붙지 않는다 · 기다리는 동안 다시 눌러도 한 번만 보낸다', async () => {
+    const { calls, intercept } = await rig({ archived: 102 })
+    click('[data-archived-open]')
+    await settle(16)
+    expect(rowKeys()).toHaveLength(100)
+    let release: () => void = () => {}
+    intercept.current = (request, pass) => (nextPage(request) ? new Promise<WorkResponse>((resolve) => { release = () => { void pass().then(resolve) } }) : null)
+    click('[data-archived-more]')
+    click('[data-archived-more]')
+    await settle()
+    expect(ops(calls, 'listItems').filter((call) => call.op === 'listItems' && call.archived === 'only' && call.cursor !== null)).toHaveLength(1)
+    intercept.current = null
+    // 첫 행(DEMO-4)을 꺼낸다 → 목록이 첫 쪽부터 다시(DEMO-5~DEMO-104, 다음 쪽 DEMO-105 남음).
+    click('[data-archived-row="DEMO-4"]')
+    await settle()
+    click('[data-issue-more]')
+    click('[data-issue-manage="unarchive"]')
+    await settle(16)
+    expect(rowKeys()).toHaveLength(100)
+    expect(rowKeys()[0]).toBe('DEMO-5')
+    // 옛 커서(DEMO-103 뒤)의 답이 이제 온다 — DEMO-104·DEMO-105. 붙으면 DEMO-105 가 보이고 「더 보기」 가 사라진다.
+    release()
+    await settle(16)
+    expect(rowKeys()).toHaveLength(100)
+    expect(rowKeys()).not.toContain('DEMO-105')
+    expect(document.querySelector('[data-archived-more]')).not.toBeNull()
+  }, 60_000)
+
+  it('ⓓ 「더 보기」 둘째 쪽 거절 — 그 줄에 사유가 보이고 단추가 남아 다시 누르면 받는다', async () => {
+    const { intercept } = await rig({ archived: 101 })
+    click('[data-archived-open]')
+    await settle(16)
+    intercept.current = (request) => (nextPage(request) ? Promise.resolve({ requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'rejected', message: '둘째 쪽 거절', status: null } }) : null)
+    click('[data-archived-more]')
+    await settle(16)
+    expect(el('[data-archived-more-error]').textContent).toContain('둘째 쪽 거절')
+    expect(rowKeys()).toHaveLength(100)
+    expect(el('[data-archived-more]').hasAttribute('disabled')).toBe(false)
+    intercept.current = null
+    click('[data-archived-more]')
+    await settle(16)
+    expect(rowKeys()).toHaveLength(101)
+    expect(document.querySelector('[data-archived-more-error]')).toBeNull()
+  }, 60_000)
+
+  it('ⓓ 「더 보기」 둘째 쪽이 첫 쪽과 겹치는 행을 실어 와도 한 번만 보인다', async () => {
+    const { intercept } = await rig({ archived: 101 })
+    // 첫 쪽 답을 지켜 두고, 둘째 쪽 답 앞에 첫 쪽의 첫 행(DEMO-4)을 하나 더 싣는다(그 사이 순서가 바뀐 출처를 흉내).
+    const firstPage: WorkResponse[] = []
+    intercept.current = (request, pass) => {
+      if (request.call.op !== 'listItems' || request.call.archived !== 'only') return null
+      if (request.call.cursor === null) return pass().then((response) => { firstPage.push(response); return response })
+      return pass().then((response) => {
+        const seen = firstPage[0]
+        if (!response.ok || response.result.op !== 'listItems' || seen === undefined || !seen.ok || seen.result.op !== 'listItems') return response
+        return { ...response, result: { ...response.result, items: [...seen.result.items.slice(0, 1), ...response.result.items] } }
+      })
+    }
+    click('[data-archived-open]')
+    await settle(16)
+    expect(rowKeys()[0]).toBe('DEMO-4')
+    click('[data-archived-more]')
+    await settle(16)
+    expect(rowKeys()).toHaveLength(101)
+    expect(rowKeys().filter((key) => key === 'DEMO-4')).toHaveLength(1)
+    expect(rowKeys()).toContain('DEMO-104')
   }, 60_000)
 
   it('ⓗ 능력이 hidden 인 연결(LA·Jira 와 같은 능력 표)에서는 ⋯ 메뉴·「보관된 작업」·스페이스 고치기·보관·삭제가 보이지 않는다', async () => {

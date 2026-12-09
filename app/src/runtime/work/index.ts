@@ -32,6 +32,8 @@ const PLACEMENTS: readonly WorkPlacement[] = ['board', 'backlog']
 export const WRITE_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/
 /** 앱이 이 Mac 의 링크 machine 이름을 두는 파일(main `work/machine.ts` 의 `MACHINE_FILE` 과 같은 이름·형식 `{ version: 1, machine }`). */
 const MACHINE_FILE = 'work-machine.json'
+/** 링크 machine 이름 상한 — life-assistant `machine` 최대 100자, 앱 `normalizeMachine` 도 100자로 자른다. */
+export const MACHINE_MAX = 100
 const LINK_FLAGS = ['worktree', 'branch', 'pr', 'session']
 const LIST_FILTERS = ['kind', 'parent', 'root', 'category', 'placement', 'query']
 const KEY_SHAPE = /^[A-Za-z][A-Za-z0-9]*-\d{1,15}$/
@@ -166,6 +168,8 @@ function validateLink(inv: Invocation): void {
   if (typeof pr === 'string' && !/^https?:\/\/\S/i.test(pr)) reject('--pr must be an http or https URL')
   const machine = inv.flags.machine
   if (typeof machine === 'string' && machine.trim().length === 0) reject('--machine must not be only whitespace')
+  // life-assistant·앱(`normalizeMachine`)과 같은 상한 — 넘는 이름은 앱이 남긴 링크와 같은 행이 될 수 없다(D1, LIFE-901 r2 M).
+  if (typeof machine === 'string' && machine.length > MACHINE_MAX) reject(`--machine must be at most ${MACHINE_MAX} characters`)
   if (inv.command === 'work link-remove') return
   const given = (name: string) => inv.flags[name] !== undefined
   if (given('repo-root') && !given('worktree') && !given('branch')) reject('--repo-root goes with --worktree or --branch')
@@ -209,7 +213,7 @@ export function savedMachine(userData: string): string | null {
   }
   const parsed = safeParse(raw)
   if (!isRecord(parsed) || parsed.version !== 1 || typeof parsed.machine !== 'string') return null
-  const name = parsed.machine.trim().slice(0, 100).trim()
+  const name = parsed.machine.trim().slice(0, MACHINE_MAX).trim()
   return name.length > 0 ? name : null
 }
 

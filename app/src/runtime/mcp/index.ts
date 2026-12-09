@@ -13,7 +13,7 @@ import type { Readable, Writable } from 'node:stream'
 import { isRecord } from '../../shared/json.js'
 import { WORK_PRIORITIES, WORK_RELATION_KINDS, WORK_RESOLUTIONS } from '../../shared/work.js'
 import { RuntimeError, type Flags, type Invocation, type RpcResponse } from '../contracts.js'
-import { WRITE_ID_SHAPE } from '../work/index.js'
+import { MACHINE_MAX, WRITE_ID_SHAPE } from '../work/index.js'
 import { RUNTIME_START_HINT } from '../contracts.js'
 
 export const MODERN_VERSIONS = ['2026-07-28']
@@ -31,7 +31,7 @@ const INSTRUCTIONS = 'Local corral work items (spaces, items, statuses, comments
 /** 작업 링크 칸(`link`)의 값 — 검증한 칸만, 문자열 또는 null. */
 type LinkArg = { kind: string; values: Record<string, string | null> }
 type Args = Record<string, string | boolean | null | LinkArg>
-type Field = { name: string; type: 'string' | 'boolean' | 'link'; nullable?: boolean; values?: readonly string[]; required?: boolean; minLength?: number; nonBlank?: boolean; pattern?: RegExp; description: string }
+type Field = { name: string; type: 'string' | 'boolean' | 'link'; nullable?: boolean; values?: readonly string[]; required?: boolean; minLength?: number; maxLength?: number; nonBlank?: boolean; pattern?: RegExp; description: string }
 type Mapped = { command: string; flags: Flags; args: string[] } | { problem: string }
 type Tool = { name: string; description: string; fields: Field[]; map(args: Args): Mapped }
 
@@ -96,7 +96,7 @@ const clientWriteId: Field = { name: 'clientWriteId', type: 'string', pattern: W
 const idField: Field = { name: 'id', type: 'string', minLength: 1, description: 'Item id.' }
 const keyField: Field = { name: 'key', type: 'string', minLength: 1, description: 'Item key such as DEMO-1 (in place of id).' }
 const linkField: Field = { name: 'link', type: 'link', required: true, description: 'Work link: worktree {path, repoRoot?} · branch {name, repoRoot?} · pull_request {url (http/https), state?: open|merged|closed} · agent_session {sessionId, agent?}.' }
-const machineField: Field = { name: 'machine', type: 'string', minLength: 1, nonBlank: true, description: 'Machine of the link (part of what makes a link the same). Omitted = the app\'s name for this Mac; refused when the app has not saved one yet.' }
+const machineField: Field = { name: 'machine', type: 'string', minLength: 1, maxLength: MACHINE_MAX, nonBlank: true, description: 'Machine of the link (part of what makes a link the same). Omitted = the app\'s name for this Mac; refused when the app has not saved one yet.' }
 /** issue_update 의 갈래 — 한 호출은 한 갈래만 저장한다(LIFE-901 D2: 섞으면 저장 전에 거절 — 일부만 저장되는 일이 없게). */
 const UPDATE_GROUPS = [['title', 'description', 'priority', 'dueAt'], ['parentId'], ['onBoard']]
 
@@ -202,6 +202,7 @@ function inputSchema(tool: Tool): Record<string, unknown> {
     const schema: Record<string, unknown> = { type: field.nullable ? [field.type, 'null'] : field.type, description: field.description }
     if (field.values !== undefined) schema.enum = field.nullable ? [...field.values, null] : [...field.values]
     if (field.minLength !== undefined) schema.minLength = field.minLength
+    if (field.maxLength !== undefined) schema.maxLength = field.maxLength
     if (field.pattern !== undefined) schema.pattern = field.pattern.source
     properties[field.name] = schema
   }
@@ -223,6 +224,7 @@ function readArgs(tool: Tool, raw: Record<string, unknown>): Args | string {
     }
     if (field.type === 'boolean' ? typeof value !== 'boolean' : typeof value !== 'string') return `${name} must be a ${field.type}${field.nullable ? ' or null' : ''}.`
     if (typeof value === 'string' && field.minLength !== undefined && value.length < field.minLength) return `${name} must not be empty.`
+    if (typeof value === 'string' && field.maxLength !== undefined && value.length > field.maxLength) return `${name} must be at most ${field.maxLength} characters.`
     if (typeof value === 'string' && field.nonBlank && value.trim().length === 0) return `${name} must not be only whitespace.`
     if (typeof value === 'string' && field.values !== undefined && !field.values.includes(value)) return `${name} must be one of ${field.values.join(', ')}.`
     if (typeof value === 'string' && field.pattern !== undefined && !field.pattern.test(value)) return `${name} must match ${field.pattern.source}.`

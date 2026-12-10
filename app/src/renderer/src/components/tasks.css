@@ -325,3 +325,12 @@
 .tasks-lane-progress { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-dim); font-size: 10.5px; white-space: nowrap; }
 .tasks-lane-progress .tasks-progress-bar { width: 64px; }
 .tasks-lane.is-collapsed { gap: 0; }
+
+/* LIFE-862 — 「보관된 작업」 보기 */
+.tasks-archived-list { display: flex; flex-direction: column; padding: 8px 16px; gap: 2px; }
+.tasks-archived-row { display: flex; align-items: center; gap: 8px; height: var(--h-issue-row); padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; color: var(--fg); cursor: pointer; font-size: 12.5px; }
+.tasks-archived-row:hover { background: var(--bg-row-hover); }
+.tasks-archived-row.is-selected { background: var(--bg-selected); }
+.tasks-archived-note { padding: 16px; color: var(--fg-muted); }
+.tasks-archived-note.is-error { color: var(--st-error); }
+.tasks-archived-more { align-self: flex-start; margin: 8px 8px 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted); cursor: pointer; font-size: 12px; }

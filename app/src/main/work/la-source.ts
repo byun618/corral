@@ -126,6 +126,12 @@ export const LA_CAPABILITIES: WorkCapabilities = {
   resolution: { state: 'on' },
   querySearch: { state: 'hidden' },
   spaceCreate: { state: 'hidden' },
+  // LIFE-862 D1 — 보관·삭제·스페이스 수정은 로컬만. 이 출처는 숨김(그 서비스에서 한다).
+  itemArchive: { state: 'hidden' },
+  itemDelete: { state: 'hidden' },
+  spaceUpdate: { state: 'hidden' },
+  spaceArchive: { state: 'hidden' },
+  spaceDelete: { state: 'hidden' },
 }
 
 const KIND_LABELS: Record<'checkpoint' | 'task' | 'bug', string> = { checkpoint: 'Checkpoint', task: 'Task', bug: 'Bug' }
@@ -247,6 +253,18 @@ export class LaSource implements WorkSourceClient {
         return unsupported('querySearch')
       case 'createSpace':
         return unsupported('spaceCreate')
+      case 'archiveItem':
+      case 'unarchiveItem':
+        return unsupported('itemArchive')
+      case 'deleteItem':
+        return unsupported('itemDelete')
+      case 'updateSpace':
+        return unsupported('spaceUpdate')
+      case 'archiveSpace':
+      case 'unarchiveSpace':
+        return unsupported('spaceArchive')
+      case 'deleteSpace':
+        return unsupported('spaceDelete')
     }
   }
 
@@ -706,7 +724,7 @@ function conflictMessage(key: string): string {
   return `${key} 이(가) 연 뒤에 바뀌었습니다 — 새로 불러오거나 덮어쓰세요.`
 }
 
-function unsupported(name: 'order' | 'querySearch' | 'spaceCreate'): WorkOutcome {
+function unsupported(name: 'order' | 'querySearch' | 'spaceCreate' | 'itemArchive' | 'itemDelete' | 'spaceUpdate' | 'spaceArchive' | 'spaceDelete'): WorkOutcome {
   const capability = LA_CAPABILITIES[name]
   const reason = capability.state === 'disabled' ? capability.reason : 'LA 는 이 연산을 하지 않습니다.'
   return { ok: false, error: workError({ kind: 'unsupported', message: reason }) }

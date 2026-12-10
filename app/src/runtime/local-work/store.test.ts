@@ -130,7 +130,7 @@ describe('C2 스키마 v1 — 실제 DB 조회', () => {
     v1.db.db.close()
     const v2 = openLocalDb({ file, migrations: [...LOCAL_MIGRATIONS, { up: (db) => db.exec('ALTER TABLE items ADD COLUMN v2_note TEXT') }] })
     dbs.push(v2)
-    expect(rows({ db: v2.db, sql: 'PRAGMA user_version' })[0]?.user_version).toBe(3)
+    expect(rows({ db: v2.db, sql: 'PRAGMA user_version' })[0]?.user_version).toBe(4)
     expect(rows({ db: v2.db, sql: 'SELECT title, v2_note FROM items' })).toEqual([{ title: '이전 전', v2_note: null }])
     v2.db.close()
     for (const suffix of ['-wal', '-shm']) fs.rmSync(`${file}${suffix}`, { force: true })

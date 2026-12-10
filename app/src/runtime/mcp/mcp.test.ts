@@ -111,7 +111,9 @@ class Client {
 const LEGACY_PING = MCP_LEGACY_METHODS[0] ?? ''
 const D2_TOOLS = ['space_list', 'status_list', 'issue_list', 'issue_get', 'issue_by_key', 'issue_create', 'issue_update', 'issue_transition', 'issue_comment_add', 'issue_comment_list',
   // LIFE-901 명령면 — 새 도구 여섯.
-  'issue_link_create', 'issue_link_delete', 'issue_work_link_add', 'issue_work_link_remove', 'issue_work_link_list', 'issue_history_list']
+  'issue_link_create', 'issue_link_delete', 'issue_work_link_add', 'issue_work_link_remove', 'issue_work_link_list', 'issue_history_list',
+  // LIFE-862 보관·삭제 — 새 도구 일곱(C10ⓐ).
+  'issue_archive', 'issue_unarchive', 'issue_delete', 'space_update', 'space_archive', 'space_unarchive', 'space_delete']
 
 describe('C4 corral mcp 규격 — dual-era', () => {
   it('ⓐ 옛 판 — initialize(2025-11-25·2025-06-18) → 협상 판·capabilities.tools·serverInfo, initialized 에 답 없음, tools/list·tools/call·ping', async () => {
@@ -681,7 +683,8 @@ describe('LIFE-901 MCP 명령면', () => {
     // MCP map 층 거절임을 문구로 가른다 — 뒤 CLI 손검증도 같은 code 로 거절하므로(「work list takes only one of --parent, --root」) code 만으로는 못 가른다(LIFE-901 final C14).
     expect((await failure('issue_list', { spaceKey: space, parentId: 'DEMO-1', rootId: 'DEMO-1' }, 'invalid_argument')).message).toBe('Give at most one of parentId or rootId.')
     await failure('issue_list', { spaceKey: space, rootId: 'DEMO-404' }, 'not_found')
-    for (const extra of [{ archived: 'all' }, { goalId: 'g' }, { limit: 10 }, { paginate: true }, { orderBy: 'dueAt' }, { updatedSince: '2026-01-01T00:00:00Z' }, { dueBefore: '2026-01-01T00:00:00Z' }]) await failure('issue_list', { spaceKey: space, ...extra }, 'invalid_argument')
+    // LIFE-862 이 archived 를 받는다(C10ⓐ) — 모르는 값만 거절한다.
+    for (const extra of [{ archived: 'archived' }, { goalId: 'g' }, { limit: 10 }, { paginate: true }, { orderBy: 'dueAt' }, { updatedSince: '2026-01-01T00:00:00Z' }, { dueBefore: '2026-01-01T00:00:00Z' }]) await failure('issue_list', { spaceKey: space, ...extra }, 'invalid_argument')
     // ⓖ 필터 없는 목록은 지금 경로 그대로 — CLI 목록과 같은 결과.
     const plain = await success('issue_list', { spaceKey: space })
     const cli = await runCorral({ args: ['work', 'list', '--space', space, '--json'], userData: data })
@@ -728,7 +731,7 @@ describe('LIFE-901 MCP 명령면', () => {
     const tools: { name: string; inputSchema: { properties: Record<string, { type: unknown; pattern?: string; additionalProperties?: boolean }>; required: string[] } }[] = JSON.parse(JSON.stringify(listed.result?.tools))
     const fields = Object.fromEntries(tools.map((tool) => [tool.name, Object.keys(tool.inputSchema.properties).sort()]))
     expect(fields).toMatchObject({
-      issue_list: ['categoryKey', 'cursor', 'kind', 'onBoard', 'parentId', 'q', 'rootId', 'spaceKey'],
+      issue_list: ['archived', 'categoryKey', 'cursor', 'kind', 'onBoard', 'parentId', 'q', 'rootId', 'spaceKey'],
       issue_create: ['categoryKey', 'clientWriteId', 'description', 'kind', 'onBoard', 'parentId', 'priority', 'spaceKey', 'statusKey', 'title'],
       issue_update: ['clientWriteId', 'description', 'dueAt', 'id', 'ifVersion', 'onBoard', 'parentId', 'priority', 'title'],
       issue_transition: ['clientWriteId', 'id', 'ifVersion', 'key', 'resolution', 'toCategoryKey', 'toStatusLabel'],

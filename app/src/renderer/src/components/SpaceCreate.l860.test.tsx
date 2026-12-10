@@ -14,7 +14,7 @@ Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 const CAPS_OFF: WorkCapabilities = {
   transition: { mode: 'any' }, placement: { state: 'on' }, relations: { state: 'on' }, parentChange: { state: 'on' }, order: { state: 'on' }, cursorPaging: { state: 'on' },
   conflictCheck: { state: 'on' }, comments: { state: 'on' }, history: { state: 'on' }, workLinkStore: { state: 'on' }, resolution: { state: 'on' }, querySearch: { state: 'hidden' },
-  spaceCreate: { state: 'hidden' },
+  spaceCreate: { state: 'hidden' }, itemArchive: { state: 'hidden' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' },
 }
 const CAPS_ON: WorkCapabilities = { ...CAPS_OFF, spaceCreate: { state: 'on' } }
 const FREE: WorkSourceDescriptor = { id: 'src-free', name: 'Source Free', mono: 'SF', addLabel: '+ Free', formTitle: 'Free', tokenLabel: '토큰', tokenPrefix: null, keyPattern: null, accountFields: [], tokenHint: null, queryPattern: null, credential: 'none' }

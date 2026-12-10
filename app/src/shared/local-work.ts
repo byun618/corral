@@ -20,6 +20,11 @@ export const LOCAL_CAPABILITIES: WorkCapabilities = {
   resolution: { state: 'on' },
   querySearch: { state: 'hidden' },
   spaceCreate: { state: 'on' },
+  itemArchive: { state: 'on' },
+  itemDelete: { state: 'on' },
+  spaceUpdate: { state: 'on' },
+  spaceArchive: { state: 'on' },
+  spaceDelete: { state: 'on' },
 }
 
 /** LA 가 쓰는 접두사 — 로컬 스페이스는 이 접두사를 가질 수 없다(LA 키 `LIFE-n` 과 섞이지 않게). 대소문자 무시. */
@@ -28,6 +33,8 @@ export const RESERVED_LOCAL_PREFIXES = ['LIFE']
 /** 접두사 모양 — 영대문자로 시작하는 영숫자 1~10자(대문자로 맞춘 뒤). 저장소(`insertSpace`)와 만들기 폼이 같은 값을 본다(LIFE-860). */
 export const LOCAL_PREFIX_MAX = 10
 export const LOCAL_SPACE_NAME_MAX = 200
+/** 스페이스 설명 상한(LIFE-862 — 스페이스 수정). */
+export const LOCAL_SPACE_DESCRIPTION_MAX = 1000
 const PREFIX = /^[A-Z][A-Z0-9]{0,9}$/
 
 /** 접두사 입력 → 저장 모양(앞뒤 공백 제거·대문자). 폼 칸 표시와 저장소가 같은 함수를 쓴다. */

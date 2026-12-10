@@ -161,7 +161,7 @@ export type ActivityRow =
   /** LIFE-603 C13 — 에이전트 · 실행 갈래(main 이 링크된 worktree 를 보고 남긴 기록). `quote` = 질문 본문(있을 때만). */
   | { kind: 'agent' | 'run'; id: string; at: number; who: string; text: string; quote: string | null }
 
-const HISTORY_FIELD_LABEL: Record<WorkHistoryField, string> = { status: '상태', title: '제목', body: '본문', priority: '우선순위', dueAt: '마감', placement: '배치', parent: '부모', relation: '연결', child: '자식' }
+const HISTORY_FIELD_LABEL: Record<WorkHistoryField, string> = { status: '상태', title: '제목', body: '본문', priority: '우선순위', dueAt: '마감', placement: '배치', parent: '부모', relation: '연결', child: '자식', archive: '보관' }
 
 function priorityText(priority: WorkPriority | null): string {
   return priority === null ? '없음' : PRIORITY_LABEL[priority]
@@ -242,6 +242,7 @@ function describeAgent(change: Extract<WorkActivityChange, { field: 'agent' }>):
 function describeHistory(entry: WorkHistoryEntry): string {
   const label = HISTORY_FIELD_LABEL[entry.field]
   if (entry.field === 'body') return '본문을 고쳤습니다'
+  if (entry.field === 'archive') return entry.to === null ? '보관에서 꺼냈습니다' : '보관했습니다'
   if (entry.from === null && entry.to !== null) return `${label} · ${entry.to}`
   if (entry.to === null && entry.from !== null) return `${label} 뗌 · ${entry.from}`
   return `${label}: ${entry.from ?? '—'} → ${entry.to ?? '—'}`

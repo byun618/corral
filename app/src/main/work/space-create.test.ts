@@ -204,7 +204,10 @@ describe('C4ⓓ 접두사를 바꾸는 경로가 없다 (정적)', () => {
     const shared = fs.readFileSync(path.join(import.meta.dirname, '../../shared/work.ts'), 'utf8')
     const ops = [...shared.matchAll(/\| \{ op: '([A-Za-z]+)'/g)].map((match) => match[1] ?? '')
     expect(ops).toContain('createSpace')
-    expect(ops.filter((op) => /space/i.test(op) && op !== 'createSpace' && op !== 'listSpaces')).toEqual([])
+    // LIFE-862 이 스페이스 수정·보관·삭제를 더했다 — 수정은 이름·설명만이고 접두사 칸을 받지 않는다(D7, 아래 readWorkCall 단언).
+    expect(ops.filter((op) => /space/i.test(op) && !['createSpace', 'listSpaces', 'updateSpace', 'archiveSpace', 'unarchiveSpace', 'deleteSpace'].includes(op))).toEqual([])
+    expect(readWorkCall({ op: 'updateSpace', spaceKey: 'space-1', name: 'Renamed', prefix: 'NEW' })).toBeNull()
+    expect(readWorkCall({ op: 'updateSpace', spaceKey: 'space-1', prefix: 'NEW' })).toBeNull()
     const runtimeDir = path.join(import.meta.dirname, '../../runtime/local-work')
     for (const file of fs.readdirSync(runtimeDir).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))) {
       const text = fs.readFileSync(path.join(runtimeDir, file), 'utf8')

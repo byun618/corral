@@ -15,7 +15,7 @@ node cli/corral.mjs diagnostics memory --json
 
 `--help` and `agent-context` never connect or start the app. All commands support `--json`. Successful calls exit 0; errors exit 1, including a stopped runtime. JSON mode emits one JSON document on stdout (serve emits its ready document and remains in the foreground); plain errors go to stderr. These commands do not consume stdin, except `mcp`, which is an MCP server for agent clients (see MCP server). Unknown commands/options, positionals and duplicate options fail before effects. No legacy command entry or alternate environment-variable dispatch exists.
 
-The release supports local Unix sockets on macOS/Linux only. It also ships 21 local repo/project/worktree commands, 10 terminal commands, 24 orchestration commands and 17 local work commands; see `agent-context` and command `--help` for the complete options. Remote hosts, environments and pairing require LIFE-403. A per-repo worktree setup command is supported (see Repository and worktree behavior); archive hooks are not. Browser and service command groups are not registered. Existing GUI actions remain available through the palette.
+The release supports local Unix sockets on macOS/Linux only. It also ships 21 local repo/project/worktree commands, 10 terminal commands, 24 orchestration commands and 24 local work commands; see `agent-context` and command `--help` for the complete options. Remote hosts, environments and pairing require LIFE-403. A per-repo worktree setup command is supported (see Repository and worktree behavior); archive hooks are not. Browser and service command groups are not registered. Existing GUI actions remain available through the palette.
 
 ## Terminals and agents
 
@@ -473,9 +473,9 @@ a filter no row could ever match.
 
 ## Local work items
 
-Seventeen `work` commands read and change the local work source (the spaces and items the app keeps on this Mac). They are for people and agents; the app's own internal call is not exposed. Examples below use `corral` (the installed shim; from a checkout use `node cli/corral.mjs`).
+Twenty-four `work` commands read and change the local work source (the spaces and items the app keeps on this Mac). They are for people and agents; the app's own internal call is not exposed. Examples below use `corral` (the installed shim; from a checkout use `node cli/corral.mjs`).
 
-- `work spaces` · `work statuses --space KEY` · `work list --space KEY [--kind KEY] [--parent KEY|ID | --root KEY|ID] [--category todo|in_progress|done] [--placement board|backlog] [--query TEXT] [--cursor VALUE]`
+- `work spaces [--archived exclude|only|all]` · `work statuses --space KEY` · `work list --space KEY [--kind KEY] [--parent KEY|ID | --root KEY|ID] [--category todo|in_progress|done] [--placement board|backlog] [--query TEXT] [--archived exclude|only|all] [--cursor VALUE]`
 - `work get <KEY|ID>` · `work comments <KEY|ID>` · `work links <KEY|ID>` · `work history <KEY|ID>`
 - `work create --space KEY --title VALUE [--kind KEY] [--body VALUE | --stdin] [--status KEY | --category todo|in_progress|done] [--priority highest|high|medium|low|lowest] [--parent KEY|ID] [--backlog] [--write-id VALUE]`
 - `work update <KEY|ID> [--title VALUE] [--body VALUE | --stdin] [--priority VALUE|none] [--due ISO-UTC|none] [--if-version VALUE] [--write-id VALUE]`
@@ -485,6 +485,8 @@ Seventeen `work` commands read and change the local work source (the spaces and 
 - `work link-add <KEY|ID> (--worktree PATH | --branch NAME | --pr URL | --session ID) [--repo-root PATH] [--state open|merged|closed] [--agent NAME] [--machine NAME] [--repo NAME]`
 - `work link-remove <KEY|ID> (--worktree PATH | --branch NAME | --pr URL | --session ID) [--repo-root PATH] [--state open|merged|closed] [--agent NAME] [--machine NAME]`
 - `work comment <KEY|ID> (--body VALUE | --stdin)`
+- `work archive <KEY|ID> [--write-id VALUE]` · `work unarchive <KEY|ID> [--write-id VALUE]` · `work delete <KEY|ID> --confirm KEY [--write-id VALUE]`
+- `work space-update --space KEY [--name VALUE] [--description VALUE|none]` · `work space-archive --space KEY` · `work space-unarchive --space KEY` · `work space-delete --space KEY --confirm PREFIX [--write-id VALUE]`
 
 An item is named by its key (`DEMO-1`; the prefix is case-insensitive) or by its id. A space is named by the `key` that `work spaces` prints — today that is the space id; a source whose spaces carry a prefix field (`keyPrefix`) also accepts the space prefix. `--kind` defaults to `task`; a child needs a parent whose kind allows it (`epic` takes `task`, `bug` and `checkpoint`; `checkpoint` takes `task` and `bug`; `bug` takes `task`; `task` takes none). `work list` returns 100 items a page; pass `nextCursor` back as `--cursor`. Output is the corral work contract (`--json` wraps it as `result` in one JSON document); the one exception is `work links`, described below. With `SPACE` set to a key from `corral work spaces`:
 
@@ -513,7 +515,11 @@ corral work comments DEMO-2 --json
 
 **Work links** (worktrees, branches, pull requests, agent sessions — not links between items). The same link is kind + main value (path, name, url or session id) + machine: adding it again keeps one row and updates `--repo` and the extra values, and `work link-remove` removes by value (a link that is not there is not an error; the same path on another machine stays). Without `--machine` the app's name for this Mac is used — the one the app records when it starts and uses for its own worktree links — so a link added here and the app's own link are one row. When that name is missing (a headless `corral serve` on data the app never opened) the command is refused with `invalid_argument`: pass `--machine`. `work link-remove` ignores the extra values (`--repo-root`, `--state`, `--agent`) without checking them. Work links do not change the item version and leave no history row. `work links` prints `{ op: "listWorkLinks", workLinks }` — the `workLinks` of `work get` on their own (not a work contract operation).
 
-**History.** `work history` lists one row per changed field (status, title, body, priority, dueAt, placement, parent, relation, child), oldest first, with no pages. Creating an item, comments and work links leave no row. `--write-id VALUE` (letters, digits, `_` and `-`, 1–64) on a write is stored as `writeId` on every history row that write leaves — both items for a link — so an agent can find its own changes.
+**Archive and delete.** `work archive` takes an item out of every default read — `work list` (filters included), the board and backlog, `listChildren` and the space's open count — and `work get` still returns it with `archived: true`; `work unarchive` puts it back where it was (same status, placement and order). Both leave an `archive` history row. A child of an archived parent stays in the default reads. `--archived only` lists only archived items (`all` lists both); the default is `exclude`. `work space-archive` hides a space the same way (`work spaces --archived only|all` shows it; no item can be created in it until `work space-unarchive`). `work space-update` changes the name and the description (`--description none` clears it); the prefix never changes.
+
+**Deleting cannot be undone — there is no trash.** `work delete` removes the item with its comments, history, work links and the links to other items (the other item gets a `relation` history row); `--confirm` must repeat the item's key (case-insensitive), and an item with children (archived ones count) is refused with the number of children. `work space-delete` removes the space with all its items, archived ones included; `--confirm` must repeat the space prefix. A wrong or missing `--confirm` is refused and nothing changes. Item numbers are not reused inside a space; a space created again with the same prefix starts at 1. Archive first when you may want the item back.
+
+**History.** `work history` lists one row per changed field (status, title, body, priority, dueAt, placement, parent, relation, child, archive), oldest first, with no pages. Creating an item, comments and work links leave no row. `--write-id VALUE` (letters, digits, `_` and `-`, 1–64) on a write is stored as `writeId` on every history row that write leaves — both items for a link — so an agent can find its own changes.
 
 <!-- doc-run: work-links-ok -->
 ```sh
@@ -575,9 +581,9 @@ Tools (inputs follow the life-assistant `issue_*` tools of the same name; result
 
 | Tool | Input |
 | --- | --- |
-| `space_list` | — |
+| `space_list` | `archived` (`exclude` · `only` · `all`) |
 | `status_list` | `spaceKey` |
-| `issue_list` | `spaceKey`, `cursor`, `kind`, `parentId` or `rootId`, `categoryKey`, `onBoard`, `q` |
+| `issue_list` | `spaceKey`, `cursor`, `kind`, `parentId` or `rootId`, `categoryKey`, `onBoard`, `q`, `archived` (`exclude` · `only` · `all`) |
 | `issue_get` | `id` |
 | `issue_by_key` | `key` (`DEMO-1`) |
 | `issue_create` | `spaceKey`, `title`, `kind`, `description`, `priority`, `parentId`, `onBoard`, `categoryKey` or `statusKey`, `clientWriteId` |
@@ -591,12 +597,20 @@ Tools (inputs follow the life-assistant `issue_*` tools of the same name; result
 | `issue_work_link_remove` | `issueId`, `link`, `machine` |
 | `issue_work_link_list` | `issueId` |
 | `issue_history_list` | `issueId` |
+| `issue_archive` | `id`, `clientWriteId` |
+| `issue_unarchive` | `id`, `clientWriteId` |
+| `issue_delete` | `id`, `confirmKey`, `clientWriteId` |
+| `space_update` | `spaceKey`, `name`, `description` |
+| `space_archive` | `spaceKey` |
+| `space_unarchive` | `spaceKey` |
+| `space_delete` | `spaceKey`, `confirmPrefix`, `clientWriteId` |
 
-An argument the tool does not take (for example life-assistant's `goalId`, `archived` or `limit`) is refused, not ignored — inside `link` too (`link` is an object: `worktree {path, repoRoot}`, `branch {name, repoRoot}`, `pull_request {url, state}`, `agent_session {sessionId, agent}`). Where the local source differs from life-assistant, the tool says so instead of guessing:
+An argument the tool does not take (for example life-assistant's `goalId` or `limit`) is refused, not ignored — inside `link` too (`link` is an object: `worktree {path, repoRoot}`, `branch {name, repoRoot}`, `pull_request {url, state}`, `agent_session {sessionId, agent}`). Where the local source differs from life-assistant, the tool says so instead of guessing:
 
 - Items are named by `id` or `key` (`DEMO-1`) where life-assistant takes an integer `seq`/`otherSeq`: `issue_link_create` takes `otherKey`, and `issue_link_delete` needs the item (`id` or `key`) as well as `linkId`.
 - `issue_update` changes one group per call — the fields (`title`, `description`, `priority`, `dueAt`), or `parentId`, or `onBoard`. Mixing groups is refused before anything is saved (the local source saves each group as its own write, so a mixed call could otherwise half-apply). `parentId: null` detaches; the string `"none"` (the CLI's `--to none`) is refused.
-- `issue_list` needs `spaceKey`; `kind` (here and in `issue_create`) is a kind key of the space from `status_list` (`epic`, `checkpoint`, `task`, `bug` by default — not life-assistant's `project`), and an unknown key gives an empty list; `q` matches the title, the body and the key, ignoring case; `parentId` and `rootId` take an id or a key. `archived`, `goalId`, `updatedSince`, `dueBefore`, `orderBy`, `limit` and `paginate` are not taken; pages are always 100 with `nextCursor`.
+- `issue_list` needs `spaceKey`; `kind` (here and in `issue_create`) is a kind key of the space from `status_list` (`epic`, `checkpoint`, `task`, `bug` by default — not life-assistant's `project`), and an unknown key gives an empty list; `q` matches the title, the body and the key, ignoring case; `parentId` and `rootId` take an id or a key. `archived` is `exclude` (the default), `only` or `all` — the same values as life-assistant; `goalId`, `updatedSince`, `dueBefore`, `orderBy`, `limit` and `paginate` are not taken; pages are always 100 with `nextCursor`.
+- `issue_archive`/`issue_unarchive` and the space tools behave like the CLI commands above. `issue_delete` and `space_delete` cannot be undone (there is no trash): `confirmKey` must repeat the item's key and `confirmPrefix` the space prefix, or the call is refused and nothing changes; an item with children is refused. `space_update` changes `name` and `description` only (`description: null` clears it; the string `"none"` is refused; a prefix argument is refused).
 - `issue_work_link_add`/`_remove`: an omitted `machine` means the app's name for this Mac (recorded when the app starts; the call is refused when it is missing, e.g. with only `corral serve`), not "no machine"; `machine: null` is refused. `_remove` ignores the extra values of `link` (a string or null is not checked further), but an unknown field or a wrong type is still refused. `issue_work_link_list` answers `{ op: "listWorkLinks", workLinks }` (rows as in `issue_get`), not life-assistant's array — `listWorkLinks` is a name for this answer, not a work contract operation.
 - `issue_history_list` is oldest first and has no pages (`cursor`, `limit` are refused); the answer is `{ op: "listHistory", entries }` and each entry is `{ id, at, author, field, from, to, writeId }` (no `origin`; `author` is null). `from`/`to` use keys and contract names: a relation reads `is_blocked_by DEMO-2` (life-assistant: `is blocked by LIFE-71`); the moved item's `parent` row reads the key only, `DEMO-1` (life-assistant: `LIFE-1 title`); the `child` row left on the parent when an item is created under it reads `DEMO-2 Child title` (the same shape as life-assistant); a later parent change leaves only the moved item's `parent` row — the old and new parents get no `child` row (life-assistant adds both); a placement reads `board`/`backlog` (life-assistant: `보드`/`백로그`).
 - `issue_link_delete` answers `{ op: "removeRelation", relationId }` (life-assistant: `{ deleted: true, linkId }`).

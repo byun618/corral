@@ -17,10 +17,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { toast } from 'sonner'
 import type { RepoRow } from '../../../shared/types.js'
-import type { WorkCapabilities, WorkItem, WorkPriority, WorkStatus } from '../../../shared/work.js'
+import type { WorkCall, WorkCapabilities, WorkItem, WorkPriority, WorkStatus } from '../../../shared/work.js'
 import { spaceCapabilities, WORK_PRIORITIES } from '../../../shared/work.js'
 import { useTaskDrag, type TaskDrop } from '../hooks/useTaskDrag.js'
-import { DETAIL_READING, useTasksPage, type MoveNotice } from '../hooks/useTasksPage.js'
+import { DETAIL_READING, request, useTasksPage, type MoveNotice } from '../hooks/useTasksPage.js'
 import { useTaskDetail } from '../hooks/useTaskDetail.js'
 import { usePrStatus } from '../hooks/usePrStatus.js'
 import {
@@ -73,7 +73,8 @@ import {
 import './tasks.css'
 import './task-detail.css'
 import './work-links.css'
-import { TaskDetail } from './TaskDetail.js'
+import { TaskDetail, type DetailManage } from './TaskDetail.js'
+import { ArchivedTasks } from './ArchivedTasks.js'
 import { StartWorkModal } from './StartWorkModal.js'
 import { WorkLinksContext, type DetailWorkActions, type WorkLinksView } from './WorkLinkChips.js'
 import { useStartWork } from '../hooks/useStartWork.js'
@@ -252,6 +253,39 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       .catch(() => undefined)
     return () => { live = false }
   }, [detailMounted, detailTarget, detailItemKey])
+  // --- 보관·꺼내기·삭제 (LIFE-862) ---
+  // 「보관된 작업」 보기 — 한 스페이스를 보는 동안만, 그 연결에 보관 능력이 보일 때만. 스페이스를 바꾸면 닫힌다.
+  const [archivedOpen, setArchivedOpen] = useState(false)
+  const [archivedSeq, setArchivedSeq] = useState(0)
+  const spaceKeyOfPage = space === null ? '' : spaceId(space)
+  useEffect(() => { setArchivedOpen(false) }, [spaceKeyOfPage])
+  const archiveCap = space?.kind === 'space' ? settings?.connections.find((connection) => connection.id === space.connectionId)?.capabilities?.itemArchive ?? null : null
+  const archivedSpace = space?.kind === 'space' && archiveCap !== null && archiveCap.state !== 'hidden' ? space : null
+  const showArchived = archivedOpen && archivedSpace !== null
+  // 상세의 ⋯ 메뉴가 보낸다 — 성공하면 목록·보관 목록을 다시 읽고, 지웠으면 선택을 비운다(지운 작업의 상세를 남기지 않는다). 상세는 단건을 다시 받는다.
+  const manageTarget = useRef(detailTarget)
+  manageTarget.current = detailTarget
+  const reloadDetail = useRef(detail.reloadFromServer)
+  reloadDetail.current = detail.reloadFromServer
+  const manage = useMemo((): DetailManage => ({
+    send: async (call: WorkCall): Promise<string | null> => {
+      const target = manageTarget.current
+      if (target === null) return '작업을 고르지 않았습니다.'
+      const response = await request({ requestId: `manage:${call.op}:${target.itemId}:${Date.now()}`, connectionId: target.connectionId, call })
+      if (!response.ok) return response.error.message
+      setArchivedSeq((value) => value + 1)
+      void page.reload({ quiet: true })
+      const result = response.result
+      if (result.op === 'deleteItem') {
+        if (manageTarget.current === target) setSelectedId(null)
+        notify({ kind: 'final', label: `${result.key} 을(를) 지웠습니다` })
+      } else if (result.op === 'archiveItem' || result.op === 'unarchiveItem') {
+        if (manageTarget.current === target) reloadDetail.current()
+        notify({ kind: 'final', label: `${result.item.key} 을(를) ${result.op === 'archiveItem' ? '보관했습니다' : '보관에서 꺼냈습니다'}` })
+      }
+      return null
+    },
+  }), [page.reload, setSelectedId])
   const workActions = useMemo((): DetailWorkActions => ({ start: (mode) => starter.begin(mode), reveal: (paneId) => onRevealPane?.(paneId) }), [starter.begin, onRevealPane])
   // 사이드바 작업 줄 → 패널 상세 보기 + 그 작업(A4). 작업 id 를 모르면(자동 링크) 키로 한 번 찾는다. 페이지가 앱 시작부터 마운트돼 있어 페이지 열림을 기다리지 않는다 —
   // 작업 줄은 페이지를 열지 않는다(LIFE-755, 본문 그대로).
@@ -740,6 +774,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const cause = emptyCause({ total, afterFilter: view === 'working' ? workingAfterFilter : afterFilter, query, view })
 
   const body = ((): React.ReactNode => {
+    if (showArchived && archivedSpace !== null) {
+      return <ArchivedTasks connectionId={archivedSpace.connectionId} spaceKey={archivedSpace.spaceKey} seq={archivedSeq} selectedId={shownId} onSelect={toggleSelect} />
+    }
     if (firstSpace !== null) {
       return (
         <div className="tasks-empty" data-tasks-empty="first-space">
@@ -995,6 +1032,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         {/* 출처 질의 검색의 안내(LIFE-605 C5 — 질의를 거부해 텍스트로 찾은 사유 등). 출처가 준 글 그대로. */}
         {page.searchNotes.map((note) => <span key={`${note.connectionId}:${note.text}`} className="tasks-search-note" data-search-note={note.connectionId} title={note.text}>{note.text}</span>)}
         <span className="tasks-head-spacer" />
+        {archivedSpace === null ? null : (
+          <button type="button" className={`tasks-filter${showArchived ? ' is-on' : ''}`} data-archived-open="" aria-pressed={showArchived} onClick={() => { setArchivedOpen(!showArchived); setArchivedSeq((value) => value + 1) }}>보관된 작업</button>
+        )}
         {load.phase === 'loading' && load.data.length > 0 ? <span className="tasks-refreshing" data-tasks-refreshing="">새로 받는 중…</span> : null}
       </div>
 
@@ -1042,6 +1082,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
           {selectedId !== null ? (
             <TaskDetail
               work={workActions}
+              manage={manage}
               detail={detail}
               full={fullActive}
               now={now}

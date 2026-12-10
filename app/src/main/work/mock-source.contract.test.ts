@@ -28,6 +28,7 @@ workContractSuite({
       },
       workLinkStore: 'on',
       spaceCreate: 'off',
+      archiveDelete: 'off',
       sourceRequests: () => calls,
       declared: { cursorPaging: 'on', comments: 'on', history: 'on' },
       // LIFE-635 — 다른 machine 의 링크를 상태에 직접(모의 출처의 판별 규칙 = LA 와 같은 축).

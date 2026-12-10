@@ -11,7 +11,7 @@
 
 import type { Readable, Writable } from 'node:stream'
 import { isRecord } from '../../shared/json.js'
-import { WORK_PRIORITIES, WORK_RELATION_KINDS, WORK_RESOLUTIONS } from '../../shared/work.js'
+import { WORK_ARCHIVED_FILTERS, WORK_PRIORITIES, WORK_RELATION_KINDS, WORK_RESOLUTIONS } from '../../shared/work.js'
 import { RuntimeError, type Flags, type Invocation, type RpcResponse } from '../contracts.js'
 import { MACHINE_MAX, WRITE_ID_SHAPE } from '../work/index.js'
 import { RUNTIME_START_HINT } from '../contracts.js'
@@ -26,7 +26,7 @@ const META_CAPABILITIES = 'io.modelcontextprotocol/clientCapabilities'
 const META_SERVER = 'io.modelcontextprotocol/serverInfo'
 const PARSE_ERROR = -32700, INVALID_REQUEST = -32600, METHOD_NOT_FOUND = -32601, INVALID_PARAMS = -32602, UNSUPPORTED_VERSION = -32022
 const LIST_TTL_MS = 300_000
-const INSTRUCTIONS = 'Local corral work items (spaces, items, statuses, comments, links between items, work links, history). Needs the corral app (`corral open`) or a headless runtime (`corral serve`) running. Writes are not idempotent: after an unknown outcome check with issue_by_key/issue_list before resending. Cancelling a call (notifications/cancelled) only stops its answer; a write that already reached the runtime may be stored, so its result is unknown — check the same way.'
+const INSTRUCTIONS = 'Local corral work items (spaces, items, statuses, comments, links between items, work links, history, archive and delete). Needs the corral app (`corral open`) or a headless runtime (`corral serve`) running. Writes are not idempotent: after an unknown outcome check with issue_by_key/issue_list before resending. Cancelling a call (notifications/cancelled) only stops its answer; a write that already reached the runtime may be stored, so its result is unknown — check the same way.'
 
 /** 작업 링크 칸(`link`)의 값 — 검증한 칸만, 문자열 또는 null. */
 type LinkArg = { kind: string; values: Record<string, string | null> }
@@ -99,22 +99,26 @@ const keyField: Field = { name: 'key', type: 'string', minLength: 1, description
 const linkField: Field = { name: 'link', type: 'link', required: true, description: 'Work link: worktree {path, repoRoot?} · branch {name, repoRoot?} · pull_request {url (http/https), state?: open|merged|closed} · agent_session {sessionId, agent?}.' }
 // 상한은 앞뒤 공백을 뗀 길이라 스키마 maxLength(원문 길이)로 적지 않는다 — 손검증은 CLI `validateLink` 가 한다(LIFE-901 r3 U).
 const machineField: Field = { name: 'machine', type: 'string', minLength: 1, nonBlank: true, description: `Machine of the link (part of what makes a link the same): at most ${MACHINE_MAX} characters after trimming, no control characters. Omitted = the app's name for this Mac; refused when the app has not saved one yet.` }
+/** 보관 읽기 선택(LIFE-862) — LA `issue_list` 의 `archived` 와 같은 값. */
+const archivedField: Field = { name: 'archived', type: 'string', values: WORK_ARCHIVED_FILTERS, description: 'exclude (default) leaves archived ones out, only lists just the archived ones, all lists both. Archived ones carry archived: true.' }
+const NO_UNDO = 'This cannot be undone — there is no trash.'
 /** issue_update 의 갈래 — 한 호출은 한 갈래만 저장한다(LIFE-901 D2: 섞으면 저장 전에 거절 — 일부만 저장되는 일이 없게). */
 const UPDATE_GROUPS = [['title', 'description', 'priority', 'dueAt'], ['parentId'], ['onBoard']]
 
 /** 도구 목록 — 이름·입력 칸은 life-assistant `issue_*` 의 하위 집합 모양(같은 이름 = 같은 뜻·타입). 순서는 고정. 출력은 corral 작업 계약 JSON. */
 export const MCP_TOOLS: Tool[] = [
-  { name: 'space_list', description: 'List local work spaces (key, name, open count).', fields: [], map: () => ({ command: 'work spaces', flags: {}, args: [] }) },
+  { name: 'space_list', description: 'List local work spaces (key, name, open count). Archived spaces are left out unless archived is only or all.', fields: [archivedField],
+    map: (args) => ({ command: 'work spaces', flags: flags({ archived: str(args, 'archived') }), args: [] }) },
   { name: 'status_list', description: 'List the statuses and kinds of a local space.', fields: [spaceKey], map: (args) => ({ command: 'work statuses', flags: flags({ space: str(args, 'spaceKey') }), args: [] }) },
   { name: 'issue_list', description: 'List items of a local space, 100 per page, optionally filtered (all filters AND). Pass nextCursor back as cursor with the same filters.',
     fields: [spaceKey, { name: 'cursor', type: 'string', minLength: 1, description: 'nextCursor from the previous page.' }, { name: 'kind', type: 'string', minLength: 1, description: 'Kind key of the space (status_list kinds, e.g. epic, checkpoint, task, bug); an unknown key gives an empty list.' },
       { name: 'parentId', type: 'string', minLength: 1, description: 'Direct children of this item (id or key). Not with rootId.' }, { name: 'rootId', type: 'string', minLength: 1, description: 'Every descendant of this item at any depth, the item itself excluded (id or key). Not with parentId.' },
       { name: 'categoryKey', type: 'string', values: CATEGORIES, description: 'Status category.' }, { name: 'onBoard', type: 'boolean', description: 'true = board, false = backlog.' },
-      { name: 'q', type: 'string', minLength: 1, description: 'Text in the title, body or key, ignoring case.' }],
+      { name: 'q', type: 'string', minLength: 1, description: 'Text in the title, body or key, ignoring case.' }, archivedField],
     map: (args) => args.parentId !== undefined && args.rootId !== undefined ? { problem: 'Give at most one of parentId or rootId.' } : {
       command: 'work list', args: [],
       flags: flags({ space: str(args, 'spaceKey'), cursor: str(args, 'cursor'), kind: str(args, 'kind'), parent: str(args, 'parentId'), root: str(args, 'rootId'), category: str(args, 'categoryKey'),
-        placement: typeof args.onBoard === 'boolean' ? (args.onBoard ? 'board' : 'backlog') : undefined, query: str(args, 'q') }),
+        placement: typeof args.onBoard === 'boolean' ? (args.onBoard ? 'board' : 'backlog') : undefined, query: str(args, 'q'), archived: str(args, 'archived') }),
     } },
   { name: 'issue_get', description: 'Get one local item by id, with body, relations and work links.', fields: [{ name: 'id', type: 'string', required: true, minLength: 1, description: 'Item id.' }],
     map: (args) => ({ command: 'work get', flags: {}, args: [str(args, 'id') ?? ''] }) },
@@ -189,6 +193,31 @@ export const MCP_TOOLS: Tool[] = [
   { name: 'issue_work_link_list', description: 'List work links of a local item, oldest first: { op: "listWorkLinks", workLinks } (workLinks as in issue_get).', fields: [issueId], map: (args) => ({ command: 'work links', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
   { name: 'issue_history_list', description: 'Change history of a local item: one row per changed field, oldest first, no pages. writeId is the clientWriteId of the write that left the row.', fields: [issueId],
     map: (args) => ({ command: 'work history', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
+  // LIFE-862 — 보관·꺼내기는 LA 와 같은 이름·입력(id). 삭제는 확인 칸(대상 키·접두사를 한 번 더)이 필수이고, 비교는 저장소가 한다.
+  { name: 'issue_archive', description: 'Archive a local item: it leaves default lists, children lists and open counts (only this item — its children stay). issue_get / issue_by_key still read it, with archived: true. Archiving an archived item is refused. Leaves one history row.',
+    fields: [{ name: 'id', type: 'string', required: true, minLength: 1, description: 'Item id (or key).' }, clientWriteId],
+    map: (args) => ({ command: 'work archive', args: [str(args, 'id') ?? ''], flags: flags({ 'write-id': str(args, 'clientWriteId') }) }) },
+  { name: 'issue_unarchive', description: 'Bring an archived local item back to the lists with the same status, order and board/backlog. Unarchiving an item that is not archived is refused. Leaves one history row.',
+    fields: [{ name: 'id', type: 'string', required: true, minLength: 1, description: 'Item id (or key).' }, clientWriteId],
+    map: (args) => ({ command: 'work unarchive', args: [str(args, 'id') ?? ''], flags: flags({ 'write-id': str(args, 'clientWriteId') }) }) },
+  { name: 'issue_delete', description: `Delete a local item for good. ${NO_UNDO} confirmKey must repeat the item key (case-insensitive); otherwise nothing is deleted. Its comments, history, work links and links go with it; linked items get a history row. An item with children (archived ones too) is refused.`,
+    fields: [{ name: 'id', type: 'string', required: true, minLength: 1, description: 'Item id (or key).' }, { name: 'confirmKey', type: 'string', required: true, minLength: 1, description: 'The key of the item to delete, again (e.g. DEMO-3).' }, clientWriteId],
+    map: (args) => ({ command: 'work delete', args: [str(args, 'id') ?? ''], flags: flags({ confirm: str(args, 'confirmKey'), 'write-id': str(args, 'clientWriteId') }) }) },
+  { name: 'space_update', description: 'Rename a local space or change its description. The prefix never changes (item keys stay).',
+    fields: [spaceKey, { name: 'name', type: 'string', minLength: 1, nonBlank: true, description: 'New name, 1..200 characters after trimming.' }, { name: 'description', type: 'string', nullable: true, description: 'New description; null clears it.' }],
+    map: (args) => {
+      if (args.name === undefined && args.description === undefined) return { problem: 'Give at least one of name or description.' }
+      // `none` 은 CLI 의 지움 센티널이다 — MCP 에서는 `null` 만 지운다(issue_update dueAt 과 같은 규칙).
+      if (typeof args.description === 'string' && args.description.toLowerCase() === 'none') return { problem: 'description "none" is ambiguous here; pass null to clear it.' }
+      return { command: 'work space-update', args: [], flags: flags({ space: str(args, 'spaceKey'), name: str(args, 'name'), description: args.description === null ? 'none' : str(args, 'description') }) }
+    } },
+  { name: 'space_archive', description: 'Archive a local space: it leaves space_list and new items cannot be created in it. Its items stay readable (issue_get, issue_by_key, issue_list with its spaceKey).',
+    fields: [spaceKey], map: (args) => ({ command: 'work space-archive', args: [], flags: flags({ space: str(args, 'spaceKey') }) }) },
+  { name: 'space_unarchive', description: 'Bring an archived local space back (space_list with archived only lists them).',
+    fields: [spaceKey], map: (args) => ({ command: 'work space-unarchive', args: [], flags: flags({ space: str(args, 'spaceKey') }) }) },
+  { name: 'space_delete', description: `Delete a local space with every item in it, for good. ${NO_UNDO} confirmPrefix must repeat the space prefix (case-insensitive); otherwise nothing is deleted. Items of other spaces that were linked get a history row. The prefix becomes free again.`,
+    fields: [spaceKey, { name: 'confirmPrefix', type: 'string', required: true, minLength: 1, description: 'The prefix of the space to delete, again (e.g. DEMO).' }, clientWriteId],
+    map: (args) => ({ command: 'work space-delete', args: [], flags: flags({ space: str(args, 'spaceKey'), confirm: str(args, 'confirmPrefix'), 'write-id': str(args, 'clientWriteId') }) }) },
 ]
 
 function inputSchema(tool: Tool): Record<string, unknown> {

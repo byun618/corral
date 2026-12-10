@@ -112,6 +112,7 @@ workContractSuite({
       },
       doneItem: seeded.done,
       spaceCreate: 'on',
+      archiveDelete: 'on',
     }
   },
 })

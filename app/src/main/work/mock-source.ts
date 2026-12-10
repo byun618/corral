@@ -145,6 +145,12 @@ export const MOCK_CAPABILITIES: WorkCapabilities = {
   // LIFE-605 — 질의 검색은 Jira 출처만(모의는 숨김, 계약 묶음이 꺼진 쪽을 본다).
   querySearch: { state: 'hidden' },
   spaceCreate: { state: 'hidden' },
+  // LIFE-862 D1 — 보관·삭제·스페이스 수정은 로컬만. 이 출처는 숨김(그 서비스에서 한다).
+  itemArchive: { state: 'hidden' },
+  itemDelete: { state: 'hidden' },
+  spaceUpdate: { state: 'hidden' },
+  spaceArchive: { state: 'hidden' },
+  spaceDelete: { state: 'hidden' },
 }
 
 const PAIR: Record<WorkRelationKind, WorkRelationKind> = {
@@ -511,6 +517,14 @@ export class MockSource implements WorkSourceClient {
         return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에는 질의 검색이 없습니다.' }) }
       case 'createSpace':
         return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에는 스페이스 만들기가 없습니다.' }) }
+      case 'archiveItem':
+      case 'unarchiveItem':
+      case 'deleteItem':
+      case 'updateSpace':
+      case 'archiveSpace':
+      case 'unarchiveSpace':
+      case 'deleteSpace':
+        return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에는 보관·삭제·스페이스 수정이 없습니다.' }) }
       case 'listHistory': {
         if (this.item(call.itemId) === null) return rejected('없는 작업입니다.')
         return { ok: true, result: { op: 'listHistory', entries: [...(this.state.history[call.itemId] ?? [])] } }

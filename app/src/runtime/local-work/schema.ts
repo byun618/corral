@@ -144,4 +144,13 @@ function upgradeDefaultKinds(db: DatabaseSync): void {
   }
 }
 
-export const LOCAL_MIGRATIONS: LocalMigration[] = [{ up: (db) => db.exec(V1) }, { up: upgradeDefaultKinds }]
+/**
+ * V3 (LIFE-862) — 보관 표시 칸. 일감·스페이스에 `archived_at`(보관한 시각, ISO) — null = 보관 안 됨. 기존 행은 모두 null(보관 안 됨)로 남는다.
+ * 일감을 지우는 연산은 스키마를 바꾸지 않는다(FK `ON DELETE` 없이 저장소가 딸린 행을 먼저 지운다 — 한 트랜잭션).
+ */
+const V3 = `
+ALTER TABLE items ADD COLUMN archived_at TEXT;
+ALTER TABLE spaces ADD COLUMN archived_at TEXT;
+`
+
+export const LOCAL_MIGRATIONS: LocalMigration[] = [{ up: (db) => db.exec(V1) }, { up: upgradeDefaultKinds }, { up: (db) => db.exec(V3) }]

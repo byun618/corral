@@ -437,3 +437,10 @@
 .repo-default-option:hover { background: var(--bg-accent); }
 .repo-default-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .repo-default-option-conn { font-size: 10.5px; color: var(--fg-dim); }
+
+/* LIFE-862 — 스페이스 고치기·보관·삭제 단추 · 보관된 스페이스 */
+.connection-space-actions { display: inline-flex; gap: 10px; font-size: 12px; }
+.connection-link.is-danger { color: var(--st-error); }
+.connection-spaces > .space-edit-form { margin: 6px 0 10px; }
+.connection-space > .space-edit-form { flex: 0 0 100%; margin: 6px 0 10px; }
+.connection-archived-spaces { display: flex; flex-direction: column; margin-top: 12px; }

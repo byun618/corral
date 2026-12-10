@@ -70,12 +70,20 @@ export type ContractTarget = {
    * 있어야 한다 — 만들기가 출처에 닿지 않았음(요청 0)을 센다.
    */
   spaceCreate: 'on' | 'off'
+  /**
+   * 이 출처가 보관·꺼내기·삭제·스페이스 수정을 하는가(LIFE-862 D1 — 로컬만). 묶음은 새 능력 다섯이 이 선언과 같은지 먼저 본다.
+   * 꺼진 출처는 `sourceRequests` 가 있어야 한다 — 새 연산마다 `unsupported` + 사유와 출처 요청 0 을 센다.
+   */
+  archiveDelete: 'on' | 'off'
 }
+
+/** LIFE-862 새 능력 다섯 — 묶음이 한꺼번에 본다. */
+const ARCHIVE_CAPABILITIES = ['itemArchive', 'itemDelete', 'spaceUpdate', 'spaceArchive', 'spaceDelete'] as const
 
 /** 정규형 본문(지원 표 안) — 출처 서식으로 바꿔 두는 출처도 바이트로 되돌려야 하는 꼴. */
 const CANONICAL_BODY = '# 제목\n\n- [ ] 한글 체크\n- [x] 끝\n\n```\n<b>raw</b>\n```\n\n끝 줄'
 
-const CAPABILITY_NAMES: WorkCapabilityName[] = ['placement', 'relations', 'parentChange', 'order', 'cursorPaging', 'conflictCheck', 'comments', 'history', 'workLinkStore', 'spaceCreate']
+const CAPABILITY_NAMES: WorkCapabilityName[] = ['placement', 'relations', 'parentChange', 'order', 'cursorPaging', 'conflictCheck', 'comments', 'history', 'workLinkStore', 'spaceCreate', ...ARCHIVE_CAPABILITIES]
 
 export function workContractSuite({ name, setup }: { name: string; setup: () => Promise<ContractTarget> }): void {
   describe(`작업 계약 묶음 — ${name}`, () => {
@@ -1002,6 +1010,78 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       const again = await send({ op: 'createSpace', name: 'Contract Garden 2', prefix: 'cgdn' })
       expect(again).toMatchObject({ ok: false, error: { kind: 'rejected' } })
       expect((await listSpaces()).spaces).toHaveLength(spaces.length + 1)
+    })
+
+    // LIFE-862 — 맨 끝(켜진 출처는 일감·스페이스를 지운다). 꺼진 출처: 새 연산·보관 읽기마다 unsupported + 사유 · 출처 요청 0 (D1).
+    it('보관·꺼내기·삭제·스페이스 수정(LIFE-862) — 꺼져 있으면 연산마다 unsupported + 사유 · 출처 요청 0, 켜져 있으면 보관 → 기본 목록에서 빠짐 → 꺼냄 → 확인 키로 삭제', async () => {
+      const { space, items, capabilities } = await stage()
+      for (const name of ARCHIVE_CAPABILITIES) expect(capabilities[name].state === 'on' ? 'on' : 'off', name).toBe(target.archiveDelete)
+      const item = items[0]
+      if (item === undefined) throw new Error('no item')
+      const calls: { capability: (typeof ARCHIVE_CAPABILITIES)[number]; call: WorkCall }[] = [
+        { capability: 'itemArchive', call: { op: 'archiveItem', itemId: item.id } },
+        { capability: 'itemArchive', call: { op: 'unarchiveItem', itemId: item.id } },
+        { capability: 'itemArchive', call: { op: 'listItems', spaceKey: space.key, cursor: null, archived: 'only' } },
+        { capability: 'itemDelete', call: { op: 'deleteItem', itemId: item.id, confirmKey: item.key } },
+        { capability: 'spaceUpdate', call: { op: 'updateSpace', spaceKey: space.key, name: 'Renamed by contract' } },
+        { capability: 'spaceArchive', call: { op: 'archiveSpace', spaceKey: space.key } },
+        { capability: 'spaceArchive', call: { op: 'unarchiveSpace', spaceKey: space.key } },
+        { capability: 'spaceArchive', call: { op: 'listSpaces', archived: 'all' } },
+        { capability: 'spaceDelete', call: { op: 'deleteSpace', spaceKey: space.key, confirmPrefix: space.keyPrefix ?? 'X' } },
+      ]
+      if (target.archiveDelete === 'off') {
+        const counter = target.sourceRequests
+        if (counter === undefined) throw new Error('보관·삭제가 꺼진 출처는 sourceRequests 가 있어야 한다')
+        const before = counter()
+        for (const { capability, call } of calls) {
+          const response = await send(call)
+          expect(response, call.op).toMatchObject({ ok: false, error: { kind: 'unsupported', message: `이 출처에는 ${capability} 능력이 없습니다.` } })
+          await expectClosed({ capability: capabilities[capability], call })
+        }
+        expect(counter()).toBe(before)
+        expect((await getItem(item.id)).archived).toBeUndefined()
+        expect((await listAll(space.key)).items.map((entry) => entry.id)).toContain(item.id)
+        return
+      }
+      // 켜짐 — 자식 없는 새 일감으로(무대를 지우지 않게).
+      const created = await okResult({ op: 'createItem', spaceKey: space.key, parentId: null, kindKey: items.find((entry) => entry.parentId === null)?.kind.key ?? 'task', title: 'Contract archive' })
+      if (created.op !== 'createItem') throw new Error(created.op)
+      const fresh = created.item
+      const archived = await okResult({ op: 'archiveItem', itemId: fresh.id })
+      expect(archived).toMatchObject({ op: 'archiveItem', item: { id: fresh.id, archived: true } })
+      expect((await listAll(space.key)).items.map((entry) => entry.id)).not.toContain(fresh.id)
+      expect(await getItem(fresh.id)).toMatchObject({ archived: true })
+      expect(await findByKey(fresh.key)).toMatchObject({ id: fresh.id, archived: true })
+      const only = await okResult({ op: 'listItems', spaceKey: space.key, cursor: null, archived: 'only' })
+      expect(only.op === 'listItems' ? only.items.map((entry) => entry.id) : null).toEqual([fresh.id])
+      expect(await send({ op: 'archiveItem', itemId: fresh.id })).toMatchObject({ ok: false, error: { kind: 'rejected', message: `${fresh.key} 은(는) 이미 보관된 작업입니다.` } })
+      await okResult({ op: 'unarchiveItem', itemId: fresh.id })
+      expect((await listAll(space.key)).items.map((entry) => entry.id)).toContain(fresh.id)
+      expect(await send({ op: 'deleteItem', itemId: fresh.id, confirmKey: 'WRONG-1' })).toMatchObject({ ok: false, error: { kind: 'rejected', message: `확인 키가 지울 작업의 키(${fresh.key})와 다릅니다 — 아무것도 지우지 않았습니다.` } })
+      expect((await getItem(fresh.id)).id).toBe(fresh.id)
+      expect(await okResult({ op: 'deleteItem', itemId: fresh.id, confirmKey: fresh.key })).toEqual({ op: 'deleteItem', itemId: fresh.id, key: fresh.key })
+      expect(await findByKey(fresh.key)).toBeNull()
+      expect(await send({ op: 'getItem', itemId: fresh.id })).toMatchObject({ ok: false, error: { kind: 'rejected', message: '없는 작업입니다.' } })
+      // 스페이스 — 이 묶음에서 만든 스페이스로(무대 스페이스는 두고).
+      const made = await okResult({ op: 'createSpace', name: 'Contract Trash', prefix: 'CTRASH' })
+      if (made.op !== 'createSpace') throw new Error(made.op)
+      const trash = made.space
+      const summarySpaces = () => target.service.settings().connections.find((connection) => connection.id === target.connectionId)?.spaces?.map((entry) => entry.name) ?? []
+      expect(await okResult({ op: 'updateSpace', spaceKey: trash.key, name: 'Contract Bin' })).toMatchObject({ op: 'updateSpace', space: { key: trash.key, name: 'Contract Bin', keyPrefix: 'CTRASH' } })
+      expect(summarySpaces()).toContain('Contract Bin')
+      await okResult({ op: 'archiveSpace', spaceKey: trash.key })
+      expect((await listSpaces()).spaces.map((entry) => entry.key)).not.toContain(trash.key)
+      expect(summarySpaces()).not.toContain('Contract Bin')
+      const archivedSpaces = await okResult({ op: 'listSpaces', archived: 'only' })
+      expect(archivedSpaces.op === 'listSpaces' ? archivedSpaces.spaces.map((entry) => ({ key: entry.key, archived: entry.archived })) : null).toEqual([{ key: trash.key, archived: true }])
+      // 보관 목록 읽기가 연결의 스페이스 목록(설정 상태)을 덮지 않는다.
+      expect(summarySpaces()).not.toContain('Contract Bin')
+      await okResult({ op: 'unarchiveSpace', spaceKey: trash.key })
+      expect((await listSpaces()).spaces.map((entry) => entry.key)).toContain(trash.key)
+      expect(await send({ op: 'deleteSpace', spaceKey: trash.key, confirmPrefix: 'OTHER' })).toMatchObject({ ok: false, error: { kind: 'rejected', message: '확인 접두사가 지울 스페이스의 접두사(CTRASH)와 다릅니다 — 아무것도 지우지 않았습니다.' } })
+      expect(await okResult({ op: 'deleteSpace', spaceKey: trash.key, confirmPrefix: 'ctrash' })).toEqual({ op: 'deleteSpace', spaceKey: trash.key, removedItems: [] })
+      expect((await listSpaces()).spaces.map((entry) => entry.key)).not.toContain(trash.key)
+      expect(summarySpaces()).not.toContain('Contract Bin')
     })
   })
 }

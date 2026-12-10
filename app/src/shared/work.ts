@@ -54,6 +54,15 @@ export type WorkCapabilities = {
   querySearch: WorkCapability
   /** 스페이스 만들기(LIFE-860) — 연산 `createSpace`. 로컬만 켜짐, LA·Jira 는 숨김(스페이스는 그 서비스에서 만든다). */
   spaceCreate: WorkCapability
+  /**
+   * 보관·꺼내기·삭제·스페이스 수정(LIFE-862) — 연산 `archiveItem`·`unarchiveItem`(+ 보관 목록 읽기) · `deleteItem` · `updateSpace` · `archiveSpace`·`unarchiveSpace`(+ 보관 스페이스 읽기) · `deleteSpace`.
+   * 로컬만 켜짐, LA·Jira·모의는 숨김(D1 — 그 서비스에서 한다).
+   */
+  itemArchive: WorkCapability
+  itemDelete: WorkCapability
+  spaceUpdate: WorkCapability
+  spaceArchive: WorkCapability
+  spaceDelete: WorkCapability
 }
 
 /**
@@ -81,7 +90,16 @@ export type WorkSpace = {
    * 칸이 없으면 모른다(LA·Jira·모의).
    */
   keyPrefix?: string
+  /** 보관된 스페이스(LIFE-862) — 보관 포함 읽기(`listSpaces` `archived: 'all'|'only'`)에서만 나온다. 칸이 없으면 보관 안 됨. */
+  archived?: boolean
 }
+
+/**
+ * 보관 읽기 선택(LIFE-862) — `exclude` = 보관 빼고(기본), `only` = 보관만, `all` = 전부. LA `issue_list` 의 `archived` 와 같은 값.
+ * `exclude` 가 아닌 값은 능력(`listItems` → `itemArchive`, `listSpaces` → `spaceArchive`)이 켜져 있어야 한다.
+ */
+export const WORK_ARCHIVED_FILTERS = ['exclude', 'only', 'all'] as const
+export type WorkArchivedFilter = (typeof WORK_ARCHIVED_FILTERS)[number]
 
 /** 스페이스에서 실제로 쓰는 능력 — 연결에서 켜진 능력만 스페이스 칸이 좁힌다. 화면·main 이 같은 규칙을 쓴다. */
 export function spaceCapabilities({ capabilities, space }: { capabilities: WorkCapabilities; space: { capabilities: WorkSpaceCapabilities } | null }): WorkCapabilities {
@@ -190,6 +208,13 @@ export type WorkItem = {
   bodyLock: string | null
   /** 본문을 고쳐 저장하면 바뀌는 모양의 안내(LIFE-605 R4-B — Jira 의 빈 문단 간격). 화면은 편집하는 동안 보인다. 없으면 바뀌는 것이 없다. */
   bodySaveNote?: string
+  /** 보관된 일감(LIFE-862) — 기본 목록에서 빠지고 단건(`getItem`·`findByKey`)·보관 목록에서는 이 표지와 함께 온다. 칸이 없으면 보관 안 됨. */
+  archived?: boolean
+  /**
+   * 출처가 그 일감을 만든 시각(ISO, LIFE-862 C8ⓐ) — 키로 남긴 활동 기록을 이 시각과 견줘, 지운 옛 일감(같은 키)의 기록이 새 일감에 붙지 않게 한다.
+   * 출처가 주지 않으면 칸이 없다(그때는 거르지 않는다).
+   */
+  createdAt?: string
 }
 
 export type WorkComment = { id: string; author: string | null; body: string; createdAt: string }
@@ -198,7 +223,7 @@ export type WorkComment = { id: string; author: string | null; body: string; cre
 export type WorkFieldPatch = { title?: string; body?: string; priority?: WorkPriority | null; dueAt?: string | null }
 
 /** 이력에 나오는 칸 — 출처 이력(E8)과 corral 활동 기록이 같이 쓴다. */
-export const WORK_HISTORY_FIELDS = ['status', 'title', 'body', 'priority', 'dueAt', 'placement', 'parent', 'relation', 'child'] as const
+export const WORK_HISTORY_FIELDS = ['status', 'title', 'body', 'priority', 'dueAt', 'placement', 'parent', 'relation', 'child', 'archive'] as const
 export type WorkHistoryField = (typeof WORK_HISTORY_FIELDS)[number]
 
 /**
@@ -247,7 +272,11 @@ export type WorkActivityChange =
  */
 export type WorkActivityRecord = { id: string; connectionId: string; itemId: string; at: number; writeId: string; change: WorkActivityChange; itemKey?: string; eventKey?: string }
 
-export type WorkActivityQuery = { connectionId: string; itemId: string; itemKey?: string }
+/**
+ * `itemCreatedAt` (LIFE-862 C8ⓐ) — 그 일감을 출처가 만든 시각(`WorkItem.createdAt`). 주면 **키로 남긴 기록** 중 이 시각보다 앞선 것은 그 일감 것이 아니다
+ * (같은 키를 쓰던 지운 옛 일감의 기록 — 앱 밖(CLI)에서 지워 main 이 못 지운 것도). 작업 id 로 남긴 기록은 보지 않는다(id 는 다시 쓰이지 않는다).
+ */
+export type WorkActivityQuery = { connectionId: string; itemId: string; itemKey?: string; itemCreatedAt?: string }
 export type WorkActivityResult = { ok: true; records: WorkActivityRecord[] } | { ok: false; error: WorkError }
 
 /** 저장 충돌(E7) — 서버의 지금 작업과, 아는 경우 마지막으로 바꾼 쪽. 화면은 연 시점 값과 칸별로 비교해 「어떤 칸」 을 계산한다. */
@@ -287,9 +316,11 @@ export const WORK_CREATE_FIELDS_MAX = 50
 
 /** 출처에 보내는 연산 하나 — 연결·요청 id 는 바깥 봉투(`WorkRequest`)가 든다. */
 export type WorkCall =
-  | { op: 'listSpaces' }
+  /** `archived` — 보관 스페이스 읽기 선택(LIFE-862). 없으면 `exclude`. */
+  | { op: 'listSpaces'; archived?: WorkArchivedFilter }
   | { op: 'listStatuses'; spaceKey: string }
-  | { op: 'listItems'; spaceKey: string; cursor: string | null }
+  /** `archived` — 보관 일감 읽기 선택(LIFE-862). 없으면 `exclude`(보관 일감 빠짐). */
+  | { op: 'listItems'; spaceKey: string; cursor: string | null; archived?: WorkArchivedFilter }
   | { op: 'getItem'; itemId: string }
   /** 키로 작업 하나 찾기 (E2 · LIFE-601) — 스페이스 무관. 키 모양 판별은 화면이 descriptor 의 `keyPattern` 으로만 한다. */
   | { op: 'findByKey'; key: string }
@@ -336,6 +367,27 @@ export type WorkCall =
    * 검사(모양·예약·대소문자 무시 유일·이름 길이)는 출처가 하고 어긋나면 `rejected` — 렌더러 손검증은 글인지·길이 상한만 본다.
    */
   | { op: 'createSpace'; name: string; prefix: string }
+  /**
+   * 일감 보관·꺼내기(LIFE-862) — 능력 `itemArchive`. 그 일감만(자식은 그대로 — D3). 이미 보관된 것을 보관·안 보관된 것을 꺼내기는 거절(`rejected`).
+   * 꺼내면 원래 자리(rank·배치·상태)로 돌아온다.
+   */
+  | { op: 'archiveItem'; itemId: string }
+  | { op: 'unarchiveItem'; itemId: string }
+  /**
+   * 일감 삭제(LIFE-862) — 능력 `itemDelete`. **되돌릴 수 없다.** `confirmKey` 는 대상 일감의 키를 한 번 더 — 다르면 거절, 아무것도 안 지움(D6).
+   * 자식이 있으면(보관된 자식 포함) 거절(D2). 코멘트·변경 기록·작업 링크·연결(양쪽)이 같이 사라지고, 상대 일감에는 연결 제거 이력이 남는다.
+   */
+  | { op: 'deleteItem'; itemId: string; confirmKey: string }
+  /** 스페이스 수정(LIFE-862) — 능력 `spaceUpdate`. 이름·설명만(접두사는 바꾸지 않는다 — D7). 보낸 칸만 바꾼다, `description: null` = 지움. */
+  | { op: 'updateSpace'; spaceKey: string; name?: string; description?: string | null }
+  /** 스페이스 보관·꺼내기(LIFE-862) — 능력 `spaceArchive`. 보관된 스페이스는 기본 목록에서 빠지고 새 일감을 받지 않는다. 안의 일감은 그대로 읽힌다. */
+  | { op: 'archiveSpace'; spaceKey: string }
+  | { op: 'unarchiveSpace'; spaceKey: string }
+  /**
+   * 스페이스 삭제(LIFE-862) — 능력 `spaceDelete`. **되돌릴 수 없다.** 안의 상태·종류·일감(과 각 일감의 딸린 행)이 같이 사라진다(D4).
+   * `confirmPrefix` 는 그 스페이스의 접두사를 한 번 더(대소문자 무시) — 다르면 거절, 아무것도 안 지움(D6). 지운 접두사는 다시 쓸 수 있다(D5).
+   */
+  | { op: 'deleteSpace'; spaceKey: string; confirmPrefix: string }
 
 export type WorkOp = WorkCall['op']
 
@@ -365,6 +417,12 @@ export type WorkResult =
   /** 그 작업의 출처 링크 목록 전체(LA 응답 그대로 — 다른 machine 의 행 포함). */
   | { op: 'saveWorkLink' | 'removeWorkLink'; workLinks: WorkLinkRecord[] }
   | { op: 'createSpace'; space: WorkSpace }
+  | { op: 'archiveItem' | 'unarchiveItem'; item: WorkItem }
+  /** 지운 일감의 id·키 — main 이 그 일감의 활동 기록을 지운다(C8ⓐ). */
+  | { op: 'deleteItem'; itemId: string; key: string }
+  | { op: 'updateSpace' | 'archiveSpace' | 'unarchiveSpace'; space: WorkSpace }
+  /** 지운 스페이스 키와 같이 지운 일감의 id·키 — main 이 설정의 그 스페이스 키와 일감 활동 기록을 지운다(C8ⓐⓑ). */
+  | { op: 'deleteSpace'; spaceKey: string; removedItems: { id: string; key: string }[] }
 
 /**
  * 오류 분류. 연결 상태를 바꾸는 것은 앞의 다섯(K2): 인증 실패 · 권한 부족 · 네트워크(연결 실패·DNS·시간 초과·5xx) · 키체인 · 저장 충돌.
@@ -526,6 +584,7 @@ export function connectionStatusOf(kind: WorkErrorKind): Exclude<WorkConnectionS
 export function capabilityOf(call: WorkCall): WorkCapabilityName | null {
   switch (call.op) {
     case 'listSpaces':
+      return (call.archived ?? 'exclude') === 'exclude' ? null : 'spaceArchive'
     case 'listStatuses':
     case 'getItem':
     case 'findByKey':
@@ -561,6 +620,18 @@ export function capabilityOf(call: WorkCall): WorkCapabilityName | null {
       return 'workLinkStore'
     case 'createSpace':
       return 'spaceCreate'
+    case 'archiveItem':
+    case 'unarchiveItem':
+      return 'itemArchive'
+    case 'deleteItem':
+      return 'itemDelete'
+    case 'updateSpace':
+      return 'spaceUpdate'
+    case 'archiveSpace':
+    case 'unarchiveSpace':
+      return 'spaceArchive'
+    case 'deleteSpace':
+      return 'spaceDelete'
   }
 }
 
@@ -573,6 +644,8 @@ export function capabilitiesOf(call: WorkCall): WorkCapabilityName[] {
   if (call.op === 'createItem' && call.placement !== undefined) list.push('placement')
   // 갈래를 실은 상태 변경 — 갈래 고르기 능력이 꺼진 출처에 보내지 않는다(LIFE-605 C4⑥).
   if (call.op === 'changeStatus' && call.resolution !== undefined && call.resolution !== null) list.push('resolution')
+  // 보관 일감 읽기(LIFE-862) — 보관 능력이 꺼진 출처에 보관 목록을 묻지 않는다.
+  if (call.op === 'listItems' && (call.archived ?? 'exclude') !== 'exclude') list.push('itemArchive')
   return list
 }
 
@@ -612,6 +685,8 @@ export const WORK_TITLE_MAX = 500
  */
 export const WORK_SPACE_NAME_INPUT_MAX = 1000
 export const WORK_SPACE_PREFIX_INPUT_MAX = 64
+/** 스페이스 설명 손검증 상한(LIFE-862) — 출처 규칙(로컬 1,000자)은 출처가 `rejected` 로 거절한다. */
+export const WORK_SPACE_DESCRIPTION_INPUT_MAX = 4000
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?Z$/
 
 /** 필드 부분 수정 손검증 — 모르는 칸·빈 수정은 null. 제목은 비면 안 되고, 마감은 UTC ISO 또는 null. */
@@ -763,19 +838,49 @@ export function createFieldsProblem({ call, meta }: { call: Extract<WorkCall, { 
   return null
 }
 
+/** 칸이 `allowed` 안에만 있는가(LIFE-862 새 연산) — 모르는 칸은 거절한다(조용히 버리지 않는다). 값이 `undefined` 인 칸은 없는 칸(IPC 빈 자리). */
+function onlyKeys({ value, allowed }: { value: Record<string, unknown>; allowed: readonly string[] }): boolean {
+  return Object.keys(value).every((key) => value[key] === undefined || key === 'op' || allowed.includes(key))
+}
+
+/** 보관 읽기 선택 — 없으면 undefined(= exclude), 모르는 값은 null. */
+function readArchivedFilter(value: unknown): WorkArchivedFilter | undefined | null {
+  return value === undefined ? undefined : pick(WORK_ARCHIVED_FILTERS, value)
+}
+
+/** 스페이스 수정 손검증(LIFE-862) — 이름·설명만, 하나 이상. 이름은 글·상한 안(빈 이름은 출처가 이유 문구로 거절), 설명은 글·null·상한 안. 접두사 칸은 모르는 칸이라 거절(D7). */
+function readUpdateSpaceCall(value: Record<string, unknown>): Extract<WorkCall, { op: 'updateSpace' }> | null {
+  if (!onlyKeys({ value, allowed: ['spaceKey', 'name', 'description'] }) || !isNonEmpty(value.spaceKey)) return null
+  const call: Extract<WorkCall, { op: 'updateSpace' }> = { op: 'updateSpace', spaceKey: value.spaceKey }
+  if (value.name !== undefined) {
+    if (!isString(value.name) || value.name.length > WORK_SPACE_NAME_INPUT_MAX) return null
+    call.name = value.name
+  }
+  if (value.description !== undefined) {
+    if (!isNullableString(value.description) || (value.description !== null && value.description.length > WORK_SPACE_DESCRIPTION_INPUT_MAX)) return null
+    call.description = value.description
+  }
+  return call.name === undefined && call.description === undefined ? null : call
+}
+
 export function readWorkCall(value: unknown): WorkCall | null {
   if (!isRecord(value)) return null
   const op = value.op
   const itemId = value.itemId
   const ifVersion = value.ifVersion ?? null
   switch (op) {
-    case 'listSpaces':
-      return { op }
+    case 'listSpaces': {
+      const archived = readArchivedFilter(value.archived)
+      if (archived === null) return null
+      return archived === undefined ? { op } : { op, archived }
+    }
     case 'listStatuses':
       return isNonEmpty(value.spaceKey) ? { op, spaceKey: value.spaceKey } : null
     case 'listItems': {
       const cursor = value.cursor ?? null
-      return isNonEmpty(value.spaceKey) && isNullableString(cursor) ? { op, spaceKey: value.spaceKey, cursor } : null
+      const archived = readArchivedFilter(value.archived)
+      if (archived === null || !isNonEmpty(value.spaceKey) || !isNullableString(cursor)) return null
+      return archived === undefined ? { op, spaceKey: value.spaceKey, cursor } : { op, spaceKey: value.spaceKey, cursor, archived }
     }
     case 'getItem':
     case 'listTransitions':
@@ -831,6 +936,20 @@ export function readWorkCall(value: unknown): WorkCall | null {
       return isString(value.name) && value.name.length <= WORK_SPACE_NAME_INPUT_MAX && isString(value.prefix) && value.prefix.length <= WORK_SPACE_PREFIX_INPUT_MAX
         ? { op, name: value.name, prefix: value.prefix }
         : null
+    case 'archiveItem':
+    case 'unarchiveItem':
+      return onlyKeys({ value, allowed: ['itemId'] }) && isNonEmpty(itemId) ? { op, itemId } : null
+    case 'deleteItem':
+      return onlyKeys({ value, allowed: ['itemId', 'confirmKey'] }) && isNonEmpty(itemId) && isNonEmpty(value.confirmKey) && value.confirmKey.length <= 64 ? { op, itemId, confirmKey: value.confirmKey } : null
+    case 'updateSpace':
+      return readUpdateSpaceCall(value)
+    case 'archiveSpace':
+    case 'unarchiveSpace':
+      return onlyKeys({ value, allowed: ['spaceKey'] }) && isNonEmpty(value.spaceKey) ? { op, spaceKey: value.spaceKey } : null
+    case 'deleteSpace':
+      return onlyKeys({ value, allowed: ['spaceKey', 'confirmPrefix'] }) && isNonEmpty(value.spaceKey) && isNonEmpty(value.confirmPrefix) && value.confirmPrefix.length <= WORK_SPACE_PREFIX_INPUT_MAX
+        ? { op, spaceKey: value.spaceKey, confirmPrefix: value.confirmPrefix }
+        : null
     default:
       return null
   }
@@ -839,7 +958,11 @@ export function readWorkCall(value: unknown): WorkCall | null {
 export function readWorkActivityQuery(value: unknown): WorkActivityQuery | null {
   if (!isRecord(value) || !isNonEmpty(value.connectionId) || !isNonEmpty(value.itemId)) return null
   if (value.itemKey !== undefined && !(isNonEmpty(value.itemKey) && value.itemKey.length <= 64)) return null
-  return value.itemKey === undefined ? { connectionId: value.connectionId, itemId: value.itemId } : { connectionId: value.connectionId, itemId: value.itemId, itemKey: value.itemKey }
+  if (value.itemCreatedAt !== undefined && !(isNonEmpty(value.itemCreatedAt) && value.itemCreatedAt.length <= 64 && !Number.isNaN(Date.parse(value.itemCreatedAt)))) return null
+  const query: WorkActivityQuery = { connectionId: value.connectionId, itemId: value.itemId }
+  if (value.itemKey !== undefined) query.itemKey = value.itemKey
+  if (value.itemCreatedAt !== undefined) query.itemCreatedAt = value.itemCreatedAt
+  return query
 }
 
 export function readWorkRequest(value: unknown): WorkRequest | null {

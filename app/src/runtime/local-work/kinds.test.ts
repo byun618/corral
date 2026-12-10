@@ -22,8 +22,9 @@ function tempFile(): string {
   return path.join(dir, 'corral-local.sqlite')
 }
 
-function open({ file, v1Only = false }: { file: string; v1Only?: boolean }): { db: LocalDb; store: LocalWorkStore } {
-  const db = openLocalDb({ file, migrations: v1Only ? LOCAL_MIGRATIONS.slice(0, 1) : LOCAL_MIGRATIONS })
+/** `upTo` — 그 판까지만 올린다(LIFE-862 가 V3 를 더해 V2 시험은 V2 까지만 연다). 없으면 전부. */
+function open({ file, v1Only = false, upTo }: { file: string; v1Only?: boolean; upTo?: number }): { db: LocalDb; store: LocalWorkStore } {
+  const db = openLocalDb({ file, migrations: v1Only ? LOCAL_MIGRATIONS.slice(0, 1) : LOCAL_MIGRATIONS.slice(0, upTo ?? LOCAL_MIGRATIONS.length) })
   dbs.push(db)
   return { db, store: new LocalWorkStore({ db: db.db, deviceId: db.deviceId }) }
 }
@@ -118,6 +119,8 @@ const ALL_KINDS_SQL = 'SELECT id, space_id, key, label, child_kinds, position FR
 function v1Fixture(file: string): { oldSpace: string; variants: Record<string, string> } {
   const { db, store } = open({ file, v1Only: true })
   expect(rows({ db: db.db, sql: 'PRAGMA user_version' })[0]?.user_version).toBe(1)
+  // 지금 저장소 코드는 V3 보관 칸(LIFE-862)을 읽는다 — 심는 동안만 그 칸을 붙였다가 닫기 전에 떼어 V1 모양으로 되돌린다.
+  db.db.exec('ALTER TABLE items ADD COLUMN archived_at TEXT; ALTER TABLE spaces ADD COLUMN archived_at TEXT')
   const oldSpace = space({ store, prefix: 'OLD' })
   plantKinds({ db: db.db, spaceKey: oldSpace, kinds: oldKindRows(oldSpace) })
   const epic = create({ store, input: { spaceKey: oldSpace, kindKey: 'epic' } })
@@ -132,6 +135,7 @@ function v1Fixture(file: string): { oldSpace: string; variants: Record<string, s
   change({ spaceKey: variants.position ?? '', edit: (kinds) => kinds.map((kind) => (kind.key === 'bug' ? { ...kind, position: 3 } : kind)) })
   change({ spaceKey: variants.extraRow ?? '', edit: (kinds) => [...kinds, { id: `${variants.extraRow}-story`, key: 'story', label: '스토리', childKinds: '[]', position: 3 }] })
   change({ spaceKey: variants.key ?? '', edit: (kinds) => kinds.map((kind) => (kind.key === 'bug' ? { ...kind, key: 'defect' } : kind)) })
+  db.db.exec('ALTER TABLE items DROP COLUMN archived_at; ALTER TABLE spaces DROP COLUMN archived_at')
   db.db.close()
   return { oldSpace, variants }
 }
@@ -158,7 +162,7 @@ describe('LIFE-897 C4 이전 V2 — 옛 기본값 그대로인 스페이스만 �
     expect(before.items.filter((item) => item.parent_id !== null)).toHaveLength(2)
     expect(Number(before.changes[0]?.n)).toBeGreaterThan(0)
 
-    const { db } = open({ file })
+    const { db } = open({ file, upTo: 2 })
     expect(rows({ db: db.db, sql: 'PRAGMA user_version' })[0]?.user_version).toBe(2)
     expect(rows({ db: db.db, sql: KIND_ROWS_SQL, params: [oldSpace] })).toEqual(NEW_KIND_ROWS)
     const upgraded = rows({ db: db.db, sql: 'SELECT id, key FROM kinds WHERE space_id = ? ORDER BY position', params: [oldSpace] })
@@ -186,8 +190,11 @@ describe('LIFE-897 C4 이전 V2 — 옛 기본값 그대로인 스페이스만 �
   it('ⓕ V2 가 중간에 던지면 열기는 거절되고 user_version 1·kinds 3행·기존 id 그대로·checkpoint 0', () => {
     const file = tempFile()
     const v1 = open({ file, v1Only: true })
+    // 심는 동안만 V3 보관 칸을 붙인다(v1Fixture 와 같은 까닭).
+    v1.db.db.exec('ALTER TABLE items ADD COLUMN archived_at TEXT; ALTER TABLE spaces ADD COLUMN archived_at TEXT')
     const spaceKeys = [space({ store: v1.store, prefix: 'ONE' }), space({ store: v1.store, prefix: 'TWO' })]
     for (const spaceKey of spaceKeys) plantKinds({ db: v1.db.db, spaceKey, kinds: oldKindRows(spaceKey) })
+    v1.db.db.exec('ALTER TABLE items DROP COLUMN archived_at; ALTER TABLE spaces DROP COLUMN archived_at')
     v1.db.db.close()
     const [first, second] = LOCAL_MIGRATIONS
     if (first === undefined || second === undefined) throw new Error('migrations')

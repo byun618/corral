@@ -11,7 +11,7 @@ description: >-
 # Design — Brief (Claude Design에 줄 브리프)
 
 디자인은 **Claude Design(claude.ai/design)에서** 그린다. 이 스킬은 *그리기 직전의 입력*을 만든다 — 산출물 하나,
-`corral-specs/LIFE-NNN-<슬러그>/design-brief.md`(붙여넣기용). cpm-macro `design-brief`를 corral(단일 표면 =
+`corral-specs/CORR-NNN-<슬러그>/design-brief.md`(붙여넣기용). cpm-macro `design-brief`를 corral(단일 표면 =
 **Electron 데스크톱 앱**)에 맞게 축소·조정한 것 — `_canon`(캐논 마스터)·`design-screens.md`(누적 마스터 스펙)는
 corral엔 아직 화면이 몇 개 안 되고 다회차 병합 수요가 없어 **뺐다** (2026-09-13 판단, 필요해지면 나중에 추가).
 
@@ -20,11 +20,11 @@ corral엔 아직 화면이 몇 개 안 되고 다회차 병합 수요가 없어 
 
 ## Phase 0 — 컨텍스트
 
-1. **LIFE-N 확정**(미명시면 1번 묻기). 작업 브랜치·worktree 가 있으면 그 안에서 진행(`task-start` 로 이미 파둔 것 전제).
+1. **일감 키(CORR-N) 확정**(미명시면 1번 묻기). 작업 브랜치·worktree 가 있으면 그 안에서 진행(`task-start` 로 이미 파둔 것 전제).
 2. **선행 게이트**: `corral-specs/app-screens.md`(현재 화면 인벤토리 — 화면 목록·상태·버튼·데이터)가 없으면 브리프
    직행 X → 사용자와 먼저 정리해 커밋. 있으면 통과. 화면 인벤토리 없이 쓴 브리프는 corral에 없는 구조
    (예: 서버형 대시보드, 브라우저 탭)가 돌아온다.
-3. **분석 문서가 있으면 인용**: `corral-specs/LIFE-NNN-*/00-analysis.md`(모르는 것 목록)가 이미 있으면 그걸 브리프
+3. **분석 문서가 있으면 인용**: `corral-specs/CORR-NNN-*/00-analysis.md`(모르는 것 목록)가 이미 있으면 그걸 브리프
    근거로 쓴다 — 없으면 이 스킬이 브리프를 쓰기 전에 최소한 "이 화면이 왜 필요한가"를 사용자와 확인한다.
 
 ## Phase 1 — 그라운딩 (브리프 전 항상)
@@ -47,7 +47,7 @@ corral엔 아직 화면이 몇 개 안 되고 다회차 병합 수요가 없어 
 
 ## Phase 2 — 브리프 작성 (6섹션 골격)
 
-`corral-specs/LIFE-NNN-<슬러그>/design-brief.md` — 헤더에 *"Claude Design에 붙여넣는 브리프, 산출물은
+`corral-specs/CORR-NNN-<슬러그>/design-brief.md` — 헤더에 *"Claude Design에 붙여넣는 브리프, 산출물은
 design-intake로 corral-specs/ 이관"* 명시:
 
 1. **제품 컨텍스트** — herdr 기반 AI 워크스페이스의 **설치형 Electron 데스크톱 앱**(단일 창). **고정
@@ -65,7 +65,7 @@ design-intake로 corral-specs/ 이관"* 명시:
    *"이런 게 걱정된다 · 이건 못 바꾼다(화면 계층·어댑터 경계) — 풀어서 2~3안 제안해달라"*. 코디네이터가
    떠올린 해법은 **브리프에 넣지 않는다**. 예시 스크린샷이 도움될 화면이면 여기서 "예시 스크린샷을
    함께 보내주시면 좋습니다"를 사용자에게 명시적으로 요청한다.
-6. **범위 밖 (안 그림)** — 별도 Step/LIFE로 분리할 것.
+6. **범위 밖 (안 그림)** — 별도 일감으로 분리할 것.
 
 ## 핸드오프 형식 계약 (FORWARD — ★형식 권위)
 
@@ -88,8 +88,8 @@ design-intake로 corral-specs/ 이관"* 명시:
 
 ## Phase 3 — 매듭
 
-- 브리프 커밋(작업 브랜치, `design(LIFE-NNN): brief`).
-- 채팅에 **요약 표**(화면 A/B/C + 핵심 디자인 질문) + "이 파일을 Claude Design `tickets/LIFE-NNN/brief.md`로
+- 브리프 커밋(작업 브랜치, `design(CORR-NNN): brief`).
+- 채팅에 **요약 표**(화면 A/B/C + 핵심 디자인 질문) + "이 파일을 Claude Design `tickets/CORR-NNN/brief.md`로
   붙여넣기" 안내.
 - **왕복**: 디자인이 돌아와 리뷰 후 수정이 필요하면 같은 파일에 `## 수정 요청 N (날짜)` 절을 append해 다시
   붙여넣기용으로 준다 — IPC 타입 이름·화면 계층이 코드와 어긋난 것 / herdr 타입이 UI 층으로 새어나온 것 /

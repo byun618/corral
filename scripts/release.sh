@@ -545,7 +545,7 @@ fi
 
 if [ -n "$UNREC" ]; then
   if [ "$STAGE" = premerge ] && [ "$DRY_RUN" != 1 ]; then
-    die "기록 없는 merge 가 있다 — 그 PR 은 출고 집합 밖이라 출고하지 않음(LA 전이·head 처리에서 빠진다). 어느 PR 인지 보고 그 PR 을 gather 로 다시 모은 뒤 ship:$UNREC${NL}$(shq "$SCRIPT_DIR/release.sh") gather --prs '<그 PR 번호>'$RARGS" 2 # guard:unrecorded
+    die "기록 없는 merge 가 있다 — 그 PR 은 출고 집합 밖이라 출고하지 않음(트래커 완료 전이·head 처리에서 빠진다). 어느 PR 인지 보고 그 PR 을 gather 로 다시 모은 뒤 ship:$UNREC${NL}$(shq "$SCRIPT_DIR/release.sh") gather --prs '<그 PR 번호>'$RARGS" 2 # guard:unrecorded
   fi
   note "⚠ 기록 없는 merge — 어느 PR 인지 보고 그 PR 을 gather 로 다시 모으면 출고 집합에 들어간다:$UNREC"
 fi
@@ -772,4 +772,4 @@ fi
 [ -z "$UNRESOLVED" ] || die "출고 $TAG 는 끝났다(태그·Release$([ "$SKIP_BUILD" = 1 ] || echo "·dmg")$([ "$SKIP_APK" = 1 ] || echo "·APK")$([ "$SKIP_BUILD" = 1 ] || echo "·올리기")). 그런데 $(unresolved_msg)" 13
 APK_LATER=""; [ "$SKIP_APK" = 0 ] || APK_LATER=" — --skip-apk 였으니 APK 를 먼저 만든다"
 echo "✔ 출고 $TAG —$(echo "$RECORD" | awk '{printf " #%s", $1}')"
-echo "□ 다음: ① 출고된 PR 의 LIFE 일감마다 LA '완료' 전이 ② dmg 설치(app/INSTALL.md 「설치」) ③ 폰 APK 덮어 설치 scripts/release-apk-install.sh --serial <폰 시리얼> --apk $OUT_DIR/corral-mobile-$VER.apk (서명 대조 뒤 install -r$APK_LATER) ④ release 브랜치·worktree 정리 $(shq "$SCRIPT_DIR/release.sh") finish$RARGS ⑤ 남은 로컬 정리 scripts/task-finish.sh <LIFE-NNN-슬러그>"
+echo "□ 다음: ① 출고된 PR 의 일감마다 트래커(corral 로컬) '완료' 전이 ② dmg 설치(app/INSTALL.md 「설치」) ③ 폰 APK 덮어 설치 scripts/release-apk-install.sh --serial <폰 시리얼> --apk $OUT_DIR/corral-mobile-$VER.apk (서명 대조 뒤 install -r$APK_LATER) ④ release 브랜치·worktree 정리 $(shq "$SCRIPT_DIR/release.sh") finish$RARGS ⑤ 남은 로컬 정리 scripts/task-finish.sh <CORR-NNN-슬러그>"

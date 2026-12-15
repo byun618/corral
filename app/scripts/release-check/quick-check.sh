@@ -261,7 +261,8 @@ IFS= read -r -d '' PATS <<'P' || true
 home-path	/Users/[A-Za-z]
 home-tilde	~/[A-Za-z.]
 home-var	\$\{?HOME\}?/[A-Za-z0-9._-]
-specs-raw	corral-specs/(LIFE|CORR)-[0-9]
+specs-raw	corral-specs/LIFE-[0-9]
+specs-raw-corr	corral-specs/CORR-[0-9]
 raw-tool-path	raw/(claude|codex|grok|coordinator|review|start)/[A-Za-z0-9]
 uuid	[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 corral-id	(run|task|ctx|msg)_[0-9a-f]{12}
@@ -308,7 +309,7 @@ PCS="$OUT/leak-positive-sample.txt"; : > "$PCS"
 add() { printf 'sample:%s\t%s\n' "$1" "$2" >> "$PCS"; }
 # 표본은 조각을 이어 만든다 — 이 파일 자체가 공개 레포에 들어가므로 완성된 표본 문자열을 적지 않는다(적으면 1 의 스캔에 자기가 걸린다)
 H8=0123abcd
-add home-path "see /Users""/someone/x"; add home-tilde "see ~""/repos/x"; add specs-raw "corral-specs/LIFE-""123-x/raw"
+add home-path "see /Users""/someone/x"; add home-tilde "see ~""/repos/x"; add specs-raw "corral-specs/LIFE-""123-x/raw"; add specs-raw-corr "corral-specs/CORR-""123-x/raw"
 add raw-tool-path "raw/claude""/DONE.md"; add uuid "$H8-${H8:0:4}-${H8:4:4}-${H8:0:4}-$H8${H8:0:4}"; add corral-id "ctx_""$H8${H8:0:4}"
 add handle "t1.ey""JABCDEFGHIJKLMNOPQRSTUVWXYZ"; add home-env "$HOME""/x"; add home-var "see "'$'"HOME""/x"; add home-var-brace "see "'$'"{HOME}""/x"; add account "by $(id -un) here"
 [ -n "$EM" ] && add email "mail $EM"

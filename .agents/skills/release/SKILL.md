@@ -144,11 +144,11 @@ description: >-
 
 ## 7. 마무리
 
-1. 출고된 PR 의 일감마다 트래커 완료 전이 — corral MCP(서버 `corral`) `issue_transition(key: "CORR-N", toStatusLabel: "완료", resolution: "completed")`,
-   MCP 가 없는 세션은 CLI `corral work status CORR-N --to-label "완료" --resolution completed --json` — 실제 응답(`statusKey: done`·`resolution: completed`)을 확인한다.
-   전이 전에 현재 상태를 읽고 이미 `완료` 면 전이하지 않는다(읽기·대응표는 task-start 1·5단계 D3).
+1. 출고된 PR 의 일감마다 트래커 완료 전이 — corral MCP(서버 `corral`) `issue_transition(key: "CORR-N", toStatusLabel: "완료", resolution: "completed", ifVersion: "<읽은 version>")`,
+   MCP 가 없는 세션은 CLI `corral work status CORR-N --to-label "완료" --resolution completed --if-version <읽은 version> --json` — 실제 응답(`statusKey: done`·`resolution: completed`)을 확인한다.
+   전이 전에 현재 상태와 `version` 을 읽고 이미 `완료` 면 전이하지 않는다. 버전 불일치로 거절되면 다시 읽고 다시 판단한다(읽기·대응표는 task-start 1·5단계 D3).
    **일감 키의 출처**: head 가 `CORR-N-<슬러그>` 면 키는 `CORR-N` 이다. head 가 옛 접두사(`LIFE-…`)면 head 번호로 일감을 찾지 않는다 — 옛 번호는 다른 일감(부모 체크포인트 등)의 옛 키일 수 있다.
-   그 작업 폴더 `handoff-main.md` 의 트래커 일감 줄(일감 키·현재 상태·다음 전이)에서 키를 읽고, 줄이 없으면 전이하지 않고 보고한다.
+   그 작업 폴더 `handoff-main.md` 의 「트래커 일감」 줄(일감 키·현재 상태·다음 전이 — `.agents/corral-coordinate.md` 「기록·PR·출고」)에서 키를 읽고, 줄이 없으면 전이하지 않고 보고한다.
    설치를 기다리지 않는다. 부모 checkpoint 는 다른 미완 자식이 없는지 본 뒤 따로 판단한다.
    묶음 PR(head `feature/CORR-MMM-<슬러그>`)이면 묶음 폴더 `handoff-main.md` 의 실린 자식 일감도 같은 도구·같은 읽기 규칙으로 전이한다 — head 에는 체크포인트 키만 있다.
 2. dmg 설치(`app/INSTALL.md` 「설치」) → `corral --version` 이 새 버전인지 확인.

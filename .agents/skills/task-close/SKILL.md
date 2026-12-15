@@ -1,7 +1,7 @@
 ---
 name: task-close
 description: >-
-  "LIFE-NNN 마무리하자", "머지하자", "PR 머지했어", "머지 뒤 확인해줘", "정리하고 완료로" 같은
+  "CORR-NNN 마무리하자", "머지하자", "PR 머지했어", "머지 뒤 확인해줘", "정리하고 완료로" 같은
   요청이 본체 세션(main)에 오면 쓴다. 게이트 ② 로 PR 이 열린 일감을 닫는다 — 머지(사용자 확인 뒤)·
   머지 뒤 확인(빌드·배포·첫 런 — 되돌릴 수 없는 단계는 확인 뒤)·인계 필수 항목·회고(learnings·ADR 채택)·
   트래커 완료·남은 정리까지. 작업 시작은 task-start, 구현·리뷰·PR 생성은 task-coordinate 몫이다.
@@ -21,10 +21,10 @@ release → main PR 하나를 merge commit 으로 머지하고 태그·GitHub Re
 전부 그 스킬이 맡는다 — 이 스킬(task-close)의 2~7단계는 쓰지 않는다. 절차 설명은 `app/INSTALL.md` 「출고」.
 <!-- /paddock:design -->
 
-입력: 일감(LIFE-NNN 또는 작업 이름 `LIFE-NNN-<슬러그>`). 모호하면 한 번 묻는다.
-작업 폴더(인계 문서 `handoff-main.md`·PR 원고·판정문·게이트 ② 기록, 이 스킬이 쓰는 `close.md`)는 `<본체>/../corral-specs/LIFE-NNN-<슬러그>/`.
-**묶음 PR**(head `feature/LIFE-MMM-<슬러그>`)이면 아래의 `LIFE-NNN-<슬러그>` 자리는 묶음이다 — 작업 폴더는 묶음 폴더 `<본체>/../corral-specs/LIFE-MMM-<슬러그>/`,
-head 는 `feature/LIFE-MMM-<슬러그>`, 실린 자식은 그 `handoff-main.md`. 회고(5단계)는 실린 자식 폴더 전부가 대상이다.
+입력: 일감(CORR-NNN 또는 작업 이름 `CORR-NNN-<슬러그>`). 모호하면 한 번 묻는다.
+작업 폴더(인계 문서 `handoff-main.md`·PR 원고·판정문·게이트 ② 기록, 이 스킬이 쓰는 `close.md`)는 `<본체>/../corral-specs/CORR-NNN-<슬러그>/`.
+**묶음 PR**(head `feature/CORR-MMM-<슬러그>`)이면 아래의 `CORR-NNN-<슬러그>` 자리는 묶음이다 — 작업 폴더는 묶음 폴더 `<본체>/../corral-specs/CORR-MMM-<슬러그>/`,
+head 는 `feature/CORR-MMM-<슬러그>`, 실린 자식은 그 `handoff-main.md`. 회고(5단계)는 실린 자식 폴더 전부가 대상이다.
 
 ## 1. 상태 파악 (읽기만)
 
@@ -97,8 +97,8 @@ head 는 `feature/LIFE-MMM-<슬러그>`, 실린 자식은 그 `handoff-main.md`.
 
 ## 7. 남은 정리·기록
 
-- `scripts/task-finish.sh LIFE-NNN-<슬러그>` — 머지 뒤 다시 돌리면 남은 원격 브랜치까지 지운다(멱등, 작업 worktree 밖 — 본체에서).
-  묶음 PR 이면 위 명령 대신 `scripts/task-finish.sh feature/LIFE-MMM-<슬러그>` 하나 — 자식은 이미 `--into` 로 정리됐다(자식 이름으로 돌리면 PR 이 없어 멈춘다).
+- `scripts/task-finish.sh CORR-NNN-<슬러그>` — 머지 뒤 다시 돌리면 남은 원격 브랜치까지 지운다(멱등, 작업 worktree 밖 — 본체에서).
+  묶음 PR 이면 위 명령 대신 `scripts/task-finish.sh feature/CORR-MMM-<슬러그>` 하나 — 자식은 이미 `--into` 로 정리됐다(자식 이름으로 돌리면 PR 이 없어 멈춘다).
 - 본체가 띄운 코디네이터 pane 이 남아 있으면 『회수·정리』대로 닫는다(빌린 pane 은 사용자에게 알린다).
 - `close.md` 를 작업 폴더에 커밋한다 — 머지·머지 뒤 확인 결과·인계 항목 처리·회고 결정·완료 전이 응답.
   산출물 레포에 그 폴더만 커밋·push 한다.

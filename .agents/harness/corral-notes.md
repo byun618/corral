@@ -89,7 +89,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   - **한계**: 이 목록 밖의 설치본 전용 결함(번들 CLI·asar 구성 — `build-runtime.mjs`·`electron.vite.config.ts`·`package.json` 의 `dependencies`·`files` 등, 동봉 herdr 배선 중 패턴으로 못 잡는 `server.ts` 의 `herdrAppDirFor`·`resolveHerdrBinary` 동봉 분기)은 dev 실행 관문으로 분류되고, 출고 설치본 관문이 잡는다 — 그런 일감은 게이트 ② 의 「출고 설치본 관문에서 볼 것」 줄에 적는다.
 
   ```bash
-  # dev-run:exception — 작업 worktree 에서 친다(구현 커밋 고정 뒤 확정 판정). 출력 줄이 있으면 예외(작업별 설치본 관문), 0줄이면 dev 실행 관문. 입력: BASE(기본 main — 묶음 자식 일감은 BASE=feature/LIFE-MMM-<슬러그>, 형제 자식 변경을 세지 않게)
+  # dev-run:exception — 작업 worktree 에서 친다(구현 커밋 고정 뒤 확정 판정). 출력 줄이 있으면 예외(작업별 설치본 관문), 0줄이면 dev 실행 관문. 입력: BASE(기본 main — 묶음 자식 일감은 BASE=feature/CORR-MMM-<슬러그>, 형제 자식 변경을 세지 않게)
   cd "$(git rev-parse --show-toplevel)" || exit 2
   BASE="${BASE:-main}"
   git diff --name-only --no-renames "$BASE"...HEAD | grep -E '^(app/electron-builder\.yml|app/build/.*|app/helper/.*|app/backend/herdr-bundle\.patch|app/scripts/(bundle-herdr|build-dictation|build-footprint|build-notices|verify-notices|notices-lib)\.mjs|app/src/main/install-cli(-menu)?\.ts|scripts/release-dmg\.sh)$' | sed 's/^/경로 /'
@@ -103,7 +103,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   - dev 창은 뜨는 순간 사용자 키 입력을 가져간다(LIFE-603 K1) — 띄우는 회차는 코디가 시각을 알리고 손 떼기(키 + 포인터 + N 분)를 받은 뒤에만 친다. 워커는 『질의응답』으로 「창 띄울 준비 됨」을 묻는다.
   - dev 빌드는 서명이 달라 **키체인 허용 대화상자**가 뜰 수 있다 — 워커는 누르지 않고 『질의응답』으로 멈춘다. 손 떼기를 받을 때 「뜨면 『허용』 한 번 — **『항상 허용』은 누르지 않는다**(dev 바이너리가 그 키체인 항목의 접근 목록에 영구히 들어간다)」를 같이 알린다.
   - 띄우기 명령이 도중에 끊기면(도구 호출 거절·중단) 「안 떴다」고 알리기 전에 블록이 남긴 pid 파일과 그 그룹의 프로세스를 본다 — 세션을 떼어 띄운 자식은 부모 셸이 끊겨도 이미 시작됐을 수 있다. (LIFE-860)
-  - `CORRAL_USER_DATA` 는 필수다 — 비우면 dev 앱의 userData 가 설치본 userData(`~/Library/Application Support/corral`)와 같다(LIFE-870 분석 F3 실측). 소켓 `<userData>/runtime/rpc.sock` 이 **100 바이트**를 넘으면 CLI 가 못 붙는다 — `~/.corral-dev/LIFE-NNN` 처럼 짧게 둔다(scratchpad 류 긴 경로 불가).
+  - `CORRAL_USER_DATA` 는 필수다 — 비우면 dev 앱의 userData 가 설치본 userData(`~/Library/Application Support/corral`)와 같다(LIFE-870 분석 F3 실측). 소켓 `<userData>/runtime/rpc.sock` 이 **100 바이트**를 넘으면 CLI 가 못 붙는다 — `~/.corral-dev/CORR-NNN` 처럼 짧게 둔다(scratchpad 류 긴 경로 불가).
     블록은 실제 경로(심링크·대소문자 — APFS 는 기본 대소문자 비구분)로 풀어 설치본 userData 와 같거나·그 아래거나·그 위(부모)면 멈추고, 이미 있는 폴더는 비었거나 이전 dev-run 흔적(`dev-run.log`)이 있을 때만 받는다. `chmod 700` 은 블록이 새로 만든 폴더에만 한다.
   - **분리 userData 는 비어 있다** — 저장소 목록·UI 설정·토큰 같은 설치본 userData 의 재료가 없다. 일감이 그 재료에 기대면 dev 저장소에 CLI 로 심는다(예: `CORRAL_USER_DATA=<dev userData> corral repo add --path <worktree>` — `repo add` 는 `--socket` 을 받지 않는 명령이라 env 로 dev 저장소를 가리킨다, 아래 backend 줄). 설치본 userData 를 복사하지 않는다.
   - 띄우는 셸에 남은 `HERDR_*`(사용자 herdr 의 소켓·pane id)·`CORRAL_*`(세션 바인딩·소켓)는 블록이 지운다 — `CORRAL_SESSION`·`CORRAL_BACKEND_SOCKET` 이 남으면 guard 대신 그 세션(사용자 herdr)에 붙는다.

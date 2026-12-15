@@ -50,7 +50,7 @@ scripts/release.sh gather --prs "<멈춘 PR> <뒤 PR …>"   # 이미 모은 PR 
 ```
 PR head 에는 해소가 없다 — 상관없다: 그 head 가 release→main 머지로 main 에 닿으면 PR 이 MERGED 가 된다. 해소가 기능을 바꿀 만큼 크면
 `git merge --abort` 로 그 PR 을 빼고 나머지만 모은 뒤 그 작업의 코디에게 돌려보낸다.
-**이미 모은 PR 을 빼려면** `abort` 후 다시 `cut` 하고 나머지만 `gather` 한다 — 앞서 푼 충돌 해소는 다시 해야 한다. LA 는 `검증 중` 그대로다.
+**이미 모은 PR 을 빼려면** `abort` 후 다시 `cut` 하고 나머지만 `gather` 한다 — 앞서 푼 충돌 해소는 다시 해야 한다. 트래커 일감은 `진행 중` 그대로다.
 해소 커밋을 `-m` 으로 만들어 `Release-PR:` 줄이 빠지면 그 PR 은 출고 집합 밖이다 — `ship --dry-run` 은 「⚠ 기록 없는 merge」로 보고만 하고,
 실제 `ship` 은 출고 머지 전이면 거절한다(exit 2 + gather 안내). 같은 PR 을 다시 `gather` 하면 기록만 남긴다. 앞 PR 이 뒤 PR 의 head 를 이미 품은 경우(쌓인 PR)도 `gather` 가 기록만 남긴다.
 
@@ -127,8 +127,8 @@ Release 에 올리기만 다시(어느 cwd 에서도 — 스크립트가 든 레
 검증에서 거절된 APK 가 맨 위에 남고 다시 만든 APK 는 `retry-<시각>/` 로 간다. 거절 메시지가 후보 APK 마다 sha256·시각과 `--apk <경로>` 를 붙인 명령을 한 줄씩 보인다 —
 `release-apk.sh` 가 「✔ vX.Y.Z apk: <경로>」 로 낸 APK 의 줄을 붙여 넣는다(`--apk` 는 그 폴더 맨 위나 `retry-<시각>/` 바로 아래의 `corral-mobile-X.Y.Z.apk` 만 받는다). 폴더 이름이 태그 꼴인데 다른 태그면, 파일 이름 버전이 태그 버전과 다르면, 필요한 파일이 없으면, Release 가 없으면 gh 로 올리기 전에 거절한다.
 
-끝나면 본체 세션이: 출고된 PR 의 일감마다 LA `완료` 전이(출고 머지 뒤 — D2, 설치를 기다리지 않는다) → dmg 를 아래 「설치」대로 설치 →
-`corral --version` 이 새 버전인지 확인 → 폰에 APK 를 덮어 설치(아래 「폰 APK 설치」) → 남은 로컬 정리가 있으면 `scripts/task-finish.sh <LIFE-NNN-슬러그>` → `scripts/release.sh finish`.
+끝나면 본체 세션이: 출고된 PR 의 일감마다 트래커(corral 로컬) `완료` 전이(출고 머지 뒤 — D2, 설치를 기다리지 않는다) → dmg 를 아래 「설치」대로 설치 →
+`corral --version` 이 새 버전인지 확인 → 폰에 APK 를 덮어 설치(아래 「폰 APK 설치」) → 남은 로컬 정리가 있으면 `scripts/task-finish.sh <CORR-NNN-슬러그>` → `scripts/release.sh finish`.
 
 **폰 APK 설치** — `scripts/release-apk-install.sh --serial <폰 시리얼> --apk app/dist/release/vX.Y.Z/corral-mobile-X.Y.Z.apk`.
 ① 시리얼이 필수다(기본값 없음 — 폰·에뮬레이터가 같이 붙어 있어도 엉뚱한 기기에 깔지 않는다. 시리얼은 `adb devices -l`)

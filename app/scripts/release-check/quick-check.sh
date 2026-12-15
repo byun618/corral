@@ -196,11 +196,11 @@ F1-install-flow	INST	has	③' 회고 — 채택한 learnings·ADR 을 release wo
 C3b-worked	R4	has	**이전 learnings 가 이번에 작동했나**
 C3b-90d	R4	has	재검토(90일·상한) — `.agents/learnings/README.md` 대로
 C3b-no-restate-limits	R4	not	쓰기 전 압축
-C3b-big-separate	R4	has	별도 LIFE 일감 후보로 적는다
+C3b-big-separate	R4	has	별도 일감 후보로 적는다
 F3-read-proc-misfit	R4	has	`00-analysis.md` 「절차 어긋남」 절
 F3-read-method-lens	R4	has	devlog 회고의 「방식 개선」 렌즈
 F3-decide-improve	R4	has	**스킬·규칙 개선안**
-F6-find-folder	R4	has	head 브랜치 `LIFE-NNN-<슬러그>` = corral-specs 작업 폴더 이름
+F6-find-folder	R4	has	head 브랜치 `CORR-NNN-<슬러그>` = corral-specs 작업 폴더 이름
 F6-bundle-children	R4	has	묶음 폴더 `verdict.md` 의 자식 판정 링크
 F6-record-commit-after-ship	R4	has	커밋은 출고(§6)가 끝난 뒤 마무리에서
 F6-abort	R4	has	「접음 — 다음 출고 회고에서 다시 적용」
@@ -261,7 +261,7 @@ IFS= read -r -d '' PATS <<'P' || true
 home-path	/Users/[A-Za-z]
 home-tilde	~/[A-Za-z.]
 home-var	\$\{?HOME\}?/[A-Za-z0-9._-]
-specs-raw	corral-specs/LIFE-[0-9]
+specs-raw	corral-specs/(LIFE|CORR)-[0-9]
 raw-tool-path	raw/(claude|codex|grok|coordinator|review|start)/[A-Za-z0-9]
 uuid	[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 corral-id	(run|task|ctx|msg)_[0-9a-f]{12}

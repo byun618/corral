@@ -125,10 +125,11 @@ description: >-
    완료는 `toStatusLabel: "완료"`, `resolution: "completed"` / `corral work status <KEY> --to-label "완료" --resolution completed --if-version <읽은 version> --json`. 응답의 `statusKey` 를 확인한다.
    읽은 `version` 을 넘기는 것은 읽기와 전이 사이에 다른 세션이 상태를 바꿨을 때 뒤로 가지 않게 하려는 것이다 — 버전 불일치로 거절되면(CLI `work_conflict`, 아무것도 저장되지 않는다) 다시 읽고 이 규칙을 처음부터 다시 적용한다.
    부모는 `parentId` 로 읽는다 — MCP `issue_get`(`id`) / CLI `corral work get <parentId> --json` — 그리고 `kind.key` 를 본다:
-   `checkpoint` 면 온보드(MCP `issue_update`(`id: "<부모 키>"`, `onBoard: true`) / CLI `corral work placement <부모 키> --to board --json` — 이미 board 면 아무것도 바뀌지 않는다)하고 같은 읽기 규칙으로 `진행 중` 전이한다.
+   `checkpoint` 면 온보드(MCP `issue_update`(`id: "<부모 키>"`, `onBoard: true`) / CLI `corral work placement <부모 키> --to board --json` — 이미 board 면 아무것도 바뀌지 않는다)하고 같은 읽기 규칙으로 `진행 중` 전이한다. 온보드를 했으면 부모 전이의 `ifVersion`·`--if-version` 은 온보드 뒤 부모를 다시 읽은 `version` 이다.
    `epic` 이면 부모에 손대지 않는다. 그 밖의 종류(`bug`·`task` 등)여도 부모에 손대지 않는다. 부모가 없으면 건너뛴다.
    체크포인트 시작이면 그 체크포인트 일감 자체를 같은 규칙으로 `진행 중` 전이하고 온보드한다(그 부모 `epic` 에는 손대지 않는다).
-   **아래 문단의 「전이를 요청한다」·「부모도 함께 전이한다」는 위 읽기 규칙이 건너뛰지 않은 경우에만 한다.** corral 은 같은 상태·뒤로 가는 전이도 그대로 적용하고 거절 응답을 주지 않는다
+   **아래 문단의 세 문장(「전이를 요청한다」·「부모도 함께 전이한다」·「그 체크포인트 일감 자체를 전이한다」)은 모두 위 읽기 규칙 아래에서 한다 — 자식·부모·체크포인트 시작의 그 일감은 각자 자기 현재 상태를 읽고 규칙을 적용해, 건너뛰지 않은 일감만 전이한다**
+   (자식이 이미 진행 중이라 건너뛰어도 부모는 부모 상태로 따로 판단한다). corral 은 같은 상태·뒤로 가는 전이도 그대로 적용하고 거절 응답을 주지 않는다
    (`corral agent-context` 의 `work status` 노트: 「Any move is applied, backward and same-status included (there is no forward-only guard).」) — 「이미 전진했다는 응답」을 기다려 막히길 기대하지 않는다.
 <!-- /paddock:design -->
    시작 세션이 전이를 요청한다. 코디네이터가 먼저 전진했다면 이미 전진했다는 응답(같은 상태·뒤로 가는 전이)을 존중한다.

@@ -22,7 +22,7 @@ import { spaceCapabilities, WORK_PRIORITIES } from '../../../shared/work.js'
 import { useTaskDrag, type TaskDrop } from '../hooks/useTaskDrag.js'
 import { DETAIL_READING, request, useTasksPage, type MoveNotice } from '../hooks/useTasksPage.js'
 import { useTaskDetail, type DetailTarget } from '../hooks/useTaskDetail.js'
-import { anchorOf, useItemOps, type OpTarget } from '../hooks/useItemOps.js'
+import { anchorOf, targetOfRow, useItemOps, type OpTarget } from '../hooks/useItemOps.js'
 import { useDetailHistory } from '../hooks/useDetailHistory.js'
 import { usePrStatus } from '../hooks/usePrStatus.js'
 import {
@@ -94,6 +94,11 @@ import { useQuickCreate, type InlineLane, type ParentSeed } from '../hooks/useQu
 import { ItemOpsLayer } from './ItemOps.js'
 import { useParentLookup } from '../hooks/useParentLookup.js'
 import { SpaceCreateForm, takenPrefixes } from './SpaceCreateForm.js'
+import { useTaskSelection } from '../hooks/useTaskSelection.js'
+import { useTaskBulk, type ArchiveOne } from '../hooks/useTaskBulk.js'
+import { bulkGate, bulkMenu, type BulkTarget } from '../bulk-model.js'
+import { navTarget, rangeBetween, readingOrder, taskKeyOf, type NavLayout } from '../task-nav-model.js'
+import { TaskBulkBar, TaskKeyHints } from './TaskBulkBar.js'
 
 /** 사이드바 작업 줄이 여는 작업 — `itemId` 를 모르면(자동 링크) 키로 찾는다. */
 export type TasksFocus = { seq: number; connectionId: string; itemId: string | null; key: string }
@@ -113,7 +118,7 @@ export type DetailPanel = {
 }
 
 const NO_DEFAULTS: WorkRepoDefault[] = []
-import { Backlog, Board, ItemActionsContext, ListView, MoreBar, ParentChipOf, ParentsContext, SpaceDot, WorkingList, capabilityGate, type BoardLane, type CardProps, type ColumnDragView, type ItemActions, type MoreState, type ParentsView, type WorkingView } from './TasksViews.js'
+import { Backlog, Board, ItemActionsContext, ListView, MoreBar, MultiSelectContext, ParentChipOf, ParentsContext, SpaceDot, WorkingList, capabilityGate, type BoardLane, type CardProps, type ColumnDragView, type ItemActions, type MoreState, type ParentsView, type WorkingView } from './TasksViews.js'
 
 type BacklogSection = { id: 'board' | 'backlog'; label: string; rows: TasksRow[] }
 
@@ -289,6 +294,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   manageTarget.current = detailTarget
   const reloadDetail = useRef(detail.reloadFromServer)
   reloadDetail.current = detail.reloadFromServer
+  /** 보관 성공 토스트(되돌리기 포함 — 아래 `notifyArchived`) — 상세 ⋯ 메뉴(memo)가 최신 것을 부르게. */
+  const archivedRef = useRef<(input: { target: { connectionId: string; itemId: string }; key: string }) => void>(() => {})
   const manage = useMemo((): DetailManage => ({
     send: async (call: WorkCall): Promise<string | null> => {
       const target = manageTarget.current
@@ -301,9 +308,12 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       if (result.op === 'deleteItem') {
         if (manageTarget.current === target) setSelectedId(null)
         notify({ kind: 'final', label: `${result.key} 을(를) 지웠습니다` })
-      } else if (result.op === 'archiveItem' || result.op === 'unarchiveItem') {
+      } else if (result.op === 'archiveItem') {
         if (manageTarget.current === target) reloadDetail.current()
-        notify({ kind: 'final', label: `${result.item.key} 을(를) ${result.op === 'archiveItem' ? '보관했습니다' : '보관에서 꺼냈습니다'}` })
+        archivedRef.current({ target, key: result.item.key })
+      } else if (result.op === 'unarchiveItem') {
+        if (manageTarget.current === target) reloadDetail.current()
+        notify({ kind: 'final', label: `${result.item.key} 을(를) 보관에서 꺼냈습니다` })
       }
       return null
     },
@@ -549,17 +559,51 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   })
   // --- 카드·행 조작 (CORR-30) — 메뉴·칸 편집·시작 버튼·완료 칸 갈래. 잠금 이유는 끌기 손잡이와 같다(R2). ---
   const lockFor = ({ connectionId, uid }: { connectionId: string; uid: string }): string | null => writeBlockOf(connectionId) ?? (page.busy.has(uid) ? BUSY : null) ?? (page.reading.has(uid) ? `${DETAIL_READING}…` : null)
-  /** 상세 ⋯ 메뉴의 보관과 같은 경로(C4) — 같은 요청·같은 토스트, 열린 상세가 그 작업이면 상세가 단건을 다시 받는다. */
-  const archiveFromMenu = async (target: { connectionId: string; itemId: string }): Promise<string | null> => {
-    const response = await request({ requestId: `manage:archiveItem:${target.itemId}:${Date.now()}`, connectionId: target.connectionId, call: { op: 'archiveItem', itemId: target.itemId } })
-    if (!response.ok) return response.error.message
+  /**
+   * 보관·꺼내기 한 건(토스트 없이) — 상세 ⋯ 메뉴·우클릭 「보관」·일괄 보관(CORR-31)과 그 되돌리기가 같은 요청을 쓴다. 열린 상세가 그 작업이면 상세가 단건을 다시 받는다.
+   * 목록·보관 목록 다시 읽기는 부르는 쪽이 한 번(`afterArchive`).
+   */
+  const archiveCall = (op: 'archiveItem' | 'unarchiveItem'): ArchiveOne => async (target) => {
+    const response = await request({ requestId: `manage:${op}:${target.itemId}:${Date.now()}`, connectionId: target.connectionId, call: { op, itemId: target.itemId } })
+    if (!response.ok) return { ok: false, message: response.error.message }
+    if (response.result.op !== op) return { ok: false, message: '출처 응답 모양이 다릅니다.' }
+    const shown = manageTarget.current
+    if (shown !== null && itemUid(shown) === itemUid(target)) reloadDetail.current()
+    return { ok: true, key: response.result.item.key }
+  }
+  const archiveOne = archiveCall('archiveItem')
+  const unarchiveOne = archiveCall('unarchiveItem')
+  const afterArchive = (): void => {
     setArchivedSeq((value) => value + 1)
     void page.reload({ quiet: true })
-    if (response.result.op === 'archiveItem') {
-      const shown = manageTarget.current
-      if (shown !== null && itemUid(shown) === itemUid(target)) reloadDetail.current()
-      notify({ kind: 'final', label: `${response.result.item.key} 을(를) 보관했습니다` })
-    }
+  }
+  /**
+   * 단건 보관 성공 토스트 — 「되돌리기」 = `unarchiveItem` 1회(CORR-31 C11, 묶음 코디 결정 — 일괄 보관과 같은 되돌리기). 보관한 작업은 목록에서 빠지는 것이 정상이라
+   * 「목록에 있나」 는 보지 않는다. 쓰기 잠금(연결 막힘)이면 보내지 않고 버튼은 남는다.
+   */
+  const notifyArchived = ({ target, key }: { target: { connectionId: string; itemId: string }; key: string }): void => {
+    notify({
+      kind: 'moved',
+      label: `${key} 을(를) 보관했습니다`,
+      undo: () => {
+        const blocked = writeBlockOf(target.connectionId)
+        if (blocked !== null) { notify({ kind: 'failed', message: `${key} — ${blocked}` }); return false }
+        void unarchiveOne(target).then((result) => {
+          if (!result.ok) { notify({ kind: 'failed', message: `${key} — ${result.message}` }); return }
+          afterArchive()
+          notify({ kind: 'undone', label: `${key} 을(를) 보관에서 꺼냈습니다` })
+        })
+        return true
+      },
+    })
+  }
+  archivedRef.current = notifyArchived
+  /** 우클릭 「보관」 — 상세 ⋯ 메뉴의 보관과 같은 경로(CORR-30 C4) · 같은 토스트(되돌리기 포함). */
+  const archiveFromMenu = async (target: { connectionId: string; itemId: string }): Promise<string | null> => {
+    const result = await archiveOne(target)
+    if (!result.ok) return result.message
+    afterArchive()
+    notifyArchived({ target, key: result.key })
     return null
   }
   const ops = useItemOps({
@@ -706,6 +750,131 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const listGroups = useMemo(() => groupRows({ rows: sortRows({ rows: filtered, sort: prefs.sort, dir: listPrefs.sortDir }), group: prefs.group, statuses, all, parentOf: parentOfRow }), [filtered, prefs.sort, listPrefs.sortDir, prefs.group, statuses, all, rows, fetchedParents])
   // 리스트 열(C14) — 고를 수 있는 열(스페이스는 「전체」 에서만) 중 끄지 않은 것, 정한 순서대로.
   const listColumns: TasksColumn[] = TASKS_COLUMNS.filter((column) => (column !== 'space' || all) && !listPrefs.hidden.includes(column))
+
+  // --- 키 이동 · 다중 선택 · 일괄 (CORR-31) ---
+  // 지금 그려진 배치 — 렌더마다 보기 자료로 새로 만든다(R4 「키 이동」 — 캐시하지 않는다). 접힌 레인·숨긴 완료·필터로 빠진 작업은 없다.
+  // 「작업 중」 보기·보관함은 범위 밖(이동·다중 선택 없음).
+  const columnsOf = (laneBands: { columns: BoardColumn[] }[]): string[][] => laneBands.flatMap((band) => band.columns.map((column) => column.rows.map(rowUid)))
+  const navLayout = ((): NavLayout | null => {
+    if (showArchived) return null
+    switch (view) {
+      case 'board':
+        if (boardLanes === null) return { kind: 'board', lanes: [columnsOf(bands)] }
+        return { kind: 'board', lanes: boardLanes.filter(({ lane, complete, reveal }) => !(shownToggles.get(lane.id) ?? (complete && !reveal))).map((entry) => columnsOf(entry.bands)) }
+      case 'backlog': return { kind: 'flat', order: backlogSections.flatMap((section) => section.rows.map(rowUid)) }
+      case 'list': return { kind: 'flat', order: listGroups.flatMap((group) => group.rows.map(rowUid)) }
+      case 'working': return null
+    }
+  })()
+  const navOrder = navLayout === null ? [] : readingOrder(navLayout)
+  const selector = useTaskSelection({ rows, scope: spaceKeyOfPage, open })
+  const { selection } = selector
+  // 일괄 대상 = 선택 ∩ 지금 그려진 항목(R4) — 막대 수 = 대상 수. 그려진 순서대로.
+  const rowByUid = new Map(rows.map((row) => [rowUid(row), row]))
+  const bulkTargets: BulkTarget[] = navOrder.flatMap((uid) => {
+    const row = rowByUid.get(uid)
+    return row === undefined || !selection.uids.has(uid) ? [] : [{ row, caps: spaceCapsOf(row), lock: lockOf(row) }]
+  })
+  const bulk = useTaskBulk({ page, notify, targetsNow: () => bulkTargets, archiveOne, unarchiveOne, afterArchive })
+  /** 카드·행 요소 — 키 이동 대상(`data-nav-uid`). */
+  const navElement = (uid: string): HTMLElement | null => [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-nav-uid]') ?? [])].find((element) => element.getAttribute('data-nav-uid') === uid) ?? null
+  const focusNav = (uid: string): void => {
+    const element = navElement(uid)
+    if (element === null) return
+    element.focus({ preventScroll: true })
+    if (typeof element.scrollIntoView === 'function') element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  /** 눌린 자리의 카드·행 — 안의 버튼·입력(▶ 시작·열기·부모 칩·칸 편집)은 그쪽 몫이라 null. */
+  const navHit = (target: EventTarget | null): { uid: string; element: HTMLElement } | null => {
+    if (!(target instanceof Element)) return null
+    const element = target.closest<HTMLElement>('[data-nav-uid]')
+    const uid = element?.getAttribute('data-nav-uid') ?? null
+    if (element === null || uid === null) return null
+    const control = target.closest('button, input, select, textarea, a')
+    return control !== null && element.contains(control) && control !== element ? null : { uid, element }
+  }
+  /** ⌘·Shift 누른 채 누름 — 상세를 열지 않고 끌기를 시작하지 않는다(C6). 일반 누름 = 다중 선택 비움 + 기존 동작(결정 1). */
+  const onNavMouseDown = (event: React.MouseEvent): void => {
+    if (!(event.metaKey || event.shiftKey) || navHit(event.target) === null) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  const onNavClick = (event: React.MouseEvent): void => {
+    const hit = navHit(event.target)
+    if (hit === null) return
+    if (!event.metaKey && !event.shiftKey) { selector.clear(hit.uid); return }
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.metaKey) selector.toggle(hit.uid)
+    else selector.add({ uids: rangeBetween({ order: navOrder, from: selection.anchor, to: hit.uid }), anchor: hit.uid })
+    hit.element.focus({ preventScroll: true })
+  }
+  /** Enter 열기(C3) — 일반 클릭과 같은 상세 열기, 단 이미 그 작업 상세가 보이면 닫지 않는다. 상세는 J/K 를 따라가지 않는다(결정 11). */
+  const openFromKey = (uid: string): void => {
+    if (selectedId === uid && detailShown) return
+    if (selectedId === uid) { openDetail(uid); return }
+    leaveDetail(() => openDetail(uid))
+  }
+  /** 다중 선택 중 S·P(C4·C9) — 막대의 그 고르기. 막혔으면 이유만(쓰기 0). 닫힌 뒤 포커스는 연 카드(없으면 막대 단추)로. */
+  const openBulkFromKey = ({ action, from }: { action: 'status' | 'priority'; from: HTMLElement | null }): void => {
+    const gate = bulkGate({ targets: bulkTargets, action })
+    if (gate.state === 'off') { notify({ kind: 'failed', message: gate.reason }); return }
+    const button = rootRef.current?.querySelector<HTMLElement>(`[data-bulk-action="${action}"]`) ?? null
+    if (button === null) return
+    const anchor = anchorOf(button)
+    bulk.open({ action, anchor: { x: anchor.x, y: anchor.y, opener: from ?? button } })
+  }
+  /**
+   * 페이지 새 키(C1~C4·C6) — 페이지 키 처리기가 양보 조건(위층·모달·입력·수정키)을 거른 뒤 부른다. 여기서 더 양보한다(R3):
+   * IME 조합 · 필터·스페이스 메뉴 · 떠 있는 표면(메뉴·칸 편집기·날짜·피커·완료 갈래) · 막대 고르기 · 상세 host 안 · 「작업 중」 보기·보관함 ·
+   * 포커스가 카드·행·페이지 몸통이 아닌 곳(머리 버튼 등). 처리했으면 true.
+   */
+  const onTaskKey = (event: KeyboardEvent): boolean => {
+    if (navLayout === null || imeComposing(event) || menu !== null || ops.surface !== null || bulk.picker !== null) return false
+    const target = event.target
+    if (target instanceof Node && detailHost.contains(target)) return false
+    const key = taskKeyOf(event)
+    if (key === null) return false
+    const hit = target instanceof Element ? target.closest<HTMLElement>('[data-nav-uid]') : null
+    const current = hit === null ? null : hit.getAttribute('data-nav-uid')
+    const onBody = target === document.body || target === document.documentElement || target === rootRef.current
+    if (current === null && !onBody) return false
+    switch (key.kind) {
+      case 'move': {
+        event.preventDefault()
+        const next = navTarget({ layout: navLayout, from: current, move: key.move })
+        if (next === null) return true
+        if (key.extend) selector.add({ uids: current === null ? [next] : [current, next], anchor: current ?? next })
+        focusNav(next)
+        return true
+      }
+      case 'open':
+        // 카드·행 안 버튼(▶ 시작·열기·부모 칩)에 포커스가 있으면 Enter 는 그 버튼 몫이다.
+        if (current === null || hit !== target) return false
+        event.preventDefault()
+        selector.clear(current)
+        openFromKey(current)
+        return true
+      case 'toggle':
+        if (current === null) return false
+        event.preventDefault()
+        selector.toggle(current)
+        return true
+      case 'menu': {
+        if (bulkTargets.length > 0) {
+          event.preventDefault()
+          // 막대에 마감이 없어 다중 선택 중 D 는 아무 일 없음(결정 9).
+          if (key.field !== 'due') openBulkFromKey({ action: key.field, from: hit })
+          return true
+        }
+        const row = current === null ? undefined : rowByUid.get(current)
+        if (row === undefined || hit === null) return false
+        event.preventDefault()
+        ops.openMenu({ target: targetOfRow(row), anchor: anchorOf(hit), sub: `menu:${key.field}` })
+        return true
+      }
+    }
+  }
   /**
    * 열 머리가 아닌 경로(정렬 select·프리셋·리스트 들어가기·앱 시작)가 정렬을 바꾸면 방향은 오름(C13 — r2 F 코디 결정) — 앞 열의 내림이 새 열에 따라가지 않는다.
    * 정렬이 그대로면 방향도 그대로.
@@ -836,8 +1005,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     detailPanel.show()
   }
   const hidePanel = (): void => leaveDetail(detailPanel.hide)
-  const latest = useRef({ menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel })
-  latest.current = { menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel }
+  const latest = useRef({ menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel, onTaskKey, selected: selection.uids.size, clearSelection: selector.clear })
+  latest.current = { menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel, onTaskKey, selected: selection.uids.size, clearSelection: selector.clear }
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent): void => {
@@ -856,6 +1025,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         // 숨긴 상세의 메뉴·팝오버는 Esc 를 받지 않는다 — 보이지 않는 메뉴를 닫느라 Esc 를 삼키지 않게(r1 지적 2).
         if (latest.current.detailMounted && detailEscape.current?.() === true) return
         if (typing && target instanceof HTMLElement) { target.blur(); return }
+        // 다중 선택 해제(CORR-31 C8 — 결정 10 자리) — 선택이 있으면 Esc 한 번은 해제만(상세 패널·페이지 그대로).
+        if (latest.current.selected > 0) { latest.current.clearSelection(); return }
         if (latest.current.fullActive) { latest.current.leaveFull(); return }
         // 옛 「상세 닫기(선택 해제)」 단계 자리 — 고른 작업의 상세가 패널에 보이면 패널을 숨긴다(선택 유지, Q2). 빈 상세 보기는 이 단계를 거치지 않는다.
         if (latest.current.detailVisible) { latest.current.hidePanel(); return }
@@ -863,6 +1034,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         return
       }
       if (typing || event.metaKey || event.ctrlKey || event.altKey) return
+      // 키 이동·Enter 열기·X 선택·S·P·D 메뉴(CORR-31) — 처리했으면 끝.
+      if (latest.current.onTaskKey(event)) return
       // `C` = 만들기(LIFE-604). 수정키·입력 중·IME 조합·열린 메뉴·위층이면 무시, 쓰기가 막혀 있으면 열리지 않는다(openCreate 가 거절).
       // 자판 배열과 무관하게 물리 키(`KeyC`)도 받는다 — 한글 자판이면 `key` 가 `ㅊ` 다(R1-E, keybindings.ts 관례).
       // 조합은 `isComposing` 만 본다(R3-A) — 입력 칸 밖(`typing` 은 위에서 걸렀다)이라 조합 중일 수 없고, 한글 자판 keydown 은 `keyCode 229` 로 올 수 있다.
@@ -1314,10 +1487,23 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       <WorkLinksContext.Provider value={links}>
       <ParentsContext.Provider value={parents}>
       <ItemActionsContext.Provider value={itemActions}>
-      <div className="tasks-body">{body}</div>
+      <MultiSelectContext.Provider value={selection.uids}>
+      <div className="tasks-body" onMouseDownCapture={onNavMouseDown} onClickCapture={onNavClick}>{body}</div>
+      </MultiSelectContext.Provider>
       </ItemActionsContext.Provider>
       </ParentsContext.Provider>
       </WorkLinksContext.Provider>
+      {bulkTargets.length > 0 ? (
+        <TaskBulkBar
+          count={bulkTargets.length}
+          gateOf={(action) => bulkGate({ targets: bulkTargets, action })}
+          menuOf={(action) => bulkMenu({ targets: bulkTargets, action })}
+          bulk={bulk}
+          onBlocked={(reason) => notify({ kind: 'failed', message: reason })}
+          onClear={() => selector.clear()}
+        />
+      ) : null}
+      {showArchived ? null : <TaskKeyHints selected={bulkTargets.length} navigable={navOrder.length > 0} board={view === 'board'} />}
       {/* 전체 모드(⤢) 자리 — 상세 host 가 여기로 옮겨 와 보기 영역 위를 덮는다(머리 줄은 덮지 않는다). */}
       <div ref={fullSlotRef} className="tasks-detail-full-slot" data-detail-full-slot="" />
       </div>

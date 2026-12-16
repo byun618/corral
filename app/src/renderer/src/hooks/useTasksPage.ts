@@ -90,7 +90,8 @@ export type MoveNotice = { kind: 'moved'; label: string; undo: () => boolean; bi
  * 상세의 쓰기 하나(LIFE-602) — 잠금 열쇠는 `(연결, itemId)`. `optimistic` 이 있으면 보드 자료에 먼저 쓰고, 실패하면 그 작업만 쓰기 전 값으로 돌린다.
  * 자식 만들기는 부모의 잠금을 쓴다(`itemId` = 부모).
  */
-export type ItemWrite = { connectionId: string; spaceKey: string; itemId: string; call: WorkCall; optimistic: ((item: WorkItem) => WorkItem) | null }
+/** `sink` — 이 쓰기의 알림(확인 지연·늦은 실패)을 페이지 토스트 대신 받는다(CORR-31 일괄 — 결과를 모아 토스트 1개). */
+export type ItemWrite = { connectionId: string; spaceKey: string; itemId: string; call: WorkCall; optimistic: ((item: WorkItem) => WorkItem) | null; sink?: (notice: MoveNotice) => void }
 /** 결과 — 성공 · 출처 실패(충돌 포함) · 잠김(앞 쓰기 확인 중 — 보내지 않았다) · 늦음(확인 지연, 실패 아님) · 버림(세대가 바뀜·더 새 요청). */
 export type ItemWriteOutcome = { kind: 'ok'; result: WorkResult } | { kind: 'failed'; error: WorkError } | { kind: 'busy' } | { kind: 'late'; settled: Promise<LateSettled> } | { kind: 'stale' }
 /** 확인 지연 뒤 끝난 결과(LIFE-602 수정 1 R1-C) — 상세가 서버 정본으로 돌아가거나 초안을 남기는 데 쓴다. 세대가 바뀌었으면 stale. */
@@ -878,19 +879,20 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       : current))
   }, [gate, keepCreated])
 
-  const move = useCallback(async ({ row, intent, undo, restore }: MoveRequest & { undo: boolean; restore: WorkResolutionChoice | null }): Promise<void> => {
+  const move = useCallback(async ({ row, intent, undo, restore, sink }: MoveRequest & { undo: boolean; restore: WorkResolutionChoice | null; sink?: (notice: MoveNotice) => void }): Promise<void> => {
+    const say = sink ?? notify
     const call = callOf({ item: row.item, intent, restore })
     if (call === null) return
     const { connectionId, spaceKey, statuses } = row.space
     const uid = rowUid(row)
     // 확인 안 된 쓰기가 있는 카드는 잠근다(R2-A) — 끌기 손잡이도 잠겨 있지만 되돌리기 버튼은 여기서 막는다.
     if (pendingWrites.current.has(uid)) {
-      notify({ kind: 'failed', message: `${row.item.key} — 앞 변경을 출처가 확인하는 중입니다. 확인된 뒤 다시 하세요.` })
+      say({ kind: 'failed', message: `${row.item.key} — 앞 변경을 출처가 확인하는 중입니다. 확인된 뒤 다시 하세요.` })
       return
     }
     // 상세가 그 작업을 다시 받는 중이면 보내지 않는다(R6-D) — 기다렸다 보내는 길은 없다.
     if (detailReads.current.has(uid)) {
-      notify({ kind: 'failed', message: `${row.item.key} — ${DETAIL_READING}입니다. 받은 뒤 다시 하세요.` })
+      say({ kind: 'failed', message: `${row.item.key} — ${DETAIL_READING}입니다. 받은 뒤 다시 하세요.` })
       return
     }
     const before = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)?.items ?? [row.item]
@@ -926,20 +928,20 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       settledSeq.current += 1
       setSettledWrite({ uid, item: settled, seq: settledSeq.current, sent, call })
       if (latestWrite.current.get(lane) !== written) return
-      if (undo) { notify({ kind: 'undone', label: `${original.key} 를 되돌렸습니다` }); return }
+      if (undo) { say({ kind: 'undone', label: `${original.key} 를 되돌렸습니다` }); return }
       // 앞 변경이 확인되기 전에 시작한 쓰기 — 「옮기기 전 값」 이 서버가 인정한 적 없는 값일 수 있다. 되돌리기로 그 값을 저장하지 않는다(R1-B, R2-A 보장).
       if (unsureBase()) {
-        notify({ kind: 'final', label: `${describe({ item: original, intent, statuses })} · 앞 변경이 확인되기 전에 옮겨 되돌리기를 드리지 않습니다` })
+        say({ kind: 'final', label: `${describe({ item: original, intent, statuses })} · 앞 변경이 확인되기 전에 옮겨 되돌리기를 드리지 않습니다` })
         return
       }
       // 원래 완료 갈래를 다시 쓸 수 없으면 되돌리기를 내지 않는다 — 완료함으로 바꿔 끼우지 않는다(R1-G).
       const restorable = intent.kind === 'status' ? restorableResolution({ item: original, picks: picksResolution(settingsRef.current?.connections.find((connection) => connection.id === connectionId)?.capabilities ?? null) }) : null
       if (restorable !== null && !restorable.restorable) {
-        notify({ kind: 'final', label: `${describe({ item: original, intent, statuses })} · ${UNRESTORABLE_RESOLUTION}` })
+        say({ kind: 'final', label: `${describe({ item: original, intent, statuses })} · ${UNRESTORABLE_RESOLUTION}` })
         return
       }
       const back = restorable !== null && restorable.restorable ? restorable.resolution : null
-      notify({
+      say({
         kind: 'moved',
         label: describe({ item: original, intent, statuses }),
         // 되돌리기는 옮긴 맥락(연결·스페이스·작업·이전 값)을 들고 간다 — 다른 스페이스로 옮겨 가도 역요청을 보낸다(R1-E).
@@ -947,22 +949,22 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
         // 이 카드에 확인 안 된 쓰기가 있으면 받지 않는다 — 버튼은 남아 잠금이 풀린 뒤 다시 누를 수 있다(R4-E).
         undo: () => {
           if (pendingWrites.current.has(uid)) {
-            notify({ kind: 'failed', message: `${original.key} — 앞 변경을 출처가 확인하는 중입니다. 확인된 뒤 다시 되돌리세요.` })
+            say({ kind: 'failed', message: `${original.key} — 앞 변경을 출처가 확인하는 중입니다. 확인된 뒤 다시 되돌리세요.` })
             return false
           }
           if (detailReads.current.has(uid)) {
-            notify({ kind: 'failed', message: `${original.key} — ${DETAIL_READING}입니다. 받은 뒤 다시 되돌리세요.` })
+            say({ kind: 'failed', message: `${original.key} — ${DETAIL_READING}입니다. 받은 뒤 다시 되돌리세요.` })
             return false
           }
           // 이 쓰기 뒤 같은 카드·갈래에 새 쓰기가 있었거나 세대가 바뀌었다(LIFE-622 R5-B) — 되돌리면 그 쓰기를 덮는다. 보내지 않고 버튼을 거둔다.
           if (latestWrite.current.get(lane) !== written || written.generation !== currentGeneration(connectionId)) {
-            notify({ kind: 'failed', message: `${original.key} — 그 뒤 바뀐 것이 있어 되돌리지 않습니다.` })
+            say({ kind: 'failed', message: `${original.key} — 그 뒤 바뀐 것이 있어 되돌리지 않습니다.` })
             return true
           }
           const now = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)
           const at = now ?? row.space
           const item = now?.items.find((entry) => entry.id === original.id) ?? settled
-          void move({ row: { item, space: at, status: at.statuses.find((status) => status.key === item.statusKey) ?? null }, intent: reverse, undo: true, restore: back })
+          void move({ row: { item, space: at, status: at.statuses.find((status) => status.key === item.statusKey) ?? null }, intent: reverse, undo: true, restore: back, sink })
           return true
         },
       })
@@ -972,13 +974,13 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     if (asked.kind === 'late') {
       // 늦음은 실패가 아니다(R4-A) — 원복·실패 토스트 없이 「확인 지연」 만 알리고 낙관적 값을 둔다. 답이 오면(성공·실패 무관) 서버를 다시 읽어 맞춘다.
       lagging.current.add(written)
-      notify({ kind: 'delayed', message: `${original.key} — 출처 확인이 늦어지고 있습니다. 답이 오면 서버 값으로 맞춥니다.` })
+      say({ kind: 'delayed', message: `${original.key} — 출처 확인이 늦어지고 있습니다. 답이 오면 서버 값으로 맞춥니다.` })
       void asked.answer.then((late) => {
         lagging.current.delete(written)
         endWrite({ uid, written })
         if (written.generation !== currentGeneration(connectionId)) return
         // 늦게 온 실패는 알린다 — 화면은 아래 재조회가 서버 값으로 되돌린다(원복을 따로 쓰지 않는다).
-        if (!late.ok) notify({ kind: 'failed', message: `${original.key} — ${late.error.message}` })
+        if (!late.ok) say({ kind: 'failed', message: `${original.key} — ${late.error.message}` })
         if (!late.ok) markFailed(uid)
         if (!late.ok) markUnsure({ uid, error: late.error })
         if (!late.ok) doubtLane({ written })
@@ -998,7 +1000,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       // 실패·버린 응답·모양이 다른 응답 = 그 카드 하나만 옮기기 전 자리로(순서는 그 카드만 되돌린다, R2-B), 그리고 서버를 다시 읽어 수렴한다.
       // 역방향 의도는 doneAt 을 낙관 규칙(null)으로 두므로 이동 전 값을 되살린다 — 재조회까지 실패해도 보드 숨김 판정이 서버와 같게(LIFE-702 G1).
       patch({ connectionId, spaceKey, apply: (items) => applyIntent({ items, itemId: row.item.id, intent: reverse, statuses }).map((entry) => (entry.id === row.item.id ? { ...entry, doneAt: original.doneAt } : entry)) })
-      notify({ kind: 'failed', message: `${original.key} — ${response.ok ? '출처 응답을 확인하지 못했습니다.' : response.error.message}` })
+      say({ kind: 'failed', message: `${original.key} — ${response.ok ? '출처 응답을 확인하지 못했습니다.' : response.error.message}` })
       markFailed(uid)
       if (!response.ok) markUnsure({ uid, error: response.error })
       doubtLane({ written })
@@ -1046,7 +1048,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
    * 상세 쓰기(LIFE-602 D3) — 끌기와 같은 잠금·세대·확인 지연. 잠겨 있으면 보내지 않고 `busy`. 실패하면 그 작업만 쓰기 전 목록 값으로 돌리고
    * 서버를 다시 읽는다. 결과 처리(충돌 배너·되돌리기 토스트)는 부르는 쪽(상세)이 한다.
    */
-  const writeItem = useCallback(async ({ connectionId, spaceKey, itemId, call, optimistic }: ItemWrite): Promise<ItemWriteOutcome> => {
+  const writeItem = useCallback(async ({ connectionId, spaceKey, itemId, call, optimistic, sink }: ItemWrite): Promise<ItemWriteOutcome> => {
+    const say = sink ?? notify
     const uid = itemUid({ connectionId, itemId })
     if (pendingWrites.current.has(uid)) return { kind: 'busy' }
     const listed = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)?.items.find((item) => item.id === itemId) ?? null
@@ -1077,12 +1080,12 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     if (written.generation !== currentGeneration(connectionId)) { endWrite({ uid, written }); return { kind: 'stale' } }
     if (asked.kind === 'late') {
       lagging.current.add(written)
-      notify({ kind: 'delayed', message: `${listed?.key ?? '작업'} — 출처 확인이 늦어지고 있습니다. 답이 오면 서버 값으로 맞춥니다.` })
+      say({ kind: 'delayed', message: `${listed?.key ?? '작업'} — 출처 확인이 늦어지고 있습니다. 답이 오면 서버 값으로 맞춥니다.` })
       const settledLate = asked.answer.then((late): LateSettled => {
         lagging.current.delete(written)
         endWrite({ uid, written })
         if (written.generation !== currentGeneration(connectionId)) return { kind: 'stale' }
-        if (!late.ok) notify({ kind: 'failed', message: `${listed?.key ?? '작업'} — ${late.error.message}` })
+        if (!late.ok) say({ kind: 'failed', message: `${listed?.key ?? '작업'} — ${late.error.message}` })
         if (!late.ok) markUnsure({ uid, error: late.error })
         if (!late.ok) doubtLane({ written })
         settles.current += 1
@@ -1251,9 +1254,10 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     load, rows, banner, connectionStatus, readSeq,
     reload, retry, loadMore, invalidateMore,
     hits, searchNotes, workingEntries, working: workingLookups, workingKeys, linked,
-    move: (request: MoveRequest) => move({ ...request, undo: false, restore: null }),
+    /** `sink` — 이 쓰기의 알림(되돌리기 토스트 포함)을 페이지 토스트 대신 받는다(CORR-31 일괄). */
+    move: (request: MoveRequest & { sink?: (notice: MoveNotice) => void }) => move({ ...request, undo: false, restore: null }),
     /** 메뉴·리스트 칸·완료 칸 갈래 고르기(CORR-30 C2·C5·C12) — 끌기와 같은 상태 쓰기(같은 잠금·낙관 이동·되돌리기 토스트). `resolution` = 고른 완료 갈래. */
-    changeStatus: ({ row, statusKey, resolution }: { row: TasksRow; statusKey: string; resolution: WorkResolutionChoice | null }) => move({ row, intent: { kind: 'status', statusKey }, undo: false, restore: resolution }),
+    changeStatus: ({ row, statusKey, resolution, sink }: { row: TasksRow; statusKey: string; resolution: WorkResolutionChoice | null; sink?: (notice: MoveNotice) => void }) => move({ row, intent: { kind: 'status', statusKey }, undo: false, restore: resolution, sink }),
     writeItem, settledWrite, writtenRound, unsureWrite, failedWrite, startedWrite, holdRead,
     /** 만들기(LIFE-604) — 진입마다 잠금 하나. `createBusy` = 지금 확정을 기다리는 잠금 열쇠. */
     createItem, createBusy,

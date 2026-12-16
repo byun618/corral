@@ -9,7 +9,9 @@
 // 쓰기: 상태 = `page.changeStatus`(끌기와 같은 잠금·낙관 이동·되돌리기) · 우선순위·마감 = `page.writeItem`(상세와 같은 잠금) + 되돌리기 토스트 ·
 // 보관 = 상세 ⋯ 메뉴와 같은 `archive` 경로. 잠금이 있으면 보내지 않고 이유를 알린다(R2).
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { WorkCapabilities, WorkFieldPatch, WorkItem, WorkResolutionChoice } from '../../../shared/work.js'
+import type { WorkCall, WorkCapabilities, WorkFieldPatch, WorkItem, WorkKind, WorkResolutionChoice } from '../../../shared/work.js'
+import { kindChangeCall, kindOptions } from '../kind-change-model.js'
+import { emptyReason, parentCandidates } from '../parent-picker-model.js'
 import { cellMenu, itemMenu, treeMenu, type ItemMenu, type ItemOp, type ItemTree, type StatusSource } from '../item-ops-model.js'
 import { PRIORITY_LABEL, dueLabel, itemUid, picksResolution, rowUid, type TasksRow } from '../tasks-model.js'
 import { treesFor, type LinkedTree } from '../work-links-model.js'
@@ -21,7 +23,10 @@ export type OpTarget = { uid: string; connectionId: string; item: WorkItem; row:
 export type OpAnchor = { x: number; y: number; opener: HTMLElement | null }
 
 export type OpSurface =
-  | { kind: 'menu'; seq: number; target: OpTarget; anchor: OpAnchor }
+  /** `sub` = 열 때 펼쳐 둘 서브메뉴(글자 키 S·P·D — CORR-31 C4). */
+  | { kind: 'menu'; seq: number; target: OpTarget; anchor: OpAnchor; sub: string | null }
+  /** 「부모 바꾸기…」 의 부모 피커(CORR-31 C12). */
+  | { kind: 'parent'; seq: number; target: OpTarget; anchor: OpAnchor }
   | { kind: 'cell'; seq: number; field: 'status' | 'priority'; target: OpTarget; anchor: OpAnchor }
   | { kind: 'due'; seq: number; target: OpTarget; anchor: OpAnchor }
   | { kind: 'trees'; seq: number; target: OpTarget; anchor: OpAnchor }
@@ -31,6 +36,7 @@ type Transitions = { seq: number; state: 'loading' } | { seq: number; state: 're
 
 export const GONE = '목록에서 사라진 작업이라 보내지 않았습니다'
 const NO_STATUSES = '이 작업의 상태 목록을 받지 않았습니다 — 상세에서 바꾸세요'
+const NOT_LISTED = '받은 목록에 없는 작업입니다 — 상세에서 바꾸세요'
 
 export function targetOfRow(row: TasksRow): OpTarget {
   return { uid: rowUid(row), connectionId: row.space.connectionId, item: row.item, row }
@@ -40,6 +46,21 @@ export function targetOfRow(row: TasksRow): OpTarget {
 export function anchorOf(element: HTMLElement): OpAnchor {
   const rect = element.getBoundingClientRect()
   return { x: rect.left, y: rect.bottom, opener: element }
+}
+
+/**
+ * 닫힘 뒤 포커스(R4) — 닫힘이 정해진 다음, 포커스가 body 거나 열 때 자리 그대로면 연 요소로. 다른 입력·모달로 옮겨 갔으면 두기.
+ * 연 카드·행이 다시 그려졌으면(상태를 바꿔 다른 칸으로 — CORR-31) 같은 작업(`data-nav-uid`)의 새 요소로, 사라졌으면(보관 등) 그대로 둔다 — body 의 키는 페이지가 받는다.
+ */
+export function restoreFocus({ opener, before }: { opener: HTMLElement | null; before: Element | null }): void {
+  setTimeout(() => {
+    if (opener === null) return
+    const uid = opener.getAttribute('data-nav-uid')
+    const target = opener.isConnected ? opener : uid === null ? null : [...document.querySelectorAll<HTMLElement>('[data-nav-uid]')].find((element) => element.getAttribute('data-nav-uid') === uid) ?? null
+    if (target === null) return
+    const active = document.activeElement
+    if (active === null || active === document.body || active === before) target.focus({ preventScroll: true })
+  }, 0)
 }
 
 export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, start, openTree }: {
@@ -88,13 +109,7 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
     setTransitions(null)
     // Esc·바깥 클릭 뒤 포커스 — 연 요소로. 닫힘 뒤 포커스가 정해진 다음, body 거나 열 때 있던 자리(페이지 몸통 등) 그대로일 때만 되돌린다 —
     // 다른 입력·모달로 옮겨 갔으면 거기 둔다.
-    const opener = current.anchor.opener
-    const before = focusAtOpen.current
-    setTimeout(() => {
-      if (opener === null || !opener.isConnected) return
-      const active = document.activeElement
-      if (active === null || active === document.body || active === before) opener.focus({ preventScroll: true })
-    }, 0)
+    restoreFocus({ opener: current.anchor.opener, before: focusAtOpen.current })
   }, [])
 
   const show = useCallback((next: (seq: number) => OpSurface) => {
@@ -117,7 +132,7 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
     })
   }, [])
 
-  const openMenu = useCallback(({ target, anchor }: { target: OpTarget; anchor: OpAnchor }) => show((seq) => ({ kind: 'menu', seq, target, anchor })), [show])
+  const openMenu = useCallback(({ target, anchor, sub = null }: { target: OpTarget; anchor: OpAnchor; sub?: string | null }) => show((seq) => ({ kind: 'menu', seq, target, anchor, sub })), [show])
   const openCell = useCallback(({ target, field, anchor }: { target: OpTarget; field: 'status' | 'priority' | 'due'; anchor: OpAnchor }) => show((seq) => (field === 'due' ? { kind: 'due', seq, target, anchor } : { kind: 'cell', seq, field, target, anchor })), [show])
   const openTrees = useCallback(({ target, anchor }: { target: OpTarget; anchor: OpAnchor }) => show((seq) => ({ kind: 'trees', seq, target, anchor })), [show])
   const askResolution = useCallback(({ uid, key, statusKey, anchor }: { uid: string; key: string; statusKey: string; anchor: OpAnchor }) => show((seq) => ({ kind: 'drop', seq, uid, key, statusKey, anchor })), [show])
@@ -152,6 +167,32 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
     return null
   }, [])
 
+  /** 그 작업 스페이스의 받은 자료 — 종류 정의·받은 작업·다 받았나. 받은 행이 아니면 null. */
+  const spaceData = useCallback((target: OpTarget) => {
+    if (target.row === null) return null
+    return latest.current.page.load.data.find((entry) => entry.connectionId === target.connectionId && entry.spaceKey === target.item.spaceKey) ?? null
+  }, [])
+  /**
+   * 종류 후보(C13 — CORR-19 `kindOptions`). 부모 종류는 받은 목록에서(없으면 부모 쪽 흐림 없음), 자식은 그 스페이스를 **다 받았을 때만** 넘긴다 —
+   * 다음 쪽이 있거나 잘렸으면 null(모르는 자식으로 흐리지 않는다, 출처가 권위).
+   */
+  const kindsFor = useCallback((target: OpTarget) => {
+    const data = spaceData(target)
+    if (data === null) return []
+    const parent = target.item.parentId === null ? null : data.items.find((entry) => entry.id === target.item.parentId) ?? null
+    const complete = data.nextCursor === null && !data.truncated
+    return kindOptions({
+      item: target.item, kinds: data.kinds,
+      parent: parent === null ? null : { key: parent.key, kindKey: parent.kind.key },
+      children: complete ? data.items.filter((entry) => entry.parentId === target.item.id) : null,
+    })
+  }, [spaceData])
+  /** 부모 피커 자료(C12) — 후보 = 받아 둔 같은 스페이스 목록(`parentCandidates`), 빈 이유(`emptyReason`). */
+  const parentChoices = useCallback((target: OpTarget): { candidates: WorkItem[]; emptyReason: string } => {
+    const data = spaceData(target)
+    return { candidates: data === null ? [] : parentCandidates({ item: target.item, items: data.items }), emptyReason: emptyReason({ kind: target.item.kind, kinds: data?.kinds ?? [] }) }
+  }, [spaceData])
+
   const menuOf = useCallback((current: OpSurface): ItemMenu | null => {
     switch (current.kind) {
       case 'menu': {
@@ -161,6 +202,8 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
         return itemMenu({
           item: target.item, status: statusSource({ target, seq: current.seq }), picks: caps !== null && picksResolution(caps), lock: latest.current.lockOf(target), trees,
           archive: caps?.itemArchive ?? { state: 'hidden' }, now: Date.now(),
+          parentChange: caps?.parentChange ?? { state: 'hidden' }, kindChange: caps?.kindChange ?? { state: 'hidden' },
+          kinds: kindsFor(target), elsewhere: target.row === null ? NOT_LISTED : null,
         })
       }
       case 'cell': {
@@ -172,9 +215,10 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
         return treeMenu(treesOf(current.target).map((tree) => ({ path: tree.path, label: `${tree.repoName} / ${tree.branch}` })))
       case 'due':
       case 'drop':
+      case 'parent':
         return null
     }
-  }, [statusSource, treesOf])
+  }, [statusSource, treesOf, kindsFor])
 
   // --- 쓰기 ---
   /** 우선순위·마감 쓰기(C3) — 상세와 같은 `writeItem` 잠금. 성공이면 되돌리기 토스트(되돌리면 이전 값으로 `updateItem`). */
@@ -220,6 +264,48 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
   const writeFieldsRef = useRef(writeFields)
   writeFieldsRef.current = writeFields
 
+  /**
+   * 부모·종류 쓰기(C12·C13) — 상세와 같은 `writeItem` 잠금·낙관·실패 원복. 성공이면 되돌리기 토스트 — 누를 때 잠김이면 보내지 않고, 그 뒤 같은 칸이
+   * 바뀌었거나 목록에서 빠졌으면 되돌리지 않는다(우선순위·마감 되돌리기와 같은 규칙). 출처 거절은 이유 토스트(원복은 hook).
+   */
+  const writeShape = useCallback(async ({ target, change, undo }: { target: OpTarget; change: ShapeChange; undo: boolean }): Promise<void> => {
+    const { page: now, notify: say } = latest.current
+    const { item } = target
+    const outcome = await now.writeItem({ connectionId: target.connectionId, spaceKey: item.spaceKey, itemId: item.id, call: shapeCall({ item, change }), optimistic: (entry) => shapeApply({ item: entry, change }) })
+    switch (outcome.kind) {
+      case 'busy':
+        say({ kind: 'failed', message: `${item.key} — 앞 변경을 출처가 확인하는 중입니다. 확인된 뒤 다시 하세요.` })
+        return
+      case 'failed':
+        say({ kind: 'failed', message: `${item.key} — ${outcome.error.message}` })
+        return
+      case 'late':
+      case 'stale':
+        return
+      case 'ok':
+        break
+    }
+    if (undo) { say({ kind: 'undone', label: `${item.key} 를 되돌렸습니다` }); return }
+    const before = shapeBefore({ item, change })
+    say({
+      kind: 'moved',
+      label: `${item.key} ${shapeLabel(change)}`,
+      undo: () => {
+        const lock = latest.current.lockOf(target)
+        if (lock !== null) { latest.current.notify({ kind: 'failed', message: `${item.key} — ${lock}` }); return false }
+        const current = findNow(target.uid)
+        if (current === null || !shapeHolds({ item: current.item, change })) {
+          latest.current.notify({ kind: 'failed', message: `${item.key} — 그 뒤 바뀐 것이 있어 되돌리지 않습니다.` })
+          return true
+        }
+        void writeShapeRef.current({ target: current, change: before, undo: true })
+        return true
+      },
+    })
+  }, [findNow])
+  const writeShapeRef = useRef(writeShape)
+  writeShapeRef.current = writeShape
+
   /** 고른 동작 실행 — 적용 시점에 대상이 아직 목록에 있나(R3), 잠금이 없나(R2) 본다. */
   const run = useCallback(({ target, op, anchor }: { target: OpTarget; op: ItemOp; anchor: OpAnchor }) => {
     const { notify: say } = latest.current
@@ -237,6 +323,9 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
       }
       case 'duePick':
         show((seq) => ({ kind: 'due', seq, target: now, anchor }))
+        return
+      case 'parentPick':
+        show((seq) => ({ kind: 'parent', seq, target: now, anchor }))
         return
       default:
         break
@@ -264,12 +353,19 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
           if (failed !== null) latest.current.notify({ kind: 'failed', message: `${now.item.key} — ${failed}` })
         })
         return
+      case 'kind': {
+        if (now.item.kind.key === op.kindKey) return
+        const kind = spaceData(now)?.kinds.find((entry) => entry.key === op.kindKey)
+        if (kind === undefined) { say({ kind: 'failed', message: `${now.item.key} — 그 종류가 지금 목록에 없어 보내지 않았습니다` }); return }
+        void writeShape({ target: now, change: { kind: 'kind', to: kind, from: now.item.kind }, undo: false })
+        return
+      }
     }
-  }, [findNow, treesOf, show, writeFields])
+  }, [findNow, treesOf, show, writeFields, writeShape, spaceData])
 
   /** 메뉴·칸 항목 고름 — ContextMenu 는 고르기 전에 닫는다(onClose → onAction). */
   const choose = useCallback(({ current, action }: { current: OpSurface; action: string }) => {
-    if (current.kind === 'drop' || current.kind === 'due') return
+    if (current.kind === 'drop' || current.kind === 'due' || current.kind === 'parent') return
     const op = menuOf(current)?.opOf(action) ?? null
     if (op !== null) run({ target: current.target, op, anchor: current.anchor })
   }, [menuOf, run])
@@ -289,7 +385,23 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
     run({ target: now, op: { kind: 'status', statusKey: current.statusKey, resolution }, anchor: current.anchor })
   }, [findNow, run])
 
-  return { surface, close, openMenu, openCell, openTrees, askResolution, cellBlock, treesOf, menuOf, choose, commitDue, chooseResolution }
+  /**
+   * 부모 피커 고름(C12) — 고를 때 대상과 고른 부모가 아직 받은 목록에 있나(R4) 본다. 지금 부모를 다시 고르면 쓰기 0. 고르면 피커는 닫히고 포커스는 연 카드로.
+   */
+  const pickParent = useCallback(({ current, parentId }: { current: OpSurface; parentId: string | null }) => {
+    if (current.kind !== 'parent') return
+    close()
+    const now = findNow(current.target.uid)
+    if (now === null) { latest.current.notify({ kind: 'failed', message: `${current.target.item.key} — ${GONE}` }); return }
+    if (now.item.parentId === parentId) return
+    const parent = parentId === null ? null : parentChoices(now).candidates.find((entry) => entry.id === parentId) ?? null
+    if (parentId !== null && parent === null) { latest.current.notify({ kind: 'failed', message: `${now.item.key} — 고른 부모가 지금 목록에 없어 보내지 않았습니다` }); return }
+    const lock = latest.current.lockOf(now)
+    if (lock !== null) { latest.current.notify({ kind: 'failed', message: `${now.item.key} — ${lock}` }); return }
+    void writeShape({ target: now, change: { kind: 'parent', to: parent === null ? null : { id: parent.id, key: parent.key }, from: now.item.parentId }, undo: false })
+  }, [close, findNow, parentChoices, writeShape])
+
+  return { surface, close, openMenu, openCell, openTrees, askResolution, cellBlock, treesOf, menuOf, choose, commitDue, chooseResolution, parentChoices, pickParent }
 }
 
 export type ItemOpsModel = ReturnType<typeof useItemOps>
@@ -304,4 +416,46 @@ function sameFields({ item, fields }: { item: WorkItem; fields: WorkFieldPatch }
   if (fields.priority !== undefined && item.priority !== fields.priority) return false
   if (fields.dueAt !== undefined && item.dueAt !== fields.dueAt) return false
   return true
+}
+
+/** 부모·종류 바꿈 하나 — `from` 은 되돌릴 값(부모는 id, 종류는 정의). */
+type ShapeChange =
+  | { kind: 'parent'; to: { id: string; key: string } | null; from: string | null }
+  | { kind: 'kind'; to: WorkKind; from: WorkKind }
+
+function shapeCall({ item, change }: { item: WorkItem; change: ShapeChange }): WorkCall {
+  switch (change.kind) {
+    case 'parent': return { op: 'setParent', itemId: item.id, spaceKey: item.spaceKey, parentId: change.to?.id ?? null, ifVersion: null }
+    case 'kind': return kindChangeCall({ item, kindKey: change.to.key, ifVersion: null })
+  }
+}
+
+function shapeApply({ item, change }: { item: WorkItem; change: ShapeChange }): WorkItem {
+  switch (change.kind) {
+    case 'parent': return { ...item, parentId: change.to?.id ?? null }
+    case 'kind': return { ...item, kind: change.to }
+  }
+}
+
+/** 되돌리기 바꿈 — 앞 값으로. 부모 키는 라벨에만 쓰여 되돌릴 때는 모른다(id 만). */
+function shapeBefore({ item, change }: { item: WorkItem; change: ShapeChange }): ShapeChange {
+  switch (change.kind) {
+    case 'parent': return { kind: 'parent', to: change.from === null ? null : { id: change.from, key: '' }, from: item.parentId }
+    case 'kind': return { kind: 'kind', to: change.from, from: change.to }
+  }
+}
+
+/** 그 뒤에도 이 바꿈 값 그대로인가 — 아니면 되돌리지 않는다. */
+function shapeHolds({ item, change }: { item: WorkItem; change: ShapeChange }): boolean {
+  switch (change.kind) {
+    case 'parent': return item.parentId === (change.to?.id ?? null)
+    case 'kind': return item.kind.key === change.to.key
+  }
+}
+
+function shapeLabel(change: ShapeChange): string {
+  switch (change.kind) {
+    case 'parent': return change.to === null ? '부모 뗌' : `부모 → ${change.to.key}`
+    case 'kind': return `종류 → ${change.to.label}`
+  }
 }

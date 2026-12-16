@@ -9,6 +9,7 @@
 import type { WorkCapability, WorkItem, WorkPriority, WorkResolutionChoice, WorkStatus } from '../../shared/work.js'
 import { WORK_PRIORITIES } from '../../shared/work.js'
 import type { MenuEntry } from './components/ContextMenu.js'
+import type { KindOption } from './kind-change-model.js'
 import { dueFromInput, dueInputValue, statusMenuRows } from './task-detail-model.js'
 import { PRIORITY_LABEL } from './tasks-model.js'
 
@@ -22,6 +23,10 @@ export type ItemOp =
   | { kind: 'start' }
   | { kind: 'open'; path: string }
   | { kind: 'archive' }
+  /** 「부모 바꾸기…」 — 부모 피커를 연다(쓰기는 피커에서, CORR-31 C12). */
+  | { kind: 'parentPick' }
+  /** 「종류 바꾸기 ▸」 의 한 행(CORR-31 C13). */
+  | { kind: 'kind'; kindKey: string }
 
 /**
  * 상태 목록의 출처 — 받은 목록(전이 제한·막힌 전이 포함) · 허용 전이 받는 중 · 받지 못함 · 이 작업의 상태 목록 없음(다른 스페이스의 키 일치 결과).
@@ -46,6 +51,14 @@ export type ItemMenuInput = {
   trees: ItemTree[]
   archive: WorkCapability
   now: number
+  /** 부모 바꾸기 능력(CORR-31 C12) — 스페이스로 좁힌 `parentChange`. */
+  parentChange: WorkCapability
+  /** 종류 바꾸기 능력(C13) — `kindChange`. */
+  kindChange: WorkCapability
+  /** 종류 후보(`kindOptions`) — 받은 목록에 없는 작업이면 비어 있다. */
+  kinds: KindOption[]
+  /** 받은 행이 아닌 작업(다른 스페이스의 키 일치 결과)이면 그 이유 — 부모·종류 항목이 흐림 + 이유. */
+  elsewhere: string | null
 }
 
 /** 메뉴 항목 + action → 동작. */
@@ -148,13 +161,41 @@ function archiveEntries({ archive, lock }: Pick<ItemMenuInput, 'archive' | 'lock
   return { entries: [{ kind: 'sep', key: 'sep-archive' }, { kind: 'item', action: 'archive', label: '보관', disabled: true, title: reason }, { kind: 'label', key: 'archive-reason', label: reason }], ops: [] }
 }
 
+/** 능력·받은 행·잠금 순으로 막힘 이유 — 없으면 null(켜짐). `hidden` 은 부르는 쪽이 항목을 빼고 여기 오지 않는다. */
+function gateReason({ capability, elsewhere, lock }: { capability: WorkCapability; elsewhere: string | null; lock: string | null }): string | null {
+  if (capability.state === 'disabled') return capability.reason
+  return elsewhere ?? lock
+}
+
+/** 「부모 바꾸기…」(C12) — `hidden` 이면 없음, 막히면 흐림 + 이유, 켜짐이면 피커를 연다. */
+function parentEntries(input: Pick<ItemMenuInput, 'parentChange' | 'elsewhere' | 'lock'>): Built {
+  if (input.parentChange.state === 'hidden') return { entries: [], ops: [] }
+  const reason = gateReason({ capability: input.parentChange, elsewhere: input.elsewhere, lock: input.lock })
+  const entry: MenuEntry<string> = { kind: 'item', action: 'menu:parent', label: '부모 바꾸기…', disabled: reason !== null, title: reason ?? undefined }
+  return { entries: [entry], ops: reason === null ? [['menu:parent', { kind: 'parentPick' }]] : [] }
+}
+
+/** 「종류 바꾸기 ▸」(C13) — 행 = `kindOptions`(지금 종류 ✓, 규칙에 걸리면 흐림 + 이유). 막히면 부모 항목이 흐림 + 이유(서브메뉴 없음). */
+function kindEntries(input: Pick<ItemMenuInput, 'kindChange' | 'elsewhere' | 'lock' | 'kinds'>): Built {
+  if (input.kindChange.state === 'hidden') return { entries: [], ops: [] }
+  const reason = gateReason({ capability: input.kindChange, elsewhere: input.elsewhere, lock: input.lock })
+  if (reason !== null) return { entries: [{ kind: 'item', action: 'menu:kind', label: '종류 바꾸기', disabled: true, title: reason }], ops: [] }
+  const ops: [string, ItemOp][] = []
+  const rows = input.kinds.map((option): MenuEntry<string> => {
+    const action = `kind:${option.kind.key}`
+    if (option.blocked === null) ops.push([action, { kind: 'kind', kindKey: option.kind.key }])
+    return { kind: 'item', action, label: `${option.current ? '✓ ' : ''}${option.kind.label}`, disabled: option.blocked !== null, title: option.blocked ?? undefined }
+  })
+  return { entries: [{ kind: 'item', action: 'menu:kind', label: '종류 바꾸기', submenu: rows }], ops }
+}
+
 /** 서브메뉴 하나 — 쓰기 잠금이면 부모에 이유(title). 안의 행은 각자 흐림 + 이유다. */
 function submenu({ action, label, built, reason }: { action: string; label: string; built: Built; reason: string | null }): MenuEntry<string> {
   return { kind: 'item', action, label, submenu: built.entries, title: reason ?? undefined }
 }
 
 /**
- * 우클릭(키) 메뉴 — 상태 ▸ · 우선순위 ▸ · 마감 ▸ · 작업 시작/열기 · 보관(C1 순서). **항목은 여기 한 곳에서만 만든다** — 새 항목은 `parts` 에 한 덩이.
+ * 우클릭(키) 메뉴 — 상태 ▸ · 우선순위 ▸ · 마감 ▸ · 부모 바꾸기… · 종류 바꾸기 ▸(CORR-31) · 작업 시작/열기 · 보관(C1 순서). **항목은 여기 한 곳에서만 만든다** — 새 항목은 `parts` 에 한 덩이.
  */
 export function itemMenu(input: ItemMenuInput): ItemMenu {
   const status = statusEntries(input)
@@ -165,6 +206,8 @@ export function itemMenu(input: ItemMenuInput): ItemMenu {
     { entries: [submenu({ action: 'menu:status', label: '상태', built: status, reason: input.lock })], ops: status.ops },
     { entries: [submenu({ action: 'menu:priority', label: '우선순위', built: priority, reason: input.lock })], ops: priority.ops },
     { entries: [submenu({ action: 'menu:due', label: '마감', built: due, reason: input.lock })], ops: due.ops },
+    parentEntries(input),
+    kindEntries(input),
     { entries: [{ kind: 'sep', key: 'sep-work' }, ...work.entries], ops: work.ops },
     archiveEntries(input),
   ]

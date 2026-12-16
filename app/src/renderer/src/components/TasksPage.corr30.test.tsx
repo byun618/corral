@@ -301,6 +301,19 @@ describe('C1 우클릭(키) 메뉴 — 열기', () => {
     await settle()
     expect(document.activeElement).toBe(card)
   })
+
+  it('닫힘 사이 포커스가 다른 곳(검색 칸)으로 갔으면 되돌리지 않는다(R3)', async () => {
+    await render()
+    const card = el('[data-tasks-board] [data-issue-card="K-1"]')
+    act(() => card.focus())
+    key(card, { key: 'ContextMenu' })
+    const search = el('[data-tasks-search]')
+    act(() => search.focus())
+    key(document, { key: 'Escape' })
+    await settle()
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(search)
+  })
 })
 
 describe('C2 메뉴 — 상태', () => {

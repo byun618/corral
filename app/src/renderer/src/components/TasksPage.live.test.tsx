@@ -1081,3 +1081,93 @@ describe('r2 P 늦은 답 — 보드 끌기(setFields)·같은 판', () => {
     expect(newerShown({ shown: null, answer: '4' })).toBe(false)
   })
 })
+
+// --- feature 합치기 뒤(CORR-31 다중 선택·포커스·완료 갈래와 함께) ---
+
+const multiKeys = (): string[] => [...document.querySelectorAll('[data-multi-selected]')].map((entry) => entry.getAttribute('data-issue-card') ?? entry.getAttribute('data-issue-row') ?? '').sort()
+function metaClick(key: string): void {
+  const target = el(`[data-tasks-board] [data-issue-card="${key}"]`)
+  act(() => { target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, metaKey: true })) })
+}
+
+describe('합치기 — 바깥 변경과 다중 선택·포커스', () => {
+  it('① 선택한 작업을 바깥에서 보관·지움 → 다시 읽은 뒤 그 uid 만 조용히 빠지고 다른 선택은 남는다', async () => {
+    const r = await rig()
+    for (const key of ['DEMO-3', 'DEMO-4', 'DEMO-5']) metaClick(key)
+    await settle()
+    expect(multiKeys()).toEqual(['DEMO-3', 'DEMO-4', 'DEMO-5'])
+    expect(q('[data-issue-detail]')).toBeNull()
+    const delta = await r.find('DEMO-4')
+    const eps = await r.find('DEMO-5')
+    await r.outside({ op: 'archiveItem', itemId: delta.id })
+    await r.outside({ op: 'deleteItem', itemId: eps.id, confirmKey: 'DEMO-5' })
+    await settle(24)
+    expect(cardTitle('DEMO-4')).toBeNull()
+    expect(cardTitle('DEMO-5')).toBeNull()
+    expect(multiKeys()).toEqual(['DEMO-3'])
+    expect(q('[data-bulk-count]')?.getAttribute('data-bulk-count')).toBe('1')
+    // 조용히 — 실패·되돌리기 토스트 없음.
+    expect(toasts('failed')).toEqual([])
+    expect(toasts('moved')).toEqual([])
+  })
+
+  it('② 선택한 작업이 바깥에서 바뀜(제목·상태) → 선택 유지 · 새 값', async () => {
+    const r = await rig()
+    for (const key of ['DEMO-3', 'DEMO-4']) metaClick(key)
+    await settle()
+    const gamma = await r.find('DEMO-3')
+    const delta = await r.find('DEMO-4')
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'Gamma outside' }, ifVersion: null })
+    await r.outside({ op: 'changeStatus', itemId: delta.id, statusKey: 'in_progress', ifVersion: null, resolution: null })
+    await settle(24)
+    expect(cardTitle('DEMO-3')).toContain('Gamma outside')
+    expect(columnOf('DEMO-4')).toBe('st:in_progress')
+    expect(multiKeys()).toEqual(['DEMO-3', 'DEMO-4'])
+  })
+
+  it('③ 다시 읽기가 선택·포커스를 새로 세우지 않는다 — 포커스된 카드가 남아 있으면 포커스 그대로', async () => {
+    const r = await rig()
+    metaClick('DEMO-3')
+    await settle()
+    const focused = el('[data-tasks-board] [data-issue-card="DEMO-5"]')
+    act(() => { focused.focus() })
+    expect(document.activeElement).toBe(focused)
+    const gamma = await r.find('DEMO-3')
+    const lists = r.count('listItems', r.demo)
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'Gamma again' }, ifVersion: null })
+    await settle(24)
+    expect(r.count('listItems', r.demo)).toBe(lists + 1)
+    expect(cardTitle('DEMO-3')).toContain('Gamma again')
+    expect(document.activeElement?.getAttribute('data-issue-card')).toBe('DEMO-5')
+    expect(multiKeys()).toEqual(['DEMO-3'])
+    expect(q('[data-issue-detail]')).toBeNull()
+  })
+
+  it('④ 완료 갈래(취소함) 메뉴 쓰기 답을 붙든 사이 바깥 제목 → 놓은 뒤 옛 제목 그려짐 0 · 완료 칸 · 갈래 = 취소함', async () => {
+    const r = await rig()
+    const held = r.hold((call) => call.op === 'changeStatus', { answered: true })
+    act(() => { el('[data-tasks-board] [data-issue-card="DEMO-3"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 60 })) })
+    click('[data-context-menu] [data-menu-action="menu:status"]')
+    const cancel = [...document.querySelectorAll('[data-context-submenu] [data-menu-action]')].find((entry) => entry.textContent === '취소함')
+    if (!(cancel instanceof HTMLElement)) throw new Error('취소함 행 없음')
+    act(() => { cancel.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await settle()
+    expect(r.calls.filter((entry) => entry.call.op === 'changeStatus').map((entry) => entry.call)).toMatchObject([{ op: 'changeStatus', statusKey: 'done', resolution: 'cancelled' }])
+    expect(columnOf('DEMO-3')).toBe('st:done')
+    const gamma = await r.find('DEMO-3')
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'Gamma outside' }, ifVersion: null })
+    await settle(24)
+    expect(cardTitle('DEMO-3')).toContain('Gamma outside')
+    const seen: string[] = []
+    const board = el('[data-tasks-board]')
+    const observer = new MutationObserver(() => { seen.push(`${columnOf('DEMO-3') ?? '(없음)'}|${cardTitle('DEMO-3') ?? '(없음)'}`) })
+    observer.observe(board, { subtree: true, childList: true, characterData: true, attributes: true })
+    await held.release()
+    observer.disconnect()
+    expect(seen.filter((frame) => !frame.startsWith('st:done|') || !frame.includes('Gamma outside'))).toEqual([])
+    // 갈래 — 메뉴의 지금 행이 취소함(목록 자료의 resolution).
+    act(() => { el('[data-tasks-board] [data-issue-card="DEMO-3"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 60 })) })
+    click('[data-context-menu] [data-menu-action="menu:status"]')
+    expect([...document.querySelectorAll('[data-context-submenu] [data-menu-action]')].map((entry) => entry.textContent)).toContain('✓ 취소함')
+  })
+})

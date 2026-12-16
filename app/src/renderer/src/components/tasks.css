@@ -93,6 +93,9 @@
 .tasks-clear { height: 24px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-dim); cursor: pointer; font-size: 11.5px; }
 .tasks-clear:hover { color: var(--fg); }
 .tasks-refreshing { color: var(--fg-dim); font-size: 11px; }
+.tasks-shelf { height: 24px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-dim); cursor: pointer; font-size: 11.5px; white-space: nowrap; }
+.tasks-shelf:hover { color: var(--fg); }
+.tasks-empty-action.is-disabled { opacity: 0.5; cursor: default; }
 .tasks-search-note { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: 11px; }
 
 /* --- 배너 36 --- */
@@ -156,7 +159,11 @@
 .tasks-status-circle.cat-in_progress { color: var(--cat-doing); }
 .tasks-status-circle.cat-done { color: var(--cat-done); }
 .tasks-kind { flex: 0 0 auto; color: var(--fg-muted); }
-.tasks-kind.kind-diamond { color: var(--cat-doing); }
+/* 종류별 모양·색(CORR-29 C5) — 다섯 갈래가 서로 다른 토큰. */
+.tasks-kind.kind-square { color: var(--fg-muted); }
+.tasks-kind.kind-epic { color: var(--st-behind); }
+.tasks-kind.kind-checkpoint { color: var(--cat-doing); }
+.tasks-kind.kind-project { color: var(--st-dirty); }
 .tasks-kind.kind-bug { color: var(--st-error); }
 .tasks-prio { font-size: 11px; line-height: 1; }
 .tasks-prio.prio-highest { color: var(--prio-highest); }
@@ -247,7 +254,9 @@
 .tasks-list-presets-label { color: var(--fg-dim); font-size: 11px; }
 .tasks-preset { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 5px; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; font-size: 11.5px; }
 .tasks-preset.is-on { background: var(--bg-accent); color: var(--fg); }
-.tasks-preset-default { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+.tasks-preset-default { padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); font-size: 10px; line-height: 14px; }
+.tasks-preset-set-default { height: 22px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-dim); cursor: pointer; font-size: 11px; }
+.tasks-preset-set-default:hover { color: var(--fg); }
 .tasks-list-scroll { flex: 1; min-height: 0; overflow: auto; }
 /* 행이 보기보다 넓으면 묶음 머리·행·푸터가 같은 폭으로 스크롤 폭을 채운다 — 형제 각각이 아니라 안쪽 래퍼 하나가 min-content(LIFE-670 r3 L-F).
    묶음 이름·개수는 가로 스크롤해도 왼쪽에 남고(sticky), 머리·푸터 글자는 줄바꿈하지 않는다(r3 L-G — 덮기 폴백의 좁은 그릇). */

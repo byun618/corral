@@ -51,6 +51,7 @@ import {
   imeComposing,
   parseUid,
   isHiddenOnBoard,
+  listEntryPreset,
   passesFilters,
   passesText,
   rowUid,
@@ -124,11 +125,14 @@ const FIRST_SPACE_COPY = {
 const NO_CONNECTION_BODY = '설정 › 연결에서 작업 출처를 연결하면 작업을 볼 수 있습니다.'
 
 const EMPTY_COPY: Record<EmptyCause, { title: string; body: string }> = {
-  space: { title: '이 스페이스는 비어 있습니다', body: '출처에서 작업을 만들면 여기에 나타납니다.' },
+  space: { title: '이 스페이스는 비어 있습니다', body: '연결한 출처에서 만든 작업이 여기에 나타납니다.' },
   search: { title: '검색 결과 없음', body: '다른 낱말이나 키로 찾아보세요.' },
   filter: { title: '필터에 맞는 작업이 없습니다', body: '필터를 지우면 다시 보입니다.' },
   working: { title: '작업 중인 worktree 가 없습니다', body: '브랜치 이름에 작업 키가 들어간 worktree 를 열면 여기에 모입니다.' },
 }
+/** 빈 스페이스(CORR-29 C4) — 로컬(자격 없는 출처)이면 만들기를 권한다. 다른 출처는 그 이름을 넣은 문구(`spaceEmptyBody`). */
+const LOCAL_EMPTY_BODY = '첫 작업을 만들어 보세요.'
+const LOCAL_EMPTY_ACTION = '작업 만들기'
 
 export type TasksPageProps = {
   open: boolean
@@ -350,8 +354,11 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     () => rows.filter((row) => passes(row.item, row.space.connectionId) && passesText({ item: row.item, query }) && !hitUids.has(rowUid(row))),
     [rows, prefs.filters, page.workingKeys, now, query, page.hits],
   )
-  // 오래된 완료 숨김(LIFE-702) — 보드·백로그 보기에서 검색어가 없을 때만. 필터·프리셋은 풀지 않는다. 숨긴 건수 안내는 그리지 않는다.
-  const shelving = (view === 'board' || view === 'backlog') && query.trim().length === 0
+  // 오래된 완료 숨김(LIFE-702) — 보드·백로그 보기에서 검색어가 없을 때만. 필터·프리셋은 풀지 않는다.
+  // 숨긴 건수 안내 「N건 숨김 · 보이기」(CORR-29 C3) — 「보이기」 는 이 실행 안의 화면 토글이다(영속하지 않는다). 켜면 숨기지 않는다.
+  const [shelfOpen, setShelfOpen] = useState(false)
+  const shelfApplies = (view === 'board' || view === 'backlog') && query.trim().length === 0
+  const shelving = shelfApplies && !shelfOpen
   const onShelf = (item: WorkItem): boolean => !shelving || !isHiddenOnBoard({ item, now })
   // `now` 는 `filtered` 도 이미 의존하지만, 이 계산이 직접 쓰는 값이라 의존 목록에 둔다(LIFE-702 G4).
   const shelved = useMemo(() => (shelving ? filtered.filter((row) => onShelf(row.item)) : filtered), [filtered, shelving, now])
@@ -584,6 +591,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
 
   // --- 보기 자료 ---
   const placementHidden = shownCaps.length > 0 && shownCaps.every((caps) => caps.placement.state === 'hidden')
+  // 숨긴 건수(C3ⓐ) — 필터를 통과하고 이 보기에 들어갈(보드는 백로그 배치 제외) 오래된 완료. 받아 둔 행 기준.
+  const inView = (row: TasksRow): boolean => view !== 'board' || placementHidden || row.item.placement !== 'backlog'
+  const shelfCount = shelfApplies ? filtered.filter((row) => inView(row) && isHiddenOnBoard({ item: row.item, now })).length : 0
   const boardRows = placementHidden ? shelved : shelved.filter((row) => row.item.placement !== 'backlog')
   const bands = useMemo(() => boardBands({ rows: boardRows, statuses, all }), [boardRows, statuses, all])
   // 묶기=부모(LIFE-745 C5) — 레인마다 묶기 없음과 같은 칸 구성, 칸마다 그 레인의 카드만.
@@ -641,13 +651,29 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     seenWritten.current = written
     for (const [connectionId, seq] of written) if (before.get(connectionId) !== seq) onItemWritten?.(connectionId)
   }, [written])
+  // 보기 바꾸기(탭·숫자키) — 다른 보기에서 리스트로 들어갈 때 기본 프리셋을 적용한다(CORR-29 C1ⓐ). 걸린 필터가 있으면 덮지 않는다(C1ⓓ).
+  const enterView = (next: TasksView): void => {
+    const preset = next === 'list' && view !== 'list' ? listEntryPreset({ filters: prefs.filters, sort: prefs.sort, defaultPreset: prefs.defaultPreset }) : null
+    if (preset === null) { setPrefs({ view: next }); return }
+    page.invalidateMore()
+    setPrefs({ view: next, ...preset })
+  }
+  // 앱 시작 뒤 처음 그리는 보기가 리스트면(저장된 보기 복원) 한 번 적용한다(C1ⓑ). 그 뒤 페이지 닫았다 열기·스페이스 바꾸기에는 다시 적용하지 않는다(C1ⓒ).
+  const startupPreset = useRef(false)
+  useEffect(() => {
+    if (!page.prefsReady || startupPreset.current) return
+    startupPreset.current = true
+    if (prefs.view !== 'list') return
+    const preset = listEntryPreset({ filters: prefs.filters, sort: prefs.sort, defaultPreset: prefs.defaultPreset })
+    if (preset !== null) setPrefs(preset)
+  }, [page.prefsReady])
   const leaveFull = (): void => {
     setPrefs({ detailFull: false })
     detailPanel.show()
   }
   const hidePanel = (): void => leaveDetail(detailPanel.hide)
-  const latest = useRef({ menu, onClose, setPrefs, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel })
-  latest.current = { menu, onClose, setPrefs, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel }
+  const latest = useRef({ menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel })
+  latest.current = { menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel }
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent): void => {
@@ -692,7 +718,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         const next = TASKS_VIEWS[digit]
         if (next !== undefined && viewsRef.current.includes(next) && latest.current.viewReason(next) === null) {
           event.preventDefault()
-          latest.current.setPrefs({ view: next })
+          latest.current.enterView(next)
         }
       }
     }
@@ -796,12 +822,18 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   // 백로그는 화면에 그리는 `shelved` 를 센다 — `filtered` 를 세도 결과는 같지만(숨김뿐인 0 은 `shelvedOnly` 가 가린다) 보이는 것을 센다는 뜻을 지킨다(LIFE-702 G4).
   const shown = view === 'working' ? workingViews.length : view === 'board' ? boardRows.length : view === 'backlog' ? shelved.length : filtered.length
   // 숨김이 걸린 0 은 필터를 지웠을 때 이 보기(보드는 백로그 배치 제외)에 보일 카드가 없으면 빈 상태 대신 보기를 그대로 그린다 —
-  // 「검색 결과 없음」·「필터를 지우면 다시 보입니다」 가 거짓이 되지 않게(LIFE-702 D6 · H4: F4·G3·리뷰 r3 Grok 장면을 한 원칙으로). 숨긴 건수 안내는 없다.
-  const inView = (row: TasksRow): boolean => view !== 'board' || placementHidden || row.item.placement !== 'backlog'
+  // 「검색 결과 없음」·「필터를 지우면 다시 보입니다」 가 거짓이 되지 않게(LIFE-702 D6 · H4: F4·G3·리뷰 r3 Grok 장면을 한 원칙으로). 숨긴 건수 안내(C3)가 꺼낼 길이다.
   const shelvedOnly = shelving && shown === 0 && rows.some((row) => isHiddenOnBoard({ item: row.item, now }))
     && !rows.some((row) => inView(row) && !isHiddenOnBoard({ item: row.item, now }))
   // 다음 쪽이 있으면 거른 결과가 0 이어도 빈 상태로 갈아 끼우지 않는다 — 「더 불러오기」·목록 도구가 남아야 한다(R2-M).
   const empty = !noSpaces && banner === null && !loading && load.phase !== 'idle' && shown === 0 && !shelvedOnly && hits.length === 0 && (view === 'working' || more?.kind !== 'cursor')
+  // 빈 스페이스의 출처(C4) — 스페이스 하나를 볼 때만 정한다(「전체」 는 출처 하나로 정할 수 없다). 갈래는 `credential`, 이름은 표시에만(K3).
+  const emptySpaceSource = ((): { local: boolean; name: string } | null => {
+    if (space?.kind !== 'space') return null
+    const sourceId = settings?.connections.find((connection) => connection.id === space.connectionId)?.sourceId
+    const source = settings?.sources.find((entry) => entry.id === sourceId)
+    return source === undefined ? null : { local: source.credential === 'none', name: source.name }
+  })()
   const cause = emptyCause({ total, afterFilter: view === 'working' ? workingAfterFilter : afterFilter, query, view })
 
   const body = ((): React.ReactNode => {
@@ -837,10 +869,21 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     if (banner !== null && rows.length === 0 && view !== 'working') return null
     if (empty) {
       const copy = EMPTY_COPY[cause]
+      const spaceSource = cause === 'space' ? emptySpaceSource : null
       return (
         <div className="tasks-empty" data-tasks-empty={cause}>
           <div className="tasks-empty-title">{copy.title}</div>
-          <div className="tasks-empty-body">{copy.body}</div>
+          <div className="tasks-empty-body">{spaceSource === null ? copy.body : spaceSource.local ? LOCAL_EMPTY_BODY : `${spaceSource.name}에서 만든 작업이 여기에 나타납니다.`}</div>
+          {spaceSource?.local === true ? (
+            <button
+              type="button"
+              className={`tasks-empty-action${createBlocked === null ? '' : ' is-disabled'}`}
+              data-tasks-empty-create-item=""
+              aria-disabled={createBlocked === null ? undefined : true}
+              title={createBlocked ?? undefined}
+              onClick={() => { if (createBlocked === null) creator.openModal() }}
+            >{LOCAL_EMPTY_ACTION}</button>
+          ) : null}
           {cause === 'filter' ? <button type="button" className="tasks-empty-action" onClick={() => setFilters(NO_FILTERS)}>필터 지우기</button> : null}
           {cause === 'search' ? <button type="button" className="tasks-empty-action" onClick={() => setQuery('')}>검색어 지우기</button> : null}
         </div>
@@ -982,7 +1025,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
                 title={reason ?? undefined}
                 className={`tasks-view-tab${view === entry ? ' is-on' : ''}${reason === null ? '' : ' is-disabled'}`}
                 data-tasks-view-tab={entry}
-                onClick={() => { if (reason === null) setPrefs({ view: entry }) }}
+                onClick={() => { if (reason === null) enterView(entry) }}
               >
                 {TASKS_VIEW_LABEL[entry]}
               </button>
@@ -1062,6 +1105,11 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         {filtersActive(prefs.filters) ? <button type="button" className="tasks-clear" data-clear-filters="" onClick={() => setFilters(NO_FILTERS)}>필터 지우기</button> : null}
         {/* 출처 질의 검색의 안내(LIFE-605 C5 — 질의를 거부해 텍스트로 찾은 사유 등). 출처가 준 글 그대로. */}
         {page.searchNotes.map((note) => <span key={`${note.connectionId}:${note.text}`} className="tasks-search-note" data-search-note={note.connectionId} title={note.text}>{note.text}</span>)}
+        {shelfCount > 0 ? (
+          <button type="button" className="tasks-shelf" data-tasks-shelf={shelfOpen ? 'shown' : 'hidden'} onClick={() => setShelfOpen(!shelfOpen)}>
+            {shelfOpen ? `오래된 완료 ${shelfCount}건 보임 · 숨기기` : `${shelfCount}건 숨김 · 보이기`}
+          </button>
+        ) : null}
         <span className="tasks-head-spacer" />
         {archivedSpace === null ? null : (
           <button type="button" className={`tasks-filter${showArchived ? ' is-on' : ''}`} data-archived-open="" aria-pressed={showArchived} onClick={() => { setArchivedOpen(!showArchived); setArchivedSeq((value) => value + 1) }}>보관된 작업</button>

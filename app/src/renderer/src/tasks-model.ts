@@ -632,6 +632,16 @@ export function applyPreset({ preset, sort }: { preset: TasksPreset; sort: Tasks
   }
 }
 
+/**
+ * 리스트에 들어갈 때 적용할 기본 프리셋(CORR-29 C1) — 걸린 필터가 하나라도 있으면 덮지 않는다(null, 정렬도 그대로).
+ * 필터가 비어 있으면 기본 프리셋의 필터·정렬. 기본 프리셋이 필터를 걸지 않으면(「전체」 — 정렬도 그대로) null.
+ */
+export function listEntryPreset({ filters, sort, defaultPreset }: { filters: TasksFilters; sort: TasksSort; defaultPreset: TasksPreset }): { filters: TasksFilters; sort: TasksSort } | null {
+  if (filtersActive(filters)) return null
+  const next = applyPreset({ preset: defaultPreset, sort })
+  return filtersActive(next.filters) ? next : null
+}
+
 /** 지금 필터가 어느 프리셋과 같으면 그 프리셋(칩 강조용). */
 export function activePreset(filters: TasksFilters): TasksPreset | null {
   for (const preset of TASKS_PRESETS) {

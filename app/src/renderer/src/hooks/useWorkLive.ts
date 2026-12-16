@@ -3,15 +3,19 @@
 // - **자기·바깥** — 신호의 `origin`(그 쓰기가 지난 길의 표시, 런타임이 정한다)만 본다. `app`(이 앱이 낸 쓰기)은 아무것도 하지 않는다 —
 //   자기 쓰기 뒤 다시 읽기는 지금 경로(쓰기 뒤 재조회)가 맡는다. 시각으로 가르지 않는다.
 // - **로컬 출처만** — 신호는 로컬 저장소 것이라 로컬 출처 연결(`sourceId === 'local'`)에만 닿는다. Jira·LA 스페이스는 건드리지 않는다.
-// - **목록(R4 1행)** — 보이는 스페이스에 닿은 바깥 신호 = 「다시 읽기 필요」 표지(받은 시각 = 이 hook 의 시계 값). 표지 **뒤에 시작한** 목록 읽기가 끝나면
-//   (받아들여졌거나 더 뒤에 시작한 읽기에 밀렸으면) 지운다. 목록 읽기는 이 hook 이 한 번에 하나만 낸다 — 읽는 중 온 신호는 표지를 다시 세워 끝난 뒤 한 번 더.
-//   읽기 시작 때 보이는 스페이스(대상 열쇠)가 표지를 세울 때와 다르거나 페이지가 닫혔으면 표지를 버린다(스페이스 전환·다시 열기의 읽기가 맡는다).
+// - **목록(R4 1행·R4b)** — 보이는 스페이스에 닿은 바깥 신호 = 그 대상(`연결::스페이스`)의 「다시 읽기 필요」 표지(받은 시각 = 이 hook 의 시계 값).
+//   표지 **뒤에 시작한** 목록 읽기(이 hook 의 것이든 다른 다시 읽기든)가 그 대상을 **받아 썼을 때만** 지운다(`accepted` — `reload` 가 부른다).
+//   실패·밀림이면 남기되 저절로 다시 읽지 않는다(`asked` — 다음 신호·「다시 시도」·다른 다시 읽기가 받아들여질 때 지운다).
+//   목록 읽기는 이 hook 이 한 번에 하나만 낸다 — 읽는 중 온 신호는 끝난 뒤 한 번 더. 읽기 시작 때 대상이 지금 보이는 것이 아니면(스페이스 전환) 버리고,
+//   페이지가 닫혔으면 전부 버린다(다시 열기의 읽기가 맡는다).
+// - **바뀐 것 없는 쓰기**(`changed: false` — 같은 값·없는 링크 삭제)는 아무것도 하지 않는다(C10b). **스페이스 연산**은 목록을 읽지 않는다 —
+//   main 이 설정의 스페이스 목록을 새로 받아 push 하고, 지워지거나 보관된 스페이스는 설정에서 사라질 때의 기존 경로로 간다(C5b).
 // - **상세(R4 2행)** — 신호를 `feed` 로 내보내 열린 상세(`useTaskDetail`)가 자기 작업에 닿은 것을 고른다.
 // - **알림(R4 3행)** — 페이지가 열린 동안 보이는 스페이스·열린 상세에 닿은 바깥 쓰기를 짧은 창(`NOTICE_WINDOW_MS`) 동안 모아 한 줄로 낸다(건수 포함).
 //   낼 때 페이지가 닫혔으면 내지 않는다.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { LOCAL_SOURCE_ID, type LocalWorkChange } from '../../../shared/local-work.js'
+import { LOCAL_SOURCE_ID, LOCAL_SPACE_OPS, type LocalWorkChange } from '../../../shared/local-work.js'
 import type { WorkSettingsState } from '../../../shared/work.js'
 import type { SpaceData } from '../tasks-model.js'
 
@@ -27,9 +31,12 @@ const FEED_MAX = 64
 export const EMPTY_FEED: LiveFeed = { seq: 0, entries: [] }
 
 type Target = { connectionId: string; spaceKey: string }
-/** 「다시 읽기 필요」 표지 — 받은 시각, 세울 때 보이던 대상 열쇠, 그동안 신호가 닿은 대상(`연결::스페이스`). */
-type Mark = { at: number; scope: string; keys: Set<string> }
-type Batch = { count: number; last: LiveEntry }
+/** 대상 하나의 「다시 읽기 필요」 표지 — 신호를 받은 시각(`at`)과 그 뒤 이 hook 이 읽기를 낸 시각(`asked`). 둘 다 이 hook 의 시계. */
+type Mark = { at: number; asked: number }
+/** 알림 묶음 — 마지막 것은 받을 때의 이름(상태·스페이스)으로 적어 둔다(뒤에 스페이스가 설정에서 빠져도 내부 id 를 내지 않게). */
+type Batch = { count: number; change: LocalWorkChange; statusLabel: string | null; spaceName: string | null }
+/** `reload` 가 받아 쓴 대상을 알린다 — 그 읽기를 시작한 시각(`stamp()`) 이하의 표지만 지운다. */
+export type LiveAccept = { stamp: () => number; accepted: (input: { keys: readonly string[]; startedAt: number }) => void }
 
 const FIELD_NAMES: Record<string, string> = { title: '제목', body: '본문', priority: '우선순위', dueAt: '마감' }
 
@@ -85,13 +92,13 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
   /** 목록 다시 읽기 — `only` = 다시 읽을 대상(`연결::스페이스`, 보이는 로컬 스페이스). 다른 출처 스페이스는 읽지 않는다(C11). */
   reload: (options: { quiet: boolean; only: ReadonlySet<string> }) => Promise<unknown>
   notify: (line: string) => void
-}): LiveFeed {
+}): LiveAccept & { feed: LiveFeed } {
   const latest = useRef({ open, settings, targets, selected, data, unanswered, reload, notify })
   latest.current = { open, settings, targets, selected, data, unanswered, reload, notify }
   const [feed, setFeed] = useState<LiveFeed>(EMPTY_FEED)
   const seqRef = useRef(0)
   const clock = useRef(0)
-  const mark = useRef<Mark | null>(null)
+  const marks = useRef(new Map<string, Mark>())
   const pumping = useRef(false)
   const alive = useRef(true)
   const batch = useRef<Batch | null>(null)
@@ -101,35 +108,39 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
 
   /** 표지를 세우고(받은 시각 = 지금 시계) 목록 읽기를 돌린다. */
   const raise = (keys: Iterable<string>): void => {
-    const now = latest.current
     clock.current += 1
-    const scope = scopeOf(now.targets)
-    const kept = new Set(mark.current?.scope === scope ? mark.current.keys : [])
-    for (const key of keys) kept.add(key)
-    mark.current = { at: clock.current, scope, keys: kept }
+    for (const key of keys) marks.current.set(key, { at: clock.current, asked: marks.current.get(key)?.asked ?? 0 })
     void pumpRef.current()
   }
   const pumpRef = useRef<() => Promise<void>>(async () => {})
 
-  const scopeOf = (targetsNow: readonly Target[]): string => targetsNow.map((target) => `${target.connectionId}::${target.spaceKey}`).join('|')
-
-  /** 목록 읽기 — 한 번에 하나. 표지가 남아 있는 동안 돈다(R4 1행). */
+  /** 목록 읽기 — 한 번에 하나. 신호 뒤 아직 읽기를 내지 않은 표지가 있는 동안 돈다(R4 1행). */
   const pump = useCallback(async (): Promise<void> => {
     if (pumping.current) return
     pumping.current = true
     try {
-      while (mark.current !== null && alive.current) {
+      while (alive.current) {
         const now = latest.current
-        if (!now.open || mark.current.scope !== scopeOf(now.targets)) { mark.current = null; break }
-        const startedAt = clock.current
-        // 이번 읽기가 맡는 대상 — 그 뒤 온 신호는 새로 모은다(끝난 뒤 한 번 더).
-        const only = mark.current.keys
-        mark.current = { ...mark.current, keys: new Set() }
-        await now.reload({ quiet: true, only })
-        if (mark.current !== null && mark.current.at <= startedAt) mark.current = null
+        if (!now.open) { marks.current.clear(); break }
+        // 읽기 시작 때 대상이 아직 보이는가 — 아니면(스페이스 전환) 그 표지를 버린다. 전환의 읽기가 새 대상을 맡는다.
+        const shown = new Set(now.targets.map((target) => `${target.connectionId}::${target.spaceKey}`))
+        for (const key of [...marks.current.keys()]) if (!shown.has(key)) marks.current.delete(key)
+        const due = [...marks.current].filter(([, mark]) => mark.at > mark.asked).map(([key]) => key)
+        if (due.length === 0) break
+        for (const key of due) marks.current.set(key, { at: marks.current.get(key)?.at ?? 0, asked: clock.current })
+        // 지우는 것은 `accepted` — 받아 쓴 대상만. 실패·밀린 대상은 표지가 남고(asked ≥ at) 다음 신호까지 다시 읽지 않는다.
+        await now.reload({ quiet: true, only: new Set(due) })
       }
     } finally {
       pumping.current = false
+    }
+  }, [])
+
+  const stamp = useCallback((): number => clock.current, [])
+  const accepted = useCallback(({ keys, startedAt }: { keys: readonly string[]; startedAt: number }): void => {
+    for (const key of keys) {
+      const mark = marks.current.get(key)
+      if (mark !== undefined && mark.at <= startedAt) marks.current.delete(key)
     }
   }, [])
 
@@ -139,14 +150,11 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
     batch.current = null
     const now = latest.current
     if (due === null || !now.open || !alive.current) return
-    const { change, connectionId } = due.last
-    const space = now.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === change.spaceKey) ?? null
-    const statusLabel = change.statusKey === null ? null : space?.statuses.find((status) => status.key === change.statusKey)?.label ?? null
-    now.notify(noticeLine({ count: due.count, change, statusLabel, spaceName: space?.spaceName ?? null }))
+    now.notify(noticeLine({ count: due.count, change: due.change, statusLabel: due.statusLabel, spaceName: due.spaceName }))
   }, [])
 
   const receive = useCallback((change: LocalWorkChange): void => {
-    if (change.origin !== 'outside') return
+    if (change.origin !== 'outside' || !change.changed) return
     const now = latest.current
     const locals = (now.settings?.connections ?? []).filter((connection) => connection.sourceId === LOCAL_SOURCE_ID)
     if (locals.length === 0) return
@@ -159,17 +167,22 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
     const visible = entries.filter((entry) => now.targets.some((target) => target.connectionId === entry.connectionId && target.spaceKey === entry.change.spaceKey))
     const detail = entries.filter((entry) => now.selected !== null && entry.connectionId === now.selected.connectionId
       && (entry.change.item?.id === now.selected.itemId || entry.change.related.includes(now.selected.itemId)))
-    if (now.open && visible.length > 0) {
-      for (const entry of visible) {
+    const lists = LOCAL_SPACE_OPS.has(change.op) ? [] : visible
+    if (now.open && lists.length > 0) {
+      for (const entry of lists) {
         const uid = entry.change.item === null ? null : `${entry.connectionId}::${entry.change.item.id}`
         if (uid === null || !now.unanswered.has(uid)) continue
         afterWrites.current.set(uid, (afterWrites.current.get(uid) ?? new Set()).add(`${entry.connectionId}::${entry.change.spaceKey}`))
       }
-      raise(visible.map((entry) => `${entry.connectionId}::${entry.change.spaceKey}`))
+      raise(lists.map((entry) => `${entry.connectionId}::${entry.change.spaceKey}`))
     }
     const touched = visible[0] ?? detail[0]
     if (!now.open || touched === undefined) return
-    batch.current = { count: (batch.current?.count ?? 0) + 1, last: touched }
+    // 이름은 받을 때 적는다 — 상태는 받아 둔 목록 자료에서, 스페이스는 설정의 스페이스 목록에서(이름, 없으면 접두사). 내부 id 는 내지 않는다(C5b).
+    const space = now.data.find((entry) => entry.connectionId === touched.connectionId && entry.spaceKey === change.spaceKey) ?? null
+    const listed = now.settings?.connections.find((connection) => connection.id === touched.connectionId)?.spaces?.find((entry) => entry.key === change.spaceKey) ?? null
+    const statusLabel = change.statusKey === null ? null : space?.statuses.find((status) => status.key === change.statusKey)?.label ?? null
+    batch.current = { count: (batch.current?.count ?? 0) + 1, change, statusLabel, spaceName: listed?.name ?? listed?.keyPrefix ?? null }
     if (timer.current === null) timer.current = window.setTimeout(flush, NOTICE_WINDOW_MS)
   }, [flush])
   pumpRef.current = pump
@@ -194,10 +207,10 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
       if (timer.current !== null) window.clearTimeout(timer.current)
       timer.current = null
       batch.current = null
-      mark.current = null
+      marks.current.clear()
       afterWrites.current.clear()
     }
   }, [receive])
 
-  return feed
+  return { feed, stamp, accepted }
 }

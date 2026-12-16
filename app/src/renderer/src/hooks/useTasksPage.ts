@@ -66,7 +66,7 @@ import {
 } from '../tasks-model.js'
 import { linkedTrees, workingFromLinks } from '../work-links-model.js'
 import { nextWorkStamp } from '../work-clock.js'
-import { useWorkLive } from './useWorkLive.js'
+import { useWorkLive, type LiveAccept } from './useWorkLive.js'
 
 export type TasksBanner = { kind: 'auth' | 'forbidden' | 'offline' | 'error'; message: string }
 
@@ -207,14 +207,25 @@ function laneOf({ uid, op }: { uid: string; op: WorkCall['op'] }): string {
   return `${uid}|${op}`
 }
 
+/**
+ * 목록에 이미 쓰기 답보다 **더 새 판**이 있나(CORR-32 r1 D) — 판이 둘 다 정수 글(로컬 저장소처럼 판이 오르는 출처)일 때만 견준다. 답이 붙들린 사이
+ * 바깥 쓰기를 다시 읽어 목록이 더 새 판이면, 그 답(바깥 쓰기 전 값)으로 덮지 않는다 — 그 목록 값에는 내 쓰기도 이미 들어 있다(판은 내 쓰기 뒤에 올랐다).
+ * 판을 견줄 수 없는 출처는 지금 그대로(답으로 덮는다).
+ */
+function newerShown({ shown, answer }: { shown: WorkItem; answer: WorkItem }): boolean {
+  const integer = /^\d+$/
+  const [mine, theirs] = [answer.version, shown.version]
+  return mine !== null && theirs !== null && integer.test(mine) && integer.test(theirs) && Number(theirs) > Number(mine)
+}
+
 /** 작업 하나의 상태·분류·배치·완료 시각을 그 값으로(순서 값은 둔다). doneAt 은 보드 숨김 판정이 기댄다(LIFE-702 F1). */
 function setFields({ item }: { item: WorkItem }): (items: WorkItem[]) => WorkItem[] {
-  return (items) => items.map((entry) => (entry.id === item.id ? { ...entry, statusKey: item.statusKey, category: item.category, placement: item.placement, doneAt: item.doneAt } : entry))
+  return (items) => items.map((entry) => (entry.id === item.id && !newerShown({ shown: entry, answer: item }) ? { ...entry, statusKey: item.statusKey, category: item.category, placement: item.placement, doneAt: item.doneAt } : entry))
 }
 
 /** 목록 자료의 작업을 서버 값으로 — 목록은 가벼운 모양(본문·연결 null)을 지킨다. */
 function replaceItem({ item }: { item: WorkItem }): (items: WorkItem[]) => WorkItem[] {
-  return (items) => items.map((entry) => (entry.id === item.id ? { ...item, body: entry.body, relations: entry.relations } : entry))
+  return (items) => items.map((entry) => (entry.id === item.id && !newerShown({ shown: entry, answer: item }) ? { ...item, body: entry.body, relations: entry.relations } : entry))
 }
 
 /** 목록 끝에 붙들어 두는 만든 작업 수 상한(R1-B). */
@@ -355,6 +366,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   const reloadRef = useRef<(options: { quiet: boolean; only?: ReadonlySet<string> }) => Promise<string[]>>(async () => [])
   /** 답을 기다리는 목록 읽기(토큰) — 바깥 변경의 일부 읽기는 이것이 비었을 때만(CORR-32 C11, 진행 중 읽기를 일부 읽기로 밀어내지 않게). */
   const loadsInFlight = useRef(new Set<string>())
+  /** 바깥 변경 표지(CORR-32 R4b) — 목록 읽기가 시작 시각을 받고, 받아 쓴 대상을 알린다. `useWorkLive` 가 아래에서 채운다. */
+  const liveAccept = useRef<LiveAccept>({ stamp: () => 0, accepted: () => {} })
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   /**
    * 답이 안 온 쓰기가 있는 카드(uid) — 잠금 중이든 30초 늦음이든(정합화 단위 `outstanding` 그대로, LIFE-632 C5). 열린 상세는 이 카드의 쓰기를 막고 기다린다:
@@ -629,6 +642,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     gate.invalidate('more')
     const token = gate.issue('load')
     loadsInFlight.current.add(token)
+    const liveStart = liveAccept.current.stamp()
     const startSeq = writeSeq.current
     const startSettles = settles.current
     const startDoubt = doubtClock.current
@@ -704,7 +718,9 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     // 실패 뒤에 시작한 재조회가 다 받아졌다 — 그 갈래의 화면은 이제 서버 값이다(R1-B). 일부 읽기(CORR-32)는 안 읽은 대상이 있어 걷지 않는다.
     if (error === null && results.every((result) => result !== null)) for (const [lane, mark] of doubt.current) if (mark <= startDoubt) doubt.current.delete(lane)
     void refreshCreated(data)
-    return results.flatMap((result) => (result !== null && result.ok && generations.get(result.data.connectionId) === currentGeneration(result.data.connectionId) ? [`${result.data.connectionId}::${result.data.spaceKey}`] : []))
+    const read = results.flatMap((result) => (result !== null && result.ok && generations.get(result.data.connectionId) === currentGeneration(result.data.connectionId) ? [`${result.data.connectionId}::${result.data.spaceKey}`] : []))
+    liveAccept.current.accepted({ keys: read, startedAt: liveStart })
+    return read
   }, [space, targets, gate, currentGeneration, refreshCreated])
   reloadRef.current = reload
 
@@ -712,7 +728,9 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   const liveSelected = useMemo(() => (selectedId === null ? null : parseUid(selectedId)), [selectedId])
   // 다른 목록 읽기가 진행 중이면 전부 읽는다 — 그 읽기를 밀어낸 자리를 일부 읽기가 대신하면 다른 출처 스페이스가 새로 받을 값을 잃는다.
   const liveReload = useCallback(({ quiet, only }: { quiet: boolean; only: ReadonlySet<string> }) => reloadRef.current({ quiet, only: loadsInFlight.current.size > 0 ? undefined : only }), [])
-  const live = useWorkLive({ open, settings, targets, selected: liveSelected, data: load.data, unanswered, reload: liveReload, notify: (label) => notify({ kind: 'outside', label }) })
+  const liveModel = useWorkLive({ open, settings, targets, selected: liveSelected, data: load.data, unanswered, reload: liveReload, notify: (label) => notify({ kind: 'outside', label }) })
+  liveAccept.current = liveModel
+  const live = liveModel.feed
 
   // 스페이스가 바뀌면 다시 짓고, 다시 열면 조용히 새로 받는다(지금 그림은 둔 채).
   const loadedFor = useRef<string | null>(null)

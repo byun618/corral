@@ -113,6 +113,7 @@ export function localKeyPattern(prefixes: readonly string[]): string | null {
  * - `spaceKey` — 그 쓰기가 닿은 스페이스(id). 스페이스 만들기 전 등 모르면 null. `item` — 연산이 가리키는 작업(지운 작업은 지우기 전 키).
  * - `related` — 목록이 바뀐 다른 작업 id(옛·새 부모 · 관계 상대 · 지운 작업의 관계 상대). 열린 상세가 자기 자식·관계 목록을 다시 읽을지 본다.
  * - `statusKey` — 상태 바꾸기의 새 상태 키. `fields` — 칸 바꾸기(`updateItem`)에서 바꾼 칸 이름.
+ * - `changed` — 저장소가 실제로 바꾼 행이 있었나(같은 값·없는 링크 삭제 등은 false). 신호는 그래도 난다(성공한 쓰기 1건당 1번).
  */
 export type LocalWorkChange = {
   op: WorkOp
@@ -122,8 +123,11 @@ export type LocalWorkChange = {
   related: string[]
   statusKey: string | null
   fields: string[]
+  changed: boolean
 }
 export type LocalWorkOrigin = 'app' | 'outside'
+/** 스페이스 연산 — 바깥에서 나면 목록 다시 읽기가 아니라 설정의 스페이스 목록을 새로 받는다(CORR-32 r1 B). */
+export const LOCAL_SPACE_OPS: ReadonlySet<WorkOp> = new Set<WorkOp>(['createSpace', 'updateSpace', 'archiveSpace', 'unarchiveSpace', 'deleteSpace'])
 /** main → 렌더러 push 채널(CORR-32). */
 export const WORK_CHANGE_CHANNEL = 'corral:workChange'
 /** 쓰기 전에 읽는 닿는 곳 — 저장소가 정한다(`LocalWorkStore.reach`). */

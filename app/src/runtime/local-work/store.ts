@@ -216,6 +216,12 @@ export class LocalWorkStore {
     }
   }
 
+  /** 이 연결이 지금까지 바꾼 행 수(SQLite `total_changes()`) — 쓰기 앞뒤로 견줘 「실제로 바뀐 것이 있었나」 를 안다(CORR-32 r1 I). 메모리 값이다. */
+  changeCount(): number {
+    const row = this.db.prepare('SELECT total_changes() AS n').get()
+    return row === undefined ? 0 : integer({ row, column: 'n' })
+  }
+
   /**
    * 쓰기가 닿는 곳(CORR-32 변경 신호) — 쓰기 **전에** 읽는다: 지울 작업의 키·스페이스, 목록이 바뀔 다른 작업(옛·새 부모 · 관계 상대).
    * 없는 작업·스페이스면 그 칸이 비고, 읽기 연산은 빈 값이다. 읽기만 한다 — 실패해도 쓰기를 막지 않게 부르는 쪽이 감싼다.
@@ -228,11 +234,13 @@ export class LocalWorkStore {
       return { spaceKey: item.spaceId, item: { id: item.id, key: this.keyOf(item) }, related: [...new Set(related(item).filter((id): id is string => typeof id === 'string' && id !== item.id))] }
     }
     switch (call.op) {
+      // 칸·상태·종류·배치·순서 — 그 작업의 부모도 닿는다(부모 상세의 자식 목록·진행 수, CORR-32 r1 A).
       case 'changeStatus':
       case 'updateItem':
       case 'setPlacement':
       case 'changeKind':
       case 'reorder':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId] })
       case 'addComment':
       case 'updateComment':
       case 'deleteComment':

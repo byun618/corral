@@ -7,15 +7,13 @@
 //   outcome 은 계약 모양 `{ ok, result | error }`, prefixes 는 그 시점의 스페이스 접두사(main 이 로컬 키 모양을 늘 새 값으로 갖게).
 //   outcome 이 거절이어도 prefixes 는 싣는다. 저장소를 못 열면 명령 자체가 오류다(main 은 로컬 연결 오류로 본다).
 
-import { readWorkCall, type WorkCall } from '../../shared/work.js'
+import { readWorkCall, type WorkCall, type WorkResult } from '../../shared/work.js'
 import { isRecord, safeParse } from '../../shared/json.js'
-import { LOCAL_WORK_COMMAND, type LocalWorkChange, type LocalWorkOrigin } from '../../shared/local-work.js'
+import { LOCAL_WORK_COMMAND, type LocalReach, type LocalWorkChange, type LocalWorkOrigin } from '../../shared/local-work.js'
 import { RuntimeError, type CommandModule, type CommandSpec, type Invocation } from '../contracts.js'
 import { localDbPath, openLocalDb, type LocalDb } from './db.js'
 import { readLinkCall } from './link-call.js'
 import { LocalWorkStore, type LocalOutcome } from './store.js'
-import type { LocalReach } from '../../shared/local-work.js'
-import type { WorkResult } from '../../shared/work.js'
 
 export type LocalReply = { outcome: LocalOutcome; prefixes: string[] }
 
@@ -80,9 +78,11 @@ export function localWorkModule(userData: string, options: LocalWorkOptions = {}
     if (listener === undefined || !WRITES.has(call.op)) return store.answer({ call, writeId })
     let reach: LocalReach | null = null
     try { reach = store.reach(call) } catch { /* 닿는 곳을 못 읽어도 쓰기는 간다 — 신호는 연산만 싣는다. */ }
+    const before = store.changeCount()
     const outcome = store.answer({ call, writeId })
     if (!outcome.ok) return outcome
-    try { listener(changeOf({ call, origin, reach, result: outcome.result })) } catch { /* 듣는 쪽 실패는 쓰기와 무관하다(R1). */ }
+    const changed = store.changeCount() > before
+    try { listener(changeOf({ call, origin, reach, result: outcome.result, changed })) } catch { /* 듣는 쪽 실패는 쓰기와 무관하다(R1). */ }
     return outcome
   }
   return {
@@ -115,7 +115,7 @@ export function localWorkModule(userData: string, options: LocalWorkOptions = {}
 }
 
 /** 성공한 쓰기 하나의 신호 — 만든 작업·스페이스는 결과에서, 나머지는 쓰기 전에 읽은 닿는 곳에서. */
-function changeOf({ call, origin, reach, result }: { call: WorkCall; origin: LocalWorkOrigin; reach: LocalReach | null; result: WorkResult }): LocalWorkChange {
+function changeOf({ call, origin, reach, result, changed }: { call: WorkCall; origin: LocalWorkOrigin; reach: LocalReach | null; result: WorkResult; changed: boolean }): LocalWorkChange {
   const made = result.op === 'createItem' ? { id: result.item.id, key: result.item.key } : null
   const spaceKey = result.op === 'createItem' ? result.item.spaceKey : result.op === 'createSpace' ? result.space.key : reach?.spaceKey ?? null
   return {
@@ -126,5 +126,6 @@ function changeOf({ call, origin, reach, result }: { call: WorkCall; origin: Loc
     related: reach?.related ?? [],
     statusKey: result.op === 'changeStatus' ? result.item.statusKey : null,
     fields: call.op === 'updateItem' ? Object.keys(call.fields) : [],
+    changed,
   }
 }

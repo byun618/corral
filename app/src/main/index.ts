@@ -140,7 +140,7 @@ import { mockSourceEntry, seedMockDemoState } from './work/mock-source.js'
 import { jiraFixtureBaseFromEnv, jiraSourceEntry } from './work/jira-source.js'
 import { WorkService } from './work/service.js'
 import { localSourceEntry } from './work/local-source.js'
-import { pushWorkChange } from './work/live.js'
+import { relayWorkChange } from './work/live.js'
 import { isRecord } from '../shared/json.js'
 import { WorkLinks, linkOf } from './work/links.js'
 import { StartService } from './work/start.js'
@@ -2903,9 +2903,10 @@ app.whenReady().then(async () => {
     focus: () => { if (window?.isMinimized()) window.restore(); window?.show(); window?.focus() },
     workspaceDesktop, terminalDesktop,
     appProcessRoles: () => new Map(app.getAppMetrics().map(metric => [metric.pid, metric.type === 'Tab' ? 'renderer' : 'other'])),
-    // 설치본 — CLI 의 terminal·orchestration 이 GUI 가 지금 붙은 동봉 서버를 쓴다(LIFE-556). 명시 바인딩이 있으면 런타임이 무시한다.
     // CORR-32 — 로컬 저장소 쓰기가 성공할 때마다 창으로(자기·바깥 판정은 렌더러가 신호의 `origin` 으로). 창이 없으면 보내지 않는다.
-    onLocalWorkChange: (change) => { pushWorkChange({ window, change }) },
+    // 바깥 스페이스 연산이면 로컬 연결의 스페이스 목록을 다시 받는다(r1 B).
+    onLocalWorkChange: (change) => { void relayWorkChange({ window, change, refreshSpaces: async (sourceId) => { await work?.refreshSpaces(sourceId) } }) },
+    // 설치본 — CLI 의 terminal·orchestration 이 GUI 가 지금 붙은 동봉 서버를 쓴다(LIFE-556). 명시 바인딩이 있으면 런타임이 무시한다.
     bundledBackend: bundledHerdr === null ? undefined : () => {
       // default 고정(fix2 M2) — 세션 목록이 이미 default 뿐이지만, 공급자도 다른 이름을 내보내지 않는다.
       const socket = currentSocketPath()

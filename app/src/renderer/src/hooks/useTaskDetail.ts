@@ -540,17 +540,16 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     if (response !== null && response.ok && response.result.op === 'findByKey' && (response.result.item === null || response.result.item.id !== origin.target.itemId)) setGone(message)
   }, [read])
 
+  /** 단건 다시 읽기의 몸 — 시작 시각으로 받는다(`acceptItem`). 받은 값(버려졌으면 null)을 돌려준다. */
+  const readItem = useCallback(async (origin: Origin): Promise<WorkItem | null> => {
+    const stamp = tick()
+    const response = await read({ key: 'refresh', call: { op: 'getItem', itemId: origin.target.itemId }, origin })
+    if (response !== null && !response.ok && response.error.kind === 'rejected') void confirmGone({ origin, message: response.error.message })
+    if (response === null || !response.ok || response.result.op !== 'getItem') return null
+    return acceptItem({ value: response.result.item, stamp })
+  }, [read, acceptItem, tick, confirmGone])
   /** 단건 다시 읽기 — 진행 중으로 센다(직렬화). 받은 값(버려졌으면 null)을 돌려준다. */
-  const refreshItem = useCallback((origin: Origin): Promise<WorkItem | null> => tracked({
-    origin,
-    run: async () => {
-      const stamp = tick()
-      const response = await read({ key: 'refresh', call: { op: 'getItem', itemId: origin.target.itemId }, origin })
-      if (response !== null && !response.ok && response.error.kind === 'rejected') void confirmGone({ origin, message: response.error.message })
-      if (response === null || !response.ok || response.result.op !== 'getItem') return null
-      return acceptItem({ value: response.result.item, stamp })
-    },
-  }), [read, acceptItem, tick, tracked, confirmGone])
+  const refreshItem = useCallback((origin: Origin): Promise<WorkItem | null> => tracked({ origin, run: () => readItem(origin) }), [readItem, tracked])
 
   /** 순서 가드 뒤 정본 다시 받기(R3-A) — `refreshItem` 과 같되 실패를 상세 오류로 남긴다(「다시 시도」). 받으면 `acceptItem` 이 미확인을 푼다. */
   const reconcile = useCallback((origin: Origin): Promise<void> => tracked({
@@ -612,13 +611,14 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   /** 부모 경로를 지은 회차·부모 — base 의 부모가 바뀌면(상세·다른 곳의 부모 바꾸기 — CORR-18 C1) 경로를 다시 짓는다. */
   const parentsOfRef = useRef<{ session: number; parentId: string | null } | null>(null)
   /** 부모 경로 — 가장 가까운 조상부터. 보드 자료에 있으면 그것, 없으면 단건으로(최대 5). 단계마다 출발 회차를 다시 본다. */
-  const loadParents = useCallback(async ({ start, origin }: { start: WorkItem; origin: Origin }): Promise<void> => {
+  /** `fresh` — 보드 자료를 믿지 않고 단건으로(바깥에서 조상이 바뀐 신호 — 보드가 아직 옛 값일 수 있다, CORR-32 r1 A). */
+  const loadParents = useCallback(async ({ start, origin, fresh = false }: { start: WorkItem; origin: Origin; fresh?: boolean }): Promise<void> => {
     parentsOfRef.current = { session: origin.session, parentId: start.parentId }
     const chain: ParentRef[] = []
     let parentId = start.parentId
     for (let depth = 0; depth < 5 && parentId !== null; depth += 1) {
       if (!alive(origin.session)) return
-      const known = page.rows.find((row) => row.space.connectionId === origin.target.connectionId && row.item.id === parentId)?.item ?? null
+      const known = fresh ? null : page.rows.find((row) => row.space.connectionId === origin.target.connectionId && row.item.id === parentId)?.item ?? null
       let parent = known
       if (parent === null) {
         const response = await read({ key: `parent${depth}`, call: { op: 'getItem', itemId: parentId }, origin })
@@ -1009,12 +1009,19 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   }, [holding, blocked, queueSeen, base])
 
   // 바깥 변경 신호(CORR-32) — 이 작업에 닿은 것(작업 자신 · 목록이 바뀐 부모·관계 상대)만 표지로 세운다. 닫힌 상세는 다시 열 때 첫 읽기가 맡는다.
+  // 조상(부모 경로의 작업)에 닿은 신호는 부모 경로만 단건으로 다시 짓는다(r1 A) — 이 작업의 단건은 읽지 않는다(C7).
   const liveSeenRef = useRef(page.live.seq)
   const [, setLiveRound] = useState(0)
+  /** 진행 중인 바깥 다시 읽기 수(r1 F) — 쓰기 막힘(`reading`·`blocked`)에 넣지 않는다: 편집 중 칸의 입력·저장을 막지 않고, 그 사이 시작한 쓰기는 판 비교(충돌 배너)와
+   *  읽기 시각 가드(`acceptItem` — 쓰기 시작이 base 시각을 올려 그 전에 시작한 이 읽기를 버린다)가 맡는다. 이 hook 의 바깥 읽기끼리만 직렬화한다. */
+  const liveReadsRef = useRef(0)
   useEffect(() => {
     const fresh = page.live.entries.filter((entry) => entry.seq > liveSeenRef.current)
     liveSeenRef.current = page.live.seq
     if (!open || target === null) return
+    const ancestors = new Set(parents.map((parent) => parent.id))
+    const start = baseRef.current
+    if (here !== null && start !== null && fresh.some((entry) => entry.connectionId === target.connectionId && entry.change.item !== null && ancestors.has(entry.change.item.id))) void loadParents({ start, origin: here, fresh: true })
     const hits = fresh.filter((entry) => entry.connectionId === target.connectionId && (entry.change.item?.id === target.itemId || entry.change.related.includes(target.itemId)))
     if (hits.length === 0) return
     const kept = liveDueRef.current?.session === session ? liveDueRef.current : null
@@ -1036,9 +1043,10 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     if (due === null) return
     if (!open || here === null || due.session !== session) { liveDueRef.current = null; return }
     if (due.asked > due.at) return
-    if (holdingRef.current || inflightOf(session) > 0 || queueRef.current.length > 0 || (readsRef.current.get(session) ?? 0) > 0) return
+    if (holdingRef.current || inflightOf(session) > 0 || queueRef.current.length > 0 || (readsRef.current.get(session) ?? 0) + liveReadsRef.current > 0) return
     due.asked = tick()
-    void refreshItem(here)
+    liveReadsRef.current += 1
+    void readItem(here).finally(() => { liveReadsRef.current -= 1; setLiveRound((value) => value + 1) })
     void refreshActivity(here)
     if (due.comments) void refreshComments(here)
     if (due.children) void refreshChildren(here)

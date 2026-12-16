@@ -132,6 +132,8 @@ describe('C1 연산 전부 — 성공 1번 = 신호 1, 실패 = 0', () => {
       const signal = kit.changes.at(-1)
       expect(signal?.op, op).toBe(op)
       expect(signal?.origin, op).toBe('app')
+      // 표의 성공 입력은 실제로 무언가를 바꾼다(r1 I).
+      expect(signal?.changed, op).toBe(true)
       const middle = kit.changes.length
       const failed = await kit.send(await entry.fail(kit, made))
       expect(failed.ok, `${op} 실패 호출`).toBe(false)
@@ -157,13 +159,24 @@ describe('C1 연산 전부 — 성공 1번 = 신호 1, 실패 = 0', () => {
     await kit.send({ op: 'addRelation', itemId: demo5.id, kind: 'relates_to', otherKey: 'DEMO-3' })
     await kit.send({ op: 'deleteItem', itemId: demo5.id, confirmKey: 'DEMO-5' })
     expect(kit.changes).toEqual([
-      { op: 'changeStatus', origin: 'app', spaceKey: kit.spaceKey, item: { id: demo5.id, key: 'DEMO-5' }, related: [], statusKey: 'done', fields: [] },
-      { op: 'updateItem', origin: 'app', spaceKey: kit.spaceKey, item: { id: demo5.id, key: 'DEMO-5' }, related: [], statusKey: null, fields: ['title', 'priority'] },
-      { op: 'createItem', origin: 'app', spaceKey: kit.spaceKey, item: { id: expect.any(String), key: 'DEMO-161' }, related: [demo2.id], statusKey: null, fields: [] },
-      { op: 'setParent', origin: 'app', spaceKey: kit.spaceKey, item: { id: demo5.id, key: 'DEMO-5' }, related: [demo2.id], statusKey: null, fields: [] },
-      { op: 'addRelation', origin: 'app', spaceKey: kit.spaceKey, item: { id: demo5.id, key: 'DEMO-5' }, related: [demo3.id], statusKey: null, fields: [] },
-      { op: 'deleteItem', origin: 'app', spaceKey: kit.spaceKey, item: { id: demo5.id, key: 'DEMO-5' }, related: [demo3.id], statusKey: null, fields: [] },
+      // 칸·상태 연산은 그 작업의 부모(DEMO-2)도 닿는다(r1 A — 부모 상세의 자식 진행 수).
+      { op: 'changeStatus', origin: 'app', spaceKey: kit.spaceKey, item: { id: demo5.id, key: 'DEMO-5' }, related: [demo2.id], statusKey: 'done', fields: [], changed: true },
+      { op: 'updateItem', origin: 'app', spaceKey: kit.spaceKey, item: { id: demo5.id, key: 'DEMO-5' }, related: [demo2.id], statusKey: null, fields: ['title', 'priority'], changed: true },
+      { op: 'createItem', origin: 'app', spaceKey: kit.spaceKey, item: { id: expect.any(String), key: 'DEMO-161' }, related: [demo2.id], statusKey: null, fields: [], changed: true },
+      { op: 'setParent', origin: 'app', spaceKey: kit.spaceKey, item: { id: demo5.id, key: 'DEMO-5' }, related: [demo2.id], statusKey: null, fields: [], changed: true },
+      { op: 'addRelation', origin: 'app', spaceKey: kit.spaceKey, item: { id: demo5.id, key: 'DEMO-5' }, related: [demo3.id], statusKey: null, fields: [], changed: true },
+      { op: 'deleteItem', origin: 'app', spaceKey: kit.spaceKey, item: { id: demo5.id, key: 'DEMO-5' }, related: [demo3.id], statusKey: null, fields: [], changed: true },
     ])
+  })
+
+  it('r1 I 바뀐 것 없는 성공 쓰기 — 신호는 나지만 changed: false (같은 제목·같은 상태·없는 링크 삭제) · 양성 대조: 다른 값이면 true', async () => {
+    const kit = await seeded()
+    const demo5 = await kit.byKey('DEMO-5')
+    await kit.send({ op: 'updateItem', itemId: demo5.id, fields: { title: demo5.title }, ifVersion: null })
+    await kit.send({ op: 'changeStatus', itemId: demo5.id, statusKey: demo5.statusKey, ifVersion: null, resolution: null })
+    await kit.send({ op: 'removeWorkLink', itemId: demo5.id, link, machine: 'mac' })
+    await kit.send({ op: 'updateItem', itemId: demo5.id, fields: { title: 'different' }, ifVersion: null })
+    expect(kit.changes.map((change) => [change.op, change.changed])).toEqual([['updateItem', false], ['changeStatus', false], ['removeWorkLink', false], ['updateItem', true]])
   })
 })
 

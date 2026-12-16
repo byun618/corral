@@ -9,7 +9,7 @@ import { Toaster } from 'sonner'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkCall, WorkRequest, WorkResponse } from '../../../shared/work.js'
 import { LOCAL_WORK_COMMAND, type LocalWorkChange } from '../../../shared/local-work.js'
 import { startRuntime } from '../../../runtime/server.js'
@@ -17,7 +17,8 @@ import { localCall, request as rpcRequest, socketPath } from '../../../runtime/t
 import { LOCAL_DB_FILE, openLocalDb } from '../../../runtime/local-work/db.js'
 import { LocalWorkStore } from '../../../runtime/local-work/store.js'
 import { localSourceEntry } from '../../../main/work/local-source.js'
-import { mockSourceEntry } from '../../../main/work/mock-source.js'
+import { mockSourceEntry, seedMockState } from '../../../main/work/mock-source.js'
+import { relayWorkChange } from '../../../main/work/live.js'
 import { workHarness } from '../../../main/work/test-kit.js'
 import { NOTICE_WINDOW_MS } from '../hooks/useWorkLive.js'
 import { TasksPageInPanel } from './TasksPage.harness.js'
@@ -77,9 +78,10 @@ function seed(file: string): { demo: string; other: string } {
   }
 }
 
-type Hold = { match: (call: WorkCall) => boolean; release: () => void; pending: Promise<void>; answered: boolean }
+type Hold = { match: (call: WorkCall, connectionId: string) => boolean; release: () => void; pending: Promise<void>; answered: boolean; refuse: boolean }
 
 async function rig({ open = true, mock = false, all = false }: { open?: boolean; mock?: boolean; all?: boolean } = {}) {
+  const mockState = seedMockState()
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'c32r-'))
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
   const { demo, other } = seed(path.join(dir, LOCAL_DB_FILE))
@@ -97,17 +99,28 @@ async function rig({ open = true, mock = false, all = false }: { open?: boolean;
   /** push 손잡이 — main 의 `pushWorkChange` 자리. 받은 신호를 모두 적는다(양성 대조: 자기 쓰기 신호도 렌더러에 닿았다). */
   const listeners = new Set<(change: LocalWorkChange) => void>()
   const pushed: LocalWorkChange[] = []
-  const runtime = await startRuntime({ userData: dir, onLocalWorkChange: (change) => { pushed.push(change); for (const listener of [...listeners]) listener(change) } })
+  const settingsListeners = new Set<(state: unknown) => void>()
+  const pushSettings = (): void => {
+    const state = harness.service.settings()
+    for (const listener of [...settingsListeners]) listener(state)
+  }
+  /** main 의 `relayWorkChange` 그대로 — 바깥 스페이스 연산이면 스페이스 목록을 다시 받고, 끝나면 설정을 push 한다(main 의 onChange 자리). */
+  const refreshes: Promise<void>[] = []
+  const runtime = await startRuntime({ userData: dir, onLocalWorkChange: (change) => {
+    pushed.push(change)
+    const refreshing = relayWorkChange({ window: null, change, refreshSpaces: (sourceId) => harness.service.refreshSpaces(sourceId) })
+    for (const listener of [...listeners]) listener(change)
+    if (refreshing !== null) refreshes.push(refreshing.then(pushSettings))
+  } })
   cleanups.push(() => runtime.close())
-  const harness = workHarness({ entries: [localSourceEntry({ invoke: () => runtime.invoke }), ...(mock ? [mockSourceEntry()] : [])] })
+  const harness = workHarness({ entries: [localSourceEntry({ invoke: () => runtime.invoke }), ...(mock ? [mockSourceEntry({ state: mockState })] : [])] })
   const connectionId = harness.store.data.connections.find((row) => row.sourceId === 'local')?.id
   if (connectionId === undefined) throw new Error('기본 로컬 연결이 없다')
   if (mock) {
-    const added = await harness.service.addConnection({ sourceId: 'mock-jira', token: 'mock_live', replaceId: null })
+    const added = await harness.service.addConnection({ sourceId: 'mock-jira', token: 'mock_live_transition-any', replaceId: null })
     if (!added.ok) throw new Error('모의 연결 실패')
   }
   const calls: { connectionId: string; call: WorkCall }[] = []
-  const settingsListeners = new Set<(state: unknown) => void>()
   const holds: Hold[] = []
   let inflightLists = 0
   let maxInflightLists = 0
@@ -123,7 +136,13 @@ async function rig({ open = true, mock = false, all = false }: { open?: boolean;
       const lists = request.call.op === 'listItems'
       if (lists) { inflightLists += 1; maxInflightLists = Math.max(maxInflightLists, inflightLists) }
       try {
-        const hold = holds.find((entry) => entry.match(request.call))
+        const hold = holds.find((entry) => entry.match(request.call, request.connectionId))
+        // `refuse` — 출처에 보내지 않고 거절로 답한다(한 번). 붙든 것은 놓을 때까지 기다린다.
+        if (hold !== undefined && hold.refuse) {
+          holds.splice(holds.indexOf(hold), 1)
+          const refused: WorkResponse = { requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'rejected', message: 'fixture refused', status: 400 } }
+          return refused
+        }
         // `answered` — 출처에는 바로 적용하고 답만 붙든다(내 쓰기가 서버에 닿았지만 답이 아직 안 온 동안). 아니면 보내기 전에 붙든다.
         if (hold !== undefined && !hold.answered) await hold.pending
         const response = await harness.service.request(request)
@@ -131,8 +150,7 @@ async function rig({ open = true, mock = false, all = false }: { open?: boolean;
         return response
       } finally {
         if (lists) inflightLists -= 1
-        const state = harness.service.settings()
-        for (const listener of [...settingsListeners]) listener(state)
+        pushSettings()
       }
     },
     workActivity: async (query: unknown) => harness.service.activity(query),
@@ -155,16 +173,19 @@ async function rig({ open = true, mock = false, all = false }: { open?: boolean;
     if (!response.ok || typeof result !== 'object' || result === null || !('item' in result) || typeof result.item !== 'object' || result.item === null || !('id' in result.item) || typeof result.item.id !== 'string' || !('version' in result.item) || typeof result.item.version !== 'string') throw new Error(`no ${key}`)
     return { id: result.item.id, version: result.item.version }
   }
-  /** 맞는 요청을 붙든다 — 보낸 때 `calls` 에 적히고, 놓으면 원래대로 간다. */
-  const hold = (match: (call: WorkCall) => boolean, { answered = false }: { answered?: boolean } = {}): { release: () => Promise<void> } => {
+  /** 맞는 요청을 붙든다 — 보낸 때 `calls` 에 적히고, 놓으면 원래대로 간다(`release`), `now` 는 놓기만 하고 기다리지 않는다. `refuse` 는 한 번 거절. */
+  const hold = (match: (call: WorkCall, connectionId: string) => boolean, { answered = false, refuse = false }: { answered?: boolean; refuse?: boolean } = {}): { release: () => Promise<void>; now: () => void } => {
     let release: () => void = () => {}
     const pending = new Promise<void>((resolve) => { release = resolve })
-    const entry: Hold = { match, release, pending, answered }
+    const entry: Hold = { match, release, pending, answered, refuse }
     holds.push(entry)
-    return { release: async () => { holds.splice(holds.indexOf(entry), 1); release(); await settle(24) } }
+    const now = (): void => { if (holds.includes(entry)) holds.splice(holds.indexOf(entry), 1); release() }
+    return { now, release: async () => { now(); await settle(24) } }
   }
+  /** 바깥 스페이스 연산 뒤 스페이스 목록 다시 받기·설정 push 가 끝날 때까지. */
+  const refreshed = async (): Promise<void> => { await act(async () => { await Promise.all(refreshes) }); await settle() }
   return {
-    dir, demo, other, connectionId, harness, runtime, calls, pushed, listeners, outside, find, hold, render,
+    dir, demo, other, connectionId, harness, runtime, calls, pushed, listeners, outside, find, hold, render, refreshed, mockState,
     count: (op: WorkCall['op'], spaceKey?: string) => calls.filter((entry) => entry.call.op === op && (spaceKey === undefined || ('spaceKey' in entry.call && entry.call.spaceKey === spaceKey))).length,
     reads: (itemId: string) => calls.filter((entry) => entry.call.op === 'getItem' && entry.call.itemId === itemId).length,
     maxInflightLists: () => maxInflightLists,
@@ -563,3 +584,303 @@ describe('C3 구독 해제 · C11 다른 출처', () => {
     expect(cardTitle('DEMO-3')).toContain('y')
   })
 })
+
+// --- 수정 라운드 1 (reviews.md r1 A~F·H·I) ---
+
+describe('r1 A · C7b 부모·자식', () => {
+  it('부모 상세가 열린 채 자식 바깥 상태 쓰기 → 자식 진행 수 갱신 · 자식 상세가 열린 채 부모 바깥 제목 → 부모 경로 갱신(그 작업 단건 읽기 0)', async () => {
+    const r = await rig()
+    await openCard('DEMO-1')
+    expect(el('[data-children-count]').textContent).toBe('0/1')
+    const beta = await r.find('DEMO-2')
+    await r.outside({ op: 'changeStatus', itemId: beta.id, statusKey: 'done', ifVersion: null, resolution: null })
+    await settle()
+    expect(el('[data-children-count]').textContent).toBe('1/1')
+
+    await openCard('DEMO-2')
+    expect(el('[data-detail-path]').textContent).toContain('Alpha')
+    const alpha = await r.find('DEMO-1')
+    const reads = r.reads(beta.id)
+    await r.outside({ op: 'updateItem', itemId: alpha.id, fields: { title: 'Alpha outside' }, ifVersion: null })
+    await settle()
+    expect(el('[data-detail-path]').textContent).toContain('Alpha outside')
+    expect(r.reads(beta.id)).toBe(reads)
+  })
+})
+
+describe('r1 B · C5b 바깥 스페이스 연산', () => {
+  it('보이는 스페이스를 바깥에서 지우면 오류 배너·옛 카드 없이 다른 스페이스로 · 알림에 내부 id 없음 · 그 스페이스 목록 읽기 0', async () => {
+    const r = await rig()
+    expect(cardTitle('DEMO-3')).toContain('Gamma')
+    const lists = r.count('listItems', r.demo)
+    await r.outside({ op: 'deleteSpace', spaceKey: r.demo, confirmPrefix: 'DEMO' })
+    await r.refreshed()
+    await settle(24)
+    await afterNotice()
+    expect(q('[data-tasks-banner]')).toBeNull()
+    expect(cardTitle('DEMO-3')).toBeNull()
+    expect(cardTitle('OTHER-1')).toContain('Other one')
+    expect(r.count('listItems', r.demo)).toBe(lists)
+    expect(toasts('outside')).toEqual(['바깥 변경 — DEMO space 스페이스 지워짐'])
+    expect(toasts('outside').join('')).not.toContain(r.demo)
+  })
+
+  it('보이는 스페이스를 바깥에서 보관 → 다른 스페이스로(오류 배너 없음)', async () => {
+    const r = await rig()
+    await r.outside({ op: 'archiveSpace', spaceKey: r.demo })
+    await r.refreshed()
+    await settle(24)
+    expect(q('[data-tasks-banner]')).toBeNull()
+    expect(cardTitle('DEMO-3')).toBeNull()
+    expect(cardTitle('OTHER-1')).toContain('Other one')
+  })
+
+  it('바깥 만들기·이름 바꾸기 → 전환 목록·머리 이름이 새 값', async () => {
+    const r = await rig()
+    await r.outside({ op: 'createSpace', name: 'Fresh space', prefix: 'FRESH' })
+    await r.refreshed()
+    await r.outside({ op: 'updateSpace', spaceKey: r.demo, name: 'Renamed demo' })
+    await r.refreshed()
+    expect(el('[data-space-switch]').textContent).toContain('Renamed demo')
+    click('[data-space-switch]')
+    const rows = [...document.querySelectorAll('[data-space-row]')].map((entry) => entry.textContent ?? '').join('|')
+    expect(rows).toContain('Fresh space')
+    expect(rows).toContain('Renamed demo')
+  })
+})
+
+describe('r1 C · R4b 상태 표 적용 시점', () => {
+  it('상세: 바깥 읽기 중 온 신호 → 그동안 단건 읽기 추가 0, 옛 읽기가 받아져도 표지가 남아 끝난 뒤 한 번 더 → 새 값 (M12·M7d)', async () => {
+    const r = await rig()
+    await openCard('DEMO-3')
+    const gamma = await r.find('DEMO-3')
+    const reads = r.reads(gamma.id)
+    let first = true
+    const held = r.hold((call) => { if (call.op !== 'getItem' || call.itemId !== gamma.id || !first) return false; first = false; return true }, { answered: true })
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'v1' }, ifVersion: null })
+    await settle()
+    expect(r.reads(gamma.id)).toBe(reads + 1)
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'v2' }, ifVersion: null })
+    await settle()
+    expect(r.reads(gamma.id)).toBe(reads + 1)
+    await held.release()
+    expect(r.reads(gamma.id)).toBe(reads + 2)
+    expect(inputOf('[data-issue-title]').value).toBe('v2')
+  })
+
+  it('상세: 같은 카드 보드 끌기 답 전 바깥 신호 → 단건 읽기 0, 답 뒤 요청 없이 1 (M7a)', async () => {
+    const r = await rig()
+    await openCard('DEMO-3')
+    const gamma = await r.find('DEMO-3')
+    const held = r.hold((call) => call.op === 'changeStatus', { answered: true })
+    await dragTo({ card: 'DEMO-3', zone: 'col:st:in_progress' })
+    expect(r.count('changeStatus')).toBe(1)
+    const reads = r.reads(gamma.id)
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'Gamma during drag' }, ifVersion: null })
+    await settle(16)
+    expect(r.reads(gamma.id)).toBe(reads)
+    const pushed = r.pushed.length
+    await held.release()
+    expect(r.pushed.slice(pushed)).toEqual([])
+    expect(r.reads(gamma.id)).toBe(reads + 1)
+    expect(inputOf('[data-issue-title]').value).toBe('Gamma during drag')
+  })
+
+  it('목록: 읽는 중 신호가 표지를 다시 세운 뒤 스페이스를 바꾸면 그 표지는 버린다 — 새 스페이스 목록 읽기는 전환의 한 번뿐 (M13)', async () => {
+    const r = await rig()
+    const gamma = await r.find('DEMO-3')
+    const held = r.hold((call) => call.op === 'listItems')
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'g1' }, ifVersion: null })
+    await settle()
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'g2' }, ifVersion: null })
+    await settle()
+    click('[data-space-switch]')
+    click(`[data-space-row="${r.other}"]`)
+    await settle()
+    const demoLists = r.count('listItems', r.demo)
+    await held.release()
+    await settle(24)
+    expect(cardTitle('OTHER-1')).toContain('Other one')
+    expect(r.count('listItems', r.other)).toBe(1)
+    expect(r.count('listItems', r.demo)).toBe(demoLists)
+  })
+})
+
+describe('r1 D · C6c 늦은 답이 옛 값을 그리지 않는다', () => {
+  it('내 상태 쓰기 답을 붙든 사이 바깥 제목 → 답을 놓은 뒤 보드 카드에 옛 제목이 그려지는 순간 0', async () => {
+    const r = await rig()
+    await openCard('DEMO-3')
+    const held = r.hold((call) => call.op === 'changeStatus', { answered: true })
+    click('[data-issue-status]')
+    click('[data-status-row="in_progress"]')
+    await settle()
+    const gamma = await r.find('DEMO-3')
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'Gamma outside' }, ifVersion: null })
+    await settle(24)
+    expect(cardTitle('DEMO-3')).toContain('Gamma outside')
+    // 프로브 — 놓은 뒤 커밋되는 모든 DOM 상태에서 카드 제목을 적는다.
+    const seen: string[] = []
+    const board = el('[data-tasks-board]')
+    const observer = new MutationObserver(() => { seen.push(cardTitle('DEMO-3') ?? '(없음)') })
+    observer.observe(board, { subtree: true, childList: true, characterData: true, attributes: true })
+    await held.release()
+    observer.disconnect()
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.filter((title) => !title.includes('Gamma outside'))).toEqual([])
+    expect(columnOf('DEMO-3')).toBe('st:in_progress')
+  })
+})
+
+describe('r1 E · R4b 목록 표지 = 받아들여짐', () => {
+  it('바깥 신호 뒤 목록 읽기 실패 → 자동 재읽기 0, 다음 신호에서 읽고 받아지면 끝(더 읽지 않음)', async () => {
+    const r = await rig()
+    const gamma = await r.find('DEMO-3')
+    const lists = r.count('listItems', r.demo)
+    r.hold((call) => call.op === 'listItems', { refuse: true })
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'lost' }, ifVersion: null })
+    await settle(24)
+    await wait(50)
+    expect(r.count('listItems', r.demo)).toBe(lists + 1)
+    expect(cardTitle('DEMO-3')).toContain('Gamma')
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'found' }, ifVersion: null })
+    await settle(24)
+    expect(r.count('listItems', r.demo)).toBe(lists + 2)
+    expect(cardTitle('DEMO-3')).toContain('found')
+    await wait(50)
+    expect(r.count('listItems', r.demo)).toBe(lists + 2)
+  })
+
+  it('실패로 남은 표지는 다른 다시 읽기(페이지 다시 열기)가 받아들여지면 지워진다 — 그 뒤 신호 없이 더 읽지 않는다', async () => {
+    const r = await rig()
+    const gamma = await r.find('DEMO-3')
+    r.hold((call) => call.op === 'listItems', { refuse: true })
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'lost' }, ifVersion: null })
+    await settle(24)
+    r.render(false)
+    await settle()
+    r.render(true)
+    await settle(24)
+    expect(cardTitle('DEMO-3')).toContain('lost')
+    const lists = r.count('listItems', r.demo)
+    await wait(50)
+    expect(r.count('listItems', r.demo)).toBe(lists)
+  })
+})
+
+describe('r1 F · C8b 바깥 다시 읽기가 편집을 막지 않는다', () => {
+  it('제목 편집 중 바깥 읽기가 도는 동안에도 타이핑이 들어가고, 그 사이 blur → 저장 시도 → 충돌 배너 · 연발 3건 동안 입력 칸이 열려 있다', async () => {
+    const r = await rig()
+    await openCard('DEMO-3')
+    const gamma = await r.find('DEMO-3')
+    type(inputOf('[data-issue-title]'), 'draft')
+    const held = r.hold((call) => call.op === 'getItem' && call.itemId === gamma.id, { answered: true })
+    for (const title of ['o1', 'o2', 'o3']) {
+      await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title }, ifVersion: null })
+      await settle(8)
+      expect(inputOf('[data-issue-title]').readOnly).toBe(false)
+    }
+    type(inputOf('[data-issue-title]'), 'draft more')
+    expect(inputOf('[data-issue-title]').value).toBe('draft more')
+    blur(inputOf('[data-issue-title]'))
+    await settle(24)
+    expect(r.calls.filter((entry) => entry.call.op === 'updateItem').map((entry) => (entry.call.op === 'updateItem' ? entry.call.fields.title : null))).toEqual(['draft more'])
+    expect(q('[data-issue-conflict]')).not.toBeNull()
+    await held.release()
+    expect(q('[data-issue-conflict]')).not.toBeNull()
+  })
+
+  it('본문 편집기·코멘트 수정 중 바깥 읽기가 도는 동안 저장 → 본문은 충돌 배너, 코멘트는 저장된다', async () => {
+    const r = await rig()
+    const gamma = await r.find('DEMO-3')
+    await r.outside({ op: 'addComment', itemId: gamma.id, body: 'first' })
+    await openCard('DEMO-3')
+    const id = el('[data-comment-id]').getAttribute('data-comment-id') ?? ''
+    click(`[data-comment-id="${id}"] [data-comment-edit]`)
+    type(areaOf(`[data-comment-id="${id}"] [data-md-editor] textarea`), 'comment draft')
+    click('[data-issue-body-edit]')
+    type(areaOf('[data-issue-body] [data-md-editor] textarea'), 'body draft')
+    // 붙드는 것은 바깥 신호의 첫 단건 읽기 하나뿐 — 저장 뒤 상세 자신의 다시 읽기는 막지 않는다.
+    let first = true
+    const held = r.hold((call) => { if (call.op !== 'getItem' || call.itemId !== gamma.id || !first) return false; first = false; return true }, { answered: true })
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { body: 'outside body' }, ifVersion: null })
+    await settle(8)
+    act(() => { areaOf(`[data-comment-id="${id}"] [data-md-editor] textarea`).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true })) })
+    await settle(16)
+    act(() => { areaOf('[data-issue-body] [data-md-editor] textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true })) })
+    await settle(16)
+    // 읽기가 붙들린 동안에도 두 저장 요청이 나갔다(막히지 않음).
+    expect(r.calls.some((entry) => entry.call.op === 'updateComment' && entry.call.body === 'comment draft')).toBe(true)
+    expect(r.calls.some((entry) => entry.call.op === 'updateItem' && entry.call.fields.body === 'body draft')).toBe(true)
+    await held.release()
+    expect(q('[data-conflict-field="body"]')).not.toBeNull()
+    expect(areaOf('[data-issue-body] [data-md-editor] textarea').value).toBe('body draft')
+  })
+})
+
+describe('r1 H 가드 장면', () => {
+  it('묶음 창 안에 페이지가 닫히면 알림 0 (M10)', async () => {
+    const r = await rig()
+    const gamma = await r.find('DEMO-3')
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'closing' }, ifVersion: null })
+    await settle()
+    r.render(false)
+    await afterNotice()
+    expect(toasts('outside')).toEqual([])
+  })
+
+  it('다른 목록 읽기가 진행 중이면 바깥 신호는 전부 읽는다 — 다른 출처 스페이스가 그 읽기에서 받을 새 값을 잃지 않는다 (M9)', async () => {
+    const r = await rig({ mock: true, all: true })
+    r.render(false)
+    await settle()
+    const card = r.mockState.items.find((entry) => entry.key === 'CORE-2')
+    if (card === undefined) throw new Error('CORE-2')
+    card.title = '카드 저장 새 값'
+    card.version += 1
+    const mockId = r.harness.store.data.connections.find((row) => row.sourceId === 'mock-jira')?.id ?? ''
+    const held = r.hold((call, connectionId) => call.op === 'listItems' && connectionId === mockId)
+    r.render(true)
+    await settle()
+    const gamma = await r.find('DEMO-3')
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'local new' }, ifVersion: null })
+    await settle()
+    await held.release()
+    await settle(24)
+    expect(cardTitle('CORE-2')).toContain('카드 저장 새 값')
+    expect(cardTitle('DEMO-3')).toContain('local new')
+  })
+
+  it('다른 출처 카드 쓰기 실패 뒤(재조회도 실패) 로컬 일부 읽기는 그 카드의 미확인을 풀지 않는다 — 다음 끌기는 되돌리기 대신 「확인되기 전」 (M14)', async () => {
+    const r = await rig({ mock: true, all: true })
+    const mockId = r.harness.store.data.connections.find((row) => row.sourceId === 'mock-jira')?.id ?? ''
+    r.hold((call, connectionId) => call.op === 'changeStatus' && connectionId === mockId, { refuse: true })
+    r.hold((call, connectionId) => call.op === 'listItems' && connectionId === mockId, { refuse: true })
+    // 전체 보기의 보드 칸은 분류(`cat:…`)다.
+    expect(columnOf('CORE-2')).toBe('cat:todo')
+    const zone = 'col:cat:in_progress'
+    await dragTo({ card: 'CORE-2', zone })
+    await settle(24)
+    expect(toasts('failed').length).toBeGreaterThan(0)
+    const gamma = await r.find('DEMO-3')
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'local only' }, ifVersion: null })
+    await settle(24)
+    expect(cardTitle('DEMO-3')).toContain('local only')
+    // 다음 끌기는 다른 칸으로(같은 갈래 = 상태) — 이번엔 성공한다.
+    await dragTo({ card: 'CORE-2', zone: 'col:cat:todo' })
+    await settle(24)
+    expect(r.calls.filter((entry) => entry.connectionId === mockId && entry.call.op === 'changeStatus')).toHaveLength(2)
+    expect(toasts('final').join('|')).toContain('확인되기 전')
+  })
+})
+
+/** 실제 끌기 — 카드 mousedown → 문턱 넘는 mousemove(놓을 영역은 elementFromPoint) → mouseup(선례 TasksPage.item-ops.test.tsx). */
+async function dragTo({ card, zone }: { card: string; zone: string }): Promise<void> {
+  const target = el(`[data-drop-zone="${zone}"]`)
+  const spy = vi.spyOn(document, 'elementFromPoint').mockReturnValue(target)
+  const mouse = (node: EventTarget, name: string, x = 10, y = 10): void => { act(() => { node.dispatchEvent(new MouseEvent(name, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y })) }) }
+  mouse(el(`[data-tasks-board] [data-issue-card="${card}"]`), 'mousedown')
+  mouse(target, 'mousemove', 120, 300)
+  await settle()
+  mouse(target, 'mouseup', 120, 300)
+  await settle()
+  spy.mockRestore()
+}

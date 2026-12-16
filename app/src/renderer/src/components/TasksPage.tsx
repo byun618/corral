@@ -775,7 +775,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     const row = rowByUid.get(uid)
     return row === undefined || !selection.uids.has(uid) ? [] : [{ row, caps: spaceCapsOf(row), lock: lockOf(row) }]
   })
-  const bulk = useTaskBulk({ page, notify, targetsNow: () => bulkTargets, archiveOne, unarchiveOne, afterArchive })
+  const bulk = useTaskBulk({ page, notify, targetsNow: () => bulkTargets, lockOf, archiveOne, unarchiveOne, afterArchive })
   /** 카드·행 요소 — 키 이동 대상(`data-nav-uid`). */
   const navElement = (uid: string): HTMLElement | null => [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-nav-uid]') ?? [])].find((element) => element.getAttribute('data-nav-uid') === uid) ?? null
   const focusNav = (uid: string): void => {
@@ -826,11 +826,12 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   }
   /**
    * 페이지 새 키(C1~C4·C6) — 페이지 키 처리기가 양보 조건(위층·모달·입력·수정키)을 거른 뒤 부른다. 여기서 더 양보한다(R3):
-   * IME 조합 · 필터·스페이스 메뉴 · 떠 있는 표면(메뉴·칸 편집기·날짜·피커·완료 갈래) · 막대 고르기 · 상세 host 안 · 「작업 중」 보기·보관함 ·
+   * 전체 화면 상세 · IME 조합 · 필터·스페이스 메뉴 · 떠 있는 표면(메뉴·칸 편집기·날짜·피커·완료 갈래) · 막대 고르기 · 상세 host 안 · 「작업 중」 보기·보관함 ·
    * 포커스가 카드·행·페이지 몸통이 아닌 곳(머리 버튼 등). 처리했으면 true.
    */
   const onTaskKey = (event: KeyboardEvent): boolean => {
-    if (navLayout === null || imeComposing(event) || menu !== null || ops.surface !== null || bulk.picker !== null) return false
+    // 전체 화면 상세(⤢)가 보기를 덮은 동안은 가려진 카드를 움직이거나 고르지 않는다(r1 B — 기준 R3 정정).
+    if (navLayout === null || fullActive || imeComposing(event) || menu !== null || ops.surface !== null || bulk.picker !== null) return false
     const target = event.target
     if (target instanceof Node && detailHost.contains(target)) return false
     const key = taskKeyOf(event)
@@ -1005,8 +1006,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     detailPanel.show()
   }
   const hidePanel = (): void => leaveDetail(detailPanel.hide)
-  const latest = useRef({ menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel, onTaskKey, selected: selection.uids.size, clearSelection: selector.clear })
-  latest.current = { menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel, onTaskKey, selected: selection.uids.size, clearSelection: selector.clear }
+  const latest = useRef({ menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel, onTaskKey, selected: bulkTargets.length, clearSelection: selector.clear })
+  latest.current = { menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel, onTaskKey, selected: bulkTargets.length, clearSelection: selector.clear }
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent): void => {
@@ -1025,7 +1026,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         // 숨긴 상세의 메뉴·팝오버는 Esc 를 받지 않는다 — 보이지 않는 메뉴를 닫느라 Esc 를 삼키지 않게(r1 지적 2).
         if (latest.current.detailMounted && detailEscape.current?.() === true) return
         if (typing && target instanceof HTMLElement) { target.blur(); return }
-        // 다중 선택 해제(CORR-31 C8 — 결정 10 자리) — 선택이 있으면 Esc 한 번은 해제만(상세 패널·페이지 그대로).
+        // 다중 선택 해제(CORR-31 C8 — 결정 10 자리) — 지금 그려진 선택 대상이 있으면 Esc 한 번은 선택 전체 해제만(상세 패널·페이지 그대로).
+        // 그려진 대상이 0 이면(다른 보기·필터로 가려짐) 이 단계를 건너뛴다(r1 G — 기준 C8 정정).
         if (latest.current.selected > 0) { latest.current.clearSelection(); return }
         if (latest.current.fullActive) { latest.current.leaveFull(); return }
         // 옛 「상세 닫기(선택 해제)」 단계 자리 — 고른 작업의 상세가 패널에 보이면 패널을 숨긴다(선택 유지, Q2). 빈 상세 보기는 이 단계를 거치지 않는다.

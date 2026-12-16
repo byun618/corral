@@ -1,6 +1,6 @@
 // 일괄 막대 모델 (CORR-31 C9·C10) — 순수 함수만. 상태·쓰기는 `useTaskBulk`.
 //
-// - 막힘은 **대상 전원 기준**(01-criteria R1): 한 건이라도 능력 `hidden`·`disabled` 이거나 쓰기 잠금이면 그 동작은 흐림 + 이유(어느 키인지 포함).
+// - 막힘은 **대상 전원 기준**(01-criteria R1): 한 건이라도 능력 `hidden`·`disabled`·아직 모름(null — r1 A)이거나 쓰기 잠금이면 그 동작은 흐림 + 이유(어느 키인지 포함). 우선순위는 능력 키가 없어 잠금만.
 //   막대에서는 숨기지 않는다(대상이 바뀌면 다시 켜질 수 있어서). 일부만 보내는 길은 없다.
 // - 상태는 대상이 한 스페이스이고 `transition any` 일 때만(결정 4), 부모는 한 스페이스일 때만(결정 5). 우선순위는 능력 키가 없어 잠금만 본다.
 // - 같은 값인 대상은 보내지 않는다(결정 7) — `changes` 가 거른다.
@@ -28,12 +28,15 @@ export type BulkPick =
   | { kind: 'parent'; parent: { id: string; key: string } | null }
   | { kind: 'archive' }
 
+/** 능력을 아직 받지 못한 대상 — 단건 메뉴(능력 없으면 숨김)와 같은 fail-closed 로 흐림(r1 A). */
+const NO_CAPS = '이 출처의 능력을 아직 받지 못했습니다'
+
 const spaceOf = (target: BulkTarget): string => `${target.row.space.connectionId}::${target.row.space.spaceKey}`
 
 /** 능력 하나의 대상 전원 판정 — 첫 막힌 대상의 키와 이유. */
 function capabilityGate({ targets, pick, unsupported }: { targets: BulkTarget[]; pick: (caps: WorkCapabilities) => WorkCapability; unsupported: string }): BulkGate {
   for (const target of targets) {
-    if (target.caps === null) continue
+    if (target.caps === null) return { state: 'off', reason: `${target.row.item.key} — ${NO_CAPS}` }
     const capability = pick(target.caps)
     if (capability.state === 'hidden') return { state: 'off', reason: `${target.row.item.key} — ${unsupported}` }
     if (capability.state === 'disabled') return { state: 'off', reason: `${target.row.item.key} — ${capability.reason}` }
@@ -49,6 +52,8 @@ export function bulkGate({ targets, action }: { targets: BulkTarget[]; action: B
     switch (action) {
       case 'status': {
         if (spaces > 1) return { state: 'off', reason: '여러 스페이스의 작업입니다 — 상태는 한 스페이스씩 바꿉니다' }
+        const unknown = targets.find((target) => target.caps === null)
+        if (unknown !== undefined) return { state: 'off', reason: `${unknown.row.item.key} — ${NO_CAPS}` }
         const allowed = targets.find((target) => target.caps?.transition.mode === 'allowed')
         if (allowed !== undefined) return { state: 'off', reason: `${allowed.row.item.key} — 허용 전이가 작업마다 달라 상태는 하나씩 바꿉니다` }
         return { state: 'on' }

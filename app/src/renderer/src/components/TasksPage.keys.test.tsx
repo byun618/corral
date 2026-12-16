@@ -79,6 +79,15 @@ let stored: unknown
 let closes: number
 /** 실패로 답할 쓰기 — `${op}:${itemId}` → 이유. */
 let refuse: Map<string, string>
+/** 붙들 쓰기 — `${op}:${itemId}`. 풀기는 `release(열쇠)`. 늦음(30초)·잠금 장면을 만든다. */
+let hold: Set<string>
+let held: Map<string, () => void>
+/** 설정 알림 받는 쪽 — 시험이 연결 상태·세대를 바꿔 보낸다(키 없이 다시 읽기·연결 막힘). */
+let pushSettings: ((value: WorkSettingsState) => void) | null
+/** 설정의 연결 능력을 null(아직 모름)로 — r1 A. */
+let capsUnknown: boolean
+let connectionStatus: WorkSettingsState['connections'][number]['status']
+let generation: number
 
 const itemsOf = (connectionId: string): WorkItem[] => store.get(connectionId) ?? []
 
@@ -146,9 +155,9 @@ function answer(request: WorkRequest): WorkResponse {
 function settingsOf(): WorkSettingsState {
   const source = (id: string, name: string, keyPattern: string): WorkSettingsState['sources'][number] => ({ accountFields: [], tokenHint: null, queryPattern: null, id, name, mono: 'SA', addLabel: '', formTitle: '', tokenLabel: '', tokenPrefix: null, keyPattern, credential: 'none' })
   const connections: WorkSettingsState['connections'] = [{
-    account: {}, id: 'c1', sourceId: 'src-a', name: 'Source A', mono: 'SA', tokenTail: 'wxyz', addedAt: 0, generation: 1, status: 'ok', pending: null, error: null, checkedAt: 0,
+    account: {}, id: 'c1', sourceId: 'src-a', name: 'Source A', mono: 'SA', tokenTail: 'wxyz', addedAt: 0, generation, status: connectionStatus, pending: null, error: null, checkedAt: 0,
     spaces: [{ key: 's1', name: 'corral', color: null, openCount: 3, hidden: false, capabilities: {} }, { key: 's2', name: 'other', color: null, openCount: 0, hidden: false, capabilities: {} }],
-    hiddenSpaceKeys: [], capabilities: caps,
+    hiddenSpaceKeys: [], capabilities: capsUnknown ? null : caps,
   }]
   if (jiraCaps !== null) {
     connections.push({
@@ -172,14 +181,23 @@ beforeEach(() => {
   stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'board' }
   closes = 0
   refuse = new Map()
+  hold = new Set()
+  held = new Map()
+  pushSettings = null
+  capsUnknown = false
+  connectionStatus = 'ok'
+  generation = 1
   Reflect.set(window, 'corral', {
     getUiPrefs: async () => ({ tasksPage: stored }),
     setUiPrefs: (patch: { tasksPage?: unknown }) => { if ('tasksPage' in patch) stored = patch.tasksPage },
     getWorkSettings: async () => settingsOf(),
-    onWorkSettings: () => () => {},
+    onWorkSettings: (listener: (value: WorkSettingsState) => void) => { pushSettings = listener; return () => { pushSettings = null } },
     workRequest: (request: WorkRequest) => {
       calls.push({ connectionId: request.connectionId, call: request.call })
-      return Promise.resolve(answer(request))
+      const heldKey = 'itemId' in request.call ? `${request.call.op}:${request.call.itemId}` : ''
+      if (!hold.has(heldKey)) return Promise.resolve(answer(request))
+      hold.delete(heldKey)
+      return new Promise<WorkResponse>((resolve) => { held.set(heldKey, () => resolve(answer(request))) })
     },
     workActivity: async () => ({ records: [] }),
     startWork: async () => null,
@@ -195,6 +213,19 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** 설정을 다시 보낸다(연결 상태·세대) — 세대가 바뀌면 페이지가 목록을 다시 읽는다(키 없이). */
+async function republish(): Promise<void> {
+  const listener = pushSettings
+  if (listener === null) throw new Error('설정 구독 없음')
+  act(() => listener(settingsOf()))
+  await settle()
+}
+function release(heldKey: string): void {
+  const resolve = held.get(heldKey)
+  if (resolve === undefined) throw new Error(`붙든 요청 없음: ${heldKey}`)
+  held.delete(heldKey)
+  resolve()
+}
 const settle = async (rounds = 8): Promise<void> => {
   for (let index = 0; index < rounds; index += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 }
@@ -1047,5 +1078,288 @@ describe('C15 다른 출처 — R1(흐린 동작 = 쓰기 0, 켜진 동작 = 쓰
     }
     // 키 일치 줄은 키 이동·다중 선택 대상이 아니다.
     expect(q('.tasks-row.is-key-hit[data-nav-uid]')).toBeNull()
+  })
+})
+
+describe('r1 수정 — A·B·C·D·F·G·H', () => {
+  it('A 연결 능력 null(아직 모름) = 상태·배치·부모·보관 흐림 + 이유 · 눌러도·S 키도 쓰기 0 · 양성 대조(능력 on = 보관 2)', async () => {
+    capsUnknown = true
+    await render()
+    pick(['K-1', 'K-3'])
+    for (const action of ['status', 'placement', 'parent', 'archive']) {
+      const button = el(`[data-bulk-action="${action}"]`)
+      expect(button.getAttribute('aria-disabled')).toBe('true')
+      expect(button.getAttribute('title')).toContain('능력을 아직 받지 못했습니다')
+    }
+    click(el('[data-bulk-action="archive"]'))
+    click(el('[data-bulk-action="placement"]'))
+    press({ key: 's', code: 'KeyS' })
+    await settle()
+    expect(q('[data-bulk-menu]')).toBeNull()
+    expect(writes()).toEqual([])
+    act(() => root.unmount())
+    root = createRoot(host)
+    capsUnknown = false
+    await render()
+    pick(['K-1', 'K-3'])
+    click(el('[data-bulk-action="archive"]'))
+    await settle()
+    expect(writes().map((call) => call.op)).toEqual(['archiveItem', 'archiveItem'])
+  })
+
+  it('B 전체 화면 상세(⤢)가 덮은 동안 몸통 포커스의 J·X·S = 포커스·선택·메뉴 변화 0 · 전체 화면을 나가면 다시 동작', async () => {
+    await render()
+    click(card('K-1'))
+    await settle()
+    click(el('[data-issue-full="panel"]'))
+    await settle()
+    expect(q('[data-issue-full="full"]')).not.toBeNull()
+    const active = document.activeElement
+    if (active instanceof HTMLElement) act(() => active.blur())
+    expect(press({ key: 'j', code: 'KeyJ' })).toBe(false)
+    press({ key: 'x', code: 'KeyX' })
+    press({ key: 's', code: 'KeyS' })
+    expect(focusedKey()).toBeNull()
+    expect(multiKeys()).toEqual([])
+    expect(q('[data-context-menu]')).toBeNull()
+    // Esc = 전체 화면을 나감(기존 단계) → 몸통의 J 가 다시 첫 카드로.
+    key(document.body, { key: 'Escape', code: 'Escape' })
+    await settle()
+    expect(q('[data-issue-full="full"]')).toBeNull()
+    expect(press({ key: 'j', code: 'KeyJ' })).toBe(true)
+    expect(focusedKey()).toBe('K-1')
+  })
+
+  it('C 단건이 되돌리기를 주지 않는 대상(복원 불가 갈래 「기타」)은 토스트에 「되돌릴 수 없음」 으로 세고 되돌리기가 보내지 않는다 · 양성 대조(K-1 은 되돌림)', async () => {
+    store.set('c1', [...seedItems(), item({ id: 'i5', key: 'K-5', rank: '5', statusKey: 'done', category: 'done', resolution: 'other' })])
+    await render()
+    pick(['K-1', 'K-5'])
+    toastCalls.length = 0
+    click(el('[data-bulk-action="status"]'))
+    click(bulkMenuItem('개발 중'))
+    await settle()
+    expect(writes().map((call) => (call.op === 'changeStatus' ? `${call.itemId}>${call.statusKey}` : call.op)).sort()).toEqual(['i1>doing', 'i5>doing'])
+    expect(toastCalls).toEqual(['2건 상태 → 개발 중 · 1건은 되돌릴 수 없음되돌리기'])
+    calls = []
+    toastCalls.length = 0
+    undoLast()
+    await settle()
+    expect(writes().map((call) => (call.op === 'changeStatus' ? `${call.itemId}>${call.statusKey}` : call.op))).toEqual(['i1>todo'])
+    expect(toastCalls).toEqual(['1건 되돌렸습니다'])
+  })
+
+  it('C 되돌리기 있는 성공이 하나도 없으면 「되돌리기」 없는 토스트', async () => {
+    store.set('c1', [...seedItems(), item({ id: 'i5', key: 'K-5', rank: '5', statusKey: 'done', category: 'done', resolution: 'other' })])
+    await render()
+    pick(['K-5'])
+    toastCalls.length = 0
+    click(el('[data-bulk-action="status"]'))
+    click(bulkMenuItem('할 일'))
+    await settle()
+    expect(toastCalls).toEqual(['1건 상태 → 할 일 · 1건은 되돌릴 수 없음'])
+    expect(qa('[data-toast-undo]')).toHaveLength(0)
+  })
+
+  it('D 일괄 되돌리기 때 연결 쓰기 막힘이면 대상마다 건너뛰고 수를 알린다(쓰기 0)', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    click(el('[data-bulk-action="priority"]'))
+    click(bulkMenuItem('가장 높음'))
+    await settle()
+    connectionStatus = 'offline'
+    await republish()
+    calls = []
+    toastCalls.length = 0
+    undoLast()
+    await settle()
+    expect(writes()).toEqual([])
+    expect(toastCalls).toEqual(['2건은 잠겨 있어 되돌리지 않았습니다'])
+  })
+
+  it('F 확인 지연 — 3건 중 1건 늦음 = 결과 토스트 1개 「…1건 확인 지연」, 늦은 성공 뒤 후속 토스트 1개(단건 토스트 없음) · 후속 되돌리기는 그 대상만', async () => {
+    await render()
+    pick(['K-1', 'K-2', 'K-3'])
+    hold.add('changeStatus:i3')
+    toastCalls.length = 0
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      click(el('[data-bulk-action="status"]'))
+      click(bulkMenuItem('완료함'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+      expect(toastCalls).toEqual([])
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_001) })
+      expect(toastCalls).toEqual(['2건 상태 → 완료함 · 1건 확인 지연되돌리기'])
+      release('changeStatus:i3')
+      await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    } finally {
+      vi.useRealTimers()
+    }
+    await settle()
+    expect(toastCalls).toEqual(['2건 상태 → 완료함 · 1건 확인 지연되돌리기', '늦게 확인 — 1건 상태 → 완료함되돌리기'])
+    calls = []
+    const lateUndo = qa('[data-toast-undo]').find((entry) => entry.closest('[data-toast]')?.textContent?.includes('늦게 확인') === true)
+    if (lateUndo === undefined) throw new Error('후속 토스트 되돌리기 없음')
+    click(lateUndo)
+    await settle()
+    expect(writes().map((call) => (call.op === 'changeStatus' ? `${call.itemId}>${call.statusKey}` : call.op))).toEqual(['i3>todo'])
+  })
+
+  it('G 그려진 선택 대상이 0 이면(작업 중 보기) Esc 해제 단계를 건너뛴다 — 한 번에 다음 단계(페이지 닫기)', async () => {
+    await render()
+    pick(['K-1', 'K-2'])
+    click(el('[data-tasks-view-tab="working"]'))
+    await settle()
+    expect(barCount()).toBeNull()
+    key(document.body, { key: 'Escape', code: 'Escape' })
+    expect(closes).toBe(1)
+  })
+
+  it('H 일괄 상태 되돌리기는 갈래까지 본다 — 그 뒤 같은 상태에 다른 갈래로 바뀐 대상은 건너뜀 · 양성 대조(다른 대상은 되돌림)', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    click(el('[data-bulk-action="status"]'))
+    click(bulkMenuItem('완료함'))
+    await settle()
+    // 그 뒤 K-1 을 같은 완료 상태의 취소함으로(우클릭 메뉴).
+    rightClick(card('K-1'))
+    click(menuAction('menu:status'))
+    click(qa('[data-context-submenu] [data-menu-action]').find((entry) => entry.textContent === '취소함') ?? el('missing'))
+    await settle()
+    calls = []
+    toastCalls.length = 0
+    const undo = qa('[data-toast-undo]').find((entry) => entry.closest('[data-toast]')?.textContent?.includes('2건') === true)
+    if (undo === undefined) throw new Error('일괄 되돌리기 버튼 없음')
+    click(undo)
+    await settle()
+    expect(writes().map((call) => (call.op === 'changeStatus' ? `${call.itemId}>${call.statusKey}` : call.op))).toEqual(['i3>todo'])
+    expect(toastCalls).toEqual(['1건 되돌렸습니다 · 1건은 그 뒤 바뀌어 되돌리지 않았습니다'])
+  })
+})
+
+describe('r1 E — 상태 표 판별 장면', () => {
+  it('E① 바깥에서 사라졌다 돌아온 작업은 다시 선택되지 않는다(키 없이 다시 읽기 두 번 — 선택 집합 자체에서 빠짐)', async () => {
+    await render()
+    pick(['K-1', 'K-2'])
+    const k1 = itemsOf('c1').find((entry) => entry.key === 'K-1')
+    if (k1 === undefined) throw new Error('K-1 없음')
+    store.set('c1', itemsOf('c1').filter((entry) => entry.key !== 'K-1'))
+    generation += 1
+    await republish()
+    expect(barCount()).toBe('1')
+    store.set('c1', [...itemsOf('c1'), k1])
+    generation += 1
+    await republish()
+    expect(q('[data-tasks-board] [data-issue-card="K-1"]')).not.toBeNull()
+    expect(barCount()).toBe('1')
+    expect(multiKeys()).toEqual(['K-2'])
+    expect(writes()).toEqual([])
+  })
+
+  it('E② 고르기가 열린 사이 연결이 막히면 고름 = 쓰기 0 + 이유 · 양성 대조(막히지 않으면 쓰기 2)', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    press({ key: 'p', code: 'KeyP' })
+    expect(q('[data-bulk-menu="priority"]')).not.toBeNull()
+    connectionStatus = 'offline'
+    await republish()
+    toastCalls.length = 0
+    click(bulkMenuItem('가장 높음'))
+    await settle()
+    expect(writes()).toEqual([])
+    expect(toastCalls.some((text) => text.startsWith('K-1 — '))).toBe(true)
+    connectionStatus = 'ok'
+    await republish()
+    focus(card('K-1'))
+    press({ key: 'p', code: 'KeyP' })
+    click(bulkMenuItem('가장 높음'))
+    await settle()
+    expect(writes().map((call) => call.op)).toEqual(['updateItem', 'updateItem'])
+  })
+
+  it('E③ 고르기가 열린 사이 대상 전원이 목록에서 빠지면 막대·고르기가 닫힌다(쓰기 0)', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    press({ key: 's', code: 'KeyS' })
+    expect(q('[data-bulk-menu="status"]')).not.toBeNull()
+    store.set('c1', itemsOf('c1').filter((entry) => entry.key !== 'K-1' && entry.key !== 'K-3'))
+    generation += 1
+    await republish()
+    expect(barCount()).toBeNull()
+    expect(q('[data-bulk-menu]')).toBeNull()
+    expect(writes()).toEqual([])
+  })
+
+  it('E④ 일괄 뒤 한 대상이 잠기면(앞 변경 확인 중) 되돌리기가 그 대상을 건너뛰고 수를 알린다 · 다른 대상은 되돌림', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    click(el('[data-bulk-action="priority"]'))
+    click(bulkMenuItem('가장 높음'))
+    await settle()
+    // K-1 마감 쓰기를 붙들어 잠근다(우선순위는 그대로).
+    hold.add('updateItem:i1')
+    rightClick(card('K-1'))
+    click(menuAction('menu:due'))
+    click(qa('[data-context-submenu] [data-menu-action]').find((entry) => entry.textContent === '오늘') ?? el('missing'))
+    await settle()
+    calls = []
+    toastCalls.length = 0
+    const undo = qa('[data-toast-undo]').find((entry) => entry.closest('[data-toast]')?.textContent?.includes('2건') === true)
+    if (undo === undefined) throw new Error('일괄 되돌리기 버튼 없음')
+    click(undo)
+    await settle()
+    expect(writes()).toEqual([{ op: 'updateItem', itemId: 'i3', fields: { priority: 'low' }, ifVersion: null }])
+    expect(toastCalls).toEqual(['1건 되돌렸습니다 · 1건은 잠겨 있어 되돌리지 않았습니다'])
+    release('updateItem:i1')
+    await settle()
+  })
+
+  it('E⑤ 우선순위(writeItem) 3건 중 1건 지연 = 결과 토스트 1개 「…1건 확인 지연」 · 늦은 성공 뒤 후속 토스트 1개', async () => {
+    await render()
+    pick(['K-1', 'K-2', 'K-3'])
+    hold.add('updateItem:i3')
+    toastCalls.length = 0
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      click(el('[data-bulk-action="priority"]'))
+      click(bulkMenuItem('가장 높음'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_101) })
+      expect(toastCalls).toEqual(['2건 우선순위 → 가장 높음 · 1건 확인 지연되돌리기'])
+      release('updateItem:i3')
+      await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    } finally {
+      vi.useRealTimers()
+    }
+    await settle()
+    expect(toastCalls).toEqual(['2건 우선순위 → 가장 높음 · 1건 확인 지연되돌리기', '늦게 확인 — 1건 우선순위 → 가장 높음되돌리기'])
+  })
+})
+
+describe('r1 I — 판별 장면', () => {
+  it('C2 가운데 빈 칸을 건너 그 너머 카드로(→·←)', async () => {
+    store.set('c1', seedItems().map((entry) => (entry.id === 'i2' ? { ...entry, statusKey: 'done', category: 'done' } : entry)))
+    await render()
+    focus(card('K-3'))
+    press({ key: 'ArrowRight', code: 'ArrowRight' })
+    expect(focusedKey()).toBe('K-2')
+    press({ key: 'ArrowLeft', code: 'ArrowLeft' })
+    expect(focusedKey()).toBe('K-1')
+  })
+
+  it('허용 전이 출처(Jira 모양) 한 스페이스 두 건 = 상태 흐림 + 이유 · 눌러도·S 도 쓰기 0 · 양성 대조(우선순위 2)', async () => {
+    caps = JIRA
+    await render()
+    pick(['K-1', 'K-3'])
+    const status = el('[data-bulk-action="status"]')
+    expect(status.getAttribute('aria-disabled')).toBe('true')
+    expect(status.getAttribute('title')).toContain('허용 전이')
+    click(status)
+    press({ key: 's', code: 'KeyS' })
+    await settle()
+    expect(q('[data-bulk-menu]')).toBeNull()
+    expect(writes()).toEqual([])
+    click(el('[data-bulk-action="priority"]'))
+    click(bulkMenuItem('가장 높음'))
+    await settle()
+    expect(writes().map((call) => call.op)).toEqual(['updateItem', 'updateItem'])
   })
 })

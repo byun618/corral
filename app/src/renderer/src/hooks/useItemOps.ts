@@ -324,9 +324,12 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
       case 'duePick':
         show((seq) => ({ kind: 'due', seq, target: now, anchor }))
         return
-      case 'parentPick':
-        show((seq) => ({ kind: 'parent', seq, target: now, anchor }))
+      case 'parentPick': {
+        // 피커는 카드 왼쪽 아래(C12) — 우클릭으로 연 메뉴여도 포인터 자리가 아니라 연 카드 자리. 포커스 되돌릴 자리는 같은 카드.
+        const at = anchor.opener !== null && anchor.opener.isConnected ? anchorOf(anchor.opener) : anchor
+        show((seq) => ({ kind: 'parent', seq, target: now, anchor: at }))
         return
+      }
       default:
         break
     }

@@ -65,7 +65,16 @@ export function useTaskBulk({ page, notify, targetsNow, archiveOne, unarchiveOne
     const { row } = target
     const { item } = row
     const heard: MoveNotice[] = []
-    const sink = (notice: MoveNotice): void => { heard.push(notice) }
+    // 결과가 정해진 뒤에 온 알림(확인 지연 뒤의 늦은 실패·성공)은 페이지 토스트로 그대로 — 결과 토스트에 이미 「확인 지연」 으로 셌다.
+    let settled = false
+    const sink = (notice: MoveNotice): void => {
+      if (settled) latest.current.notify(notice)
+      else heard.push(notice)
+    }
+    const done = (outcome: Outcome): Outcome => {
+      settled = true
+      return outcome
+    }
     const fromNotices = (): Outcome => {
       const failed = heard.find((notice) => notice.kind === 'failed')
       // 단건 경로의 실패 문구는 「키 — 이유」 — 결과 토스트가 키를 따로 붙이므로 이유만.
@@ -76,10 +85,10 @@ export function useTaskBulk({ page, notify, targetsNow, archiveOne, unarchiveOne
     switch (pick.kind) {
       case 'status':
         await now.changeStatus({ row, statusKey: pick.statusKey, resolution: pick.resolution, sink })
-        return fromNotices()
+        return done(fromNotices())
       case 'placement':
         await now.move({ row, intent: { kind: 'placement', placement: pick.placement }, sink })
-        return fromNotices()
+        return done(fromNotices())
       case 'priority':
       case 'parent': {
         const outcome = await now.writeItem({
@@ -89,7 +98,7 @@ export function useTaskBulk({ page, notify, targetsNow, archiveOne, unarchiveOne
             : { op: 'setParent', itemId: item.id, spaceKey: item.spaceKey, parentId: pick.parent?.id ?? null, ifVersion: null },
           optimistic: (entry) => (pick.kind === 'priority' ? { ...entry, priority: pick.priority } : { ...entry, parentId: pick.parent?.id ?? null }),
         })
-        return writeOutcome({ outcome, target })
+        return done(writeOutcome({ outcome, target }))
       }
       case 'archive': {
         const result = await latest.current.archiveOne({ connectionId: row.space.connectionId, itemId: item.id })

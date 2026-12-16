@@ -9,7 +9,7 @@ import { Toaster } from 'sonner'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkCall, WorkListFilter, WorkRequest, WorkResponse } from '../../../shared/work.js'
 import { LOCAL_WORK_COMMAND, type LocalWorkChange } from '../../../shared/local-work.js'
 import { startRuntime } from '../../../runtime/server.js'
@@ -93,9 +93,9 @@ function seed(file: string): { demo: string; other: string } {
   }
 }
 
-type Hold = { match: (call: WorkCall, connectionId: string) => boolean; release: () => void; pending: Promise<void>; refuse: boolean }
+type Hold = { match: (call: WorkCall, connectionId: string) => boolean; release: () => void; pending: Promise<void>; refuse: false | 'network' | 'rejected' }
 
-async function rig({ mock = false, all = false, mockView = false, prefs }: { mock?: boolean; all?: boolean; mockView?: boolean; prefs?: (ctx: { connectionId: string; find: (key: string) => Promise<{ id: string }> }) => Promise<Record<string, unknown>> } = {}) {
+async function rig({ mock = false, all = false, mockView = false, prefs }: { mock?: boolean; all?: boolean; mockView?: boolean; prefs?: (ctx: { connectionId: string; find: (key: string) => Promise<{ id: string; parentId: string | null }> }) => Promise<Record<string, unknown>> } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'c33r-'))
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
   const { demo, other } = seed(path.join(dir, LOCAL_DB_FILE))
@@ -135,11 +135,12 @@ async function rig({ mock = false, all = false, mockView = false, prefs }: { moc
   /** 응답 고치기(부분 결과 장면) — 출처 답을 받은 뒤 화면에 주기 전에. */
   let alter: ((call: WorkCall, response: WorkResponse) => WorkResponse) | null = null
   const saved: unknown[] = []
-  const find = async (key: string): Promise<{ id: string }> => {
+  const find = async (key: string): Promise<{ id: string; parentId: string | null }> => {
     const response = await runtime.invoke({ command: 'work get', flags: {}, args: [key], cwd: os.tmpdir() })
     const result = response.result
     if (!response.ok || typeof result !== 'object' || result === null || !('item' in result) || typeof result.item !== 'object' || result.item === null || !('id' in result.item) || typeof result.item.id !== 'string') throw new Error(`no ${key}`)
-    return { id: result.item.id }
+    const parentId = 'parentId' in result.item && typeof result.item.parentId === 'string' ? result.item.parentId : null
+    return { id: result.item.id, parentId }
   }
   const space = mockView && mockId !== null ? { kind: 'space', connectionId: mockId, spaceKey: 'CORE' } : all ? { kind: 'all' } : { kind: 'space', connectionId, spaceKey: demo }
   Reflect.set(window, 'corral', {
@@ -154,7 +155,8 @@ async function rig({ mock = false, all = false, mockView = false, prefs }: { moc
         // 한 번만 잡는다 — 그 뒤 같은 모양 요청은 그대로 간다.
         const hold = holds.find((entry) => entry.match(request.call, request.connectionId))
         if (hold !== undefined) holds.splice(holds.indexOf(hold), 1)
-        if (hold !== undefined && hold.refuse) return { requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'network', message: 'fixture 끊김', status: null } }
+        if (hold !== undefined && hold.refuse === 'network') return { requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'network', message: 'fixture 끊김', status: null } }
+        if (hold !== undefined && hold.refuse === 'rejected') return { requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'rejected', message: 'fixture 거절', status: 400 } }
         if (hold !== undefined) await hold.pending
         const response = await harness.service.request(request)
         return alter === null ? response : alter(request.call, response)
@@ -173,8 +175,8 @@ async function rig({ mock = false, all = false, mockView = false, prefs }: { moc
     const response = await localCall(socketPath(dir), rpcRequest({ command: LOCAL_WORK_COMMAND, flags: {}, args: [], cwd: os.tmpdir(), stdin: JSON.stringify({ call, writeId: null }) }))
     if (!response.ok) throw new Error(`바깥 쓰기 실패: ${JSON.stringify(response)}`)
   }
-  /** 맞는 첫 요청을 붙든다(`refuse` = 끊김으로 답). 놓으면 원래대로 간다. */
-  const hold = (match: (call: WorkCall, connectionId: string) => boolean, { refuse = false }: { refuse?: boolean } = {}): { release: () => Promise<void> } => {
+  /** 맞는 첫 요청을 붙든다(`refuse` = 끊김·거절로 답, 출처엔 안 간다). 놓으면 원래대로 간다. */
+  const hold = (match: (call: WorkCall, connectionId: string) => boolean, { refuse = false }: { refuse?: false | 'network' | 'rejected' } = {}): { release: () => Promise<void> } => {
     let release: () => void = () => {}
     const pending = new Promise<void>((resolve) => { release = resolve })
     holds.push({ match, release, pending, refuse })
@@ -184,6 +186,7 @@ async function rig({ mock = false, all = false, mockView = false, prefs }: { moc
   const filterCalls = (connection = connectionId): WorkListFilter[] => calls.flatMap((entry) => (entry.connectionId === connection && entry.call.op === 'listItems' && entry.call.filter !== undefined && entry.call.cursor === null ? [entry.call.filter] : []))
   return {
     demo, other, connectionId, mockId, harness, calls, outside, find, hold, render, saved, filterCalls,
+    writes: () => calls.flatMap((entry) => (['updateItem', 'changeStatus', 'moveItem', 'archiveItem', 'setParent'].includes(entry.call.op) ? [entry.call] : [])),
     setAlter: (value: typeof alter) => { alter = value },
     lists: () => calls.filter((entry) => entry.call.op === 'listItems').length,
   }
@@ -232,6 +235,46 @@ const parentOptions = (): string[] => {
   click('[data-filter="parent"]')
   return labels
 }
+const card = (key: string): HTMLElement => el(`[data-tasks-board] [data-issue-card="${key}"]`)
+const columnOf = (key: string): string | null => q(`[data-tasks-board] [data-issue-card="${key}"]`)?.closest('[data-board-column]')?.getAttribute('data-board-column') ?? null
+const prioOf = (key: string): string | null => [...(q(`[data-tasks-board] [data-issue-card="${key}"] .tasks-prio`)?.classList ?? [])].find((name) => name.startsWith('prio-')) ?? null
+function rightClick(key: string): void {
+  act(() => { card(key).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 60 })) })
+}
+const subItem = (label: string): HTMLElement => {
+  const found = qa('[data-context-submenu] [data-menu-action]').find((entry) => entry.textContent === label)
+  if (found === undefined) throw new Error(`서브메뉴 없음: ${label}`)
+  return found
+}
+const bulkItem = (label: string): HTMLElement => {
+  const found = qa('[data-bulk-menu] [data-menu-action]').find((entry) => entry.textContent === label)
+  if (found === undefined) throw new Error(`막대 행 없음: ${label}`)
+  return found
+}
+const bulkLabels = (): string[] => qa('[data-bulk-menu] [data-menu-action]').map((entry) => entry.textContent ?? '')
+const mouse = (target: EventTarget, name: string, x = 120, y = 300): void => {
+  act(() => { target.dispatchEvent(new MouseEvent(name, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y })) })
+}
+/** 실제 끌기 — 카드 mousedown → 문턱 넘는 move(놓을 영역은 elementFromPoint) → mouseup. */
+async function dragTo({ key, zone }: { key: string; zone: string }): Promise<void> {
+  const target = el(`[data-drop-zone="${zone}"]`)
+  const spy = vi.spyOn(document, 'elementFromPoint').mockReturnValue(target)
+  mouse(card(key), 'mousedown', 10, 10)
+  mouse(target, 'mousemove')
+  await settle()
+  mouse(target, 'mouseup')
+  await settle()
+  spy.mockRestore()
+}
+const pressKey = (init: KeyboardEventInit): void => {
+  const target = document.activeElement ?? document.body
+  act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
+}
+const focusedKey = (): string | null => {
+  const active = document.activeElement
+  return active instanceof HTMLElement ? (active.getAttribute('data-issue-card') ?? active.getAttribute('data-issue-row')) : null
+}
+
 /** 수 자리 전부 — 보드 칸·띠·레인 머리·백로그·리스트 그룹. 값과 「받은 것」 표기. */
 const counts = (): { value: string; partial: boolean }[] => qa('[data-count]').map((entry) => ({ value: entry.getAttribute('data-count') ?? '', partial: entry.hasAttribute('data-count-partial') }))
 
@@ -470,7 +513,7 @@ describe('C11 순서·늦은 답', () => {
 
   it('④ 서버 필터 요청 실패 → 「결과 없음」 이 아니라 오류 안내, 받아 둔 행 거르기 유지', async () => {
     const r = await rig()
-    r.hold(isFilter({ text: 'Gamma' }), { refuse: true })
+    r.hold(isFilter({ text: 'Gamma' }), { refuse: 'network' })
     search('Gamma')
     await searched()
     expect(r.filterCalls()).toEqual([{ text: 'Gamma' }])
@@ -578,7 +621,7 @@ describe('C13 서버 결과 행 쓰기', () => {
     await write.release()
     expect(column('DEMO-4')).toBe('st:in_progress')
     // 실패 — 낙관 칸이 원래 칸으로 돌아온다.
-    r.hold((call) => call.op === 'changeStatus', { refuse: true })
+    r.hold((call) => call.op === 'changeStatus', { refuse: 'network' })
     click('[data-issue-status]')
     click('[data-status-row="done"]')
     await settle(24)
@@ -598,6 +641,109 @@ describe('C13 서버 결과 행 쓰기', () => {
     expect(r.calls.some((entry) => entry.call.op === 'archiveItem')).toBe(true)
     expect(r.filterCalls().length).toBe(reads + 1)
     expect(cards()).toEqual(['DEMO-6'])
+  })
+})
+
+describe('C13 서버 결과 전용 행 쓰기 — 장면별(DEMO-4·6 은 받아 둔 쪽 밖)', () => {
+  const zebra = async () => {
+    const r = await rig()
+    expect(cards()).toEqual(['DEMO-1', 'DEMO-2', 'DEMO-3'])
+    search('zebra')
+    await searched()
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6'])
+    return r
+  }
+
+  it('보드 끌기로 상태 바꾸기 → changeStatus 1 · 낙관 칸 · 확정 뒤 그대로', async () => {
+    const r = await zebra()
+    const delta = await r.find('DEMO-4')
+    const held = r.hold((call) => call.op === 'changeStatus')
+    await dragTo({ key: 'DEMO-4', zone: 'col:st:in_progress' })
+    expect(columnOf('DEMO-4')).toBe('st:in_progress')
+    await held.release()
+    expect(r.writes()).toEqual([expect.objectContaining({ op: 'changeStatus', itemId: delta.id, statusKey: 'in_progress' })])
+    expect(columnOf('DEMO-4')).toBe('st:in_progress')
+  })
+
+  it('우선순위 바꾸기(메뉴) → updateItem 1 · 낙관 반영 · 되돌리기(토스트) → 이전 값으로 updateItem, 화면도 이전 값', async () => {
+    const r = await zebra()
+    const delta = await r.find('DEMO-4')
+    const before = prioOf('DEMO-4')
+    rightClick('DEMO-4')
+    click('[data-context-menu] [data-menu-action="menu:priority"]')
+    click(subItem('높음'))
+    await settle(24)
+    expect(prioOf('DEMO-4')).toBe('prio-high')
+    expect(r.writes()).toEqual([{ op: 'updateItem', itemId: delta.id, fields: { priority: 'high' }, ifVersion: null }])
+    click('[data-toast-undo]')
+    await settle(24)
+    expect(r.writes()).toHaveLength(2)
+    expect(r.writes()[1]).toMatchObject({ op: 'updateItem', itemId: delta.id })
+    expect(prioOf('DEMO-4')).toBe(before)
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6'])
+  })
+
+  it('우선순위 쓰기 실패 → 낙관 값이 원래 값으로 복원', async () => {
+    const r = await zebra()
+    const before = prioOf('DEMO-4')
+    r.hold((call) => call.op === 'updateItem', { refuse: 'rejected' })
+    rightClick('DEMO-4')
+    click('[data-context-menu] [data-menu-action="menu:priority"]')
+    click(subItem('가장 높음'))
+    await settle(24)
+    expect(r.calls.some((entry) => entry.call.op === 'updateItem')).toBe(true)
+    expect(prioOf('DEMO-4')).toBe(before)
+    expect(prioOf('DEMO-4')).not.toBe('prio-highest')
+  })
+
+  it('부모 바꾸기(메뉴 → 부모 피커) → 받아 둔 후보(DEMO-2) 로 쓰기 · 결과에 그대로 남는다(본문 일치는 그대로)', async () => {
+    const r = await zebra()
+    const delta = await r.find('DEMO-4')
+    const beta = await r.find('DEMO-2')
+    rightClick('DEMO-4')
+    click('[data-context-menu] [data-menu-action="menu:parent"]')
+    await settle()
+    click('[data-parent-picker="DEMO-4"] [data-parent-pick="DEMO-2"]')
+    await settle(24)
+    const parentWrites = r.writes().filter((call) => call.op !== 'changeStatus')
+    expect(parentWrites).toHaveLength(1)
+    expect(JSON.stringify(parentWrites[0])).toContain(delta.id)
+    expect(JSON.stringify(parentWrites[0])).toContain(beta.id)
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6'])
+    const stored = await r.find('DEMO-4')
+    expect(stored.parentId).toBe(beta.id)
+  })
+
+  it('일괄 우선순위(CORR-31) — 결과 전용 두 행 → updateItem 2 · 둘 다 낙관 반영', async () => {
+    const r = await zebra()
+    const ids = [(await r.find('DEMO-4')).id, (await r.find('DEMO-6')).id]
+    click(card('DEMO-4'), { metaKey: true })
+    click(card('DEMO-6'), { metaKey: true })
+    await settle()
+    expect(q('[data-bulk-count]')?.getAttribute('data-bulk-count')).toBe('2')
+    click('[data-bulk-action="priority"]')
+    click(bulkItem('높음'))
+    await settle(24)
+    expect(r.writes().map((call) => (call.op === 'updateItem' ? [call.itemId, call.fields.priority] : null)).sort()).toEqual(ids.map((id) => [id, 'high']).sort())
+    expect([prioOf('DEMO-4'), prioOf('DEMO-6')]).toEqual(['prio-high', 'prio-high'])
+  })
+
+  it('늦은 서버 필터 다시 읽기 답(쓰기 전 값)이 그 뒤 우선순위 낙관 값을 덮지 않음', async () => {
+    const r = await zebra()
+    const reread = r.hold(isFilter({ text: 'zebra' }))
+    const theta = await r.find('DEMO-8')
+    await r.outside({ op: 'updateItem', itemId: theta.id, fields: { title: 'Theta y' }, ifVersion: null })
+    await settle(8)
+    const write = r.hold((call) => call.op === 'updateItem')
+    rightClick('DEMO-6')
+    click('[data-context-menu] [data-menu-action="menu:priority"]')
+    click(subItem('높음'))
+    await settle()
+    expect(prioOf('DEMO-6')).toBe('prio-high')
+    await reread.release()
+    expect(prioOf('DEMO-6')).toBe('prio-high')
+    await write.release()
+    expect(prioOf('DEMO-6')).toBe('prio-high')
   })
 })
 
@@ -628,15 +774,86 @@ describe('C14 선택·키보드·후보 보존', () => {
     expect(qa('[data-multi-selected]').map((entry) => entry.getAttribute('data-issue-card'))).toEqual(['DEMO-2'])
     expect(parentOptions()).toEqual(optionsBefore)
     // 일괄 부모 후보 — 대상이 DEMO-2 하나로 줄었으니 같은 대상으로 견줄 수 있게 필터 전 후보에서 DEMO-1 대상 몫을 다시 뜬다.
-    click('[data-bulk-action="parent"]')
-    const bulkAfter = qa('[data-bulk-menu] [data-menu-action]').map((entry) => entry.textContent ?? '')
-    click('[data-bulk-action="parent"]')
-    expect(bulkAfter.every((label) => label.includes('부모 없음') || /DEMO-[123]\b/.test(label))).toBe(true)
+    // 대상이 DEMO-2 하나로 줄어 후보가 달라질 수 있다 — 같은 대상의 전후 비교는 아래 「일괄 부모 후보 전후 같음」 시험.
     expect(bulkBefore.length).toBeGreaterThan(0)
     // 상세 부모 피커 — 결과에만 있는 행(DEMO-6)이 후보로 늘지 않는다(받아 둔 목록 그대로).
     click('[data-tasks-board] [data-issue-card="DEMO-3"]')
     await settle()
     click('[data-parent-change]')
     expect(qa('[data-parent-picker="DEMO-3"] [role="option"]').map((entry) => entry.textContent ?? '')).toEqual(pickerBefore)
+  })
+
+  it('일괄 부모 후보 — 같은 선택(DEMO-2·3, 둘 다 결과 안)에서 서버 필터 전후 목록이 같다', async () => {
+    const r = await rig()
+    click(card('DEMO-2'), { metaKey: true })
+    click(card('DEMO-3'), { metaKey: true })
+    await settle()
+    click('[data-bulk-action="parent"]')
+    const before = bulkLabels()
+    click('[data-bulk-action="parent"]')
+    await settle()
+    expect(before.length).toBeGreaterThan(1)
+    await pickParent('DEMO-1')
+    click('[data-scope="subtree"]')
+    await searched()
+    expect(r.filterCalls()).toHaveLength(1)
+    // 결과에만 있는 행(DEMO-4·6·7)이 화면에 생겼다 — 그래도 후보는 받아 둔 목록 그대로.
+    expect(cards()).toContain('DEMO-6')
+    expect(qa('[data-multi-selected]').map((entry) => entry.getAttribute('data-issue-card')).sort()).toEqual(['DEMO-2', 'DEMO-3'])
+    click('[data-bulk-action="parent"]')
+    expect(bulkLabels()).toEqual(before)
+  })
+
+  it('상세 부모 피커 후보·부모 필터 선택지 — 본문 검색 전후 목록이 같다(결과 전용 행 DEMO-4·6 이 늘지 않는다)', async () => {
+    const r = await rig()
+    const options = parentOptions()
+    click(card('DEMO-3'))
+    await settle()
+    click('[data-parent-change]')
+    const picker = qa('[data-parent-picker="DEMO-3"] [data-parent-pick]').map((entry) => entry.getAttribute('data-parent-pick'))
+    click('[data-parent-change]')
+    expect(picker.length).toBeGreaterThan(1)
+    search('zebra 꼬리')
+    await searched()
+    expect(r.filterCalls()).toEqual([{ text: 'zebra 꼬리' }])
+    expect(cards()).toEqual(['DEMO-6'])
+    expect(parentOptions()).toEqual(options)
+    // 열린 상세(DEMO-3)는 결과 밖이어도 상세 피커 후보는 받아 둔 목록 기준 그대로.
+    if (q('[data-issue-detail="DEMO-3"]') === null) {
+      search('')
+      await searched()
+      click(card('DEMO-3'))
+      await settle()
+    }
+    click('[data-parent-change]')
+    expect(qa('[data-parent-picker="DEMO-3"] [data-parent-pick]').map((entry) => entry.getAttribute('data-parent-pick'))).toEqual(picker)
+  })
+
+  it('J/K — 서버 필터로 행이 바뀐 뒤 이동은 보이는 행 순서(결과 전용 행 포함)', async () => {
+    vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(() => {})
+    const r = await rig({ prefs: async () => ({ view: 'backlog' }) })
+    await pickParent('DEMO-1')
+    click('[data-scope="subtree"]')
+    await searched()
+    expect(r.filterCalls()).toHaveLength(1)
+    // 부모 필터 메뉴가 열려 있으면 키 이동은 쉰다 — 닫고 시작한다.
+    if (q('[data-tasks-menu="parent"]') !== null) click('[data-filter="parent"]')
+    expect(q('[data-tasks-menu]')).toBeNull()
+    const order = qa('[data-tasks-backlog] [data-issue-row]').map((entry) => entry.getAttribute('data-issue-row'))
+    expect([...order].sort()).toEqual(['DEMO-2', 'DEMO-3', 'DEMO-4', 'DEMO-5', 'DEMO-6', 'DEMO-7'])
+    const first = el(`[data-tasks-backlog] [data-issue-row="${order[0]}"]`)
+    act(() => first.focus())
+    const visited = [focusedKey()]
+    for (let index = 1; index < order.length; index += 1) {
+      pressKey({ key: 'j', code: 'KeyJ' })
+      visited.push(focusedKey())
+    }
+    expect(visited).toEqual(order)
+    const back = [focusedKey()]
+    for (let index = 1; index < order.length; index += 1) {
+      pressKey({ key: 'k', code: 'KeyK' })
+      back.push(focusedKey())
+    }
+    expect(back).toEqual([...order].reverse())
   })
 })

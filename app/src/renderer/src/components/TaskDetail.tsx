@@ -13,7 +13,7 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { WORK_PRIORITIES, type WorkCall, type WorkFieldPatch, type WorkItem, type WorkRelation, type WorkRelationKind, type WorkStatus } from '../../../shared/work.js'
-import type { EditSlot, TaskDetailModel, WriteSlot } from '../hooks/useTaskDetail.js'
+import { commentSlot, type DetailFinal, type EditSlot, type TaskDetailModel, type WriteSlot } from '../hooks/useTaskDetail.js'
 import { emptyReason, parentCandidates } from '../parent-picker-model.js'
 import { DetailSideRow, SlotNote } from './DetailSideRow.js'
 import { WorkParentPicker } from './WorkParentPicker.js'
@@ -35,6 +35,7 @@ import {
   statusMenuRows,
   statusText,
   type ActivityFilter,
+  type ActivityRow,
   type StatusMenuRow,
 } from '../task-detail-model.js'
 import { toggleCheckLine } from '../markdown.js'
@@ -1091,7 +1092,9 @@ function Activity({ detail, statuses, sourceName, now, keyPattern, onOpenKey }: 
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
-  useEffect(() => { setDraft(''); setError(null); setSending(false) }, [detail.uid])
+  /** 코멘트 행의 수정·삭제 문구(CORR-20) — 코멘트 id 별. 행이 사라져도(이미 지워진 코멘트 — D9) 활동 머리에 남긴다. */
+  const [notes, setNotes] = useState<ReadonlyMap<string, string>>(new Map())
+  useEffect(() => { setDraft(''); setError(null); setSending(false); setNotes(new Map()) }, [detail.uid])
   useEffect(() => { setSending(false) }, [detail.session])
   const history = detail.history.state === 'ready' ? detail.history.value : []
   const comments = detail.comments.state === 'ready' ? detail.comments.value : []
@@ -1099,7 +1102,16 @@ function Activity({ detail, statuses, sourceName, now, keyPattern, onOpenKey }: 
   const counts = activityCounts(rows)
   const shown = rows.filter((row) => passesActivity({ row, filter }))
   const gate = detail.commentsGate
+  const editGate = detail.commentEditGate
   const item = detail.item
+  const noteOf = (commentId: string) => (message: string | null): void => setNotes((current) => {
+    const next = new Map(current)
+    if (message === null) next.delete(commentId)
+    else next.set(commentId, message)
+    return next
+  })
+  // 사라짐은 목록을 읽었을 때만 판정한다 — 읽는 중·실패면 빈 목록이라 남은 메모가 전부 사라진 것처럼 보인다.
+  const gone = detail.comments.state === 'ready' ? [...notes].filter(([id]) => !comments.some((comment) => comment.id === id)) : []
 
   const submit = async (): Promise<void> => {
     if (item === null || draft.trim().length === 0) return
@@ -1150,6 +1162,8 @@ function Activity({ detail, statuses, sourceName, now, keyPattern, onOpenKey }: 
       ) : gate.state === 'off' && gate.reason !== null ? (
         <div className="issue-muted issue-reason" data-comment-off="">{gate.reason}</div>
       ) : null}
+      {gate === null && editGate !== null && editGate.state === 'off' && editGate.reason !== null && comments.length > 0 ? <div className="issue-muted issue-reason" data-comment-edit-off="">{editGate.reason}</div> : null}
+      {gone.map(([id, message]) => <div key={id} className="issue-inline-error" data-comment-gone={id} role="status">{message}</div>)}
       {shown.length === 0 && (filter === 'agent' || filter === 'run') ? <div className="issue-muted issue-empty" data-activity-empty={filter}>아직 없습니다 — 작업을 시작하거나 worktree 가 연결되면 채워집니다.</div> : null}
       {shown.length === 0 && (filter === 'all' || filter === 'change' || filter === 'comment') ? <div className="issue-muted issue-empty">아직 활동이 없습니다.</div> : null}
       <ol className="issue-activity-list">
@@ -1157,12 +1171,106 @@ function Activity({ detail, statuses, sourceName, now, keyPattern, onOpenKey }: 
           <li key={row.id} className={`issue-activity-row is-${row.kind}`} data-activity-row={row.kind} data-activity-origin={row.kind === 'change' ? row.origin : row.kind === 'comment' ? 'comment' : 'corral'}>
             <div className="issue-activity-meta"><span className="issue-activity-who">{row.who}</span> · <span title={new Date(row.at).toLocaleString()}>{relativeTime({ at: row.at, now })}</span></div>
             {row.kind === 'comment'
-              ? <div className="issue-activity-comment"><MarkdownView source={row.body} keyPattern={keyPattern} onOpenKey={onOpenKey} /></div>
+              ? <CommentBody detail={detail} row={row} keyPattern={keyPattern} onOpenKey={onOpenKey} note={notes.get(row.commentId) ?? null} setNote={noteOf(row.commentId)} />
               : <div className="issue-activity-text">{row.text}</div>}
             {(row.kind === 'agent' || row.kind === 'run') && row.quote !== null ? <div className="issue-activity-quote" data-activity-quote="">{row.quote}</div> : null}
           </li>
         ))}
       </ol>
     </section>
+  )
+}
+
+/** 코멘트 쓰기 결과 → 그 행의 문구. 성공·떠남은 문구 없음. */
+function commentFailText({ final, verb }: { final: DetailFinal; verb: '저장' | '삭제' }): string | null {
+  switch (final.kind) {
+    case 'failed': return `${verb}하지 못했습니다 — ${final.error.message}`
+    case 'dropped': return `${verb}하지 않았습니다 — ${final.message}`
+    case 'busy': return '앞 변경을 출처가 확인하는 중입니다.'
+    case 'stale': return NOT_READY
+    case 'ok':
+    case 'left':
+      return null
+  }
+}
+
+/**
+ * 코멘트 행 본문 + 수정·삭제(CORR-20). 능력 `commentEdit` — 켜짐이면 단추, 흐림이면 흐린 단추(이유는 title·활동 머리 한 줄), 숨김이면 단추 없음.
+ * - 수정: 행 안 편집기(본문 편집기와 같은 Esc 규칙 — 바뀐 초안이면 첫 Esc 경고). 연 값 그대로면 쓰기 0 으로 닫고, 공백뿐이면 쓰기 0 + 문구.
+ * - 삭제: 행 안 두 단계(「삭제」 → 「삭제 확인 / 취소」, Esc = 취소). 네이티브 대화상자를 쓰지 않는다.
+ * - 쓰기 칸은 코멘트마다(`commentSlot`) — 「저장 중」 인 동안 그 행의 단추는 다시 누를 수 없다(Q8). 「대기」 중 다시 고르면 나중 값이 대신한다(Q4·Q5).
+ */
+function CommentBody({ detail, row, keyPattern, onOpenKey, note, setNote }: {
+  detail: TaskDetailModel
+  row: Extract<ActivityRow, { kind: 'comment' }>
+  keyPattern: string | null
+  onOpenKey: (key: string) => void
+  note: string | null
+  setNote: (message: string | null) => void
+}): React.JSX.Element {
+  /** 편집 중이면 연 때 본문. */
+  const [editing, setEditing] = useState<{ opened: string } | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const draft = useRef('')
+  const confirmRef = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => { if (confirming) confirmRef.current?.focus() }, [confirming])
+  const gate = detail.commentEditGate
+  const item = detail.item
+  const slot = detail.slots.get(commentSlot(row.commentId))
+  const saving = slot?.state === 'saving'
+  const hidden = gate !== null && gate.state === 'off' && gate.reason === null
+  const reason = (gate?.state === 'off' ? gate.reason : null) ?? detail.blocked ?? (saving ? '저장 중…' : null)
+
+  const save = async (text: string): Promise<void> => {
+    if (item === null || editing === null) return
+    if (text.trim().length === 0) { setNote('코멘트 본문이 비었습니다 — 지우려면 「삭제」 를 쓰세요.'); return }
+    if (text === editing.opened) { setEditing(null); setNote(null); return }
+    setNote(null)
+    const final = await detail.finalOf(await detail.write({ call: { op: 'updateComment', itemId: item.id, commentId: row.commentId, body: text }, optimistic: null, label: null, undo: null, quiet: true }))
+    // 떠난 회차·같은 코멘트의 나중 쓰기에 밀림 — 이 결과로는 아무것도 하지 않는다.
+    if (final.kind === 'left') return
+    if (final.kind === 'ok') {
+      // 보낸 값 그대로일 때만 닫는다 — 저장 중 더 고친 초안은 둔다(본문 편집기와 같은 규칙).
+      if (draft.current === text) setEditing(null)
+      else setNote('보낸 내용은 저장했습니다 — 그 뒤 고친 내용은 아직 저장하지 않았습니다.')
+      return
+    }
+    setNote(commentFailText({ final, verb: '저장' }))
+  }
+
+  const remove = async (): Promise<void> => {
+    if (item === null) return
+    setConfirming(false)
+    setNote(null)
+    const final = await detail.finalOf(await detail.write({ call: { op: 'deleteComment', itemId: item.id, commentId: row.commentId }, optimistic: null, label: null, undo: null, quiet: true }))
+    if (final.kind === 'left' || final.kind === 'ok') return
+    setNote(commentFailText({ final, verb: '삭제' }))
+  }
+
+  return (
+    <div className="issue-comment" data-comment-id={row.commentId}>
+      {hidden ? null : (
+        <div className="issue-comment-actions">
+          <SlotNote state={slot} />
+          {editing === null ? <button type="button" className="issue-link-btn" data-comment-edit="" disabled={reason !== null} title={reason ?? undefined} onClick={() => { draft.current = row.body; setEditing({ opened: row.body }); setNote(null) }}>수정</button> : null}
+          {confirming ? null : <button type="button" className="issue-link-btn" data-comment-delete="" disabled={reason !== null} title={reason ?? undefined} onClick={() => { setConfirming(true); setNote(null) }}>삭제</button>}
+        </div>
+      )}
+      {confirming ? (
+        <div className="issue-comment-confirm" data-comment-confirm="" onKeyDown={(event) => { if (event.key === 'Escape' && !imeComposing(event.nativeEvent)) { event.preventDefault(); event.stopPropagation(); setConfirming(false) } }}>
+          <span>이 코멘트를 지울까요? 되돌릴 수 없습니다.</span>
+          <button ref={confirmRef} type="button" className="issue-link-btn is-danger" data-comment-delete-confirm="" disabled={reason !== null} onClick={() => void remove()}>삭제</button>
+          <button type="button" className="issue-link-btn" data-comment-delete-cancel="" onClick={() => setConfirming(false)}>취소</button>
+        </div>
+      ) : null}
+      {editing !== null ? (
+        <MarkdownEditor initial={editing.opened} keyPattern={keyPattern} saving={saving} label="코멘트" draftRef={draft}
+          error={note ?? (slot?.state === 'waiting' ? '대기 — 앞 변경을 출처가 확인한 뒤 저장합니다' : null)}
+          onSave={(text) => void save(text)} onCancel={() => { setEditing(null); setNote(null) }} />
+      ) : (
+        <div className="issue-activity-comment"><MarkdownView source={row.body} keyPattern={keyPattern} onOpenKey={onOpenKey} /></div>
+      )}
+      {note !== null && editing === null ? <div className="issue-inline-error" data-comment-row-error="" role="status">{note}</div> : null}
+    </div>
   )
 }

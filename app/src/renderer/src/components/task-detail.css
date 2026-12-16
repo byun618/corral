@@ -199,6 +199,11 @@
 .issue-activity-who { color: var(--fg-muted); }
 .issue-activity-text { font-size: 12.5px; color: var(--fg); }
 .issue-activity-comment { margin-top: 4px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+/* CORR-20 — 코멘트 행의 수정·삭제. 단추는 메타 줄 오른쪽, 삭제 확인은 행 안 한 줄. */
+.issue-activity-row.is-comment { position: relative; }
+.issue-comment-actions { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: 6px; }
+.issue-comment-confirm { margin-top: 4px; display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--fg-muted); }
+.issue-link-btn.is-danger { color: var(--st-error-hi); }
 
 /* LIFE-605 C6 — 본문에 바꿀 수 없는 요소가 있을 때 편집 전 안내. */
 .issue-body-lock { margin: 0 0 8px; padding: 6px 10px; border-radius: 6px; background: var(--bg-input); font-size: 12px; line-height: 1.5; color: var(--fg-muted); }

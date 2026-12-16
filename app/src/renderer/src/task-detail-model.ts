@@ -157,7 +157,8 @@ export const ACTIVITY_FILTER_LABEL: Record<ActivityFilter, string> = { all: '전
 
 export type ActivityRow =
   | { kind: 'change'; id: string; at: number; who: string; text: string; origin: 'corral' | 'source' }
-  | { kind: 'comment'; id: string; at: number; who: string; body: string }
+  /** `commentId` = 출처 코멘트 id — 행의 수정·삭제가 쓴다(CORR-20). */
+  | { kind: 'comment'; id: string; at: number; who: string; body: string; commentId: string }
   /** LIFE-603 C13 — 에이전트 · 실행 갈래(main 이 링크된 worktree 를 보고 남긴 기록). `quote` = 질문 본문(있을 때만). */
   | { kind: 'agent' | 'run'; id: string; at: number; who: string; text: string; quote: string | null }
 
@@ -268,7 +269,7 @@ export function activityRows({ records, history, comments, statuses, sourceName 
     ...history
       .filter((entry) => entry.writeId === null || !ours.has(entry.writeId))
       .map((entry): ActivityRow => ({ kind: 'change', id: `h:${entry.id}`, at: Date.parse(entry.at) || 0, who: `${entry.author ?? '다른 곳'} · ${sourceName}`, text: describeHistory(entry), origin: 'source' })),
-    ...comments.map((comment): ActivityRow => ({ kind: 'comment', id: `c:${comment.id}`, at: Date.parse(comment.createdAt) || 0, who: `${comment.author ?? '알 수 없음'} · ${sourceName}`, body: comment.body })),
+    ...comments.map((comment): ActivityRow => ({ kind: 'comment', id: `c:${comment.id}`, at: Date.parse(comment.createdAt) || 0, who: `${comment.author ?? '알 수 없음'} · ${sourceName}`, body: comment.body, commentId: comment.id })),
   ]
   return rows.sort((a, b) => b.at - a.at)
 }

@@ -48,6 +48,7 @@ const LINK_NOTE = 'A work link is one of --worktree PATH (with optional --repo-r
 const LINK_USAGE = '(--worktree PATH | --branch NAME | --pr URL | --session ID) [--repo-root PATH] [--state open|merged|closed] [--agent NAME] [--machine NAME]'
 const ARCHIVED_NOTE = '--archived exclude (default) leaves archived ones out, only lists just the archived ones, all lists both. Archived ones carry archived: true.'
 const DELETE_NOTE = 'Deleting cannot be undone — there is no trash. --confirm must repeat the target (item key or space prefix, case-insensitive); otherwise nothing is deleted (work_rejected).'
+const COMMENT_ID_NOTE = '--comment is comments[].id of `corral work comments` on that item. A comment of another item, or one already deleted, is refused (work_rejected); nothing changes.'
 const ERROR_NOTE = `Errors: ${WORK_NOT_FOUND} (no such item/space), work_conflict (--if-version is stale; resources.current holds the current item, nothing saved), work_rejected / work_invalid_request (the work contract refused the input; nothing saved).`
 
 function spec({ name, summary, usage, flags = [], positional = false, booleans = [], examples, notes = [] }: { name: string; summary: string; usage: string; flags?: string[]; positional?: boolean; booleans?: string[]; examples: string[]; notes?: string[] }): CommandSpec {
@@ -74,6 +75,11 @@ export const WORK_SPECS: CommandSpec[] = [
     examples: ['corral work status DEMO-1 --to done --json'], notes: ['Status keys come from `corral work statuses`. A done status records the resolution (default completed); --resolution with a status that is not done is refused.', 'Any move is applied, backward and same-status included (there is no forward-only guard).', WRITE_ID_NOTE, RETRY_NOTE] }),
   spec({ name: 'comment', summary: 'Add a comment to a local item', usage: '<KEY|ID> (--body VALUE | --stdin)', positional: true, flags: ['body', 'stdin'], examples: ['corral work comment DEMO-1 --body "Looks good" --json'], notes: ['A comment that is empty or only whitespace is refused.', RETRY_NOTE] }),
   spec({ name: 'comments', summary: 'List comments of a local item', usage: '<KEY|ID>', positional: true, examples: ['corral work comments DEMO-1 --json'] }),
+  // CORR-20 — 코멘트 수정·삭제. 일감과 코멘트 id(`work comments` 의 comments[].id) 둘 다 받는다 — 그 일감의 코멘트가 아니면 저장소가 거절한다.
+  spec({ name: 'comment-update', summary: 'Replace the text of a comment on a local item', usage: '<KEY|ID> --comment ID (--body VALUE | --stdin)', positional: true, flags: ['comment', 'body', 'stdin'],
+    examples: ['corral work comment-update DEMO-1 --comment <comments[].id> --body "Fixed typo" --json'], notes: [COMMENT_ID_NOTE, 'Only the text changes: id, author and createdAt stay. A text that is empty or only whitespace is refused. Leaves no history row.', RETRY_NOTE] }),
+  spec({ name: 'comment-delete', summary: 'Delete a comment from a local item for good (cannot be undone)', usage: '<KEY|ID> --comment ID', positional: true, flags: ['comment'],
+    examples: ['corral work comment-delete DEMO-1 --comment <comments[].id> --json'], notes: [COMMENT_ID_NOTE, 'Deleting cannot be undone — there is no trash. Leaves no history row.', RETRY_NOTE] }),
   spec({ name: 'relate', summary: 'Link a local item to another item (blocks, duplicates, relates to)', usage: '<KEY|ID> --relation is_blocked_by|blocks|duplicates|is_duplicated_by|relates_to --other KEY|ID [--write-id VALUE]', positional: true, flags: ['relation', 'other', 'write-id'],
     examples: ['corral work relate DEMO-2 --relation is_blocked_by --other DEMO-1 --json'], notes: ['Reads as "<item> <relation> <other>". Both items show the link (the other side with the paired relation) and both get a history row. The same link again (or its mirror, e.g. B is_blocked_by A after A blocks B) is refused.', WRITE_ID_NOTE, RETRY_NOTE] }),
   spec({ name: 'unrelate', summary: 'Remove a link between two local items', usage: '<KEY|ID> --relation-id ID [--write-id VALUE]', positional: true, flags: ['relation-id', 'write-id'],
@@ -104,7 +110,7 @@ export const WORK_SPECS: CommandSpec[] = [
     examples: ['corral work space-delete --space DEMO --confirm DEMO --json'], notes: [DELETE_NOTE, 'Statuses, kinds and every item of the space (with their comments, history, work links and links) go with it; items of other spaces that were linked get a history row. The prefix becomes free again: a new space with it starts at number 1.', WRITE_ID_NOTE, RETRY_NOTE] }),
 ]
 
-const WRITES = new Set(['work create', 'work update', 'work status', 'work comment', 'work relate', 'work unrelate', 'work link-add', 'work link-remove', 'work parent', 'work placement',
+const WRITES = new Set(['work create', 'work update', 'work status', 'work comment', 'work comment-update', 'work comment-delete', 'work relate', 'work unrelate', 'work link-add', 'work link-remove', 'work parent', 'work placement',
   'work archive', 'work unarchive', 'work delete', 'work space-update', 'work space-archive', 'work space-unarchive', 'work space-delete'])
 
 function exactlyOne({ inv, names }: { inv: Invocation; names: string[] }): void {
@@ -174,6 +180,13 @@ export function validateWork(inv: Invocation): void {
       exactlyOne({ inv, names: ['body', 'stdin'] })
       if (typeof inv.flags.body === 'string' && inv.flags.body.trim().length === 0) reject('work comment --body must not be empty or only whitespace')
       return
+    case 'work comment-update':
+    case 'work comment-delete':
+      if (typeof inv.flags.comment !== 'string' || inv.flags.comment.trim().length === 0) reject(`${inv.command} needs --comment ID (comments[].id of corral work comments)`)
+      if (inv.command === 'work comment-delete') return
+      exactlyOne({ inv, names: ['body', 'stdin'] })
+      if (typeof inv.flags.body === 'string' && inv.flags.body.trim().length === 0) reject('work comment-update --body must not be empty or only whitespace')
+      return
     case 'work delete':
     case 'work space-delete':
       if (typeof inv.flags.confirm !== 'string' || inv.flags.confirm.trim().length === 0) reject(`${inv.command} needs --confirm ${inv.command === 'work delete' ? 'KEY (the item key again)' : 'PREFIX (the space prefix again)'}`)
@@ -234,6 +247,7 @@ function invalidMessage(op: unknown): string {
     case 'createItem': return `${prefix} — check for an empty title or a title/body over the length limit.`
     case 'updateItem': return `${prefix} — check for an empty title, a title/body over the length limit or a due date that is not UTC ISO (2026-01-31T00:00:00Z).`
     case 'addComment': return `${prefix} — a comment must be 1..65536 characters.`
+    case 'updateComment': return `${prefix} — a comment must be 1..65536 characters and the item and comment ids 1..512 characters.`
     case 'updateSpace': return `${prefix} — check the name and description length.`
     default: return `${prefix} — check the key, id or cursor.`
   }
@@ -393,6 +407,14 @@ export function workModule(store?: WorkStore): CommandModule {
           if (comment.trim().length === 0) throw new RuntimeError('invalid_argument', 'Comment body must not be empty or only whitespace', undefined, undefined, 'not_started')
           return ask({ op: 'addComment', itemId: item(ref).id, body: comment })
         }
+        case 'work comment-update': {
+          const comment = body(inv) ?? ''
+          // `--stdin` 은 연결 뒤에야 본문을 안다 — 공백뿐이면 여기서 거절(`work comment` 와 같다).
+          if (comment.trim().length === 0) throw new RuntimeError('invalid_argument', 'Comment body must not be empty or only whitespace', undefined, undefined, 'not_started')
+          return ask({ op: 'updateComment', itemId: item(ref).id, commentId: text(inv, 'comment'), body: comment })
+        }
+        case 'work comment-delete':
+          return ask({ op: 'deleteComment', itemId: item(ref).id, commentId: text(inv, 'comment') })
         case 'work relate': {
           const target = item(ref)
           return ask({ op: 'addRelation', itemId: target.id, kind: text(inv, 'relation'), otherKey: item(text(inv, 'other') ?? '').key }, writeIdOf(inv))

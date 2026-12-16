@@ -773,7 +773,7 @@ describe('r1 E · R4b 목록 표지 = 받아들여짐', () => {
     expect(r.count('listItems', r.demo)).toBe(lists + 2)
   })
 
-  it('실패로 남은 표지는 다른 다시 읽기(페이지 다시 열기)가 받아들여지면 지워진다 — 그 뒤 신호 없이 더 읽지 않는다', async () => {
+  it('실패한 바깥 읽기 뒤 페이지 다시 열기의 읽기가 새 값을 그리고 — 그 뒤 신호 없이 추가 읽기 0', async () => {
     const r = await rig()
     const gamma = await r.find('DEMO-3')
     r.hold((call) => call.op === 'listItems', { refuse: true })
@@ -953,6 +953,20 @@ describe('r2 L·O 부모 경로', () => {
     await r.outside({ op: 'updateItem', itemId: alpha.id, fields: { title: 'Alpha three' }, ifVersion: null })
     await settle()
     expect(el('[data-detail-path]').textContent).toContain('Alpha three')
+  })
+
+  it('L3 바깥 신호의 부모 경로 다시 짓기에서 부모 읽기가 실패하면 그려 둔 경로를 줄이지 않는다', async () => {
+    const r = await rig()
+    await openCard('DEMO-2')
+    const drawn = el('[data-detail-path]').textContent
+    expect(drawn).toContain('Alpha')
+    const alpha = await r.find('DEMO-1')
+    r.hold((call) => call.op === 'getItem' && call.itemId === alpha.id, { refuse: true })
+    await r.outside({ op: 'updateItem', itemId: alpha.id, fields: { title: 'Alpha refused' }, ifVersion: null })
+    await settle(24)
+    // 양성 대조 — 경로 다시 짓기가 부모 단건을 냈다(거절됨).
+    expect(r.reads(alpha.id)).toBeGreaterThan(0)
+    expect(el('[data-detail-path]').textContent).toBe(drawn)
   })
 
   it('L 경로가 빈 채여도(첫 부모 읽기 실패) 부모 바깥 신호 → 경로를 다시 짓는다 — 조상 판정이 그려 둔 경로에만 기대지 않는다', async () => {

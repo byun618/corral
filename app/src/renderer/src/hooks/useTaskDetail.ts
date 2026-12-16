@@ -1026,7 +1026,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     if (!open || target === null) return
     const start = baseRef.current
     // 조상 = 그려 둔 경로 + 지금 base 의 부모 — 경로가 (실패 등으로) 비어 있어도 부모 신호면 다시 짓는다(r2 L).
-    const ancestors = new Set([...parents.map((parent) => parent.id), ...(start?.parentId === null || start === null ? [] : [start.parentId])])
+    const ancestors = new Set([...parents.map((parent) => parent.id), ...(start === null || start.parentId === null ? [] : [start.parentId])])
     if (here !== null && start !== null && fresh.some((entry) => entry.connectionId === target.connectionId && entry.change.item !== null && ancestors.has(entry.change.item.id))) void loadParents({ start, origin: here, fresh: true })
     const hits = fresh.filter((entry) => entry.connectionId === target.connectionId && (entry.change.item?.id === target.itemId || entry.change.related.includes(target.itemId)))
     if (hits.length === 0) return

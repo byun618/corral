@@ -3,9 +3,9 @@
 // - **자기·바깥** — 신호의 `origin`(그 쓰기가 지난 길의 표시, 런타임이 정한다)만 본다. `app`(이 앱이 낸 쓰기)은 아무것도 하지 않는다 —
 //   자기 쓰기 뒤 다시 읽기는 지금 경로(쓰기 뒤 재조회)가 맡는다. 시각으로 가르지 않는다.
 // - **로컬 출처만** — 신호는 로컬 저장소 것이라 로컬 출처 연결(`sourceId === 'local'`)에만 닿는다. Jira·LA 스페이스는 건드리지 않는다.
-// - **목록(R4 1행·R4b)** — 보이는 스페이스에 닿은 바깥 신호 = 그 대상(`연결::스페이스`)의 「다시 읽기 필요」 표지(받은 시각 = 이 hook 의 시계 값).
-//   다시 읽기를 낼지는 표지의 `at > asked` 로만 정한다 — 읽기를 내면 `asked` 를 올린다. 그 읽기가 실패·밀렸어도 표지는 남되(받아들여졌다고 치지 않는다)
-//   저절로 다시 읽지 않는다 — 다음 신호(`at` 이 오른다)·「다시 시도」·다른 다시 읽기가 맡는다(r2 R — 받아들여짐을 알리는 배선을 걷었다: 다음 결정에 쓰이지 않는다).
+// - **목록(R4 1행·R4b)** — 보이는 스페이스에 닿은 바깥 신호 = 그 대상(`연결::스페이스`)을 「다시 읽기 대기」 집합에 담는다.
+//   읽기를 낼 때 집합을 비운다 — 그 읽기가 실패·밀렸어도 다시 담지 않아 저절로 다시 읽지 않는다(돌지 않게). 다음 신호(다시 담긴다)·「다시 시도」·
+//   다른 다시 읽기가 맡는다(r2 R·r3 V — 받아들여짐 배선·표지 시각을 걷었다: 다음 결정은 「낸 뒤 새 신호가 왔나」 하나뿐이다).
 //   목록 읽기는 이 hook 이 한 번에 하나만 낸다 — 읽는 중 온 신호는 끝난 뒤 한 번 더. 읽기 시작 때 대상이 지금 보이는 것이 아니면(스페이스 전환) 버리고,
 //   페이지가 닫혔으면 전부 버린다(다시 열기의 읽기가 맡는다).
 // - **바뀐 것 없는 쓰기**(`changed: false` — 같은 값·없는 링크 삭제)는 아무것도 하지 않는다(C10b). **스페이스 연산**은 목록을 읽지 않는다 —
@@ -31,8 +31,6 @@ const FEED_MAX = 64
 export const EMPTY_FEED: LiveFeed = { seq: 0, entries: [] }
 
 type Target = { connectionId: string; spaceKey: string }
-/** 대상 하나의 「다시 읽기 필요」 표지 — 신호를 받은 시각(`at`)과 그 뒤 이 hook 이 읽기를 낸 시각(`asked`). 둘 다 이 hook 의 시계. */
-type Mark = { at: number; asked: number }
 /** 알림 묶음 — 마지막 것은 받을 때의 이름(상태·스페이스)으로 적어 둔다(뒤에 스페이스가 설정에서 빠져도 내부 id 를 내지 않게). */
 type Batch = { count: number; change: LocalWorkChange; statusLabel: string | null; spaceName: string | null }
 
@@ -95,8 +93,8 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
   latest.current = { open, settings, targets, selected, data, unanswered, reload, notify }
   const [feed, setFeed] = useState<LiveFeed>(EMPTY_FEED)
   const seqRef = useRef(0)
-  const clock = useRef(0)
-  const marks = useRef(new Map<string, Mark>())
+  /** 다시 읽기 대기 — 신호가 닿았고 아직 읽기를 내지 않은 대상(`연결::스페이스`). */
+  const pending = useRef(new Set<string>())
   const pumping = useRef(false)
   const alive = useRef(true)
   const batch = useRef<Batch | null>(null)
@@ -104,30 +102,29 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
   /** 바깥 신호가 닿은 작업에 답 안 온 내 쓰기가 있었다 — 그 uid → 다시 읽을 대상. 그 쓰기가 답하면(집합에서 빠지면) 표지를 다시 세운다. */
   const afterWrites = useRef(new Map<string, Set<string>>())
 
-  /** 표지를 세우고(받은 시각 = 지금 시계) 목록 읽기를 돌린다. */
+  /** 대기에 담고 목록 읽기를 돌린다. */
   const raise = (keys: Iterable<string>): void => {
-    clock.current += 1
-    for (const key of keys) marks.current.set(key, { at: clock.current, asked: marks.current.get(key)?.asked ?? 0 })
+    for (const key of keys) pending.current.add(key)
     void pumpRef.current()
   }
   const pumpRef = useRef<() => Promise<void>>(async () => {})
 
-  /** 목록 읽기 — 한 번에 하나. 신호 뒤 아직 읽기를 내지 않은 표지가 있는 동안 돈다(R4 1행). */
+  /** 목록 읽기 — 한 번에 하나. 대기가 남아 있는 동안 돈다(R4 1행 — 읽는 중 담긴 신호는 끝난 뒤 한 번 더). */
   const pump = useCallback(async (): Promise<void> => {
     if (pumping.current) return
     pumping.current = true
     try {
       while (alive.current) {
         const now = latest.current
-        if (!now.open) { marks.current.clear(); break }
-        // 읽기 시작 때 대상이 아직 보이는가 — 아니면(스페이스 전환) 그 표지를 버린다. 전환의 읽기가 새 대상을 맡는다.
+        if (!now.open) { pending.current.clear(); break }
+        // 읽기 시작 때 대상이 아직 보이는가 — 아니면(스페이스 전환) 대기에서 버린다. 전환의 읽기가 새 대상을 맡는다.
         const shown = new Set(now.targets.map((target) => `${target.connectionId}::${target.spaceKey}`))
-        for (const key of [...marks.current.keys()]) if (!shown.has(key)) marks.current.delete(key)
-        const due = [...marks.current].filter(([, mark]) => mark.at > mark.asked).map(([key]) => key)
-        if (due.length === 0) break
-        for (const key of due) marks.current.set(key, { at: marks.current.get(key)?.at ?? 0, asked: clock.current })
-        // 실패·밀린 대상도 asked ≥ at 이라 다음 신호까지 다시 읽지 않는다(돌지 않게).
-        await now.reload({ quiet: true, only: new Set(due) })
+        for (const key of [...pending.current]) if (!shown.has(key)) pending.current.delete(key)
+        if (pending.current.size === 0) break
+        const due = new Set(pending.current)
+        // 비우고 낸다 — 실패·밀린 대상도 다시 담지 않는다(다음 신호까지 다시 읽지 않는다).
+        pending.current.clear()
+        await now.reload({ quiet: true, only: due })
       }
     } finally {
       pumping.current = false
@@ -197,7 +194,7 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
       if (timer.current !== null) window.clearTimeout(timer.current)
       timer.current = null
       batch.current = null
-      marks.current.clear()
+      pending.current.clear()
       afterWrites.current.clear()
     }
   }, [receive])

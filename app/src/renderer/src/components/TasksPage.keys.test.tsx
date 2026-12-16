@@ -990,6 +990,43 @@ describe('C15 다른 출처 — R1(흐린 동작 = 쓰기 0, 켜진 동작 = 쓰
     expect(el('[data-bulk-action="priority"]').getAttribute('aria-disabled')).toBeNull()
   })
 
+  it('메뉴 부모·종류 — parentChange disabled + kindChange hidden = 부모 흐림 + 이유 · 종류 없음 · 쓰기 0 / 반대(hidden + disabled) · 양성 대조 on = 쓰기 1', async () => {
+    caps = { ...LOCAL, parentChange: { state: 'disabled', reason: '부모 꺼짐(cap-parent-off)' }, kindChange: { state: 'hidden' } }
+    await render()
+    rightClick(card('K-1'))
+    expect(qa('[data-item-menu] > [data-menu-action]').map((entry) => entry.getAttribute('data-menu-action'))).toEqual(['menu:status', 'menu:priority', 'menu:due', 'menu:parent', 'start', 'archive'])
+    const parent = menuAction('menu:parent')
+    expect(parent.getAttribute('aria-disabled')).toBe('true')
+    expect(parent.getAttribute('title')).toContain('cap-parent-off')
+    click(parent)
+    await settle()
+    expect(q('[data-parent-picker]')).toBeNull()
+    expect(writes()).toEqual([])
+    press({ key: 'Escape', code: 'Escape' })
+    act(() => root.unmount())
+    root = createRoot(host)
+    caps = { ...LOCAL, parentChange: { state: 'hidden' }, kindChange: { state: 'disabled', reason: '종류 꺼짐(cap-kind-off)' } }
+    await render()
+    rightClick(card('K-1'))
+    expect(qa('[data-item-menu] > [data-menu-action]').map((entry) => entry.getAttribute('data-menu-action'))).toEqual(['menu:status', 'menu:priority', 'menu:due', 'menu:kind', 'start', 'archive'])
+    const kind = menuAction('menu:kind')
+    expect(kind.getAttribute('aria-disabled')).toBe('true')
+    click(kind)
+    await settle()
+    expect(q('[data-context-submenu]')).toBeNull()
+    expect(writes()).toEqual([])
+    press({ key: 'Escape', code: 'Escape' })
+    act(() => root.unmount())
+    root = createRoot(host)
+    caps = LOCAL
+    await render()
+    rightClick(card('K-1'))
+    click(menuAction('menu:kind'))
+    click(qa('[data-context-submenu] [data-menu-action]').find((entry) => entry.textContent === 'Bug') ?? el('missing'))
+    await settle()
+    expect(writes()).toHaveLength(1)
+  })
+
   it('키 일치 결과 줄(받은 행 아님)의 메뉴 — 부모·종류 흐림 + 이유', async () => {
     store.set('c1', [...itemsOf('c1'), item({ id: 'o1', key: 'K-9', spaceKey: 's2', rank: '9' })])
     await render()

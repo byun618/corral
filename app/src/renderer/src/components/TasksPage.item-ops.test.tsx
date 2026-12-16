@@ -287,7 +287,7 @@ describe('C1 우클릭(키) 메뉴 — 열기', () => {
     await render()
     rightClick('[data-tasks-board] [data-issue-card="K-1"]')
     expect(menu()?.getAttribute('data-item-menu')).toBe('menu')
-    expect(topActions()).toEqual(['menu:status', 'menu:priority', 'menu:due', 'start', 'archive'])
+    expect(topActions()).toEqual(['menu:status', 'menu:priority', 'menu:due', 'menu:parent', 'menu:kind', 'start', 'archive'])
     expect(detailOpen()).toBe(false)
     expect(q('[data-issue-card="K-1"]')?.getAttribute('aria-selected')).toBe('false')
     expect(writes()).toEqual([])
@@ -304,7 +304,7 @@ describe('C1 우클릭(키) 메뉴 — 열기', () => {
     act(() => card.focus())
     key(card, { key: 'F10', shiftKey: true })
     expect(menu()?.getAttribute('data-item-menu-key')).toBe('K-2')
-    expect(topActions()).toEqual(['menu:status', 'menu:priority', 'menu:due', 'start', 'archive'])
+    expect(topActions()).toEqual(['menu:status', 'menu:priority', 'menu:due', 'menu:parent', 'menu:kind', 'start', 'archive'])
     key(document, { key: 'Escape' })
     expect(menu()).toBeNull()
     // F10 만(Shift 없음)은 열지 않는다 — 음성 대조.
@@ -871,7 +871,7 @@ describe('C15 다른 출처 회귀 없음 — 출처 모양별 R1(흐린 항목 
       caps = shape.caps
       await render()
       rightClick('[data-tasks-board] [data-issue-card="K-1"]')
-      expect(topActions()).toEqual(['menu:status', 'menu:priority', 'menu:due', 'start'])
+      expect(topActions()).toEqual(['menu:status', 'menu:priority', 'menu:due', 'menu:parent', 'menu:kind', 'start'])
       openSub('menu:status')
       await settle()
       const labels = subLabels()

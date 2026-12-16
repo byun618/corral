@@ -167,7 +167,7 @@ export function MarkdownEditor({ initial, keyPattern, saving, error, onSave, onC
       )}
       <div className="md-editor-foot">
         {armed
-          ? <span className="md-editor-hint is-warn" data-md-discard-warn="" role="status">바뀐 내용이 있습니다 — 한 번 더 Esc(또는 취소)면 버립니다</span>
+          ? <span className="md-editor-hint is-warn" data-md-discard-warn="" role="status">{error === null ? '' : `${error} · `}바뀐 내용이 있습니다 — 한 번 더 Esc(또는 취소)면 버립니다</span>
           : <span className="md-editor-hint">{error ?? '⌘B 굵게 · ⌘⇧I 기울임 · ⌘E 코드 · ⌘K 링크'}</span>}
         <span className="md-editor-spacer" />
         <button type="button" className="md-editor-cancel" data-md-cancel="" onClick={cancel}>{armed ? '버리기 Esc' : '취소 Esc'}</button>

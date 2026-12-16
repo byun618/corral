@@ -521,7 +521,7 @@ it.each([false, true])('LIFE-632 C1 ① 옛 쓰기 A 의 늦은 성공 — 더 �
   window.corral.workRequest = async (value: WorkRequest) => {
     const response = await original(value)
     if (value.call.op === 'updateItem' && value.call.fields.priority === 'highest' && box.a === null) { box.a = response; await delivery }
-    if (value.call.op === 'updateItem' && value.call.fields.priority === 'low') { box.b = response; if (failRead) reread400(r) }
+    if (value.call.op === 'changeStatus') { box.b = response; if (failRead) reread400(r) }
     return response
   }
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
@@ -530,9 +530,12 @@ it.each([false, true])('LIFE-632 C1 ① 옛 쓰기 A 의 늦은 성공 — 더 �
   vi.useRealTimers(); await settle(30)
   expect(box.a !== null && box.a.ok).toBe(true)
   // 외부가 본문을 비운 뒤 B — 쓰기는 적용, 뒤 GET 부분 응답이라 maybeApplied.
+  // CORR-18 r1 A — 상세 쓰기는 늦은 확정까지 줄에 서므로 더 새 B 는 같은 카드의 보드 끌기로 만든다(순서 가드 장면 그대로).
   issue.description = null
   r.fixture.omitOnce.set('20002', ['description', 'issuelinks'])
-  click('[data-field="priority"]'); click('[data-priority-row="low"]')
+  startDrag({ handle: '[data-tasks-board] [data-issue-card="CORE-2"]', zone: otherZone() })
+  await settle()
+  mouse(document, 'mousemove', 52, 502); mouse(document, 'mouseup', 52, 502)
   await settle(30)
   const b = box.b
   expect(b !== null && !b.ok && b.error.maybeApplied === true).toBe(true)

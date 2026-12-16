@@ -59,6 +59,8 @@ export type DetailManage = { send: (call: WorkCall) => Promise<string | null> }
 const NOT_READY = '상세를 받는 중이라 보내지 않았습니다 — 받은 뒤 다시 하세요.'
 
 const NO_TREES: LinkedTree[] = []
+/** 앞 변경 확인 중 체크 칸이 막힌 이유(r1 E — 줄 서기 대신 막음: 같은 본문 칸 대체로 앞 체크가 지워지지 않게). */
+const CHECK_HOLD = '앞 변경을 출처가 확인하는 중… — 확인된 뒤 체크할 수 있습니다'
 
 export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose, spaceOf, work, manage, history, leaveRef, onCreateChild }: {
   detail: TaskDetailModel
@@ -144,6 +146,9 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
   if (leaveRef !== undefined) leaveRef.current = guard
   useEffect(() => () => { if (leaveRef !== undefined) leaveRef.current = null }, [leaveRef])
   const leave = (action: () => void): void => { if (!guard(action)) action() }
+  // 이동 확인이 뜨면 보이게 — 스크롤 맨 위라 화면 밖일 수 있다(r1 H).
+  const leaveRefEl = useRef<HTMLDivElement | null>(null)
+  useEffect(() => { if (leaving !== null) leaveRefEl.current?.scrollIntoView?.({ block: 'nearest' }) }, [leaving])
   // 편집기가 닫히면 본문의 편집 기준도 놓는다(열 때 `openEditor` 가 잡는다 — R3-A).
   useEffect(() => { if (!editing) detail.dropBasis('body') }, [editing])
 
@@ -167,15 +172,38 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
     </div>
   )
 
+  // 이동 이력 ← →(C8) — 편집 화면·「없는 작업」·불러오는 중 화면 모두(r1 C — 이력의 사라진 작업에서 막다른 길이 되지 않게).
+  const back = (): void => { if (history?.canBack === true) leave(history.back) }
+  const forward = (): void => { if (history?.canForward === true) leave(history.forward) }
+  const pathNav = (
+    <>
+      <button type="button" className="issue-detail-icon issue-path-nav" data-detail-back="" disabled={history?.canBack !== true} onClick={back} title="뒤로 (←)" aria-label="뒤로">←</button>
+      <button type="button" className="issue-detail-icon issue-path-nav" data-detail-forward="" disabled={history?.canForward !== true} onClick={forward} title="앞으로 (→)" aria-label="앞으로">→</button>
+    </>
+  )
+  /** ← → 키(C8 H10) — 입력·편집기·열린 메뉴·확인 밖, 수식 키·조합 없을 때만. 입력 칸 안의 ← → 는 캐럿 이동 그대로. */
+  const arrowKeys = (event: React.KeyboardEvent): void => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || imeComposing(event.nativeEvent)) return
+    if (menu !== null || confirm !== null || leaving !== null || deleting) return
+    const target = event.target
+    if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="menu"], [role="listbox"]') !== null)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === 'ArrowLeft') back()
+    else forward()
+  }
+
   // 출처가 단건을 거절했다(LIFE-862 C11ⓖ — 다른 곳에서 지운 작업). 편집 화면 대신 안내만 — 목록 값으로 그리지 않는다.
   if (detail.gone !== null) {
     return (
-      <aside className={`issue-detail${full ? ' is-full' : ''}`} data-issue-detail="" data-issue-gone={item?.key ?? ''} aria-label="없는 작업">
+      <aside className={`issue-detail${full ? ' is-full' : ''}`} data-issue-detail="" data-issue-gone={item?.key ?? ''} aria-label="없는 작업" onKeyDown={arrowKeys}>
         <div className="issue-detail-head">
           <span className="issue-detail-key">{item?.key ?? ''}</span>
           <span className="issue-detail-head-spacer" />
           <button type="button" className="issue-detail-icon" onClick={onClose} aria-label="상세 닫기">✕</button>
         </div>
+        <div className="issue-detail-path" data-detail-path="">{pathNav}</div>
         <div className="issue-detail-scroll">
           <div className="issue-detail-inner">
             <div className="issue-gone" role="status">
@@ -191,11 +219,12 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
 
   if (item === null) {
     return (
-      <aside className={`issue-detail${full ? ' is-full' : ''}`} data-issue-detail="" aria-label="작업 상세">
+      <aside className={`issue-detail${full ? ' is-full' : ''}`} data-issue-detail="" aria-label="작업 상세" onKeyDown={arrowKeys}>
         <div className="issue-detail-head">
           <span className="issue-detail-head-spacer" />
           <button type="button" className="issue-detail-icon" onClick={onClose} aria-label="상세 닫기">✕</button>
         </div>
+        <div className="issue-detail-path" data-detail-path="">{pathNav}</div>
         <div className="issue-detail-scroll">
           <div className="issue-detail-inner">
             {loadError ?? <div className="issue-detail-loading">불러오는 중…</div>}
@@ -324,8 +353,6 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
   }
 
   const slots = detail.slots
-  const back = (): void => { if (history?.canBack === true) leave(history.back) }
-  const forward = (): void => { if (history?.canForward === true) leave(history.forward) }
   const open = (id: string): void => leave(() => detail.openItem(id))
   const openKey = (key: string): void => leave(() => void detail.openKey(key))
 
@@ -343,18 +370,7 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
         setConfirm(null)
         setLeaving(null)
       }}
-      onKeyDown={(event) => {
-        // ← → = 이동 이력(C8 H10) — 입력·편집기·열린 메뉴·확인 밖, 수식 키·조합 없을 때만. 입력 칸 안의 ← → 는 캐럿 이동 그대로.
-        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-        if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || imeComposing(event.nativeEvent)) return
-        if (menu !== null || confirm !== null || leaving !== null || deleting) return
-        const target = event.target
-        if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="menu"], [role="listbox"]') !== null)) return
-        event.preventDefault()
-        event.stopPropagation()
-        if (event.key === 'ArrowLeft') back()
-        else forward()
-      }}
+      onKeyDown={arrowKeys}
     >
       <div className="issue-detail-head">
         <KindIcon kind={item.kind} />
@@ -396,8 +412,7 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
         <button type="button" className="issue-detail-icon" data-issue-close="" onClick={() => (full ? onClose() : leave(onClose))} title="닫기 (Esc)" aria-label="상세 닫기">✕</button>
       </div>
       <div className="issue-detail-path" data-detail-path="">
-        <button type="button" className="issue-detail-icon issue-path-nav" data-detail-back="" disabled={history?.canBack !== true} onClick={back} title="뒤로 (←)" aria-label="뒤로">←</button>
-        <button type="button" className="issue-detail-icon issue-path-nav" data-detail-forward="" disabled={history?.canForward !== true} onClick={forward} title="앞으로 (→)" aria-label="앞으로">→</button>
+        {pathNav}
         {detail.parents.length === 0 ? null : (
           <nav className="issue-parents" data-issue-parents="" aria-label="부모 경로">
             {[...detail.parents].reverse().map((parent) => (
@@ -417,7 +432,7 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
       <div className="issue-detail-scroll">
         <div className="issue-detail-inner" onMouseDown={(event) => { if (menu !== null && !(event.target instanceof Element && event.target.closest('[data-detail-menu]'))) setMenu(null) }}>
           {leaving === null ? null : (
-            <div className="issue-conflict" data-issue-leave-confirm="" role="alertdialog" aria-label="본문 초안 확인">
+            <div ref={leaveRefEl} className="issue-conflict" data-issue-leave-confirm="" role="alertdialog" aria-label="본문 초안 확인">
               <div className="issue-conflict-text">본문에 저장하지 않은 내용이 있습니다 — 버리고 이동할까요?</div>
               <div className="issue-conflict-actions">
                 <button type="button" className="issue-btn" data-leave-keep="" onClick={() => setLeaving(null)}>계속 편집</button>
@@ -484,7 +499,7 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
                   >
                     {(item.body ?? '').trim().length === 0
                       ? <div className="md-empty">{base === null ? (phase.state === 'error' ? '본문을 받지 못했습니다 — 위의 「다시 시도」' : '본문을 불러오는 중…') : '본문이 없습니다 — 눌러서 쓰기'}</div>
-                      : <MarkdownView source={item.body ?? ''} keyPattern={keyPattern} onOpenKey={openKey} onToggleCheck={writable && bodyReady && !detail.holding ? toggleCheck : undefined} />}
+                      : <MarkdownView source={item.body ?? ''} keyPattern={keyPattern} onOpenKey={openKey} onToggleCheck={writable && bodyReady && !detail.holding ? toggleCheck : undefined} checkReason={detail.holding ? CHECK_HOLD : undefined} />}
                   </div>
                 )}
               </section>
@@ -617,9 +632,9 @@ function StatusMenu({ detail, statuses, item, onPick }: { detail: TaskDetailMode
   )
 }
 
-/** 제목 칸 — 포커스 = 편집 시작(편집 기준을 잡는다), blur = 저장 뒤 기준을 놓는다(R3-A). 상세를 받기 전에는 읽기 전용(R3-E). */
 /**
- * 제목 — 쓸 수 없는 동안(앞 쓰기 확인 중·상세를 받는 중 등)은 입력 자체가 잠긴다(readOnly + 입력 무시 — 화면에만 남는 제목 없음, 수정 5).
+ * 제목 — 막힌 동안(상세를 받는 중·다시 받는 중·연결 끊김·미확인 — `blocked`)은 입력 자체가 잠긴다(readOnly + 입력 무시 — 화면에만 남는 제목 없음, 수정 5).
+ * 앞 쓰기 확인 중은 잠그지 않는다 — 저장(blur)은 hook 이 줄에 세운다(CORR-18 C5 S8).
  * 편집 기준은 **처음 고칠 때**의 base 로 잡는다(포커스가 아니다 — 잠긴 동안 포커스한 칸이 풀린 뒤 옛 판으로 저장하지 않게).
  */
 function TitleField({ item, writable, blocked, onSave, onHold, onDone }: { item: WorkItem; writable: boolean; blocked: string | null; onSave: (title: string) => Promise<unknown>; onHold: () => void; onDone: () => void }): React.JSX.Element {

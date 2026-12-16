@@ -3,13 +3,14 @@
 // 비동기 결과를 언제 적용하는지는 이 파일 한 곳에서 정한다(규칙 원문 `specs/LIFE-602-task-detail/raw/claude/detail-async-rules.md`, 수정 5 — 범위 축소).
 // - **열기 회차(session)**: 작업(uid) 또는 연결 세대가 바뀔 때마다 하나씩 오른다. 비동기 체인은 출발점(origin = 회차 + 대상)을 끝까지 들고,
 //   결과는 그 회차가 살아 있을 때만 적용한다. 떠났으면 읽기는 버리고 쓰기는 `left`(R1-A·R2-A·R3-C).
-// - **직렬화**: 그 작업에 쓰기(보드와 같은 잠금)나 상세 단건 읽기(첫 읽기·재조회·새로 불러오기)가 진행 중이면 새 쓰기(상세·보드 둘 다)는 보내지 않는다.
-//   그래서 쓰기의 판은 언제나 「진행 중인 것이 없을 때의 base」 다 — 이 불변식은 그대로다.
+// - **직렬화**: 그 작업에 쓰기(보드와 같은 잠금)나 상세 단건 읽기(첫 읽기·재조회·새로 불러오기)가 진행 중이면 새 쓰기를 지금 보내지 않는다 —
+//   상세 쓰기는 앞 쓰기 뒤로 줄에 서고(아래 「줄 서기」), 상세 읽기 중의 상세 쓰기와 보드 쓰기는 막힌다. 그래서 쓰기의 판은 언제나 「진행 중인 것이 없을 때의 base」 다.
 // - **줄 서기(CORR-18 C5)**: 앞 쓰기(상세·보드 — 같은 카드 잠금 `page.busy`·답 안 온 쓰기 `waiting`·상세가 보낸 쓰기)가 진행 중이면(`holding`) 상세 쓰기는
 //   보내지 않고 **줄에 선다** — 칸(`WriteSlot`)마다 최대 1건, 같은 칸을 다시 고르면 나중 값이 앞 값을 대신한다(앞 호출은 `left`). 앞 쓰기가 끝나고
 //   막힘(`blocked`)도 없으면 base 가 새 판이 된 뒤 줄의 맨 앞을 보낸다(들어온 순서). 보내기 직전 그 값이 base 와 같으면 보내지 않는다(S4).
 //   앞 쓰기가 실패하면(상세 쓰기의 실패·보드 쓰기 실패 `failedWrite`·적용됐을 수 있음 `unsureWrite`) 줄을 비우고 그 칸들에 「보내지 않았습니다」(S2).
-//   회차가 바뀌면 줄은 조용히 버린다(S5 — `left`). 상세 읽기 중·연결 끊김·미확인(`blocked`)에는 줄 서지 않고 지금처럼 막는다(S7).
+//   상세가 보낸 쓰기는 30초 늦음이어도 늦은 확정까지 앞 쓰기다(S3 — 모든 출처, r1 A). 늦은 확정이 실패면 S2.
+//   회차가 바뀌거나 상세가 닫히면(패널 숨김 포함) 줄은 조용히 버린다(S5 — `left`, r1 B). 연결 쓰기 막힘(끊김·권한)이 켜지면 줄을 비우고 그 칸에 알린다(r1 G). 상세 읽기 중·연결 끊김·미확인(`blocked`)에는 줄 서지 않고 지금처럼 막는다(S7).
 //   화면은 칸별 상태(`slots` — 저장 중·대기·보내지 않음)를 그 칸에 그린다. 앞 쓰기 중에도 입력·메뉴 열기는 막히지 않는다(S8).
 // - **편집 기준(basis)**: 초안(본문 편집기·제목)은 편집을 시작한 때의 base 를 기준으로 그 판으로 저장한다 — 다른 곳의 변경이 보여도 조용히 오르지 않는다(R3-A, C8).
 //   오르는 것은 셋뿐: 읽기 값과 칸이 하나도 다르지 않을 때(판만 오름) · 내 쓰기가 기준의 판을 실어 보내 성공했을 때(그 결과로) ·
@@ -72,6 +73,8 @@ export type SlotState = { state: 'saving' } | { state: 'waiting' } | { state: 'd
 
 /** 줄에 섰다가 앞 쓰기가 실패해 버린 쓰기의 칸 문구(S2). */
 export const QUEUE_DROPPED = '앞 변경이 실패해 보내지 않았습니다 — 다시 고르세요.'
+/** 줄에 선 동안 연결 쓰기가 막혀 버린 쓰기의 칸 문구(r1 G). */
+export const QUEUE_OFFLINE = '연결이 막혀 보내지 않았습니다'
 
 /** 쓰기 하나 — 낙관적 화면 값, 성공 토스트 문구, 되돌리기(누를 때의 base 로 만든 역연산 — 그 base 는 이 쓰기의 결과 판이다). */
 export type DetailWrite = {
@@ -346,13 +349,16 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
    */
   const waiting = uid !== null && page.unanswered.has(uid) && caps?.conflictCheck.state === 'on'
   const reading = (readsRef.current.get(session) ?? 0) > 0
-  /** 상세가 보내 아직 `writeItem` 이 답하지 않은 쓰기 수 — 잠금(`page.busy`)이 다음 렌더에 오기 전에도 줄 서기가 보게(S1: 두 요청이 동시에 나가지 않는다). */
-  const inflightRef = useRef(0)
-  const [inflight, setInflight] = useState(0)
+  /** 회차별 상세가 보내 아직 확정되지 않은 쓰기 수(늦음 포함 — r1 A) — 잠금(`page.busy`)이 다음 렌더에 오기 전에도 줄 서기가 보게(S1: 두 요청이 동시에 나가지 않는다). */
+  const inflightRef = useRef(new Map<number, number>())
+  const [, setInflightSeen] = useState(0)
+  /** 지금 회차가 보낸 쓰기 수 — 떠난 회차(세대 교체 등)의 늦은 쓰기는 새 회차의 줄을 붙들지 않는다(그 잠금도 작업 페이지가 버린다). */
+  const inflightOf = (at: number): number => inflightRef.current.get(at) ?? 0
+  const inflight = inflightOf(session)
   /** 앞 쓰기 확인 중(CORR-18 C5) — 새 상세 쓰기는 막지 않고 줄에 세운다. */
   const holding = locked || waiting || inflight > 0
   const holdingRef = useRef(holding)
-  holdingRef.current = holding || inflightRef.current > 0
+  holdingRef.current = holding
   /** 다시 받는 중 표시 — 받은 뒤의 단건 재조회(앞 쓰기 확인 중은 그 칸의 「저장 중」 이 보인다 — C5). */
   const busy = reading && base !== null
   /**
@@ -610,6 +616,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     dropQueue(null)
     setSlots(new Map())
   }, [session])
+  // 상세가 닫히면(패널 숨김 포함 — 선택은 남는다) 줄은 조용히 버린다(S5 「닫힘」, r1 B). 이미 보낸 쓰기는 그대로 확정된다.
+  useEffect(() => { if (!open) dropQueue(null) }, [open])
+  // 연결 쓰기 막힘(끊김·권한·인증)이 켜지면 줄은 나갈 수 없다 — 비우고 그 칸에 알린다(r1 G). 읽기 중 막힘은 곧 풀리므로 줄을 둔다.
+  const connectionBlock = writeBlock(connection?.status ?? null)?.reason ?? null
+  useEffect(() => { if (connectionBlock !== null) dropQueue(`${QUEUE_OFFLINE} — ${connectionBlock}`) }, [connectionBlock])
 
   /** 단건 뒤의 부가 읽기 — 상태 목록 · 부모 경로 · 자식 · 코멘트 · 활동. 출발점(origin)을 끝까지 든다. */
   const loadExtras = useCallback(async ({ loaded, origin }: { loaded: WorkItem; origin: Origin }): Promise<void> => {
@@ -851,20 +862,28 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     if (current === null) return { kind: 'stale' }
     expireAll()
     putSlot({ slot, value: { state: 'saving' } })
-    inflightRef.current += 1
-    setInflight(inflightRef.current)
+    inflightRef.current.set(started, (inflightRef.current.get(started) ?? 0) + 1)
+    setInflightSeen((value) => value + 1)
     const outcome = await sendNow({ spec, origin, current })
-    inflightRef.current -= 1
-    setInflight(inflightRef.current)
-    if (!alive(started)) return { kind: 'left' }
+    // 늦음(late)이면 늦은 확정까지 앞 쓰기로 센다 — 그 전에 줄이 나가면 늦은 실패 뒤에도 보낸 꼴이 된다(S3·S2, 충돌 검사 꺼진 출처 포함 — r1 A).
+    const release = (): void => {
+      const left = (inflightRef.current.get(started) ?? 1) - 1
+      if (left <= 0) inflightRef.current.delete(started)
+      else inflightRef.current.set(started, left)
+      setInflightSeen((value) => value + 1)
+    }
     if (outcome.kind !== 'late') {
+      release()
+      if (!alive(started)) return { kind: 'left' }
       clearSaving(slot)
       return outcome
     }
     const settled = outcome.settled.then((late) => {
+      release()
       if (alive(started)) clearSaving(slot)
       return late
     })
+    if (!alive(started)) return { kind: 'left' }
     return { kind: 'late', settled }
   }, [here, alive, expireAll, putSlot, clearSaving, sendNow])
 
@@ -880,7 +899,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       return Promise.resolve({ kind: 'busy' })
     }
     const slot = spec.slot ?? slotOfCall(spec.call)
-    if (!holdingRef.current && queueRef.current.length === 0) return send({ spec, slot })
+    if (!holdingRef.current && (inflightRef.current.get(here.session) ?? 0) === 0 && queueRef.current.length === 0) return send({ spec, slot })
     // 앞 쓰기 확인 중 — 줄에 선다(C5). 같은 칸이 줄에 있으면 나중 값이 대신한다(S4 — 앞 호출은 `left`).
     return new Promise<DetailOutcome>((resolve) => {
       const queue = queueRef.current
@@ -903,7 +922,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
 
   // 줄 보내기 — 앞 쓰기가 끝나고(`holding` 풀림) 막힘이 없을 때 맨 앞 하나를 지금 base 의 판으로 보낸다. 보낼 값이 base 와 같으면 보내지 않고 다음으로(S4).
   useEffect(() => {
-    if (holdingRef.current || blockedRef.current !== null) return
+    if (holdingRef.current || inflightOf(session) > 0 || blockedRef.current !== null) return
     const current = baseRef.current
     while (queueRef.current.length > 0) {
       const entry = queueRef.current.shift()

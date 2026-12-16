@@ -301,11 +301,13 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const focusSeq = focus?.seq ?? 0
   useEffect(() => {
     if (focus == null) return
-    if (focus.itemId !== null) { openDetail(itemUid({ connectionId: focus.connectionId, itemId: focus.itemId })); return }
+    // 사용자 조작이다 — 본문 초안이 바뀐 상세면 먼저 묻는다(C7, r1 D).
+    if (focus.itemId !== null) { const uid = itemUid({ connectionId: focus.connectionId, itemId: focus.itemId }); leaveDetail(() => openDetail(uid)); return }
     let live = true
     void window.corral.workRequest({ requestId: `focus-${focus.seq}-${Date.now()}`, connectionId: focus.connectionId, call: { op: 'findByKey', key: focus.key } }).then((response) => {
       if (!live || !response.ok || response.result.op !== 'findByKey' || response.result.item === null) return
-      openDetail(itemUid({ connectionId: focus.connectionId, itemId: response.result.item.id }))
+      const uid = itemUid({ connectionId: focus.connectionId, itemId: response.result.item.id })
+      leaveRef.current(() => openDetail(uid))
     })
     return () => { live = false }
   }, [focusSeq])
@@ -750,7 +752,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const createChild = ({ parentId, kindKey }: { parentId: string; kindKey: string }): void => {
     const current = detail.item
     if (detailTarget === null || current === null) return
-    creator.openModal({ parent: { target: { connectionId: detailTarget.connectionId, spaceKey: current.spaceKey }, parentId, kindKey } })
+    const opened = creator.openModal({ parent: { target: { connectionId: detailTarget.connectionId, spaceKey: current.spaceKey }, parentId, kindKey } })
+    // 열리지 않았으면(쓰기 막힘·창이 이미 열림) 그 사유를 알린다(r1 L).
+    if (!opened) notify({ kind: 'failed', message: `${current.key} — 만들기 창을 열지 못했습니다: ${writeBlockOf(detailTarget.connectionId) ?? '만들기 창이 이미 열려 있습니다.'}` })
   }
   // LIFE-682 — 상세가 앱 오른쪽 패널(가운데 영역의 flex 형제)로 나가 보기 영역은 레이아웃이 자연히 남은 폭을 준다. LIFE-670 밀기 장치는 없앴다.
   const mainRef = useRef<HTMLDivElement | null>(null)

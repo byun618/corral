@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
-// CORR-18 — 작업 상세 재구성: 부모 칸(C1–C3·G5) · 칸별 저장 중·줄 서기(C5 상태 표 S1–S8) · 본문 Esc 두 번(C6) · 이동 확인(C7) ·
+// 작업 상세 재구성(CORR-18): 부모 칸(C1–C3·G5) · 칸별 저장 중·줄 서기(C5 상태 표 S1–S8) · 본문 Esc 두 번(C6) · 이동 확인(C7) ·
 // 경로 막대·이동 이력(C8 상태 표 H1–H11) · 두 열·좁을 때(C9·C10) · 자식 종류(C11) · 이 작업의 자식으로 만들기(C12) · 피커 단독(C13).
 // 실제 WorkService(모의 출처 · 메모리 활동 저장소)를 preload 자리에 잇는다. 판정은 쓰기 호출(출처에 간 요청)과 DOM 으로 한다.
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { WorkCall, WorkCapability, WorkItem, WorkRequest, WorkResponse, WorkSettingsState } from '../../../shared/work.js'
+import type { WorkCall, WorkCapability, WorkConnectionStatus, WorkItem, WorkRequest, WorkResponse, WorkSettingsState } from '../../../shared/work.js'
 import { MemoryActivity } from '../../../main/work/activity-store.js'
 import { mockSourceEntry, seedMockDemoState, type MockState } from '../../../main/work/mock-source.js'
 import { WorkService } from '../../../main/work/service.js'
@@ -14,6 +14,7 @@ import { WorkSourceRegistry } from '../../../main/work/source.js'
 import { CredentialVault } from '../../../main/work/vault.js'
 import { FakeCipher, MemoryStore } from '../../../main/work/test-kit.js'
 import { TasksPageInPanel } from './TasksPage.harness.js'
+import type { TasksFocus } from './TasksPage.js'
 import { WorkParentPicker } from './WorkParentPicker.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
@@ -34,7 +35,13 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-type Rig = { service: WorkService; state: MockState; calls: WorkCall[]; connectionId: string }
+type Rig = {
+  service: WorkService; state: MockState; calls: WorkCall[]; connectionId: string
+  /** 같은 페이지를 다른 사이드바 작업 줄(`focus`)로 다시 그린다(r1 D). */
+  focus: (value: TasksFocus) => void
+  /** 연결 요약을 바꿔 알린다(r1 G — 연결 끊김). */
+  pushStatus: (status: WorkConnectionStatus) => void
+}
 
 const settle = async (rounds = 8): Promise<void> => {
   for (let index = 0; index < rounds; index += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
@@ -47,7 +54,7 @@ function addEpic(state: MockState): void {
   state.items.push({ ...epic, id: 'm-90', key: 'CORE-90', title: '두번째 에픽', body: '', parentId: null, rank: '0', version: 1 })
 }
 
-async function rig({ seed, parentChange }: { seed?: (state: MockState) => void; parentChange?: WorkCapability } = {}): Promise<Rig> {
+async function rig({ seed, parentChange, token = 'mock_l602_fixture' }: { seed?: (state: MockState) => void; parentChange?: WorkCapability; token?: string } = {}): Promise<Rig> {
   const state = seedMockDemoState()
   seed?.(state)
   const activity = new MemoryActivity()
@@ -59,10 +66,15 @@ async function rig({ seed, parentChange }: { seed?: (state: MockState) => void; 
   })
   // G5 — 부모 바꾸기 능력만 바꾼 능력 표(모의 출처는 늘 켬).
   const tweak = (value: WorkSettingsState): WorkSettingsState => (parentChange === undefined ? value : { ...value, connections: value.connections.map((connection) => ({ ...connection, capabilities: connection.capabilities === null ? null : { ...connection.capabilities, parentChange } })) })
-  const added = await service.addConnection({ sourceId: 'mock-jira', token: 'mock_l602_fixture', replaceId: null })
+  const added = await service.addConnection({ sourceId: 'mock-jira', token, replaceId: null })
   if (!added.ok) throw new Error('연결 실패')
   const connectionId = service.settings().connections[0]?.id ?? ''
-  const result: Rig = { service, state, calls: [], connectionId }
+  const page = (focus: TasksFocus | null): React.ReactElement => createElement('div', null, createElement(TasksPageInPanel, { open: true, repos: [], activeRepoRoot: null, shortcut: '⌘I', yieldKeys: false, onClose: () => {}, onOpenSettings: () => {}, onOpenWorktree: () => {}, focus }), createElement(Toaster))
+  const result: Rig = {
+    service, state, calls: [], connectionId,
+    focus: (value) => { act(() => root.render(page(value))) },
+    pushStatus: (status) => { const value = tweak(service.settings()); act(() => listener({ ...value, connections: value.connections.map((connection) => ({ ...connection, status })) })) },
+  }
   Reflect.set(window, 'corral', {
     getUiPrefs: async () => ({ tasksPage: undefined }),
     setUiPrefs: () => {},
@@ -71,7 +83,7 @@ async function rig({ seed, parentChange }: { seed?: (state: MockState) => void; 
     workRequest: (request: WorkRequest) => { result.calls.push(request.call); return service.request(request) },
     workActivity: async (query: unknown) => service.activity(query),
   })
-  act(() => root.render(createElement('div', null, createElement(TasksPageInPanel, { open: true, repos: [], activeRepoRoot: null, shortcut: '⌘I', yieldKeys: false, onClose: () => {}, onOpenSettings: () => {}, onOpenWorktree: () => {} }), createElement(Toaster))))
+  act(() => root.render(page(null)))
   await settle()
   return result
 }
@@ -691,5 +703,110 @@ describe('C13 부모 피커 — 상세 없이 단독', () => {
     expect(el('[data-parent-empty]').textContent).toBe('받는 종류 없음 이유')
     key(el('[data-parent-search]'), { key: 'Escape' })
     expect(closed).toBe(1)
+  })
+})
+
+describe('리뷰 r1 반영', () => {
+  async function lateHeld(r: Rig, { refuse = null }: { refuse?: 'rejected' | null } = {}): Promise<{ release: () => Promise<void> }> {
+    const held = holdWhere(r, (call) => call.op === 'updateItem' && call.fields.priority !== undefined, { refuse })
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    pickPriority('high')
+    await act(async () => { await vi.advanceTimersByTimeAsync(30001) })
+    vi.useRealTimers()
+    await settle(20)
+    return held
+  }
+  it('A S3 충돌 검사가 꺼진 출처 — 상세 쓰기가 늦어도 늦은 확정 전에는 줄이 나가지 않고, 늦은 ok 뒤 나간다', async () => {
+    const r = await rig({ token: 'mock_l602_cap-conflictCheck-off' }); await openCard('CORE-2')
+    const held = await lateHeld(r)
+    setDue('2026-12-31'); await settle(10)
+    expect(writes(r.calls)).toHaveLength(1)
+    expect(slot('due')).toBe('waiting')
+    await held.release(); await settle(20)
+    expect(writes(r.calls).map((call) => (call.op === 'updateItem' ? Object.keys(call.fields)[0] : call.op))).toEqual(['priority', 'dueAt'])
+    expect(serverItem(r, 'm-2').dueAt?.slice(0, 10)).toBe('2026-12-31')
+  })
+  it('A S3·S2 충돌 검사가 꺼진 출처 — 늦은 확정이 실패면 줄은 나가지 않고 dropped', async () => {
+    const r = await rig({ token: 'mock_l602_cap-conflictCheck-off' }); await openCard('CORE-2')
+    const held = await lateHeld(r, { refuse: 'rejected' })
+    setDue('2026-12-31'); await settle(10)
+    await held.release(); await settle(20)
+    expect(writes(r.calls)).toHaveLength(1)
+    expect(slot('due')).toBe('dropped')
+    expect(serverItem(r, 'm-2').dueAt).toBeNull()
+  })
+  it('B S5 닫힘 — 줄이 있는 채 패널을 숨기면(✕) 줄은 버린다, 이미 보낸 쓰기는 확정된다', async () => {
+    const r = await rig(); await openCard('CORE-2')
+    const held = holdWhere(r, (call) => call.op === 'updateItem' && call.fields.priority !== undefined)
+    pickPriority('high'); await settle()
+    setDue('2026-12-31'); await settle()
+    click('[data-issue-close]'); await settle()
+    expect(el('[data-right-panel-detail]').getAttribute('data-panel-shown')).toBe('false')
+    await held.release()
+    expect(writes(r.calls)).toHaveLength(1)
+    expect(serverItem(r, 'm-2').priority).toBe('high')
+    expect(serverItem(r, 'm-2').dueAt).toBeNull()
+  })
+  it('C H9 「없는 작업」 화면에도 ← → (단추·키)', async () => {
+    const r = await rig(); await openCard('CORE-1')
+    click('[data-child-row="CORE-2"]'); await settle()
+    click('[data-detail-back]'); await settle()
+    r.state.items = r.state.items.filter((row) => row.id !== 'm-2')
+    click('[data-detail-forward]'); await settle(16)
+    expect(q('[data-issue-gone]')).not.toBeNull()
+    const back = el('[data-issue-gone] [data-detail-back]')
+    expect(back.hasAttribute('disabled')).toBe(false)
+    press(back); await settle(16)
+    expect(q('[data-issue-detail="CORE-1"]')).not.toBeNull()
+    click('[data-detail-forward]'); await settle(16)
+    expect(q('[data-issue-gone]')).not.toBeNull()
+    key(el('[data-issue-gone] [data-detail-path]'), { key: 'ArrowLeft' }); await settle(16)
+    expect(q('[data-issue-detail="CORE-1"]')).not.toBeNull()
+  })
+  it('D 앱 사이드바 작업 줄(focus)로 바꿀 때도 본문 초안 확인', async () => {
+    const r = await rig(); await openCard('CORE-2')
+    click('[data-issue-body-edit]'); await settle(); setValue(input('[data-md-editor] textarea'), '초안')
+    r.focus({ seq: 1, connectionId: r.connectionId, itemId: 'm-4', key: 'CORE-4' }); await settle()
+    expect(q('[data-issue-leave-confirm]')).not.toBeNull()
+    expect(q('[data-issue-detail="CORE-2"]')).not.toBeNull()
+    click('[data-leave-discard]'); await settle()
+    expect(q('[data-issue-detail="CORE-4"]')).not.toBeNull()
+  })
+  it('E 앞 쓰기 확인 중 체크 칸은 막히고 사유 툴팁', async () => {
+    const r = await rig(); serverItem(r, 'm-2').body = '- [ ] 하나'; await openCard('CORE-2')
+    const held = holdWhere(r, (call) => call.op === 'updateItem' && call.fields.priority !== undefined)
+    pickPriority('high'); await settle()
+    const box = el('[data-issue-body] input[type=checkbox]')
+    expect(box.hasAttribute('disabled')).toBe(true)
+    expect(box.getAttribute('title')).toContain('확인하는 중')
+    await held.release()
+    expect(el('[data-issue-body] input[type=checkbox]').hasAttribute('disabled')).toBe(false)
+  })
+  it('G 줄에 선 뒤 연결 쓰기가 막히면 줄을 비우고 그 칸에 알린다', async () => {
+    const r = await rig(); await openCard('CORE-2')
+    const held = holdWhere(r, (call) => call.op === 'updateItem' && call.fields.priority !== undefined)
+    pickPriority('high'); await settle()
+    setDue('2026-12-31'); await settle()
+    r.pushStatus('offline'); await settle()
+    expect(slot('due')).toBe('dropped')
+    expect(el('[data-side-row="due"] [data-slot-state]').textContent).toContain('연결이 막혀 보내지 않았습니다')
+    r.pushStatus('ok'); await held.release()
+    expect(writes(r.calls)).toHaveLength(1)
+  })
+  it('L 만들기 창이 이미 열려 있으면 「이 작업의 자식으로 만들기」 가 사유를 알린다', async () => {
+    await rig(); await openCard('CORE-1')
+    click('[data-child-create]'); await settle(16)
+    expect(q('[data-quick-create]')).not.toBeNull()
+    click('[data-child-create]'); await settle(16)
+    expect([...document.querySelectorAll('[data-toast="failed"]')].some((entry) => entry.textContent?.includes('만들기 창을 열지 못했습니다'))).toBe(true)
+  })
+  it('L 편집기 — 저장 실패 뒤 Esc 경고에도 실패 사유가 함께 보인다', async () => {
+    const r = await rig(); await openCard('CORE-2')
+    const held = holdWhere(r, (call) => call.op === 'updateItem' && call.fields.body !== undefined, { refuse: 'rejected' })
+    click('[data-issue-body-edit]'); await settle(); const area = input('[data-md-editor] textarea'); setValue(area, '고친 본문')
+    click('[data-md-save]'); await held.release()
+    key(area, { key: 'Escape' }); await settle()
+    expect(el('[data-md-discard-warn]').textContent).toContain('fixture refused')
+    expect(el('[data-md-discard-warn]').textContent).toContain('한 번 더 Esc')
   })
 })

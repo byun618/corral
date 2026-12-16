@@ -55,32 +55,32 @@ const IDLE_VIEW: ColumnDragView = { mode: 'idle', reason: null }
  * 우클릭·키(Shift+F10·메뉴 키)·버튼·칸 클릭은 카드 선택(상세 열기)을 일으키지 않는다(R3 — 이벤트가 카드 onClick 으로 올라가지 않는다).
  */
 export type ItemActions = {
-  menu: (event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>, target: OpTarget) => void
-  cell: (event: React.MouseEvent<HTMLElement>, target: OpTarget, field: 'status' | 'priority' | 'due') => void
+  menu: (input: { event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>; target: OpTarget }) => void
+  cell: (input: { event: React.MouseEvent<HTMLElement>; target: OpTarget; field: 'status' | 'priority' | 'due' }) => void
   /** 칸이 편집기를 못 여는 이유(R1) — 없으면 null. */
-  cellBlock: (target: OpTarget, field: 'status' | 'priority' | 'due') => string | null
+  cellBlock: (input: { target: OpTarget; field: 'status' | 'priority' | 'due' }) => string | null
   trees: (target: OpTarget) => LinkedTree[]
   start: (target: OpTarget) => void
   open: (tree: LinkedTree) => void
-  openTrees: (event: React.MouseEvent<HTMLElement>, target: OpTarget) => void
+  openTrees: (input: { event: React.MouseEvent<HTMLElement>; target: OpTarget }) => void
 }
 export const ItemActionsContext = createContext<ItemActions | null>(null)
 
 /** 우클릭·메뉴 키 — 카드·행 자신에서 난 키만(안의 버튼·입력에서 난 키는 그쪽 몫). */
-function menuHandlers(actions: ItemActions | null, target: OpTarget | null): { onContextMenu?: (event: React.MouseEvent<HTMLElement>) => void; onKeyDown?: (event: React.KeyboardEvent<HTMLElement>) => void } {
+function menuHandlers({ actions, target }: { actions: ItemActions | null; target: OpTarget | null }): { onContextMenu?: (event: React.MouseEvent<HTMLElement>) => void; onKeyDown?: (event: React.KeyboardEvent<HTMLElement>) => void } {
   if (actions === null || target === null) return {}
   return {
     onContextMenu: (event) => {
       event.preventDefault()
       event.stopPropagation()
-      actions.menu(event, target)
+      actions.menu({ event, target })
     },
     onKeyDown: (event) => {
       if (event.target !== event.currentTarget) return
       if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
       event.preventDefault()
       event.stopPropagation()
-      actions.menu(event, target)
+      actions.menu({ event, target })
     },
   }
 }
@@ -98,7 +98,7 @@ export function WorkStartButton({ target }: { target: OpTarget }): React.JSX.Ele
   if (trees.length === 1) {
     return <button type="button" className="tasks-work-btn is-open" data-item-work="open" title={`${first.repoName} / ${first.branch}`} onClick={(event) => { stop(event); actions.open(first) }}>열기</button>
   }
-  return <button type="button" className="tasks-work-btn is-open" data-item-work="open-menu" title={`worktree ${trees.length}개`} aria-haspopup="menu" onClick={(event) => { stop(event); actions.openTrees(event, target) }}>열기 ▾</button>
+  return <button type="button" className="tasks-work-btn is-open" data-item-work="open-menu" title={`worktree ${trees.length}개`} aria-haspopup="menu" onClick={(event) => { stop(event); actions.openTrees({ event, target }) }}>열기 ▾</button>
 }
 
 // --- 부모 (LIFE-745) ---
@@ -267,7 +267,7 @@ export function IssueCard({ row, rows, all, density, selected, dragging, now, ha
     tabIndex: actions === null ? undefined : 0,
     onMouseDown: handle?.onMouseDown,
     onClick: onSelect,
-    ...menuHandlers(actions, target),
+    ...menuHandlers({ actions, target }),
   }
   if (density === 'compact') {
     return (
@@ -549,7 +549,7 @@ export function IssueRow({ row, all, now, selected, dragging, handle, onSelect, 
     'aria-selected': selected,
     tabIndex: actions === null || target === null ? undefined : 0,
     onClick: onSelect,
-    ...menuHandlers(actions, target),
+    ...menuHandlers({ actions, target }),
   }
   if (columns !== null) {
     const cell = (column: TasksColumn): React.JSX.Element => {
@@ -604,7 +604,7 @@ export function IssueRow({ row, all, now, selected, dragging, handle, onSelect, 
 function EditCell({ field, target, className, children }: { field: 'status' | 'priority' | 'due'; target: OpTarget | null; className: string; children: React.ReactNode }): React.JSX.Element {
   const actions = useContext(ItemActionsContext)
   if (actions === null || target === null) return <span className={className}>{children}</span>
-  const block = actions.cellBlock(target, field)
+  const block = actions.cellBlock({ target, field })
   return (
     <button
       type="button"
@@ -614,7 +614,7 @@ function EditCell({ field, target, className, children }: { field: 'status' | 'p
       title={block ?? `${TASKS_COLUMN_LABEL[field === 'priority' ? 'priority' : field]} 바꾸기`}
       onClick={(event) => {
         event.stopPropagation()
-        if (block === null) actions.cell(event, target, field)
+        if (block === null) actions.cell({ event, target, field })
       }}
     >{children}</button>
   )

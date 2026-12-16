@@ -17,7 +17,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { toast } from 'sonner'
 import type { RepoRow } from '../../../shared/types.js'
-import type { WorkCall, WorkCapabilities, WorkItem, WorkPriority, WorkStatus } from '../../../shared/work.js'
+import type { WorkCall, WorkCapabilities, WorkCategory, WorkItem, WorkPriority, WorkStatus } from '../../../shared/work.js'
 import { spaceCapabilities, WORK_PRIORITIES } from '../../../shared/work.js'
 import { useTaskDrag, type TaskDrop } from '../hooks/useTaskDrag.js'
 import { DETAIL_READING, request, useTasksPage, type MoveNotice } from '../hooks/useTasksPage.js'
@@ -570,13 +570,13 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     lockOf: lockFor, notify, archive: archiveFromMenu, start: startFromCard, openTree: onOpenWorktree,
   })
   const itemActions: ItemActions = {
-    menu: (event, target) => ops.openMenu({ target, anchor: event.type === 'contextmenu' && 'clientX' in event ? { x: event.clientX, y: event.clientY, opener: event.currentTarget } : anchorOf(event.currentTarget) }),
-    cell: (event, target, field) => ops.openCell({ target, field, anchor: anchorOf(event.currentTarget) }),
-    cellBlock: (target, field) => ops.cellBlock({ target, field }),
+    menu: ({ event, target }) => ops.openMenu({ target, anchor: event.type === 'contextmenu' && 'clientX' in event ? { x: event.clientX, y: event.clientY, opener: event.currentTarget } : anchorOf(event.currentTarget) }),
+    cell: ({ event, target, field }) => ops.openCell({ target, field, anchor: anchorOf(event.currentTarget) }),
+    cellBlock: ops.cellBlock,
     trees: (target) => ops.treesOf(target),
     start: startFromCard,
     open: onOpenWorktree,
-    openTrees: (event, target) => ops.openTrees({ target, anchor: anchorOf(event.currentTarget) }),
+    openTrees: ({ event, target }) => ops.openTrees({ target, anchor: anchorOf(event.currentTarget) }),
   }
   /** 마지막 포인터 자리 — 완료 칸 놓기의 갈래 고르기를 놓은 자리에 띄운다(C12). */
   const pointer = useRef({ x: 0, y: 0 })
@@ -651,7 +651,10 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       if (intent.kind === 'reorder' && unchangedPosition({ row, laneRows: column.rows, index: drop.index })) return
       // 완료 칸(C12) — 카드는 원래 칸에 남고(낙관 이동 없음) 놓은 자리에 「완료함 / 취소함」. 고르기 전에는 쓰기 0(R3).
       if (intent.kind === 'status' && asksResolution({ row, statusKey: intent.statusKey })) {
-        ops.askResolution({ uid: rowUid(row), statusKey: intent.statusKey, anchor: { x: pointer.current.x, y: pointer.current.y, opener: null } })
+        // 닫힌 뒤 포커스 자리 = 끌던 카드(R3 — 카드는 원래 칸에 남아 있다).
+        const uid = rowUid(row)
+        const opener = [...document.querySelectorAll<HTMLElement>('[data-tasks-board] [data-drag-item]')].find((element) => element.getAttribute('data-drag-item') === uid) ?? null
+        ops.askResolution({ uid, key: row.item.key, statusKey: intent.statusKey, anchor: { x: pointer.current.x, y: pointer.current.y, opener } })
         return
       }
     } else if (drop.zone.startsWith('sec:')) {
@@ -740,8 +743,22 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       onClick={(event) => { event.stopPropagation(); if (reason === null) onOpen() }}
     >+ 추가</button>
   )
+  /**
+   * 「전체」 보드 분류 칸 추가(C9) — 묶기=부모 의 부모 레인 안이면 그 레인 부모(와 그 부모의 스페이스)를 채워 연다(C8):
+   * 종류 = 부모가 받는 첫 자식 종류(리스트 부모 그룹 끝 추가와 같다), 상태 = 그 스페이스의 그 분류 첫 상태. 「부모 없음」 레인·레인 없음은 분류만.
+   */
+  const categoryAdd = ({ category, lane }: { category: WorkCategory; lane: string | null }): React.JSX.Element => {
+    const attrs = { 'data-category-add': category }
+    if (lane === null || lane === 'none') return addButton({ attrs, reason: createBlocked, onOpen: () => creator.openModal({ category }) })
+    const parent = boardLanes?.find((entry) => entry.lane.id === lane)?.lane.parent ?? null
+    if (parent === null) return addButton({ attrs, reason: '부모를 찾지 못했습니다', onOpen: () => {} })
+    const found = parentSeed(parent)
+    if (!found.ok) return addButton({ attrs, reason: found.reason, onOpen: () => {} })
+    const kindKey = found.childKinds[0] ?? ''
+    return addButton({ attrs, reason: writeBlockOf(found.target.connectionId), onOpen: () => creator.openModal({ category, parent: { target: found.target, parentId: found.parentId, kindKey } }) })
+  }
   /** 리스트 그룹 끝 추가(C10) — 그룹 값(상태·분류·우선순위·부모)으로 채운 만들기 창. 칸 없는 상태 그룹은 채울 값이 없어 없다. */
-  const groupAdd = (seed: GroupSeed, id: string): React.ReactNode => {
+  const groupAdd = ({ seed, id }: { seed: GroupSeed; id: string }): React.ReactNode => {
     const attrs = { 'data-group-add': id }
     switch (seed.kind) {
       case 'unmapped': return null
@@ -1035,8 +1052,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
               bands={bands} lanes={boardLanes} laneToggles={shownToggles} onLaneToggle={({ id, folded }) => setLaneToggles((current) => new Map(current).set(toggleKey(id), folded))} rows={rows} all={all} density={prefs.density} selectedId={shownId} drag={drag} now={now} columnView={columnView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))}
               columnFooter={(column) => {
                 if (column.unmapped) return null
-                // 「전체」 분류 칸(C9) — 만들기 창(스페이스는 창 머리에서), 고른 스페이스의 그 분류 첫 상태로.
-                if (column.statusKey === null) return addButton({ attrs: { 'data-category-add': column.category }, reason: createBlocked, onOpen: () => creator.openModal({ category: column.category }) })
+                // 「전체」 분류 칸(C9) — 만들기 창(스페이스는 창 머리에서), 고른 스페이스의 그 분류 첫 상태로. 부모 레인 안이면 그 레인 부모의 자식으로(C8).
+                if (column.statusKey === null) return categoryAdd({ category: column.category, lane: column.lane })
                 // 묶기=부모 레인(C8) — 그 레인 부모의 자식으로. 칸 id 는 레인마다 갈린다(놓기 영역 id).
                 const lane = column.lane === null ? null : laneOf(column.lane)
                 const columnId = column.lane === null ? column.id : columnZone(column)
@@ -1092,7 +1109,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
             hidden={listPrefs.hidden}
             onHeadSort={headSort}
             onColumns={(hidden) => setPrefs({ list: { ...listPrefs, hidden } })}
-            groupAdd={(group) => groupAdd(group.seed, group.id)}
+            groupAdd={(group) => groupAdd({ seed: group.seed, id: group.id })}
           />
         )
       case 'working':

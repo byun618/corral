@@ -25,7 +25,7 @@ export type OpSurface =
   | { kind: 'cell'; seq: number; field: 'status' | 'priority'; target: OpTarget; anchor: OpAnchor }
   | { kind: 'due'; seq: number; target: OpTarget; anchor: OpAnchor }
   | { kind: 'trees'; seq: number; target: OpTarget; anchor: OpAnchor }
-  | { kind: 'drop'; seq: number; uid: string; statusKey: string; anchor: OpAnchor }
+  | { kind: 'drop'; seq: number; uid: string; key: string; statusKey: string; anchor: OpAnchor }
 
 type Transitions = { seq: number; state: 'loading' } | { seq: number; state: 'ready'; keys: string[]; blocked: { statusKey: string; reason: string }[] } | { seq: number; state: 'error'; message: string }
 
@@ -59,6 +59,8 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
   const [surface, setSurface] = useState<OpSurface | null>(null)
   const [transitions, setTransitions] = useState<Transitions | null>(null)
   const seqRef = useRef(0)
+  /** 열 때 포커스가 있던 곳 — 닫힘 사이 포커스가 그대로(또는 body)면 연 요소로 되돌린다. */
+  const focusAtOpen = useRef<Element | null>(null)
   const surfaceRef = useRef(surface)
   surfaceRef.current = surface
   const latest = useRef({ page, spaceCapsOf, lockOf, notify, archive, start, openTree })
@@ -80,14 +82,18 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
   const close = useCallback(() => {
     const current = surfaceRef.current
     if (current === null) return
+    // 회차를 올린다 — 닫힌 표면에 늦게 온 전이 응답은 상태에 들어가지 않는다(R3 2행).
+    seqRef.current += 1
     setSurface(null)
     setTransitions(null)
-    // Esc·바깥 클릭 뒤 포커스 — 연 요소로. 닫힘 뒤 포커스가 정해진 다음(다른 입력·모달을 눌렀으면 거기 있다) body 일 때만 되돌린다.
+    // Esc·바깥 클릭 뒤 포커스 — 연 요소로. 닫힘 뒤 포커스가 정해진 다음, body 거나 열 때 있던 자리(페이지 몸통 등) 그대로일 때만 되돌린다 —
+    // 다른 입력·모달로 옮겨 갔으면 거기 둔다.
     const opener = current.anchor.opener
+    const before = focusAtOpen.current
     setTimeout(() => {
       if (opener === null || !opener.isConnected) return
       const active = document.activeElement
-      if (active === null || active === document.body) opener.focus({ preventScroll: true })
+      if (active === null || active === document.body || active === before) opener.focus({ preventScroll: true })
     }, 0)
   }, [])
 
@@ -95,6 +101,7 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
     seqRef.current += 1
     const seq = seqRef.current
     const built = next(seq)
+    focusAtOpen.current = document.activeElement
     setSurface(built)
     setTransitions(null)
     // 허용 전이만인 출처 — 상태 목록을 쓰는 표면이면 그 작업의 허용 전이를 1회 받는다. 회차가 바뀌었으면(닫힘·다른 표면) 버린다.
@@ -113,17 +120,22 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
   const openMenu = useCallback(({ target, anchor }: { target: OpTarget; anchor: OpAnchor }) => show((seq) => ({ kind: 'menu', seq, target, anchor })), [show])
   const openCell = useCallback(({ target, field, anchor }: { target: OpTarget; field: 'status' | 'priority' | 'due'; anchor: OpAnchor }) => show((seq) => (field === 'due' ? { kind: 'due', seq, target, anchor } : { kind: 'cell', seq, field, target, anchor })), [show])
   const openTrees = useCallback(({ target, anchor }: { target: OpTarget; anchor: OpAnchor }) => show((seq) => ({ kind: 'trees', seq, target, anchor })), [show])
-  const askResolution = useCallback(({ uid, statusKey, anchor }: { uid: string; statusKey: string; anchor: OpAnchor }) => show((seq) => ({ kind: 'drop', seq, uid, statusKey, anchor })), [show])
+  const askResolution = useCallback(({ uid, key, statusKey, anchor }: { uid: string; key: string; statusKey: string; anchor: OpAnchor }) => show((seq) => ({ kind: 'drop', seq, uid, key, statusKey, anchor })), [show])
 
-  // 페이지가 닫히면 닫는다. 대상이 받은 목록에서 빠지면(필터·다시 읽기·보관) 닫는다 — 빠진 작업의 편집기·메뉴를 남기지 않는다.
+  // 페이지가 닫히면 닫는다. 대상이 받은 목록에서 빠지면(필터·다시 읽기·보관) 닫고 이유를 알린다 — 빠진 작업의 편집기·메뉴를 남기지 않는다.
   useEffect(() => { if (!open) close() }, [open, close])
   const surfaceUid = surface === null ? null : surface.kind === 'drop' ? surface.uid : surface.target.uid
   const present = surfaceUid === null || findNow(surfaceUid) !== null
-  useEffect(() => { if (!present) close() }, [present, close])
+  useEffect(() => {
+    const current = surfaceRef.current
+    if (present || current === null) return
+    close()
+    latest.current.notify({ kind: 'failed', message: `${current.kind === 'drop' ? current.key : current.target.item.key} — ${GONE}` })
+  }, [present, close])
 
   // --- 막힘 ---
   /** 상태 목록 출처 — 받은 행이면 그 스페이스 상태, `allowed` 면 받은 허용 전이. 다른 스페이스 결과(행 없음)는 「상세에서」. */
-  const statusSource = useCallback((target: OpTarget, seq: number): StatusSource => {
+  const statusSource = useCallback(({ target, seq }: { target: OpTarget; seq: number }): StatusSource => {
     if (target.row === null) return { state: 'none', reason: NO_STATUSES }
     const caps = latest.current.spaceCapsOf({ connectionId: target.connectionId, spaceKey: target.item.spaceKey })
     if (caps?.transition.mode !== 'allowed') return { state: 'ready', statuses: target.row.space.statuses, allowed: null, blocked: [] }
@@ -147,14 +159,14 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
         const caps = latest.current.spaceCapsOf({ connectionId: target.connectionId, spaceKey: target.item.spaceKey })
         const trees: ItemTree[] = treesOf(target).map((tree) => ({ path: tree.path, label: `${tree.repoName} / ${tree.branch}` }))
         return itemMenu({
-          item: target.item, status: statusSource(target, current.seq), picks: caps !== null && picksResolution(caps), lock: latest.current.lockOf(target), trees,
+          item: target.item, status: statusSource({ target, seq: current.seq }), picks: caps !== null && picksResolution(caps), lock: latest.current.lockOf(target), trees,
           archive: caps?.itemArchive ?? { state: 'hidden' }, now: Date.now(),
         })
       }
       case 'cell': {
         const { target } = current
         const caps = latest.current.spaceCapsOf({ connectionId: target.connectionId, spaceKey: target.item.spaceKey })
-        return cellMenu({ field: current.field, item: target.item, status: statusSource(target, current.seq), picks: caps !== null && picksResolution(caps), lock: latest.current.lockOf(target), now: Date.now() })
+        return cellMenu({ field: current.field, item: target.item, status: statusSource({ target, seq: current.seq }), picks: caps !== null && picksResolution(caps), lock: latest.current.lockOf(target), now: Date.now() })
       }
       case 'trees':
         return treeMenu(treesOf(current.target).map((tree) => ({ path: tree.path, label: `${tree.repoName} / ${tree.branch}` })))
@@ -272,7 +284,7 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
   const chooseResolution = useCallback(({ current, resolution }: { current: OpSurface; resolution: WorkResolutionChoice }) => {
     if (current.kind !== 'drop') return
     const now = findNow(current.uid)
-    if (now === null || now.row === null) { latest.current.notify({ kind: 'failed', message: `${GONE}` }); return }
+    if (now === null || now.row === null) { latest.current.notify({ kind: 'failed', message: `${current.key} — ${GONE}` }); return }
     run({ target: now, op: { kind: 'status', statusKey: current.statusKey, resolution }, anchor: current.anchor })
   }, [findNow, run])
 

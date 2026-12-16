@@ -3,8 +3,14 @@
 // 비동기 결과를 언제 적용하는지는 이 파일 한 곳에서 정한다(규칙 원문 `specs/LIFE-602-task-detail/raw/claude/detail-async-rules.md`, 수정 5 — 범위 축소).
 // - **열기 회차(session)**: 작업(uid) 또는 연결 세대가 바뀔 때마다 하나씩 오른다. 비동기 체인은 출발점(origin = 회차 + 대상)을 끝까지 들고,
 //   결과는 그 회차가 살아 있을 때만 적용한다. 떠났으면 읽기는 버리고 쓰기는 `left`(R1-A·R2-A·R3-C).
-// - **직렬화**: 그 작업에 쓰기(보드와 같은 잠금)나 상세 단건 읽기(첫 읽기·재조회·새로 불러오기)가 진행 중이면 새 쓰기(상세·보드 둘 다)는 보내지 않는다 —
-//   화면은 그 칸들을 막고(`blocked`), 그래도 온 쓰기는 `busy`. 기다렸다 보내는 길은 없다. 그래서 쓰기의 판은 언제나 「진행 중인 것이 없을 때의 base」 다.
+// - **직렬화**: 그 작업에 쓰기(보드와 같은 잠금)나 상세 단건 읽기(첫 읽기·재조회·새로 불러오기)가 진행 중이면 새 쓰기(상세·보드 둘 다)는 보내지 않는다.
+//   그래서 쓰기의 판은 언제나 「진행 중인 것이 없을 때의 base」 다 — 이 불변식은 그대로다.
+// - **줄 서기(CORR-18 C5)**: 앞 쓰기(상세·보드 — 같은 카드 잠금 `page.busy`·답 안 온 쓰기 `waiting`·상세가 보낸 쓰기)가 진행 중이면(`holding`) 상세 쓰기는
+//   보내지 않고 **줄에 선다** — 칸(`WriteSlot`)마다 최대 1건, 같은 칸을 다시 고르면 나중 값이 앞 값을 대신한다(앞 호출은 `left`). 앞 쓰기가 끝나고
+//   막힘(`blocked`)도 없으면 base 가 새 판이 된 뒤 줄의 맨 앞을 보낸다(들어온 순서). 보내기 직전 그 값이 base 와 같으면 보내지 않는다(S4).
+//   앞 쓰기가 실패하면(상세 쓰기의 실패·보드 쓰기 실패 `failedWrite`·적용됐을 수 있음 `unsureWrite`) 줄을 비우고 그 칸들에 「보내지 않았습니다」(S2).
+//   회차가 바뀌면 줄은 조용히 버린다(S5 — `left`). 상세 읽기 중·연결 끊김·미확인(`blocked`)에는 줄 서지 않고 지금처럼 막는다(S7).
+//   화면은 칸별 상태(`slots` — 저장 중·대기·보내지 않음)를 그 칸에 그린다. 앞 쓰기 중에도 입력·메뉴 열기는 막히지 않는다(S8).
 // - **편집 기준(basis)**: 초안(본문 편집기·제목)은 편집을 시작한 때의 base 를 기준으로 그 판으로 저장한다 — 다른 곳의 변경이 보여도 조용히 오르지 않는다(R3-A, C8).
 //   오르는 것은 셋뿐: 읽기 값과 칸이 하나도 다르지 않을 때(판만 오름) · 내 쓰기가 기준의 판을 실어 보내 성공했을 때(그 결과로) ·
 //   덮기가 성공한 그 칸(과 결과가 덮은 칸만 다른 초안). 덮기는 판 없이 가므로 다른 초안의 기준을 판 비교로 올리지 않는다(R6-A).
@@ -50,14 +56,28 @@ export type DetailConflict = { call: WorkCall; current: WorkItem; by: string | n
 
 export type ParentRef = { id: string; key: string; title: string }
 
-/** 확정된 쓰기 결과 — 즉시든 늦게든 같은 모양. `left` = 요청을 시작한 열기 회차를 떠났다(부르는 쪽은 아무것도 하지 않는다). */
-export type DetailFinal = { kind: 'ok'; result: WorkResult } | { kind: 'failed'; error: WorkError } | { kind: 'busy' } | { kind: 'stale' } | { kind: 'left' }
+/**
+ * 확정된 쓰기 결과 — 즉시든 늦게든 같은 모양. `left` = 요청을 시작한 열기 회차를 떠났거나 줄에서 같은 칸의 나중 값에 밀렸다(부르는 쪽은 아무것도 하지 않는다).
+ * `dropped` = 줄에 섰는데 앞 쓰기가 실패해 보내지 않았다(CORR-18 C5 S2).
+ */
+export type DetailFinal = { kind: 'ok'; result: WorkResult } | { kind: 'failed'; error: WorkError } | { kind: 'busy' } | { kind: 'stale' } | { kind: 'left' } | { kind: 'dropped'; message: string }
 /** 쓰기 결과 — 확정이거나, 확인 지연(30초)이면 나중에 확정을 주는 약속. */
 export type DetailOutcome = DetailFinal | { kind: 'late'; settled: Promise<DetailFinal> }
+
+/** 쓰기의 칸 — 줄 서기·칸별 「저장 중」 의 단위(CORR-18 C5). */
+export type WriteSlot = 'title' | 'body' | 'status' | 'priority' | 'due' | 'placement' | 'parent' | 'relation' | 'child' | 'comment' | 'override'
+
+/** 칸 하나의 쓰기 상태 — 보내 확인 중 · 줄에서 대기 · 앞 쓰기 실패로 보내지 않음. 없으면 조용함. */
+export type SlotState = { state: 'saving' } | { state: 'waiting' } | { state: 'dropped'; message: string }
+
+/** 줄에 섰다가 앞 쓰기가 실패해 버린 쓰기의 칸 문구(S2). */
+export const QUEUE_DROPPED = '앞 변경이 실패해 보내지 않았습니다 — 다시 고르세요.'
 
 /** 쓰기 하나 — 낙관적 화면 값, 성공 토스트 문구, 되돌리기(누를 때의 base 로 만든 역연산 — 그 base 는 이 쓰기의 결과 판이다). */
 export type DetailWrite = {
   call: WorkCall
+  /** 줄 서기·「저장 중」 의 칸. 없으면 쓰기 연산에서 정한다(`slotOfCall`). */
+  slot?: WriteSlot
   optimistic: ((item: WorkItem) => WorkItem) | null
   label: string | null
   undo: ((base: WorkItem) => DetailWrite) | null
@@ -137,6 +157,57 @@ function fieldsOf(call: WorkCall): ConflictField[] {
       return ['parent']
     default:
       return []
+  }
+}
+
+/** 쓰기 연산의 기본 칸 — 부르는 쪽이 `slot` 을 주지 않았을 때. */
+function slotOfCall(call: WorkCall): WriteSlot {
+  switch (call.op) {
+    case 'updateItem':
+      if (call.fields.title !== undefined) return 'title'
+      if (call.fields.body !== undefined) return 'body'
+      if (call.fields.priority !== undefined) return 'priority'
+      return 'due'
+    case 'changeStatus':
+      return 'status'
+    case 'setPlacement':
+      return 'placement'
+    case 'setParent':
+      return 'parent'
+    case 'addRelation':
+    case 'removeRelation':
+      return 'relation'
+    case 'createItem':
+      return 'child'
+    case 'addComment':
+      return 'comment'
+    default:
+      return 'override'
+  }
+}
+
+/**
+ * 줄에서 보낼 차례가 된 쓰기가 지금 base 에서 아무것도 바꾸지 않는가(S4 — 앞 쓰기가 같은 값을 이미 만들었다). 값을 바꾸는 칸 쓰기만 본다 —
+ * 연결·자식·코멘트처럼 쌓이는 쓰기는 늘 보낸다.
+ */
+export function sameAsBase({ call, base }: { call: WorkCall; base: WorkItem }): boolean {
+  switch (call.op) {
+    case 'updateItem': {
+      const fields = call.fields
+      if (fields.title !== undefined && fields.title !== base.title) return false
+      if (fields.body !== undefined && fields.body !== (base.body ?? '')) return false
+      if (fields.priority !== undefined && fields.priority !== base.priority) return false
+      if (fields.dueAt !== undefined && (fields.dueAt === null || base.dueAt === null ? fields.dueAt !== base.dueAt : Date.parse(fields.dueAt) !== Date.parse(base.dueAt))) return false
+      return true
+    }
+    case 'changeStatus':
+      return call.statusKey === base.statusKey && (call.resolution === undefined || call.resolution === null || call.resolution === base.resolution)
+    case 'setPlacement':
+      return call.placement === (base.placement ?? 'board')
+    case 'setParent':
+      return call.parentId === base.parentId
+    default:
+      return false
   }
 }
 
@@ -275,16 +346,55 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
    */
   const waiting = uid !== null && page.unanswered.has(uid) && caps?.conflictCheck.state === 'on'
   const reading = (readsRef.current.get(session) ?? 0) > 0
-  /** 확인하는 중 표시 — 잠금(앞 쓰기 확인 중) 또는 받은 뒤의 단건 재조회. */
-  const busy = locked || waiting || (reading && base !== null)
+  /** 상세가 보내 아직 `writeItem` 이 답하지 않은 쓰기 수 — 잠금(`page.busy`)이 다음 렌더에 오기 전에도 줄 서기가 보게(S1: 두 요청이 동시에 나가지 않는다). */
+  const inflightRef = useRef(0)
+  const [inflight, setInflight] = useState(0)
+  /** 앞 쓰기 확인 중(CORR-18 C5) — 새 상세 쓰기는 막지 않고 줄에 세운다. */
+  const holding = locked || waiting || inflight > 0
+  const holdingRef = useRef(holding)
+  holdingRef.current = holding || inflightRef.current > 0
+  /** 다시 받는 중 표시 — 받은 뒤의 단건 재조회(앞 쓰기 확인 중은 그 칸의 「저장 중」 이 보인다 — C5). */
+  const busy = reading && base !== null
   /**
-   * 쓰기 막힘 이유 — 연결 상태(권한·끊김·인증) → 그 작업의 앞 쓰기 확인 중 → 상세를 아직 받지 않음(R3-E, 받기에 실패했으면 그 사실 — R6-E) → 상세를 다시 받는 중(직렬화).
-   * 막혀 있으면 화면은 그 칸을 막고, 그래도 온 쓰기는 보내지 않는다(기다렸다 보내지 않는다).
+   * 쓰기 막힘 이유 — 연결 상태(권한·끊김·인증) → 상세를 아직 받지 않음(R3-E, 받기에 실패했으면 그 사실 — R6-E) → 상세를 다시 받는 중(직렬화) → 미확인.
+   * 막혀 있으면 화면은 그 칸을 막고, 그래도 온 쓰기는 보내지 않는다(줄 서지 않는다 — S7). 앞 쓰기 확인 중은 막힘이 아니다(`holding` — 줄 서기, C5).
    */
-  const blocked = writeBlock(connection?.status ?? null)?.reason ?? (locked || waiting ? '앞 변경을 출처가 확인하는 중…' : null) ?? (base === null && target !== null ? (phase.state === 'error' ? '상세를 받지 못했습니다 — 다시 시도하세요.' : '상세를 불러오는 중…') : null) ?? (reading ? '상세를 다시 받는 중…' : null)
+  const blocked = writeBlock(connection?.status ?? null)?.reason ?? (base === null && target !== null ? (phase.state === 'error' ? '상세를 받지 못했습니다 — 다시 시도하세요.' : '상세를 불러오는 중…') : null) ?? (reading ? '상세를 다시 받는 중…' : null)
     ?? (unconfirmed ? (phase.state === 'error' ? '서버 값을 다시 받지 못했습니다 — 다시 시도해 받은 뒤 고치세요.' : '서버 값을 다시 맞추는 중…') : null)
   const blockedRef = useRef(blocked)
   blockedRef.current = blocked
+  /** 줄 — 들어온 순서. 칸마다 최대 1건. */
+  const queueRef = useRef<{ slot: WriteSlot; spec: DetailWrite; resolve: (outcome: DetailOutcome) => void }[]>([])
+  const [queueSeen, setQueueSeen] = useState(0)
+  /** 칸별 쓰기 상태 — 화면이 그 칸에 「저장 중」·「대기」·「보내지 않음」 을 그린다. */
+  const [slots, setSlots] = useState<ReadonlyMap<WriteSlot, SlotState>>(new Map())
+  const putSlot = useCallback(({ slot, value }: { slot: WriteSlot; value: SlotState | null }): void => {
+    setSlots((current) => {
+      const next = new Map(current)
+      if (value === null) next.delete(slot)
+      else next.set(slot, value)
+      return next
+    })
+  }, [])
+  /** 확정된 쓰기의 「저장 중」 만 걷는다 — 그 사이 같은 칸이 줄에 섰으면(「대기」) 그대로 둔다. */
+  const clearSaving = useCallback((slot: WriteSlot): void => {
+    setSlots((current) => {
+      if (current.get(slot)?.state !== 'saving') return current
+      const next = new Map(current)
+      next.delete(slot)
+      return next
+    })
+  }, [])
+  /** 줄을 비운다 — 앞 쓰기 실패(`message` — 그 칸에 문구, S2)·회차 변경(null — 조용히, S5). */
+  const dropQueue = useCallback((message: string | null): void => {
+    const dropped = queueRef.current
+    if (dropped.length === 0) return
+    queueRef.current = []
+    for (const entry of dropped) {
+      entry.resolve(message === null ? { kind: 'left' } : { kind: 'dropped', message })
+      putSlot({ slot: entry.slot, value: message === null ? null : { state: 'dropped', message } })
+    }
+  }, [putSlot])
   const versionOf = useCallback((current: WorkItem | null): string | null => (capsRef.current?.conflictCheck.state === 'on' ? current?.version ?? null : null), [])
 
   /** 칸 편집을 시작한다 — 지금 base 를 그 칸의 기준으로 잡는다. */
@@ -445,8 +555,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     setComments(response.ok && response.result.op === 'listComments' ? { state: 'ready', value: response.result.comments } : { state: 'error', message: response.ok ? '출처 응답 모양이 다릅니다.' : response.error.message })
   }, [read, alive])
 
+  /** 부모 경로를 지은 회차·부모 — base 의 부모가 바뀌면(상세·다른 곳의 부모 바꾸기 — CORR-18 C1) 경로를 다시 짓는다. */
+  const parentsOfRef = useRef<{ session: number; parentId: string | null } | null>(null)
   /** 부모 경로 — 가장 가까운 조상부터. 보드 자료에 있으면 그것, 없으면 단건으로(최대 5). 단계마다 출발 회차를 다시 본다. */
   const loadParents = useCallback(async ({ start, origin }: { start: WorkItem; origin: Origin }): Promise<void> => {
+    parentsOfRef.current = { session: origin.session, parentId: start.parentId }
     const chain: ParentRef[] = []
     let parentId = start.parentId
     for (let depth = 0; depth < 5 && parentId !== null; depth += 1) {
@@ -490,7 +603,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   }, [targetKey])
 
   // 회차가 바뀌면(작업·세대) 되돌리기 토스트는 모두 사라진다 — 아래 읽기 effect 가 단건부터 다시 읽는다. 세대만 바뀌었으면 화면 값·초안은 둔다(R2-C·I).
-  useEffect(() => { expireAll() }, [session])
+  useEffect(() => {
+    expireAll()
+    dropQueue(null)
+    setSlots(new Map())
+  }, [session])
 
   /** 단건 뒤의 부가 읽기 — 상태 목록 · 부모 경로 · 자식 · 코멘트 · 활동. 출발점(origin)을 끝까지 든다. */
   const loadExtras = useCallback(async ({ loaded, origin }: { loaded: WorkItem; origin: Origin }): Promise<void> => {
@@ -543,6 +660,15 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     })()
   }, [open, session, readSeq])
 
+  // base 의 부모가 바뀌었다(부모 바꾸기 확정 · 재조회) — 경로를 새 부모로 다시 짓는다. 첫 경로는 부가 읽기가 짓는다(아직 지은 적 없으면 기다린다).
+  const baseParentId = base?.parentId ?? null
+  useEffect(() => {
+    const built = parentsOfRef.current
+    if (here === null || base === null || built === null || built.session !== session || built.parentId === baseParentId) return
+    if (baseParentId === null) { parentsOfRef.current = { session, parentId: null }; setParents([]); return }
+    void loadParents({ start: base, origin: here })
+  }, [baseParentId, session])
+
   // 같은 작업에 보드 쓰기(끌기·보드 되돌리기)가 시작되면 상세의 되돌리기 토스트는 곧바로 사라진다(R6-B) — 상세 쓰기의 시작은 `write` 가 지운다.
   useEffect(() => {
     if (page.startedWrite !== null && page.startedWrite.uid === uid) expireAll()
@@ -585,8 +711,16 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     // 경계(LIFE-632 R5-A) — 이 시각 이하에 시작한 근거는 이제 미확인을 풀지 못한다. 아래 재조회는 경계 뒤에 시작한다.
     fenceRef.current = tick()
     setUnconfirmed(true)
+    dropQueue(QUEUE_DROPPED)
     void reconcile(here)
   }, [page.unsureWrite])
+
+  // 보드 쓰기(끌기·보드 되돌리기)가 실패했다 — 그 뒤에 줄 선 상세 쓰기는 보내지 않는다(S2·S6).
+  useEffect(() => {
+    const failed = page.failedWrite
+    if (failed === null || failed.uid !== uid) return
+    dropQueue(QUEUE_DROPPED)
+  }, [page.failedWrite])
 
   /** 응답에 이 작업이 없는 쓰기 뒤 — 단건(판)을 다시 읽고(진행 중 = 다음 쓰기 막힘), 연산에 따라 목록을 다시 읽는다(R1-D·E · R2-E·F). 쓰기의 출발점으로. */
   const afterForeign = useCallback(({ op, origin }: { op: WorkCall['op']; origin: Origin }): Promise<WorkItem | null> => {
@@ -643,8 +777,9 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
               const now = baseRef.current
               // 결과 판 = 지금 판일 때만 — 그 사이 다음 쓰기·판 변화가 있었으면 이미 사라졌어야 한다(여기서도 다시 본다).
               if (!entry.live || entry.pending || !alive(started) || now === null || now.version !== entry.version) { expire(entry); return false }
-              if (blockedRef.current !== null) {
-                notify({ kind: 'failed', message: `${current.key} — ${blockedRef.current}` })
+              const reason = blockedRef.current ?? (holdingRef.current || queueRef.current.length > 0 ? '앞 변경을 출처가 확인하는 중…' : null)
+              if (reason !== null) {
+                notify({ kind: 'failed', message: `${current.key} — ${reason}` })
                 return false
               }
               void writeRef.current({ ...undo(now), label: null, undo: null, undoing: true })
@@ -655,13 +790,16 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
         return outcome
       }
       case 'busy':
+        dropQueue(QUEUE_DROPPED)
         setItem(baseRef.current)
         notify({ kind: 'failed', message: `${current.key} — 앞 변경을 출처가 확인하는 중입니다. 확인된 뒤 다시 하세요.` })
         return outcome
       case 'stale':
+        dropQueue(QUEUE_DROPPED)
         setItem(baseRef.current)
         return outcome
       case 'failed': {
+        dropQueue(QUEUE_DROPPED)
         setItem(baseRef.current)
         const conflictInfo = outcome.error.kind === 'conflict' ? outcome.error.conflict : undefined
         if (conflictInfo !== undefined) {
@@ -675,23 +813,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
         return outcome
       }
     }
-  }, [afterForeign, notify, alive, refreshItem, expire])
+  }, [afterForeign, notify, alive, refreshItem, expire, dropQueue])
 
-  /**
-   * 쓰기 하나 — 이 렌더의 회차에서만, 막혀 있지 않을 때만(직렬화) 보낸다. 판은 초안 칸이면 그 칸의 편집 기준, 아니면 지금 base.
-   * 시작하면 이 작업의 되돌리기 토스트는 모두 사라진다. 결과는 시작한 회차에서만 `finish` 로.
-   */
-  const write = useCallback(async (spec: DetailWrite): Promise<DetailOutcome> => {
-    if (here === null || !alive(here.session)) return { kind: 'left' }
-    const origin = here
+  /** 보내기 — 판은 초안 칸이면 그 칸의 편집 기준, 아니면 지금 base. 결과는 시작한 회차에서만 `finish` 로. */
+  const sendNow = useCallback(async ({ spec, origin, current }: { spec: DetailWrite; origin: Origin; current: WorkItem }): Promise<DetailOutcome> => {
     const started = origin.session
-    const current = baseRef.current
-    if (current === null) return { kind: 'stale' }
-    if (blockedRef.current !== null) {
-      notify({ kind: 'failed', message: `${current.key} — ${blockedRef.current}` })
-      return { kind: 'busy' }
-    }
-    expireAll()
     const basis = (spec.basis === undefined ? undefined : basesRef.current.get(spec.basis)) ?? current
     const call = withVersion({ call: spec.call, version: spec.force === true ? null : versionOf(basis) })
     if (spec.optimistic !== null) {
@@ -710,9 +836,83 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       return { kind: 'late', settled }
     }
     return finish({ spec, call, current, basis, origin, outcome, late: false })
-  }, [here, notify, page, alive, versionOf, finish, tick, expireAll])
+  }, [page, alive, versionOf, finish, tick])
+
+  /**
+   * 쓰기 하나를 지금 보낸다 — 이 렌더의 회차에서만. 시작하면 이 작업의 되돌리기 토스트는 모두 사라진다. 그 칸은 확정까지(늦음 포함) 「저장 중」.
+   */
+  const send = useCallback(async ({ spec, slot }: { spec: DetailWrite; slot: WriteSlot }): Promise<DetailOutcome> => {
+    if (here === null || !alive(here.session)) return { kind: 'left' }
+    const origin = here
+    const started = origin.session
+    const current = baseRef.current
+    if (current === null) return { kind: 'stale' }
+    expireAll()
+    putSlot({ slot, value: { state: 'saving' } })
+    inflightRef.current += 1
+    setInflight(inflightRef.current)
+    const outcome = await sendNow({ spec, origin, current })
+    inflightRef.current -= 1
+    setInflight(inflightRef.current)
+    if (!alive(started)) return { kind: 'left' }
+    if (outcome.kind !== 'late') {
+      clearSaving(slot)
+      return outcome
+    }
+    const settled = outcome.settled.then((late) => {
+      if (alive(started)) clearSaving(slot)
+      return late
+    })
+    return { kind: 'late', settled }
+  }, [here, alive, expireAll, putSlot, clearSaving, sendNow])
+
+  /**
+   * 쓰기 하나 — 이 렌더의 회차에서만, 막혀 있지 않을 때만(직렬화) 보낸다. 앞 쓰기 확인 중이면 줄에 선다(C5).
+   */
+  const write = useCallback((spec: DetailWrite): Promise<DetailOutcome> => {
+    if (here === null || !alive(here.session)) return Promise.resolve({ kind: 'left' })
+    const current = baseRef.current
+    if (current === null) return Promise.resolve({ kind: 'stale' })
+    if (blockedRef.current !== null) {
+      notify({ kind: 'failed', message: `${current.key} — ${blockedRef.current}` })
+      return Promise.resolve({ kind: 'busy' })
+    }
+    const slot = spec.slot ?? slotOfCall(spec.call)
+    if (!holdingRef.current && queueRef.current.length === 0) return send({ spec, slot })
+    // 앞 쓰기 확인 중 — 줄에 선다(C5). 같은 칸이 줄에 있으면 나중 값이 대신한다(S4 — 앞 호출은 `left`).
+    return new Promise<DetailOutcome>((resolve) => {
+      const queue = queueRef.current
+      const same = queue.findIndex((entry) => entry.slot === slot)
+      if (same >= 0) {
+        queue[same]?.resolve({ kind: 'left' })
+        queue.splice(same, 1, { slot, spec, resolve })
+      } else queue.push({ slot, spec, resolve })
+      putSlot({ slot, value: { state: 'waiting' } })
+      setQueueSeen((value) => value + 1)
+    })
+  }, [here, alive, notify, send, putSlot])
   const writeRef = useRef(write)
   writeRef.current = write
+
+  // 줄 보내기 — 앞 쓰기가 끝나고(`holding` 풀림) 막힘이 없을 때 맨 앞 하나를 지금 base 의 판으로 보낸다. 보낼 값이 base 와 같으면 보내지 않고 다음으로(S4).
+  useEffect(() => {
+    if (holdingRef.current || blockedRef.current !== null) return
+    const current = baseRef.current
+    while (queueRef.current.length > 0) {
+      const entry = queueRef.current.shift()
+      if (entry === undefined) break
+      if (current !== null && sameAsBase({ call: entry.spec.call, base: current })) {
+        putSlot({ slot: entry.slot, value: null })
+        setQueueSeen((value) => value + 1)
+        entry.resolve(entry.spec.call.op === 'updateItem' || entry.spec.call.op === 'changeStatus' || entry.spec.call.op === 'setPlacement' || entry.spec.call.op === 'setParent'
+          ? { kind: 'ok', result: { op: entry.spec.call.op, item: current } }
+          : { kind: 'left' })
+        continue
+      }
+      void send({ spec: entry.spec, slot: entry.slot }).then(entry.resolve)
+      break
+    }
+  }, [holding, blocked, queueSeen, base])
 
   /** 확정까지 기다린다 — 늦은 쓰기는 그 약속을, 아니면 그대로. 입력 정리는 이 결과로만 한다. */
   const finalOf = useCallback((outcome: DetailOutcome): Promise<DetailFinal> => (outcome.kind === 'late' ? outcome.settled : Promise.resolve(outcome)), [])
@@ -747,6 +947,10 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   const reloadActivity = useCallback(() => {
     if (open && here !== null) void refreshActivity(here)
   }, [open, here, refreshActivity])
+  /** 자식 목록만 다시 읽기(CORR-18 C12 — 만들기 창이 이 작업의 자식을 만들었을 때). 상세가 보일 때만. */
+  const reloadChildren = useCallback(() => {
+    if (open && here !== null) void refreshChildren(here)
+  }, [open, here, refreshChildren])
   /** 다시 읽을 수 있는가 — 진행 중인 쓰기·읽기가 없을 때(「다시 시도」 버튼). */
   const canReload = !locked && !reading
 
@@ -781,11 +985,14 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   }, [target, page])
 
   const commentsGate = useMemo(() => gateOf(caps?.comments), [caps])
+  /** 이 작업 스페이스의 받아 둔 자료(종류 정의·목록) — 부모 후보·받는 종류 이름(CORR-18 C1·C2). 받지 않은 스페이스면 null. */
+  const spaceKey = item?.spaceKey ?? null
+  const spaceData = useMemo(() => (target === null || spaceKey === null ? null : page.load.data.find((entry) => entry.connectionId === target.connectionId && entry.spaceKey === spaceKey) ?? null), [page.load.data, target, spaceKey])
 
   return {
     target, uid, session, item, base, phase, gone, statuses, parents, children, comments, history, records, conflict, transitions, transitionBlocks,
-    caps, descriptor, connection, blocked, busy, commentsGate, canReload,
-    write, finalOf, versionOf, reloadFromServer, refreshLinks, reloadActivity, overrideConflict, loadTransitions, openKey, openItem, lookupKey, holdBasis, dropBasis,
+    caps, descriptor, connection, blocked, busy, holding, slots, commentsGate, canReload, spaceData,
+    write, finalOf, versionOf, reloadFromServer, refreshLinks, reloadActivity, reloadChildren, overrideConflict, loadTransitions, openKey, openItem, lookupKey, holdBasis, dropBasis,
   }
 }
 

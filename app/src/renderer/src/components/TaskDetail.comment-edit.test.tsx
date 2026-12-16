@@ -449,6 +449,28 @@ describe('C10 사라진 코멘트', () => {
     expect(r.calls.filter((call) => call.op === 'listComments').length).toBeGreaterThanOrEqual(2)
   })
 
+  it('목록 다시 읽기가 실패한 동안 남은 코멘트의 메모를 「사라진 코멘트」 로 띄우지 않는다 — 사라짐은 목록을 읽었을 때만 판정', async () => {
+    const r = await rig(); await openCard('CORE-2')
+    const original = window.corral.workRequest
+    let listFailed = 0
+    // 거절 뒤 코멘트 목록 다시 읽기를 실패로 돌려준다(목록 상태 error).
+    window.corral.workRequest = async (request: WorkRequest) => {
+      if (request.call.op !== 'listComments' || !r.calls.some((call) => call.op === 'updateComment')) return original(request)
+      r.calls.push(request.call)
+      listFailed += 1
+      const failed: WorkResponse = { requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'network', message: 'fixture list failed', status: null } }
+      return failed
+    }
+    const held = holdWhere(r, (call) => call.op === 'updateComment', { refuse: true })
+    startEdit('c-a', 'alpha 2'); save('c-a'); await settle()
+    await held.release()
+    expect(commentWrites(r.calls)).toEqual([{ op: 'updateComment', itemId: 'm-2', commentId: 'c-a', body: 'alpha 2' }])
+    expect(listFailed).toBe(1)
+    expect(q('[data-comment-id]')).toBeNull()
+    expect(q('[data-comment-gone]')).toBeNull()
+    expect(serverBodies(r)).toEqual(['c-a:alpha', 'c-b:bravo', 'c-c:charlie'])
+  })
+
   it('저장소에서 이미 지운 코멘트를 삭제 → 출처 rejected → 사유가 남고 그 행이 사라진다', async () => {
     const r = await rig(); await openCard('CORE-2')
     r.state.comments['m-2'] = (r.state.comments['m-2'] ?? []).filter((comment) => comment.id !== 'c-c')

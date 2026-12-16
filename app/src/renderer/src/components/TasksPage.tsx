@@ -1075,7 +1075,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         {/* 출처 질의 검색의 안내(LIFE-605 C5 — 질의를 거부해 텍스트로 찾은 사유 등). 출처가 준 글 그대로. */}
         {page.searchNotes.map((note) => <span key={`${note.connectionId}:${note.text}`} className="tasks-search-note" data-search-note={note.connectionId} title={note.text}>{note.text}</span>)}
         {shelfCount > 0 ? (
-          <button type="button" className="tasks-shelf" data-tasks-shelf={shelfOpen ? 'shown' : 'hidden'} aria-pressed={shelfOpen} onClick={() => setShelfOpen(!shelfOpen)}>
+          <button type="button" className="tasks-shelf" data-tasks-shelf={shelfOpen ? 'shown' : 'hidden'} onClick={() => setShelfOpen(!shelfOpen)}>
             {shelfOpen ? `오래된 완료 ${shelfCount}건 보임 · 숨기기` : `${shelfCount}건 숨김 · 보이기`}
           </button>
         ) : null}

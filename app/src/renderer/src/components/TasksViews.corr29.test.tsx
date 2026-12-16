@@ -50,7 +50,7 @@ describe('C5 종류 아이콘', () => {
     const defined = (name: string): string | undefined => new RegExp(`^\\s*--${name}:\\s*([^;]+);`, 'm').exec(tokens)?.[1]?.trim()
     const resolve = (name: string, depth = 0): string | undefined => {
       const value = defined(name)
-      const alias = value === undefined ? null : /^var\(--([a-z0-9-]+)\)$/.exec(value)
+      const alias = value === undefined ? null : /^var\(--([a-z0-9-]+)\s*(?:,[^)]*)?\)$/.exec(value)
       return alias === null || depth > 8 ? value : resolve(alias[1] ?? '', depth + 1)
     }
     const names = ['square', 'epic', 'checkpoint', 'project', 'bug'].map((shape) => new RegExp(`^\\.tasks-kind\\.kind-${shape} \\{ color: var\\(--([a-z0-9-]+)\\); \\}`, 'm').exec(css)?.[1] ?? '')

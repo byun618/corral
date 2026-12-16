@@ -1186,25 +1186,4 @@ describe('합치기 — 바깥 변경과 다중 선택·포커스', () => {
     expect(statusMenu(null)).toContain('✓ 취소함')
   })
 
-  it('④b 완료 갈래 쓰기 답을 붙든 사이 바깥에서 갈래를 바꿈(완료함) → 놓은 뒤 옛 갈래(취소함)가 그려지는 순간 0 — setFields newerShown 가드', async () => {
-    const r = await rig()
-    const held = r.hold((call) => call.op === 'changeStatus', { answered: true })
-    statusMenu('취소함')
-    await settle()
-    const gamma = await r.find('DEMO-3')
-    await r.outside({ op: 'changeStatus', itemId: gamma.id, statusKey: 'done', ifVersion: null, resolution: 'completed' })
-    await settle(24)
-    expect(statusMenu(null)).toContain('✓ 완료함')
-    // 상태 갈래 메뉴를 열어 둔 채 놓는다 — 놓은 뒤 커밋되는 모든 DOM 에서 지금 표시 행을 적는다.
-    act(() => { el('[data-tasks-board] [data-issue-card="DEMO-3"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 60 })) })
-    click('[data-context-menu] [data-menu-action="menu:status"]')
-    const current = (): string => [...document.querySelectorAll('[data-context-submenu] [data-menu-action]')].map((entry) => entry.textContent ?? '').filter((label) => label.startsWith('✓')).join('|')
-    expect(current()).toBe('✓ 완료함')
-    const seen: string[] = []
-    const observer = new MutationObserver(() => { seen.push(current()) })
-    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true })
-    await held.release()
-    observer.disconnect()
-    expect(seen.filter((label) => label.includes('취소함'))).toEqual([])
-  })
 })

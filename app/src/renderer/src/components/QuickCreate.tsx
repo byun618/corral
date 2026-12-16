@@ -5,7 +5,7 @@
 // - 출처 이름으로 분기하지 않는다 — 상태 각주·필수 필드 상자는 생성 메타로만 그린다.
 import { useEffect, useRef, useState } from 'react'
 import type { WorkCreateField, WorkPlacement, WorkPriority } from '../../../shared/work.js'
-import type { InlineAddView, QuickCreateModel } from '../hooks/useQuickCreate.js'
+import type { InlineAddView, InlineLane, QuickCreateModel } from '../hooks/useQuickCreate.js'
 import { CREATE_NO_BODY, CREATE_NO_PRIORITY, PRIORITY_CYCLE, hasDraftContent, metaFieldKeys, statusNote, statusOptions } from '../quick-create-model.js'
 import { PRIORITY_GLYPH, PRIORITY_LABEL, imeComposing } from '../tasks-model.js'
 import { KindIcon, SpaceDot, StatusCircle } from './TasksViews.js'
@@ -139,7 +139,7 @@ export function QuickCreateModal({ model, yieldKeys }: { model: QuickCreateModel
               {menu === 'parent' ? (
                 <div className="tasks-menu qc-menu qc-menu-wide" data-qc-menu="parent" role="menu">
                   <button type="button" className="tasks-menu-row" data-quick-create-parent-row="" onClick={() => { model.update({ parentId: null }); setMenu(null) }}><span className="tasks-menu-name">부모 없음</span></button>
-                  {parents.length === 0 ? <div className="tasks-menu-note">이 종류를 자식으로 받는 작업이 없습니다</div> : null}
+                  {parents.length === 0 ? <div className="tasks-menu-note" data-quick-create-parent-empty="">{modalView.parentEmpty}</div> : null}
                   {parents.map((item) => (
                     <button key={item.id} type="button" className="tasks-menu-row" data-quick-create-parent-row={item.key} onClick={() => { model.update({ parentId: item.id }); setMenu(null) }}>
                       <span className="qc-key">{item.key}</span>
@@ -240,19 +240,34 @@ function RequiredField({ field, value, locked, onChange }: { field: WorkCreateFi
   )
 }
 
-/** 칸 끝의 「+ 추가」 와 한 줄 입력(C7). */
-export function InlineAddSlot({ view, model, statusKey, columnId }: { view: InlineAddView; model: QuickCreateModel; statusKey: string; columnId: string }): React.JSX.Element | null {
+/** 칸 끝의 「+ 추가」 와 한 줄 입력(C7) — 입력 앞에 종류 고르기(CORR-30 C7). 묶기=부모 레인이면 `lane`(부모·받는 자식 종류, C8). */
+export function InlineAddSlot({ view, model, statusKey, columnId, lane = null }: { view: InlineAddView; model: QuickCreateModel; statusKey: string; columnId: string; lane?: InlineLane | null }): React.JSX.Element | null {
   if (view.state === 'hidden') return null
   if (view.state === 'disabled') {
     return <button type="button" className="qc-inline-open is-disabled" data-inline-add-open="" aria-disabled title={view.reason} data-inline-add-reason={view.reason} onClick={(event) => event.preventDefault()}>+ 추가</button>
   }
   const draft = view.draft
   if (!view.open || draft === null) {
-    return <button type="button" className="qc-inline-open" data-inline-add-open="" onPointerEnter={model.prepareInline} onFocus={model.prepareInline} onClick={() => model.openInline({ statusKey, columnId })}>+ 추가</button>
+    return <button type="button" className="qc-inline-open" data-inline-add-open="" onPointerEnter={model.prepareInline} onFocus={model.prepareInline} onClick={() => model.openInline({ statusKey, columnId, lane })}>+ 추가</button>
   }
   const busy = draft.phase !== 'idle'
   return (
-    <div className="qc-inline" data-inline-add-wrap="">
+    // blur = 닫기 — 포커스가 같은 줄 안(종류 고르기 ↔ 입력)으로 옮겨 가면 닫지 않는다(C7).
+    <div className="qc-inline" data-inline-add-wrap="" onBlur={(event) => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) model.closeInline() }}>
+      {view.kinds.length > 1 ? (
+        // 종류 고르기 — 고를 때 입력의 blur(닫기)가 먼저 오지 않게 누름의 기본 동작을 막는다. 값은 select 의 change 로 받는다.
+        <select
+          className="qc-inline-kind"
+          data-inline-add-kind={draft.kindKey}
+          aria-label="종류"
+          value={draft.kindKey}
+          disabled={busy}
+          onMouseDown={(event) => event.stopPropagation()}
+          onChange={(event) => model.setInlineKind(event.target.value)}
+        >
+          {view.kinds.map((kind) => <option key={kind.key} value={kind.key}>{kind.label}</option>)}
+        </select>
+      ) : null}
       <input
         autoFocus
         className="qc-inline-input"
@@ -276,7 +291,7 @@ export function InlineAddSlot({ view, model, statusKey, columnId }: { view: Inli
             void model.submitInline()
           }
         }}
-        onBlur={() => model.closeInline()}
+
       />
       {draft.phase === 'sending' || draft.phase === 'late' ? <div className="qc-inline-note" data-inline-add-busy="">{draft.phase === 'late' ? '확인 중 — 출처 답을 기다립니다' : '만드는 중…'}</div> : null}
       {draft.error === null ? null : <div className="qc-inline-error" data-inline-add-error="" role="alert">{draft.error}</div>}

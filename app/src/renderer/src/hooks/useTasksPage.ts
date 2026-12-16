@@ -168,7 +168,7 @@ function bannerOf(error: WorkError): TasksBanner {
 /** 끌기 의도 → 출처 연산. 판(`ifVersion`)은 싣지 않는다 — 보드 끌기는 충돌 배너가 없는 자리다(Q7: 보드는 조용히 새 값으로). */
 function callOf({ item, intent, restore }: { item: WorkItem; intent: DragIntent; restore: WorkResolutionChoice | null }): WorkCall | null {
   switch (intent.kind) {
-    // 되돌리기가 완료함·취소함으로 돌아갈 때만 그 갈래를 싣는다(R1-G) — 그 밖에는 지금처럼 갈래 없이(출처 기본).
+    // 갈래는 되돌리기가 완료함·취소함으로 돌아갈 때(R1-G)와 메뉴·완료 칸 놓기에서 갈래를 고른 때(CORR-30 C2·C12)만 싣는다 — 그 밖에는 지금처럼 갈래 없이(출처 기본).
     case 'status': return restore === null ? { op: 'changeStatus', itemId: item.id, statusKey: intent.statusKey, ifVersion: null } : { op: 'changeStatus', itemId: item.id, statusKey: intent.statusKey, ifVersion: null, resolution: restore }
     case 'reorder': return { op: 'reorder', itemId: item.id, afterId: intent.afterId }
     case 'placement': return { op: 'setPlacement', itemId: item.id, placement: intent.placement, ifVersion: null }
@@ -1252,6 +1252,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     reload, retry, loadMore, invalidateMore,
     hits, searchNotes, workingEntries, working: workingLookups, workingKeys, linked,
     move: (request: MoveRequest) => move({ ...request, undo: false, restore: null }),
+    /** 메뉴·리스트 칸·완료 칸 갈래 고르기(CORR-30 C2·C5·C12) — 끌기와 같은 상태 쓰기(같은 잠금·낙관 이동·되돌리기 토스트). `resolution` = 고른 완료 갈래. */
+    changeStatus: ({ row, statusKey, resolution }: { row: TasksRow; statusKey: string; resolution: WorkResolutionChoice | null }) => move({ row, intent: { kind: 'status', statusKey }, undo: false, restore: resolution }),
     writeItem, settledWrite, writtenRound, unsureWrite, failedWrite, startedWrite, holdRead,
     /** 만들기(LIFE-604) — 진입마다 잠금 하나. `createBusy` = 지금 확정을 기다리는 잠금 열쇠. */
     createItem, createBusy,

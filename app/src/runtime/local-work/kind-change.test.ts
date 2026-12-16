@@ -76,6 +76,7 @@ describe('종류 바꾸기 — 통과 (C2)', () => {
     const outcome = changeKind({ store, itemId: item.id, kindKey: 'checkpoint', ifVersion: before.version })
     expect(outcome.ok).toBe(true)
     if (!outcome.ok || outcome.result.op !== 'changeKind') throw new Error('changeKind')
+    expect(outcome.result.changed).toBe(true)
     const after = outcome.result.item
     expect(after.kind).toEqual({ key: 'checkpoint', label: '체크포인트', childKinds: ['task', 'bug'] })
     expect(Number(after.version)).toBe(Number(before.version) + 1)
@@ -184,7 +185,7 @@ describe('종류 바꾸기 — 같은 종류 (C4)', () => {
     const item = create({ store, spaceKey: space(store), kindKey: 'task' })
     const changes = changeCount({ db })
     const outcome = changeKind({ store, itemId: item.id, kindKey: 'task', ifVersion: item.version, writeId: 'same' })
-    expect(outcome).toMatchObject({ ok: true, result: { op: 'changeKind', item: { id: item.id, version: item.version, kind: { key: 'task' } } } })
+    expect(outcome).toMatchObject({ ok: true, result: { op: 'changeKind', changed: false, item: { id: item.id, version: item.version, kind: { key: 'task' } } } })
     expectUntouched({ store, db, before: item, changes })
     expect(kindRows({ db, itemId: item.id })).toEqual([])
   })

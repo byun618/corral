@@ -48,7 +48,10 @@ export function ContextMenu<A extends string>({
   className = '',
   above = false,
   toggleSelector,
+  initialSub,
 }: {
+  /** 열 때 펼쳐 둘 서브메뉴의 부모 action — 그 하위 첫 행이 강조돼 바로 화살표·Enter 로 고른다(작업 화면 글자 키 S·P·D, CORR-31 C4). */
+  initialSub?: A
   /** 메뉴를 여닫는 단추 — 그 위 mousedown 은 바깥 닫기에서 빼고 단추의 click 토글에 맡긴다(닫고 곧바로 다시 여는 것을 막는다). */
   toggleSelector?: string
   /** 점 위로 연다(하단 바 ? 메뉴 — 198 `side="top"`). */
@@ -65,10 +68,12 @@ export function ContextMenu<A extends string>({
   const rootRef = useRef<HTMLDivElement | null>(null)
   const subRef = useRef<HTMLDivElement | null>(null)
   const [position, setPosition] = useState({ left: x, top: y })
-  const [active, setActive] = useState<number | null>(null)
+  const initialIndex = initialSub === undefined ? -1 : entries.findIndex((entry) => entry.kind === 'item' && entry.action === initialSub && entry.disabled !== true && entry.submenu !== undefined)
+  const initialEntry = initialIndex < 0 ? undefined : entries[initialIndex]
+  const [active, setActive] = useState<number | null>(initialIndex < 0 ? null : initialIndex)
   /** 열린 서브메뉴의 부모 항목 index · 서브메뉴 안 강조 index(null = 부모에 머묾). */
-  const [subOpen, setSubOpen] = useState<number | null>(null)
-  const [subActive, setSubActive] = useState<number | null>(null)
+  const [subOpen, setSubOpen] = useState<number | null>(initialIndex < 0 ? null : initialIndex)
+  const [subActive, setSubActive] = useState<number | null>(initialEntry?.kind === 'item' && initialEntry.submenu !== undefined ? initialEntry.submenu.findIndex(isSelectable) : null)
   const [subPosition, setSubPosition] = useState<{ left: number; top: number } | null>(null)
   const close = useCallback(() => onClose(), [onClose])
   useMenuBus({ open: true, close })

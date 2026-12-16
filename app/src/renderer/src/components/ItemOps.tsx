@@ -6,6 +6,7 @@ import type { ItemOpsModel } from '../hooks/useItemOps.js'
 import { resolutionMenu } from '../item-ops-model.js'
 import { dueFromInput, dueInputValue } from '../task-detail-model.js'
 import { ContextMenu, clampToView } from './ContextMenu.js'
+import { WorkParentPicker } from './WorkParentPicker.js'
 
 export function ItemOpsLayer({ ops }: { ops: ItemOpsModel }): React.JSX.Element | null {
   const { surface } = ops
@@ -25,6 +26,15 @@ export function ItemOpsLayer({ ops }: { ops: ItemOpsModel }): React.JSX.Element 
         />,
         document.body,
       )
+    case 'parent': {
+      const choices = ops.parentChoices(surface.target)
+      return createPortal(
+        <ParentPickerAt key={surface.seq} x={x} y={y} onCancel={ops.close}>
+          <WorkParentPicker item={surface.target.item} candidates={choices.candidates} emptyReason={choices.emptyReason} onPick={(parentId) => ops.pickParent({ current: surface, parentId })} onClose={ops.close} />
+        </ParentPickerAt>,
+        document.body,
+      )
+    }
     case 'due':
       return createPortal(<DuePicker key={surface.seq} x={x} y={y} value={dueInputValue(surface.target.item.dueAt)} onCancel={ops.close} onCommit={(dueAt) => ops.commitDue({ current: surface, dueAt })} />, document.body)
     case 'menu':
@@ -38,6 +48,7 @@ export function ItemOpsLayer({ ops }: { ops: ItemOpsModel }): React.JSX.Element 
           x={x}
           y={y}
           entries={menu.entries}
+          initialSub={surface.kind === 'menu' ? (surface.sub ?? undefined) : undefined}
           attrs={{ 'data-item-menu': surface.kind === 'cell' ? `cell:${surface.field}` : surface.kind, 'data-item-menu-key': surface.target.item.key }}
           onClose={ops.close}
           onAction={(action) => ops.choose({ current: surface, action })}
@@ -105,6 +116,34 @@ function DuePicker({ x, y, value, onCommit, onCancel }: { x: number; y: number; 
         {value === '' ? null : <button type="button" className="tasks-due-btn" data-due-clear="" onClick={() => onCommit(null)}>지우기</button>}
         <button type="button" className="tasks-due-btn" data-due-cancel="" onClick={onCancel}>취소</button>
       </div>
+    </div>
+  )
+}
+
+/**
+ * 우클릭 「부모 바꾸기…」 의 피커 자리(CORR-31 C12) — 메뉴를 연 자리(카드 왼쪽 아래)에 띄우고 창 안으로 민다. 바깥 누름 = 고르지 않고 닫기.
+ * 검색·↑↓·Enter·Esc 는 `WorkParentPicker` 가 한다(상세 「부모」 칸과 같은 부품).
+ */
+function ParentPickerAt({ x, y, onCancel, children }: { x: number; y: number; onCancel: () => void; children: React.ReactNode }): React.JSX.Element {
+  const [position, setPosition] = useState({ left: x, top: y })
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const latest = useRef({ onCancel })
+  latest.current = { onCancel }
+  useLayoutEffect(() => {
+    const element = rootRef.current
+    if (element === null) return
+    setPosition(clampToView({ x, y, size: element.getBoundingClientRect(), view: { width: window.innerWidth, height: window.innerHeight } }))
+  }, [x, y])
+  useEffect(() => {
+    const onDown = (event: MouseEvent): void => {
+      if (!(event.target instanceof Node && rootRef.current?.contains(event.target) === true)) latest.current.onCancel()
+    }
+    window.addEventListener('mousedown', onDown, true)
+    return () => window.removeEventListener('mousedown', onDown, true)
+  }, [])
+  return (
+    <div ref={rootRef} className="tasks-parent-picker-at" data-item-parent-picker="" style={{ left: position.left, top: position.top }} onMouseDown={(event) => event.stopPropagation()}>
+      {children}
     </div>
   )
 }

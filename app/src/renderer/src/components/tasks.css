@@ -373,3 +373,25 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 .tasks-archived-note { padding: 16px; color: var(--fg-muted); }
 .tasks-archived-note.is-error { color: var(--st-error); }
 .tasks-archived-more { align-self: flex-start; margin: 8px 8px 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted); cursor: pointer; font-size: 12px; }
+
+/* --- 다중 선택 · 일괄 막대 · 키 안내 (CORR-31 C5·C6·C9) --- */
+/* 선택 표지는 상세 선택(is-selected 바탕)과 구별되는 강조 테두리 + 체크. 체크는 겹쳐 그려 리스트 열(머리·칸 x)을 밀지 않는다. */
+.tasks-card.is-multi-selected, .tasks-row.is-multi-selected { position: relative; box-shadow: inset 0 0 0 1px var(--accent); }
+.tasks-row.is-selected.is-multi-selected { box-shadow: inset 2px 0 0 var(--line-card-selected), inset 0 0 0 1px var(--accent); }
+.tasks-multi-check {
+  position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 3px; pointer-events: none;
+  background: var(--accent); color: var(--bg-surface); font-size: 9px; line-height: 12px; text-align: center;
+}
+.tasks-row .tasks-multi-check { top: 50%; left: 1px; transform: translateY(-50%); }
+.tasks-bulk { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 6px 12px; border-top: 1px solid var(--line); background: var(--bg-raised); }
+.tasks-bulk-line { display: flex; align-items: center; gap: 6px; }
+.tasks-bulk-count { margin-right: 6px; font-size: 12px; font-weight: 600; }
+.tasks-bulk-btn { height: 24px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; }
+.tasks-bulk-btn:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.tasks-bulk-btn.is-disabled { opacity: .45; cursor: not-allowed; }
+.tasks-bulk-reasons { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--fg-dim); font-size: 11px; }
+.tasks-keys { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 4px 12px; border-top: 1px solid var(--line); color: var(--fg-dim); font-size: 11px; }
+.tasks-keys kbd { margin-right: 4px; padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; font-family: var(--font-mono); font-size: 10px; }
+.tasks-keys-context { color: var(--fg); font-weight: 600; }
+.tasks-parent-picker-at { position: fixed; z-index: 60; }
+.tasks-parent-picker-at > .tasks-menu.work-parent-picker { position: relative; top: 0; }

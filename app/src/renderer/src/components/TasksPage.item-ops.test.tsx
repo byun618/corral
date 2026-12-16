@@ -1106,6 +1106,8 @@ describe('r1 E — 흐린 메뉴 항목은 키로도 실행되지 않는다', ()
     expect(subItem('완료').getAttribute('aria-disabled')).toBe('true')
     key(document, { key: 'ArrowDown' })
     key(document, { key: 'ArrowDown' })
+    // 흐린 「완료」 를 건너뛰고 처음 행으로 감긴다 — 키 표시가 흐린 행에 서지 않는다.
+    expect(qa('[data-context-submenu] [data-menu-action].is-active').map((entry) => entry.textContent)).toEqual(['✓ 할 일'])
     key(document, { key: 'Enter' })
     await settle()
     expect(writes()).toEqual([])

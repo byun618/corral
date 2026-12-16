@@ -205,6 +205,10 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       case 'final':
         toast(<div className="tasks-toast" data-toast="final">{notice.label}</div>, { duration: 6000 })
         return
+      case 'outside':
+        // 한 자리(id)를 다시 쓴다 — 바깥 변경 줄은 늘 하나, 다른 토스트(되돌리기)는 그대로(CORR-32 C10).
+        toast(<div className="tasks-toast" data-toast="outside">{notice.label}</div>, { id: 'tasks-outside', duration: 5000 })
+        return
     }
   }
   const page = useTasksPage({ open, detailShown: detailPanel.shown, repos, activeRepoRoot, notify, unreadPanes })

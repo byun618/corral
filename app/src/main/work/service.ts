@@ -603,6 +603,15 @@ export class WorkService {
     return this.deps.activity?.refresh({ eventKey, change }) ?? false
   }
 
+  /**
+   * 그 출처 연결들의 스페이스 목록을 다시 받는다(CORR-32 r1 B — 바깥 CLI·MCP 가 로컬 스페이스를 만들거나 바꾸거나 보관·지웠을 때).
+   * 받은 목록은 일반 요청과 같은 `settle` 로 들어가 설정 push 가 난다. 끝날 때까지 기다리는 약속을 준다(시험·호출자 순서용).
+   */
+  async refreshSpaces(sourceId: string): Promise<void> {
+    const ids = this.deps.store.get().connections.filter((row) => row.sourceId === sourceId).map((row) => row.id)
+    await Promise.all(ids.map((connectionId) => this.run({ connectionId, call: { op: 'listSpaces' }, announce: false })))
+  }
+
   /** 작업 하나의 corral 활동 기록(LIFE-602) — 오래된 것부터. 없는 연결이면 not_connected. */
   activity(input: unknown): WorkActivityResult {
     const query = readWorkActivityQuery(input)

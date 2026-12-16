@@ -13,6 +13,7 @@ import type { WorktreeWorkLink } from './work-link.js'
 import type { DictationEvent, DictationInsertResult, DictationPressKeys, DictationStartResult } from './dictation.js'
 import type { RelaunchAgentInput, StartAttemptView, StartSourceLink, StartWorkInput, StartWorkResult, StartWorkStatusQuery } from './work-start.js'
 import type { WorkActionResult, WorkActivityQuery, WorkActivityResult, WorkConnectionAddInput, WorkConnectionAddResult, WorkRequest, WorkResponse, WorkSettingsState } from './work.js'
+import type { LocalWorkChange } from './local-work.js'
 import type { FileListInput, FileListResult } from './file-list.js'
 import type { ContentSearchInput, ContentSearchResult } from './content-search.js'
 import type { ExplorerActionInput, ExplorerActionResult, ExplorerListResult, ExplorerPush } from './explorer.js'
@@ -1276,6 +1277,8 @@ export type CorralApi = {
   // --- 설정 › 작업 연결 (LIFE-600) — 토큰은 `addWorkConnection` 입력으로만 main 에 들어가고, 어떤 응답·push 에도 나오지 않는다(끝 4자만) ---
   getWorkSettings: () => Promise<WorkSettingsState | null>
   onWorkSettings: (listener: (state: WorkSettingsState) => void) => () => void
+  /** 로컬 저장소 변경 신호(CORR-32) — 성공한 쓰기 1건당 하나(자기 쓰기 포함, `origin` 으로 가른다). 해제 함수를 돌려준다. */
+  onWorkChange: (listener: (change: LocalWorkChange) => void) => () => void
   /** 연결 테스트 통과 뒤에만 저장한다. `replaceId` 면 그 연결의 토큰을 바꾼다. */
   addWorkConnection: (input: WorkConnectionAddInput) => Promise<WorkConnectionAddResult>
   testWorkConnection: (input: { connectionId: string }) => Promise<WorkActionResult>

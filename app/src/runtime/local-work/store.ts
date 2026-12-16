@@ -40,7 +40,7 @@ import {
   type WorkSpace,
   type WorkStatus,
 } from '../../shared/work.js'
-import { LOCAL_CAPABILITIES, LOCAL_SPACE_DESCRIPTION_MAX, localNameProblem, localSpaceProblem, normalizeLocalPrefix, readWorkLinkValue, takenMessage, workLinkIdentity } from '../../shared/local-work.js'
+import { LOCAL_CAPABILITIES, LOCAL_SPACE_DESCRIPTION_MAX, type LocalReach, localNameProblem, localSpaceProblem, normalizeLocalPrefix, readWorkLinkValue, takenMessage, workLinkIdentity } from '../../shared/local-work.js'
 import { isBusy, transaction } from './db.js'
 import { isRank, rankBetween } from './rank.js'
 
@@ -213,6 +213,71 @@ export class LocalWorkStore {
       return this.decide({ call, writeId })
     } catch (error) {
       return { ok: false, error: this.errorOf(error) }
+    }
+  }
+
+  /** 이 연결이 지금까지 바꾼 행 수(SQLite `total_changes()`) — 쓰기 앞뒤로 견줘 「실제로 바뀐 것이 있었나」 를 안다(CORR-32 r1 I). 메모리 값이다. */
+  changeCount(): number {
+    const row = this.db.prepare('SELECT total_changes() AS n').get()
+    return row === undefined ? 0 : integer({ row, column: 'n' })
+  }
+
+  /**
+   * 쓰기가 닿는 곳(CORR-32 변경 신호) — 쓰기 **전에** 읽는다: 지울 작업의 키·스페이스, 목록이 바뀔 다른 작업(옛·새 부모 · 관계 상대).
+   * 없는 작업·스페이스면 그 칸이 비고, 읽기 연산은 빈 값이다. 읽기만 한다 — 실패해도 쓰기를 막지 않게 부르는 쪽이 감싼다.
+   */
+  reach(call: WorkCall): LocalReach {
+    const none: LocalReach = { spaceKey: null, item: null, related: [] }
+    const of = ({ itemId, related = () => [] }: { itemId: string; related?: (item: ItemRow) => (string | null | undefined)[] }): LocalReach => {
+      const item = this.item(itemId)
+      if (item === null) return none
+      return { spaceKey: item.spaceId, item: { id: item.id, key: this.keyOf(item) }, related: [...new Set(related(item).filter((id): id is string => typeof id === 'string' && id !== item.id))] }
+    }
+    switch (call.op) {
+      // 칸·상태·종류·배치·순서 — 그 작업의 부모도 닿는다(부모 상세의 자식 목록·진행 수, CORR-32 r1 A).
+      case 'changeStatus':
+      case 'updateItem':
+      case 'setPlacement':
+      case 'changeKind':
+      case 'reorder':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId] })
+      case 'addComment':
+      case 'updateComment':
+      case 'deleteComment':
+      case 'saveWorkLink':
+      case 'removeWorkLink':
+        return of({ itemId: call.itemId })
+      case 'setParent':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId, call.parentId] })
+      case 'addRelation':
+        return of({ itemId: call.itemId, related: () => [this.itemByKey(call.otherKey)?.id] })
+      case 'removeRelation':
+        return of({ itemId: call.itemId, related: (item) => [this.relationsOf(item).find((relation) => relation.id === call.relationId)?.other.id] })
+      case 'archiveItem':
+      case 'unarchiveItem':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId] })
+      case 'deleteItem':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId, ...this.relationsOf(item).map((relation) => relation.other.id)] })
+      case 'createItem':
+        return { spaceKey: this.spaceOf(call.spaceKey)?.id ?? call.spaceKey, item: null, related: call.parentId === null ? [] : [call.parentId] }
+      case 'updateSpace':
+      case 'archiveSpace':
+      case 'unarchiveSpace':
+      case 'deleteSpace':
+        return { ...none, spaceKey: call.spaceKey }
+      case 'createSpace':
+      case 'listSpaces':
+      case 'listStatuses':
+      case 'listItems':
+      case 'getItem':
+      case 'findByKey':
+      case 'listTransitions':
+      case 'listChildren':
+      case 'getCreateMeta':
+      case 'listHistory':
+      case 'searchItems':
+      case 'listComments':
+        return none
     }
   }
 
@@ -781,7 +846,8 @@ export class LocalWorkStore {
     if (this.item(itemId) === null) return rejected('없는 작업입니다.')
     transaction({ db: this.db, run: () => {
       if (this.commentOf({ itemId, commentId }) === null) throw new Refusal(fail({ kind: 'rejected', message: COMMENT_MISSING }))
-      this.db.prepare('UPDATE comments SET body = ? WHERE id = ? AND item_id = ?').run(body, commentId, itemId)
+      // 같은 본문이면 행을 건드리지 않는다 — 값은 같고 `total_changes()` 가 세지 않아 변경 신호가 `changed: false`(CORR-32 r2 S).
+      this.db.prepare('UPDATE comments SET body = ? WHERE id = ? AND item_id = ? AND body IS NOT ?').run(body, commentId, itemId, body)
     } })
     const updated = this.commentOf({ itemId, commentId })
     return updated === null ? rejected(COMMENT_MISSING) : { ok: true, result: { op: 'updateComment', comment: updated } }
@@ -806,9 +872,10 @@ export class LocalWorkStore {
         this.db.prepare('DELETE FROM work_links WHERE item_id = ? AND identity = ?').run(item.id, identity)
         return
       }
-      // 같은 링크 재저장 = 한 행(링크·repo 를 덮고 처음 저장 시각은 둔다).
+      // 같은 링크 재저장 = 한 행(링크·repo 를 덮고 처음 저장 시각은 둔다). 링크·repo 가 같으면 행을 건드리지 않는다(CORR-32 r2 S).
       this.db.prepare(`INSERT INTO work_links (id, item_id, identity, link, machine, repo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (item_id, identity) DO UPDATE SET link = excluded.link, repo = excluded.repo`)
+        ON CONFLICT (item_id, identity) DO UPDATE SET link = excluded.link, repo = excluded.repo
+        WHERE work_links.link IS NOT excluded.link OR work_links.repo IS NOT excluded.repo`)
         .run(randomUUID(), item.id, identity, JSON.stringify(call.link), call.machine.trim(), call.repo, this.now())
     } })
     return { ok: true, result: { op: call.op, workLinks: this.workLinksOf(item.id) } }
@@ -875,8 +942,10 @@ export class LocalWorkStore {
     transaction({ db: this.db, run: () => {
       const space = this.spaceOf(call.spaceKey)
       if (space === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 스페이스입니다.' }))
-      if (name !== undefined) this.db.prepare('UPDATE spaces SET name = ? WHERE id = ?').run(name, space.id)
-      if (description !== undefined) this.db.prepare('UPDATE spaces SET description = ? WHERE id = ?').run(description === '' ? null : description, space.id)
+      // 같은 값이면 행을 건드리지 않는다(CORR-32 r2 S — 위 `updateComment` 와 같은 까닭).
+      if (name !== undefined) this.db.prepare('UPDATE spaces SET name = ? WHERE id = ? AND name IS NOT ?').run(name, space.id, name)
+      const stored = description === '' ? null : description
+      if (stored !== undefined) this.db.prepare('UPDATE spaces SET description = ? WHERE id = ? AND description IS NOT ?').run(stored, space.id, stored)
     } })
     const after = this.spaceOf(call.spaceKey)
     return after === null ? rejected('없는 스페이스입니다.') : { ok: true, result: { op: 'updateSpace', space: this.workSpace(after) } }

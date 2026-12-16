@@ -328,6 +328,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
    * 신호 도착 시각으로 둔다(실패한 쓰기를 보낸 시각이 아니라) — 그 쓰기가 아직 답이 없던 동안 시작한 읽기·쓰기도 그 쓰기가 적용되기 전 값을 봤을 수 있다.
    */
   const fenceRef = useRef(0)
+  /**
+   * 바깥 변경 표지(CORR-32 R4 2행) — 이 작업에 닿은 바깥 신호를 받은 시각(`at`, 이 파일의 시계)과 그 뒤 다시 읽기를 낸 시각(`asked`).
+   * 그 신호 뒤에 시작한 단건 읽기가 `acceptItem` 으로 받아지면 걷힌다. 쓰기 진행·줄 서기·단건 읽기 중에는 읽지 않고 둔다 — 풀리는 렌더마다 본다.
+   */
+  const liveDueRef = useRef<{ session: number; at: number; asked: number; comments: boolean; children: boolean } | null>(null)
   /** 첫 읽기 체인이 단건에서 실패한 출발점(LIFE-632 R5-C) — 그 뒤 다른 길(보드 확정·재조회)로 정본을 받으면 부가 읽기를 그 출발점으로 이어 시작한다. */
   const extrasDueRef = useRef<Origin | null>(null)
   /**
@@ -498,6 +503,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
    */
   const acceptItem = useCallback(({ value, stamp }: { value: WorkItem; stamp: number }): WorkItem | null => {
     if (stamp <= baseStampRef.current || stamp <= fenceRef.current) return null
+    // 바깥 변경 표지(CORR-32) — 그 신호 **뒤에 시작한** 읽기가 받아졌으면 걷는다(R4 2행).
+    if (liveDueRef.current !== null && stamp > liveDueRef.current.at) liveDueRef.current = null
     baseStampRef.current = stamp
     confirmedRef.current = stamp
     setUnconfirmed(false)
@@ -533,17 +540,16 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     if (response !== null && response.ok && response.result.op === 'findByKey' && (response.result.item === null || response.result.item.id !== origin.target.itemId)) setGone(message)
   }, [read])
 
+  /** 단건 다시 읽기의 몸 — 시작 시각으로 받는다(`acceptItem`). 받은 값(버려졌으면 null)을 돌려준다. */
+  const readItem = useCallback(async (origin: Origin): Promise<WorkItem | null> => {
+    const stamp = tick()
+    const response = await read({ key: 'refresh', call: { op: 'getItem', itemId: origin.target.itemId }, origin })
+    if (response !== null && !response.ok && response.error.kind === 'rejected') void confirmGone({ origin, message: response.error.message })
+    if (response === null || !response.ok || response.result.op !== 'getItem') return null
+    return acceptItem({ value: response.result.item, stamp })
+  }, [read, acceptItem, tick, confirmGone])
   /** 단건 다시 읽기 — 진행 중으로 센다(직렬화). 받은 값(버려졌으면 null)을 돌려준다. */
-  const refreshItem = useCallback((origin: Origin): Promise<WorkItem | null> => tracked({
-    origin,
-    run: async () => {
-      const stamp = tick()
-      const response = await read({ key: 'refresh', call: { op: 'getItem', itemId: origin.target.itemId }, origin })
-      if (response !== null && !response.ok && response.error.kind === 'rejected') void confirmGone({ origin, message: response.error.message })
-      if (response === null || !response.ok || response.result.op !== 'getItem') return null
-      return acceptItem({ value: response.result.item, stamp })
-    },
-  }), [read, acceptItem, tick, tracked, confirmGone])
+  const refreshItem = useCallback((origin: Origin): Promise<WorkItem | null> => tracked({ origin, run: () => readItem(origin) }), [readItem, tracked])
 
   /** 순서 가드 뒤 정본 다시 받기(R3-A) — `refreshItem` 과 같되 실패를 상세 오류로 남긴다(「다시 시도」). 받으면 `acceptItem` 이 미확인을 푼다. */
   const reconcile = useCallback((origin: Origin): Promise<void> => tracked({
@@ -604,18 +610,24 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
 
   /** 부모 경로를 지은 회차·부모 — base 의 부모가 바뀌면(상세·다른 곳의 부모 바꾸기 — CORR-18 C1) 경로를 다시 짓는다. */
   const parentsOfRef = useRef<{ session: number; parentId: string | null } | null>(null)
-  /** 부모 경로 — 가장 가까운 조상부터. 보드 자료에 있으면 그것, 없으면 단건으로(최대 5). 단계마다 출발 회차를 다시 본다. */
-  const loadParents = useCallback(async ({ start, origin }: { start: WorkItem; origin: Origin }): Promise<void> => {
+  /**
+   * 부모 경로 — 가장 가까운 조상부터. 보드 자료에 있으면 그것, 없으면 단건으로(최대 5). 단계마다 출발 회차를 다시 본다.
+   * `fresh` — 보드 자료를 믿지 않고 단건으로(바깥에서 조상이 바뀐 신호 — 보드가 아직 옛 값일 수 있다, CORR-32 r1 A).
+   * 게이트가 버린 읽기(`null` — 같은 단계의 더 뒤 읽기가 있다)는 「부모 없음」 이 아니다 — 이 회차를 버리고 지금 경로를 둔다(뒤 읽기가 짓는다, r2 L).
+   * `fresh` 회차는 실패한 읽기도 같다 — 바깥 신호 하나 때문에 그려 둔 경로를 줄이지 않는다.
+   */
+  const loadParents = useCallback(async ({ start, origin, fresh = false }: { start: WorkItem; origin: Origin; fresh?: boolean }): Promise<void> => {
     parentsOfRef.current = { session: origin.session, parentId: start.parentId }
     const chain: ParentRef[] = []
     let parentId = start.parentId
     for (let depth = 0; depth < 5 && parentId !== null; depth += 1) {
       if (!alive(origin.session)) return
-      const known = page.rows.find((row) => row.space.connectionId === origin.target.connectionId && row.item.id === parentId)?.item ?? null
+      const known = fresh ? null : page.rows.find((row) => row.space.connectionId === origin.target.connectionId && row.item.id === parentId)?.item ?? null
       let parent = known
       if (parent === null) {
         const response = await read({ key: `parent${depth}`, call: { op: 'getItem', itemId: parentId }, origin })
-        parent = response !== null && response.ok && response.result.op === 'getItem' ? response.result.item : null
+        if (response === null || (fresh && !(response.ok && response.result.op === 'getItem'))) return
+        parent = response.ok && response.result.op === 'getItem' ? response.result.item : null
       }
       if (parent === null) break
       chain.push({ id: parent.id, key: parent.key, title: parent.title, kindKey: parent.kind.key })
@@ -1000,6 +1012,55 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       break
     }
   }, [holding, blocked, queueSeen, base])
+
+  // 바깥 변경 신호(CORR-32) — 이 작업에 닿은 것(작업 자신 · 목록이 바뀐 부모·관계 상대)만 표지로 세운다. 닫힌 상세는 다시 열 때 첫 읽기가 맡는다.
+  // 조상(부모 경로의 작업)에 닿은 신호는 부모 경로만 단건으로 다시 짓는다(r1 A) — 이 작업의 단건은 읽지 않는다(C7).
+  const liveSeenRef = useRef(page.live.seq)
+  const [, setLiveRound] = useState(0)
+  /** 진행 중인 바깥 다시 읽기 수(r1 F) — 쓰기 막힘(`reading`·`blocked`)에 넣지 않는다: 편집 중 칸의 입력·저장을 막지 않고, 그 사이 시작한 쓰기는 판 비교(충돌 배너)와
+   *  읽기 시각 가드(`acceptItem` — 쓰기 시작이 base 시각을 올려 그 전에 시작한 이 읽기를 버린다)가 맡는다. 이 hook 의 바깥 읽기끼리만 직렬화한다. */
+  const liveReadsRef = useRef(0)
+  useEffect(() => {
+    const fresh = page.live.entries.filter((entry) => entry.seq > liveSeenRef.current)
+    liveSeenRef.current = page.live.seq
+    if (!open || target === null) return
+    const start = baseRef.current
+    // 조상 = 그려 둔 경로 + 지금 base 의 부모 — 경로가 (실패 등으로) 비어 있어도 부모 신호면 다시 짓는다(r2 L).
+    const ancestors = new Set([...parents.map((parent) => parent.id), ...(start === null || start.parentId === null ? [] : [start.parentId])])
+    if (here !== null && start !== null && fresh.some((entry) => entry.connectionId === target.connectionId && entry.change.item !== null && ancestors.has(entry.change.item.id))) void loadParents({ start, origin: here, fresh: true })
+    const hits = fresh.filter((entry) => entry.connectionId === target.connectionId && (entry.change.item?.id === target.itemId || entry.change.related.includes(target.itemId)))
+    if (hits.length === 0) return
+    const kept = liveDueRef.current?.session === session ? liveDueRef.current : null
+    liveDueRef.current = {
+      session,
+      at: tick(),
+      asked: kept?.asked ?? 0,
+      comments: (kept?.comments ?? false) || hits.some((entry) => entry.change.op === 'addComment' || entry.change.op === 'updateComment' || entry.change.op === 'deleteComment'),
+      children: (kept?.children ?? false) || hits.some((entry) => entry.change.related.includes(target.itemId)),
+    }
+    setLiveRound((value) => value + 1)
+  }, [page.live])
+
+  // 표지 적용 — 줄 보내기 effect 뒤에 둔다(같은 렌더에 줄의 맨 앞이 나갔으면 그 쓰기가 진행 중이다). 의존 없이 렌더마다 본다:
+  // 이 작업의 쓰기 진행(`holding`·보낸 쓰기)·줄 서기·단건 읽기가 모두 풀린 렌더에서 다음 요청 없이 단건(+연산별 코멘트·자식·활동)을 다시 읽는다.
+  // 신호 뒤 이미 한 번 냈으면(`asked > at`) 다시 내지 않는다 — 그 읽기가 실패·밀렸으면 다음 신호까지 둔다(돌지 않게).
+  useEffect(() => {
+    const due = liveDueRef.current
+    if (due === null) return
+    if (!open || here === null || due.session !== session) { liveDueRef.current = null; return }
+    if (due.asked > due.at) return
+    if (holdingRef.current || inflightOf(session) > 0 || queueRef.current.length > 0 || (readsRef.current.get(session) ?? 0) + liveReadsRef.current > 0) return
+    due.asked = tick()
+    liveReadsRef.current += 1
+    void readItem(here).then((taken) => {
+      // 받아지지 않았고(실패·버림) 그 사이 base 시각이 올랐다(쓰기 시작 — 읽기 시각 가드가 이 읽기를 버렸다) → 표지를 다시 「낼 수 있음」 으로:
+      // 그 쓰기가 풀린 렌더에서 한 번 더 읽는다(r2 M). base 시각이 오르는 일(새 쓰기) 없이는 다시 서지 않으니 돌지 않는다 — 실패만이면 그대로 둔다(G).
+      if (taken === null && liveDueRef.current === due && baseStampRef.current > due.asked) due.asked = 0
+    }).finally(() => { liveReadsRef.current -= 1; setLiveRound((value) => value + 1) })
+    void refreshActivity(here)
+    if (due.comments) void refreshComments(here)
+    if (due.children) void refreshChildren(here)
+  })
 
   /** 확정까지 기다린다 — 늦은 쓰기는 그 약속을, 아니면 그대로. 입력 정리는 이 결과로만 한다. */
   const finalOf = useCallback((outcome: DetailOutcome): Promise<DetailFinal> => (outcome.kind === 'late' ? outcome.settled : Promise.resolve(outcome)), [])

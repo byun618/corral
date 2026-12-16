@@ -81,7 +81,7 @@ let closes: number
 let refuse: Map<string, string>
 /** 붙들 쓰기 — `${op}:${itemId}`. 풀기는 `release(열쇠)`. 늦음(30초)·잠금 장면을 만든다. */
 let hold: Set<string>
-let held: Map<string, () => void>
+let held: Map<string, (odd: boolean) => void>
 /** 설정 알림 받는 쪽 — 시험이 연결 상태·세대를 바꿔 보낸다(키 없이 다시 읽기·연결 막힘). */
 let pushSettings: ((value: WorkSettingsState) => void) | null
 /** 설정의 연결 능력을 null(아직 모름)로 — r1 A. */
@@ -197,7 +197,7 @@ beforeEach(() => {
       const heldKey = 'itemId' in request.call ? `${request.call.op}:${request.call.itemId}` : ''
       if (!hold.has(heldKey)) return Promise.resolve(answer(request))
       hold.delete(heldKey)
-      return new Promise<WorkResponse>((resolve) => { held.set(heldKey, () => resolve(answer(request))) })
+      return new Promise<WorkResponse>((resolve) => { held.set(heldKey, (odd) => resolve(odd ? oddOf(answer(request)) : answer(request))) })
     },
     workActivity: async () => ({ records: [] }),
     startWork: async () => null,
@@ -220,11 +220,16 @@ async function republish(): Promise<void> {
   act(() => listener(settingsOf()))
   await settle()
 }
-function release(heldKey: string): void {
+/** `odd` = 성공이지만 모양이 다른 답(다른 작업의 결과) — 단건 경로가 알림 없이 끝나는 갈래(r2 M). */
+function release(heldKey: string, odd = false): void {
   const resolve = held.get(heldKey)
   if (resolve === undefined) throw new Error(`붙든 요청 없음: ${heldKey}`)
   held.delete(heldKey)
-  resolve()
+  resolve(odd)
+}
+function oddOf(response: WorkResponse): WorkResponse {
+  if (!response.ok || response.result.op !== 'changeStatus') return response
+  return { ...response, result: { ...response.result, item: { ...response.result.item, id: 'elsewhere' } } }
 }
 const settle = async (rounds = 8): Promise<void> => {
   for (let index = 0; index < rounds; index += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
@@ -1505,6 +1510,31 @@ describe('r2 L·M·N — 결과 모름 · 되돌리기 확인 지연 · 보관 �
     click(undoOf('늦게 확인'))
     await settle()
     expect(statusWrites()).toEqual(['i3>todo'])
+  })
+
+  it('M 첫 일괄 — 늦은 성공의 응답 모양이 다름 = 후속 토스트 「늦게 확인 — 1건 결과 확인 못 함」 · 양성 대조(같은 모양이면 늦은 성공)', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    hold.add('changeStatus:i3')
+    toastCalls.length = 0
+    await pastDelay(() => {
+      click(el('[data-bulk-action="status"]'))
+      click(bulkMenuItem('개발 중'))
+    })
+    release('changeStatus:i3', true)
+    await settle()
+    expect(toastCalls).toEqual(['1건 상태 → 개발 중 · 1건 확인 지연되돌리기', '늦게 확인 — 1건 결과 확인 못 함'])
+    click(el('[data-bulk-clear]'))
+    pick(['K-2'])
+    hold.add('changeStatus:i2')
+    toastCalls.length = 0
+    await pastDelay(() => {
+      click(el('[data-bulk-action="status"]'))
+      click(bulkMenuItem('할 일'))
+    })
+    release('changeStatus:i2')
+    await settle()
+    expect(toastCalls).toEqual(['1건 확인 지연', '늦게 확인 — 1건 상태 → 할 일되돌리기'])
   })
 
   it('N③ 보관 되돌리기 때 연결 쓰기 막힘 = 대상마다 건너뜀(쓰기 0) · 수를 알린다', async () => {

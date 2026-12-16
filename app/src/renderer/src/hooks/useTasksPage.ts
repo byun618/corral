@@ -38,7 +38,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { RepoRow } from '../../../shared/types.js'
-import { WORK_SEARCH_SPACES_MAX, type WorkCall, type WorkError, type WorkItem, type WorkResolutionChoice, type WorkResponse, type WorkResult, type WorkSettingsState, type WorkStatus } from '../../../shared/work.js'
+import { WORK_FILTER_RESULT_MAX, WORK_SEARCH_SPACES_MAX, type WorkCall, type WorkError, type WorkItem, type WorkListFilter, type WorkResolutionChoice, type WorkResponse, type WorkResult, type WorkSettingsState, type WorkStatus } from '../../../shared/work.js'
 import {
   DEFAULT_TASKS_PREFS,
   LatestGate,
@@ -65,6 +65,7 @@ import {
   type TasksSpace,
 } from '../tasks-model.js'
 import { linkedTrees, workingFromLinks } from '../work-links-model.js'
+import { serverBlocks, serverFilterOf, shownData, spaceUid, type ServerResult, type ServerSpec } from '../server-filter-model.js'
 import { nextWorkStamp } from '../work-clock.js'
 import { useWorkLive } from './useWorkLive.js'
 
@@ -344,6 +345,14 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   const [spaceFetch, setSpaceFetch] = useState<ReadonlyMap<string, SpaceFetch>>(new Map())
   const loadRef = useRef(load)
   loadRef.current = load
+  /**
+   * 서버 필터 결과(CORR-33) — 스페이스(`연결::스페이스`)마다. 받아 둔 목록(`load`)과 따로 둔다(R2 — 필터를 끄면 요청 없이 받아 둔 목록이 돌아온다).
+   * 상태 표(01-criteria R4): 필터가 켜지거나 바뀌면 「찾는 중」 + 디바운스 뒤 요청 · 받아들여진 답(gate 통과 + 그 답의 필터 = 지금 필터)만 결과로 쓴다 ·
+   * 끄면 지운다(날아가는 답은 gate·필터 대조가 버린다) · 바깥 신호·쓰기 뒤의 조용한 다시 읽기는 그 신호 **뒤에 시작한** 읽기다(시작할 때 지금 필터를 다시 읽는다).
+   */
+  const [server, setServer] = useState<ReadonlyMap<string, ServerResult>>(new Map())
+  const serverRef = useRef(server)
+  serverRef.current = server
   const overrides = useRef<Override[]>([])
   const writeSeq = useRef(0)
   /** 확인 안 된 쓰기 — 카드(uid)마다 하나. 있으면 그 카드의 끌기·되돌리기는 잠긴다(R2-A). */
@@ -580,6 +589,18 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     }))
   }, [currentGeneration])
 
+  /**
+   * 그 작업이 든 목록 — 받아 둔 목록에 있으면 그것, 없고 서버 필터 결과에 있으면 그것(CORR-33 C13 — 결과에만 있는 행도 쓰기 전 값·순서를 안다). 둘 다 없으면 null.
+   * refs 만 읽는다(쓰기 콜백이 첫 렌더의 함수를 들고 있어도 지금 값을 본다).
+   */
+  const listedItems = ({ connectionId, spaceKey, itemId }: { connectionId: string; spaceKey: string; itemId: string }): WorkItem[] | null => {
+    const base = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)?.items
+    if (base?.some((item) => item.id === itemId) === true) return base
+    const result = serverRef.current.get(spaceUid({ connectionId, spaceKey }))
+    if (result?.phase === 'ready' && result.items.some((item) => item.id === itemId)) return result.items
+    return base ?? null
+  }
+
   /** 그 카드의 가장 나중 쓰기인가(카드에 묶이지 않은 변경은 늘 참). */
   const isLatest = (entry: Override): boolean => {
     const lane = writeLane.current.get(entry)
@@ -634,8 +655,90 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     const entry: Override = { seq: writeSeq.current, connectionId, generation: currentGeneration(connectionId), spaceKey, apply }
     overrides.current.push(entry)
     setLoad((value) => ({ ...value, data: value.data.map((data) => (data.connectionId === connectionId && data.spaceKey === spaceKey ? { ...data, items: apply(data.items) } : data)) }))
+    // 서버 필터 결과 행에도 같은 변경(CORR-33 C13 — 받아 둔 행과 같은 낙관·확정·원복 규칙).
+    const uid = spaceUid({ connectionId, spaceKey })
+    setServer((current) => {
+      const result = current.get(uid)
+      return result?.phase === 'ready' ? new Map(current).set(uid, { ...result, items: apply(result.items) }) : current
+    })
     return entry
   }, [])
+
+  // --- 서버 필터 (CORR-33) ---
+  /** 스페이스마다 보낼 서버 필터 — 키·질의 모양이 아닌 검색어(본문 검색) · 「아래 전체」 루트. 능력이 막힌 연결은 없다(받아 둔 목록을 글·직계로 거른다). */
+  const specs = useMemo((): ServerSpec[] => {
+    if (settings === null) return []
+    return targets.flatMap((target) => {
+      const filter = serverFilterOf({ settings, connectionId: target.connectionId, query, filters: prefs.filters })
+      if (filter === null) return []
+      const uid = spaceUid(target)
+      return [{ uid, connectionId: target.connectionId, spaceKey: target.spaceKey, filter, key: `${uid}#${generationOf(target.connectionId)}#${filter.rootId ?? ''}#${filter.text ?? ''}` }]
+    })
+  }, [settings, targets, query, prefs.filters])
+  const specsRef = useRef(specs)
+  specsRef.current = specs
+  const specsId = specs.map((spec) => spec.key).join('|')
+
+  /**
+   * 서버 필터 결과 읽기 — 같은 필터로 커서를 따라 결과 상한(`WORK_FILTER_RESULT_MAX`)까지. 답은 gate(그 스페이스의 마지막 읽기) + 지금 필터와 같을 때만 쓴다.
+   * 쓰기 전에 그 읽기 **뒤에** 화면에 쓴 변경과 확인 안 된 쓰기를 다시 적용한다(목록 다시 받기와 같은 규칙 — 늦은 답이 그 뒤 낙관 값을 덮지 않는다).
+   * `quiet` = 지금 보이는 결과를 둔 채 다시 읽는다(바깥 신호·쓰기 뒤) — 실패하면 보이던 결과를 그대로 둔다(받아 둔 목록의 조용한 다시 읽기와 같다).
+   */
+  const readServer = useCallback(async ({ spec, quiet }: { spec: ServerSpec; quiet: boolean }): Promise<void> => {
+    const token = gate.issue(`filter:${spec.uid}`)
+    const startSeq = writeSeq.current
+    const items: WorkItem[] = []
+    let cursor: string | null = null
+    let truncated = false
+    let error: WorkError | null = null
+    for (let page = 0; page < 100; page += 1) {
+      const response = await request({ requestId: `${token}/${page}`, connectionId: spec.connectionId, call: { op: 'listItems', spaceKey: spec.spaceKey, cursor, filter: spec.filter } })
+      if (!response.ok) { error = response.error; break }
+      if (response.result.op !== 'listItems') { error = { kind: 'invalid_response', message: '출처 응답 모양이 다릅니다.', status: null }; break }
+      const known = new Set(items.map((item) => item.id))
+      items.push(...response.result.items.filter((item) => !known.has(item.id)))
+      truncated ||= response.result.truncated
+      cursor = response.result.nextCursor
+      if (cursor === null || items.length >= WORK_FILTER_RESULT_MAX) break
+    }
+    if (!gate.accepts({ key: `filter:${spec.uid}`, requestId: token })) return
+    // 적용 시점 확인(R4) — 그 스페이스의 지금 필터(검색어·루트·세대)가 이 읽기의 필터인가. 아니면 버린다(지금 필터의 읽기가 표지를 지운다).
+    if (!specsRef.current.some((entry) => entry.key === spec.key)) return
+    if (error !== null) {
+      const failed = error
+      setServer((current) => (quiet && current.get(spec.uid)?.phase === 'ready' ? current : new Map(current).set(spec.uid, { key: spec.key, phase: 'error', error: failed })))
+      return
+    }
+    const later = overrides.current.filter((entry) => entry.seq > startSeq)
+    const unsettled = [...pendingWrites.current.values(), ...lagging.current].filter((entry) => entry.seq <= startSeq && isLatest(entry))
+    const replayed = [...unsettled, ...later]
+      .filter((entry) => entry.connectionId === spec.connectionId && entry.spaceKey === spec.spaceKey && entry.generation === currentGeneration(entry.connectionId))
+      .sort((a, b) => a.seq - b.seq)
+      .reduce((current, entry) => entry.apply(current), items.slice(0, WORK_FILTER_RESULT_MAX))
+    setServer((current) => new Map(current).set(spec.uid, { key: spec.key, phase: 'ready', items: replayed, partial: cursor !== null || truncated }))
+  }, [gate, currentGeneration])
+  const readServerRef = useRef(readServer)
+  readServerRef.current = readServer
+
+  // 필터가 켜지거나 바뀌면 그 스페이스를 「찾는 중」 으로 두고 입력이 멈춘 뒤 읽는다. 꺼진 스페이스는 결과를 지운다(받아 둔 목록이 곧바로 보인다 — 요청 없음).
+  useEffect(() => {
+    const wanted = new Map(specs.map((spec) => [spec.uid, spec]))
+    for (const uid of serverRef.current.keys()) if (wanted.get(uid)?.key !== serverRef.current.get(uid)?.key) gate.invalidate(`filter:${uid}`)
+    setServer((current) => {
+      const next = new Map<string, ServerResult>()
+      for (const spec of specs) {
+        const kept = current.get(spec.uid)
+        next.set(spec.uid, kept !== undefined && kept.key === spec.key ? kept : { key: spec.key, phase: 'loading' })
+      }
+      return next
+    })
+    if (!open) return
+    // 새 필터 + 아직 결과가 없는 필터(앞 실행의 디바운스는 정리 때 취소됐다 — 닫혀 있던 동안 켠 필터 포함).
+    const fresh = specs.filter((spec) => { const known = serverRef.current.get(spec.uid); return known === undefined || known.key !== spec.key || known.phase === 'loading' })
+    if (fresh.length === 0) return
+    const timer = setTimeout(() => { for (const spec of fresh) void readServerRef.current({ spec, quiet: false }) }, SEARCH_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [open, specsId])
 
   /**
    * 목록 다시 받기 — 돌려주는 값 = 이번에 **실제로 받아 화면에 쓴** (연결, 스페이스) 열쇠(`연결::스페이스`). 실패한 대상·버려진 응답(겹친 재조회·세대 바뀜)은 없다.
@@ -644,6 +747,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   const reload = useCallback(async ({ quiet, only }: { quiet: boolean; only?: ReadonlySet<string> }): Promise<string[]> => {
     if (space === null) { setLoad(EMPTY_LOAD); return [] }
     const id = spaceId(space)
+    // 서버 필터 스페이스는 그 결과도 조용히 다시 읽는다(CORR-33 C12 — 바깥 신호·쓰기 뒤·다시 열기). 이 읽기는 지금 시작하므로 그 전 신호를 다 본다.
+    if (quiet) for (const spec of specsRef.current) if (only === undefined || only.has(spec.uid)) void readServerRef.current({ spec, quiet: true })
     gate.invalidate('more')
     const token = gate.issue('load')
     loadsInFlight.current.add(token)
@@ -748,7 +853,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
 
   const loadMore = useCallback(async () => {
     const current = loadRef.current
-    const target = current.data.find((entry) => entry.nextCursor !== null)
+    // 서버 필터 결과를 그리는 스페이스는 받아 둔 쪽을 더 받지 않는다(그 스페이스 행은 결과다 — CORR-33).
+    const target = current.data.find((entry) => entry.nextCursor !== null && serverRef.current.get(spaceUid(entry))?.phase !== 'ready')
     if (target === undefined || target.nextCursor === null || current.loadingMore) return
     const spaceAt = current.spaceId
     setLoad((value) => ({ ...value, loadingMore: true }))
@@ -928,7 +1034,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       say({ kind: 'failed', message: `${row.item.key} — ${DETAIL_READING}입니다. 받은 뒤 다시 하세요.` })
       return
     }
-    const before = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)?.items ?? [row.item]
+    const before = listedItems({ connectionId, spaceKey, itemId: row.item.id }) ?? [row.item]
     // 겹친 쓰기가 없으면 이 카드의 지금 값은 출처가 마지막으로 인정한 값(또는 마지막 재조회 값)이다 — 되돌리기·원복은 이 값으로.
     // 30초 늦음으로 잠금이 풀린 뒤 겹친 쓰기면 미확인 의도일 수 있다 — 되돌리기는 확정 때 `unsureBase()` 가 걸러 낸다(R1-B).
     const original = before.find((item) => item.id === row.item.id) ?? row.item
@@ -1087,7 +1193,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     const say = sink ?? notify
     const uid = itemUid({ connectionId, itemId })
     if (pendingWrites.current.has(uid)) return { kind: 'busy' }
-    const listed = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)?.items.find((item) => item.id === itemId) ?? null
+    const listed = listedItems({ connectionId, spaceKey, itemId })?.find((item) => item.id === itemId) ?? null
     let written: Override
     if (optimistic !== null && listed !== null) {
       written = patch({ connectionId, spaceKey, apply: (items) => items.map((item) => (item.id === itemId ? optimistic(item) : item)) })
@@ -1263,6 +1369,30 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   }, [reload])
 
   const rows = useMemo(() => rowsOf(load.spaceId === (space === null ? null : spaceId(space)) ? load.data : []), [load, space])
+  // 화면에 그릴 자료(CORR-33) — 받은 서버 필터 결과가 있는 스페이스만 그 결과로 바꾼 사본. 받아 둔 목록(`rows` · `load`)은 그대로다(R2).
+  const shown = useMemo(() => shownData({ data: load.spaceId === (space === null ? null : spaceId(space)) ? load.data : [], results: server }), [load, space, server])
+  const shownRows = useMemo(() => rowsOf(shown), [shown])
+  /** 서버 필터 상태 — 화면 행이 결과인 스페이스의 필터(`applied`) · 찾는 중 · 실패 · 부분 결과 · 막힌 출처 안내. */
+  const serverView = useMemo(() => {
+    const applied = new Map<string, WorkListFilter>()
+    const searching: string[] = []
+    const errors: { uid: string; message: string }[] = []
+    const partial: { uid: string; count: number }[] = []
+    for (const spec of specs) {
+      const result = server.get(spec.uid)
+      if (result === undefined || result.key !== spec.key) { searching.push(spec.uid); continue }
+      switch (result.phase) {
+        case 'loading': searching.push(spec.uid); break
+        case 'error': errors.push({ uid: spec.uid, message: result.error.message }); break
+        case 'ready':
+          applied.set(spec.uid, spec.filter)
+          if (result.partial) partial.push({ uid: spec.uid, count: result.items.length })
+          break
+      }
+    }
+    const blocks = settings === null ? [] : serverBlocks({ settings, connectionIds: targets.map((target) => target.connectionId), query })
+    return { applied, searching, errors, partial, blocks }
+  }, [specs, server, settings, targets, query])
 
   // 배너(C5) — 불러오기 오류 → 보이는 연결의 상태 오류 → 스페이스 목록 조회 실패(「전체」 포함) → 키 조회 오류 순.
   const scope = settings === null ? [] : settings.connections.filter((connection) => space === null || space.kind === 'all' || connection.id === space.connectionId)
@@ -1287,6 +1417,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     adoptSpace,
     query, setQuery, selectedId, setSelectedId,
     load, rows, banner, connectionStatus, readSeq,
+    /** 화면 자료·행(CORR-33) — 서버 필터 결과를 그 스페이스에 끼운 사본. 받아 둔 목록이 필요한 곳(부모 후보·선택지)은 `rows`·`load` 를 쓴다. */
+    shown, shownRows, server: serverView,
     reload, retry, loadMore, invalidateMore,
     hits, searchNotes, workingEntries, working: workingLookups, workingKeys, linked,
     /** `sink` — 이 쓰기의 알림(되돌리기 토스트 포함)을 페이지 토스트 대신 받는다(CORR-31 일괄). */

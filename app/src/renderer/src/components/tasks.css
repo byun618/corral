@@ -97,6 +97,10 @@
 .tasks-shelf:hover { color: var(--fg); }
 .tasks-empty-action.is-disabled { opacity: 0.5; cursor: default; }
 .tasks-search-note { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: 11px; }
+/* CORR-33 — 부모 갈래(직계 · 아래 전체)와 서버 필터 안내. 막힌 갈래는 흐림 + 이유 글. */
+.tasks-scope { display: inline-flex; align-items: center; gap: 4px; }
+.tasks-filter.is-disabled { opacity: 0.5; cursor: default; }
+.tasks-search-note.is-error { color: var(--fg-muted); }
 
 /* --- 배너 36 --- */
 .tasks-banner { flex: 0 0 auto; min-height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 12px; border-bottom: 1px solid var(--line); }

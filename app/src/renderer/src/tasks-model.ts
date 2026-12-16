@@ -63,11 +63,31 @@ export type TasksFilters = {
   working: boolean
   /** 프리셋 「이번 주 마감」 — 칩이 아니라 프리셋이 켠다. 「필터 지우기」 가 같이 끈다. */
   dueWeek: boolean
-  /** 부모(LIFE-745) — 고른 부모의 `itemUid`. 그 부모의 직계 자식만 남는다. */
+  /** 부모(LIFE-745) — 고른 부모의 `itemUid`. 그 부모의 직계 자식만 남는다(`parentScope` 가 `subtree` 면 자손 전부 — CORR-33). */
   parent: string | null
+  /**
+   * 부모 필터 갈래(CORR-33) — 아래 전체(출처가 자손 전부를 찾는다, 능력 `subtreeFilter`)일 때만 칸이 있다. 칸이 없으면 직계(옛 설정·기본값 그대로의 모양).
+   * 바꿀 때는 `withParentScope` 로 — 직계는 칸을 지운다.
+   */
+  parentScope?: 'subtree'
 }
 
+export const TASKS_PARENT_SCOPES = ['direct', 'subtree'] as const
+export type TasksParentScope = (typeof TASKS_PARENT_SCOPES)[number]
+
 export const NO_FILTERS: TasksFilters = { kinds: [], priorities: [], blocked: false, working: false, dueWeek: false, parent: null }
+
+/** 갈래를 바꾼 필터 — 직계면 칸을 뺀다(부모가 없으면 늘 직계). */
+export function withParentScope({ filters, scope }: { filters: TasksFilters; scope: TasksParentScope }): TasksFilters {
+  const { kinds, priorities, blocked, working, dueWeek, parent } = filters
+  const base: TasksFilters = { kinds, priorities, blocked, working, dueWeek, parent }
+  return scope === 'subtree' && parent !== null ? { ...base, parentScope: 'subtree' } : base
+}
+
+/** 지금 갈래 — 칸이 없으면 직계. */
+export function parentScopeOf(filters: TasksFilters): TasksParentScope {
+  return filters.parent !== null && filters.parentScope === 'subtree' ? 'subtree' : 'direct'
+}
 
 /** 앱 재시작 뒤에도 남는 것(C3) — 검색어·스크롤은 같은 실행 안에서만(페이지가 마운트를 유지한다). */
 export type TasksPrefs = {
@@ -108,7 +128,9 @@ function readFilters(value: unknown): TasksFilters {
   const kinds = Array.isArray(value.kinds) ? [...new Set(value.kinds.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0))] : []
   const priorities = Array.isArray(value.priorities) ? WORK_PRIORITIES.filter((entry) => Array.isArray(value.priorities) && value.priorities.includes(entry)) : []
   const parent = typeof value.parent === 'string' && parseUid(value.parent) !== null ? value.parent : null
-  return { kinds, priorities, blocked: value.blocked === true, working: value.working === true, dueWeek: value.dueWeek === true, parent }
+  // 갈래는 부모가 있을 때만 뜻이 있다 — 부모 없이 남은 「아래 전체」·모르는 값은 직계(칸 없음)로 읽는다.
+  const filters: TasksFilters = { kinds, priorities, blocked: value.blocked === true, working: value.working === true, dueWeek: value.dueWeek === true, parent }
+  return withParentScope({ filters, scope: pick(TASKS_PARENT_SCOPES, value.parentScope, 'direct') })
 }
 
 /** 리스트 설정 칸 — 모양이 아니면 없음(기본값으로 읽힌다). 방향이 모르는 값이면 오름, 열은 아는 것만. */

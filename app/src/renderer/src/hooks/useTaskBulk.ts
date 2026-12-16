@@ -91,12 +91,12 @@ export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unar
     const settledOf = (notice: SinkNotice): Settled | null => {
       switch (notice.kind) {
         case 'moved': return { kind: 'ok', target, before: item, undoable: true }
-        case 'final':
-        case 'undone':
-          return { kind: 'ok', target, before: item, undoable: false }
+        case 'final': return { kind: 'ok', target, before: item, undoable: false }
         case 'unsettled': return { kind: 'unknown' }
         case 'failed': return { kind: 'failed', key: item.key, message: notice.message.startsWith(`${item.key} — `) ? notice.message.slice(item.key.length + 3) : notice.message }
-        case 'delayed': return null
+        case 'delayed':
+        case 'undone':
+          return null
       }
     }
     const fromNotices = (): Outcome => {

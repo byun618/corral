@@ -85,18 +85,18 @@ export type MoveRequest = { row: TasksRow; intent: DragIntent }
 export type MoveNotice = { kind: 'moved'; label: string; undo: () => boolean; bind?: (dismiss: () => void) => void } | { kind: 'undone'; label: string } | { kind: 'failed'; message: string } | { kind: 'delayed'; message: string }
   /** 되돌릴 수 없는 변경(LIFE-602 수정 1 R1-G — 원래 완료 갈래를 복원할 수 없음) — 되돌리기 버튼 없이 그 사실을 보인다. */
   | { kind: 'final'; label: string }
-
-/**
- * 상세의 쓰기 하나(LIFE-602) — 잠금 열쇠는 `(연결, itemId)`. `optimistic` 이 있으면 보드 자료에 먼저 쓰고, 실패하면 그 작업만 쓰기 전 값으로 돌린다.
- * 자식 만들기는 부모의 잠금을 쓴다(`itemId` = 부모).
- */
 /**
  * `sink` 로만 가는 알림(CORR-31 r2 M) — 확인 지연 뒤 늦은 답이 알림 없이 끝났다(세대 바뀜·마지막 쓰기 아님·응답 모양 다름).
  * 페이지 토스트에는 나가지 않는다 — 일괄 쪽이 그 대상을 「결과 모름」 으로 정한다.
  */
 export type SinkNotice = MoveNotice | { kind: 'unsettled' }
+
+/**
+ * 상세의 쓰기 하나(LIFE-602) — 잠금 열쇠는 `(연결, itemId)`. `optimistic` 이 있으면 보드 자료에 먼저 쓰고, 실패하면 그 작업만 쓰기 전 값으로 돌린다.
+ * 자식 만들기는 부모의 잠금을 쓴다(`itemId` = 부모).
+ */
 /** `sink` — 이 쓰기의 알림(확인 지연·늦은 실패)을 페이지 토스트 대신 받는다(CORR-31 일괄 — 결과를 모아 토스트 1개). */
-export type ItemWrite = { connectionId: string; spaceKey: string; itemId: string; call: WorkCall; optimistic: ((item: WorkItem) => WorkItem) | null; sink?: (notice: SinkNotice) => void }
+export type ItemWrite = { connectionId: string; spaceKey: string; itemId: string; call: WorkCall; optimistic: ((item: WorkItem) => WorkItem) | null; sink?: (notice: MoveNotice) => void }
 /** 결과 — 성공 · 출처 실패(충돌 포함) · 잠김(앞 쓰기 확인 중 — 보내지 않았다) · 늦음(확인 지연, 실패 아님) · 버림(세대가 바뀜·더 새 요청). */
 export type ItemWriteOutcome = { kind: 'ok'; result: WorkResult } | { kind: 'failed'; error: WorkError } | { kind: 'busy' } | { kind: 'late'; settled: Promise<LateSettled> } | { kind: 'stale' }
 /** 확인 지연 뒤 끝난 결과(LIFE-602 수정 1 R1-C) — 상세가 서버 정본으로 돌아가거나 초안을 남기는 데 쓴다. 세대가 바뀌었으면 stale. */
@@ -994,8 +994,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
         // 늦은 성공(R5-B · R4-B) — 화면 값은 재조회가 정한다(이 답이 옛 값일 수 있다). 상세 확정·되돌리기만 즉시 성공과 같은 규칙으로.
         const settled = late.ok && (late.result.op === 'changeStatus' || late.result.op === 'setPlacement' || late.result.op === 'reorder') && late.result.item.id === row.item.id ? late.result.item : null
         if (settled !== null) confirmed(settled)
-        // 늦은 성공인데 알림이 없는 갈래(응답 모양 다름) — 일괄 쪽에 「결과 모름」 으로(r2 M).
-        else if (late.ok) sink?.({ kind: 'unsettled' })
+        else if (late.ok) sink?.({ kind: 'unsettled' }) // 늦은 성공인데 알림이 없는 갈래(응답 모양 다름) — 일괄 쪽에 「결과 모름」 으로(r2 M).
       })
       return
     }

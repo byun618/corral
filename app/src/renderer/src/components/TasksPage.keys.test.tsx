@@ -14,6 +14,13 @@ Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
 /** `toast()` 호출 기록 — 토스트 개수·문구는 호출로 단언한다(sonner DOM 시점은 부하에서 흔들린다). 호출은 sonner 로 그대로 넘긴다. */
 const toastCalls: string[] = []
+/** 같은 호출의 문구·종류(`data-toast` — undone·failed 등). 시험 중 비우지 않는다(마지막 항목으로 단언, r3 R). */
+const toastLog: { text: string; kind: string | null }[] = []
+function kindOf(node: ReactNode): string | null {
+  if (!isValidElement<Record<string, unknown>>(node)) return null
+  const kind = node.props['data-toast']
+  return typeof kind === 'string' ? kind : null
+}
 function textOf(node: ReactNode): string {
   if (typeof node === 'string' || typeof node === 'number') return String(node)
   if (Array.isArray(node)) return node.map(textOf).join('')
@@ -24,6 +31,7 @@ vi.mock('sonner', async (importOriginal) => {
   const mod = await importOriginal<typeof import('sonner')>()
   const wrapped = Object.assign((message: Parameters<typeof mod.toast>[0], data?: Parameters<typeof mod.toast>[1]) => {
     toastCalls.push(typeof message === 'function' ? '' : textOf(message))
+    toastLog.push(typeof message === 'function' ? { text: '', kind: null } : { text: textOf(message), kind: kindOf(message) })
     return mod.toast(message, data)
   }, mod.toast)
   return { ...mod, toast: wrapped }
@@ -170,6 +178,7 @@ function settingsOf(): WorkSettingsState {
 
 beforeEach(() => {
   toastCalls.length = 0
+  toastLog.length = 0
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -1179,6 +1188,8 @@ describe('r1 수정 — A·B·C·D·F·G·H', () => {
     await settle()
     expect(writes()).toEqual([])
     expect(toastCalls).toEqual(['2건은 잠겨 있어 되돌리지 않았습니다'])
+    // 되돌린 수 0 = 실패 종류 토스트(r3 R).
+    expect(toastLog.at(-1)).toEqual({ text: '2건은 잠겨 있어 되돌리지 않았습니다', kind: 'failed' })
   })
 
   it('F 확인 지연 — 3건 중 1건 늦음 = 결과 토스트 1개 「…1건 확인 지연」, 늦은 성공 뒤 후속 토스트 1개(단건 토스트 없음) · 후속 되돌리기는 그 대상만', async () => {
@@ -1238,6 +1249,8 @@ describe('r1 수정 — A·B·C·D·F·G·H', () => {
     await settle()
     expect(writes().map((call) => (call.op === 'changeStatus' ? `${call.itemId}>${call.statusKey}` : call.op))).toEqual(['i3>todo'])
     expect(toastCalls).toEqual(['1건 되돌렸습니다 · 1건은 그 뒤 바뀌어 되돌리지 않았습니다'])
+    // 양성 대조 — 되돌린 수 ≥ 1 = 되돌림 종류 토스트(r3 R).
+    expect(toastLog.at(-1)).toEqual({ text: '1건 되돌렸습니다 · 1건은 그 뒤 바뀌어 되돌리지 않았습니다', kind: 'undone' })
   })
 })
 

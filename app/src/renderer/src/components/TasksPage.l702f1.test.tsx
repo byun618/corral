@@ -245,7 +245,8 @@ describe('F4 필터 + 숨김 — 「필터를 지우면 다시 보입니다」 �
     expect(q('[data-tasks-empty]')).toBeNull()
     expect(host.textContent).not.toContain('필터를 지우면 다시 보입니다')
     expect(q('[data-tasks-board]')).not.toBeNull()
-    expect(host.textContent).not.toMatch(/숨김|숨긴/)
+    // CORR-29 C3ⓓ — 숨김뿐인 0 에서 안내가 보여 「보이기」 로 꺼낼 수 있다(옛 「안내 없음」 기대를 바꿨다).
+    expect(q('[data-tasks-shelf]')?.textContent).toBe('1건 숨김 · 보이기')
   })
 
   it('대조 — 필터를 통과한 행이 아예 없으면 지금처럼 필터 빈 상태', async () => {

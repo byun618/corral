@@ -123,24 +123,29 @@ function describeArc({ c, r, ratio }: { c: number; r: number; ratio: number }): 
   return `M ${c} ${c} L ${c} ${c - r} A ${r} ${r} 0 ${clamped > 0.5 ? 1 : 0} 1 ${x} ${y} Z`
 }
 
-/** 종류 모양 아이콘 — 종류 키의 해시로 모양 하나(출처 이름이 아니라 종류 키만 본다). Checkpoint·Epic 류는 다이아몬드. */
+/** 종류 모양 아이콘 — 종류 키로 모양·색 하나(출처 이름이 아니라 종류 키만 본다). epic·checkpoint·project·bug 는 저마다 다른 모양, 그 밖은 사각(CORR-29 C5). */
 export function KindIcon({ kind }: { kind: { key: string; label: string } }): React.JSX.Element {
   const shape = kindShape(kind.key)
   return (
     <svg className={`tasks-kind kind-${shape}`} width="12" height="12" viewBox="0 0 12 12" aria-label={kind.label} role="img">
       <title>{kind.label}</title>
-      {shape === 'diamond' ? <path d="M6 1 L11 6 L6 11 L1 6 Z" fill="none" stroke="currentColor" strokeWidth="1.4" /> : null}
+      {shape === 'epic' ? <path d="M6 1 L11 6 L6 11 L1 6 Z" fill="none" stroke="currentColor" strokeWidth="1.4" /> : null}
+      {shape === 'checkpoint' ? <path d="M2.5 11 V1.5 H9.5 L8 4 L9.5 6.5 H2.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /> : null}
+      {shape === 'project' ? <path d="M6 1 L10.5 3.5 V8.5 L6 11 L1.5 8.5 V3.5 Z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" /> : null}
       {shape === 'bug' ? <circle cx="6" cy="6" r="4" fill="currentColor" /> : null}
       {shape === 'square' ? <rect x="1.5" y="1.5" width="9" height="9" rx="2" fill="none" stroke="currentColor" strokeWidth="1.4" /> : null}
     </svg>
   )
 }
 
-function kindShape(key: string): 'diamond' | 'bug' | 'square' {
-  const lower = key.toLowerCase()
-  if (lower === 'bug') return 'bug'
-  if (lower === 'checkpoint' || lower === 'epic' || lower === 'project') return 'diamond'
-  return 'square'
+function kindShape(key: string): 'epic' | 'checkpoint' | 'project' | 'bug' | 'square' {
+  switch (key.toLowerCase()) {
+    case 'epic': return 'epic'
+    case 'checkpoint': return 'checkpoint'
+    case 'project': return 'project'
+    case 'bug': return 'bug'
+    default: return 'square'
+  }
 }
 
 export function SpaceDot({ color, index }: { color: string | null; index: number }): React.JSX.Element {
@@ -534,10 +539,14 @@ export function ListView({ groups, allRows, all, now, selectedId, sort, group, p
             onClick={() => onPreset(entry)}
             onContextMenu={(event) => { event.preventDefault(); onDefaultPreset(entry) }}
           >
-            {defaultPreset === entry ? <span className="tasks-preset-default" data-preset-default="" aria-label="기본" /> : null}
             {TASKS_PRESET_LABEL[entry]}
+            {defaultPreset === entry ? <span className="tasks-preset-default" data-preset-default="">기본</span> : null}
           </button>
         ))}
+        {/* 우클릭 말고 보이는 지정 길(CORR-29 C2ⓑ) — 켜진 프리셋이 기본이 아닐 때만. */}
+        {preset !== null && preset !== defaultPreset ? (
+          <button type="button" className="tasks-preset-set-default" data-preset-set-default={preset} title={`‘${TASKS_PRESET_LABEL[preset]}’ 을(를) 리스트 기본 프리셋으로`} onClick={() => onDefaultPreset(preset)}>기본으로</button>
+        ) : null}
       </div>
       <div className="tasks-list-scroll" data-tasks-scroll="list">
         {/* 안쪽 래퍼 하나 — 행이 보기보다 넓으면 묶음 머리·행·푸터가 같은 폭(가장 넓은 행)으로 스크롤 폭을 채운다(LIFE-670 r3 L-F). */}

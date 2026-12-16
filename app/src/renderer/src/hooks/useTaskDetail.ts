@@ -73,6 +73,14 @@ export type SlotState = { state: 'saving' } | { state: 'waiting' } | { state: 'd
 
 /** 줄에 섰다가 앞 쓰기가 실패해 버린 쓰기의 칸 문구(S2). */
 export const QUEUE_DROPPED = '앞 변경이 실패해 보내지 않았습니다 — 다시 고르세요.'
+/** `changed` 가 `base` 와 다른 칸만 `item` 에서 base 값으로 되돌린다 — 버린 줄 항목의 낙관 값만 걷는다(r3 R3-1). */
+function restoreFields({ item, base, changed }: { item: WorkItem; base: WorkItem; changed: WorkItem }): WorkItem {
+  const out = { ...item }
+  for (const key of Object.keys(changed)) {
+    if (!Object.is(Reflect.get(changed, key), Reflect.get(base, key))) Reflect.set(out, key, Reflect.get(base, key))
+  }
+  return out
+}
 /** 줄에 선 채 상세를 닫아 버린 쓰기의 칸 문구(r2 R2-A). */
 export const QUEUE_CLOSED = '상세를 닫아 보내지 않았습니다 — 다시 고르세요.'
 /** 줄에 선 동안 연결 쓰기가 막혀 버린 쓰기의 칸 문구(r1 G). */
@@ -371,6 +379,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     ?? (unconfirmed ? (phase.state === 'error' ? '서버 값을 다시 받지 못했습니다 — 다시 시도해 받은 뒤 고치세요.' : '서버 값을 다시 맞추는 중…') : null)
   const blockedRef = useRef(blocked)
   blockedRef.current = blocked
+  const openRef = useRef(open)
+  openRef.current = open
   /** 줄 — 들어온 순서. 칸마다 최대 1건. */
   const queueRef = useRef<{ slot: WriteSlot; spec: DetailWrite; resolve: (outcome: DetailOutcome) => void }[]>([])
   const [queueSeen, setQueueSeen] = useState(0)
@@ -398,8 +408,10 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     const dropped = queueRef.current
     if (dropped.length === 0) return
     queueRef.current = []
-    // 줄에 서며 그린 낙관 값을 걷는다(S2) — 조용한 버림(회차 변경)은 새 회차가 다시 그린다.
-    if (message !== null && baseRef.current !== null) setItem(baseRef.current)
+    // 줄에 서며 그린 낙관 값을 걷는다(S2) — 버린 항목이 바꾼 칸만 base 로. 이미 보낸(확정 전) 쓰기의 낙관 값은 둔다(r3 R3-1).
+    // 조용한 버림(회차 변경)은 새 회차가 다시 그린다.
+    const base = baseRef.current
+    if (message !== null && base !== null) setItem((value) => (value === null ? value : dropped.reduce((item, entry) => (entry.spec.optimistic === null ? item : restoreFields({ item, base, changed: entry.spec.optimistic(base) })), value)))
     for (const entry of dropped) {
       entry.resolve(message === null ? { kind: 'left' } : { kind: 'dropped', message })
       putSlot({ slot: entry.slot, value: message === null ? null : { state: 'dropped', message } })
@@ -903,6 +915,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     }
     const slot = spec.slot ?? slotOfCall(spec.call)
     if (!holdingRef.current && (inflightRef.current.get(here.session) ?? 0) === 0 && queueRef.current.length === 0) return send({ spec, slot })
+    // 닫힌 상세에는 줄을 세우지 않는다 — 닫기 전에 시작된 비동기 연속(연결 추가의 조회 뒤 쓰기 등)도 S5 「닫힘 → 버림」(r3 R3-2).
+    if (!openRef.current) {
+      putSlot({ slot, value: { state: 'dropped', message: QUEUE_CLOSED } })
+      return Promise.resolve({ kind: 'dropped', message: QUEUE_CLOSED })
+    }
     // 앞 쓰기 확인 중 — 줄에 선다(C5). 같은 칸이 줄에 있으면 나중 값이 대신한다(S4 — 앞 호출은 `left`).
     return new Promise<DetailOutcome>((resolve) => {
       const queue = queueRef.current

@@ -397,6 +397,14 @@ describe('C9·C10 정확한 수 · 부분 집합 표기', () => {
     const band = (id: string): string | null => q(`[data-board-band="${id}"] .tasks-band-count`)?.getAttribute('data-count') ?? null
     expect([band('todo'), band('done')]).toEqual(['5', '1'])
     expect(counts().some((entry) => entry.partial)).toBe(false)
+    // 백로그·리스트 — 수 자리 합 = 결과 행 수 6, 표기 0.
+    for (const view of ['backlog', 'list']) {
+      click(`[data-tasks-view-tab="${view}"]`)
+      await settle()
+      expect(counts().length, view).toBeGreaterThan(0)
+      expect(counts().some((entry) => entry.partial), view).toBe(false)
+    }
+    expect(qa('[data-tasks-list] [data-count], [data-tasks-view="list"] .tasks-group [data-count]').reduce((sum, entry) => sum + Number(entry.getAttribute('data-count')), 0)).toBe(6)
   })
 
   it('결과가 상한·출처에서 잘리면 — 수 자리 전부 「받은 것」 + 필터 줄 「앞 N건만」 + 백로그·리스트도', async () => {

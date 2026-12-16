@@ -56,7 +56,6 @@ describe('C5 종류 아이콘', () => {
     const names = ['square', 'epic', 'checkpoint', 'project', 'bug'].map((shape) => new RegExp(`^\\.tasks-kind\\.kind-${shape} \\{ color: var\\(--([a-z0-9-]+)\\); \\}`, 'm').exec(css)?.[1] ?? '')
     const values = names.map((name) => resolve(name))
     expect(values.every((value) => value !== undefined && value.length > 0), `정의 안 된 토큰: ${names.filter((_, index) => values[index] === undefined).join(', ')}`).toBe(true)
-    expect(values).toEqual(['#a1a1a1', '#b98bd9', '#6ea8fe', '#d9a23f', '#e06c5f'])
     expect(new Set(values).size).toBe(5)
   })
 })

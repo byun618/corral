@@ -45,6 +45,9 @@ let settings: WorkSettingsState
 let items: WorkItem[]
 let stored: unknown
 let writes: string[]
+/** 첫 쪽의 다음 커서(r2 K) — 기본 null. 커서 요청은 `heldMore` 가 풀 때까지 붙든다. */
+let nextCursor: string | null
+let heldMore: (() => void) | null
 
 function respond(request: WorkRequest, result: Extract<WorkResponse, { ok: true }>['result']): WorkResponse {
   return { requestId: request.requestId, connectionId: request.connectionId, ok: true, result }
@@ -55,7 +58,9 @@ function answer(request: WorkRequest): WorkResponse {
   switch (call.op) {
     case 'listSpaces': return respond(request, { op: 'listSpaces', spaces: [], capabilities: CAPS })
     case 'listStatuses': return respond(request, { op: 'listStatuses', statuses: STATUSES, kinds: [{ key: 'task', label: 'Task', childKinds: [] }, BUG] })
-    case 'listItems': return respond(request, { op: 'listItems', items: items.filter((entry) => entry.spaceKey === call.spaceKey), nextCursor: null, truncated: false })
+    case 'listItems': return call.cursor === null
+      ? respond(request, { op: 'listItems', items: items.filter((entry) => entry.spaceKey === call.spaceKey), nextCursor, truncated: false })
+      : respond(request, { op: 'listItems', items: [item({ id: 'i7', key: 'K-7', rank: '7', dueAt: new Date(Date.now() + DAY).toISOString() })], nextCursor: null, truncated: false })
     case 'findByKey': return respond(request, { op: 'findByKey', item: items.find((entry) => entry.key.toUpperCase() === call.key.toUpperCase()) ?? null })
     default: return { requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'unsupported', message: 'x', status: null } }
   }
@@ -85,12 +90,16 @@ beforeEach(() => {
   items = [k1(), item({ id: 'i9', key: 'K-9', rank: '1', spaceKey: 's2', dueAt: new Date(Date.now() + DAY).toISOString(), openBlockerCount: 1, openBlockers: [{ id: 'b', key: 'K-8', title: '막는 것' }] })]
   stored = undefined
   writes = []
+  nextCursor = null
+  heldMore = null
   Reflect.set(window, 'corral', {
     getUiPrefs: async () => ({ tasksPage: stored }),
     setUiPrefs: (patch: { tasksPage?: unknown }) => { if ('tasksPage' in patch) stored = patch.tasksPage },
     getWorkSettings: async () => settings,
     onWorkSettings: () => () => {},
-    workRequest: (request: WorkRequest) => Promise.resolve(answer(request)),
+    workRequest: (request: WorkRequest) => (request.call.op === 'listItems' && request.call.cursor !== null
+      ? new Promise<WorkResponse>((resolve) => { heldMore = () => resolve(answer(request)) })
+      : Promise.resolve(answer(request))),
   })
 })
 
@@ -230,6 +239,34 @@ describe('C1 리스트 진입 기본 프리셋', () => {
     await settle()
     expect(storedFilters()).toEqual(NONE)
     expect(storedField('sort')).toBe('due')
+  })
+
+  it('ⓒ (r2 I) 기본 blocked · 리스트에서 「전체」 로 비움 → 스페이스 바꾸기 → 필터 빈 채 유지', async () => {
+    stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'list', defaultPreset: 'blocked' }
+    await renderPage()
+    expect(presetOn()).toEqual(['blocked'])
+    click(q('[data-tasks-preset="all"]'))
+    expect(storedFilters()).toEqual(NONE)
+    click(q('[data-space-switch]'))
+    click(q('[data-space-row="s2"]'))
+    await settle()
+    expect(storedField('space')).toEqual({ kind: 'space', connectionId: 'c1', spaceKey: 's2' })
+    expect(storedFilters()).toEqual(NONE)
+  })
+
+  it('(r2 K) 리스트 진입이 프리셋을 적용하면 진행 중 「더 불러오기」 를 버린다 — 늦게 온 쪽을 붙이지 않는다(C9)', async () => {
+    stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'board', defaultPreset: 'week' }
+    nextCursor = 'next'
+    await renderPage()
+    click(q('[data-tasks-more-button]'))
+    expect(q('[data-tasks-more-button]')?.textContent).toBe('불러오는 중…')
+    view('list')
+    await settle()
+    expect(storedFilters()).toEqual({ ...NONE, dueWeek: true })
+    expect(q('[data-tasks-more-button]')?.textContent).toBe('더 불러오기')
+    act(() => heldMore?.())
+    await settle()
+    expect(q('[data-issue-row="K-7"]')).toBeNull()
   })
 
   it('대조 — 기본 all 은 리스트 진입에도 무변경', async () => {

@@ -634,7 +634,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     return null
   }
   const ops = useItemOps({
-    page, open,
+    // 메뉴·편집기 대상 찾기는 화면 행으로 — 서버 결과에만 있는 행도 메뉴가 열려 있다(CORR-33 C13).
+    page: { ...page, rows }, open,
     spaceCapsOf: ({ connectionId, spaceKey }) => {
       const connection = settings?.connections.find((entry) => entry.id === connectionId)
       if (connection === undefined || connection.capabilities === null) return null
@@ -805,7 +806,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     const received = load.data.find((entry) => entry.connectionId === row.space.connectionId && entry.spaceKey === row.space.spaceKey) ?? row.space
     return [{ row: { ...row, space: received }, caps: spaceCapsOf(row), lock: lockOf(row) }]
   })
-  const bulk = useTaskBulk({ page, notify, targetsNow: () => bulkTargets, lockOf, archiveOne, unarchiveOne, afterArchive })
+  const bulk = useTaskBulk({ page: { ...page, rows }, notify, targetsNow: () => bulkTargets, lockOf, archiveOne, unarchiveOne, afterArchive })
   /** 카드·행 요소 — 키 이동 대상(`data-nav-uid`). */
   const navElement = (uid: string): HTMLElement | null => [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-nav-uid]') ?? [])].find((element) => element.getAttribute('data-nav-uid') === uid) ?? null
   const focusNav = (uid: string): void => {
@@ -1190,7 +1191,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const firstSpace = noSpaces && settings !== null ? settings.connections.find((connection) => connection.capabilities?.spaceCreate.state === 'on') ?? null : null
   const noConnection = noSpaces && firstSpace === null
   const loading = (load.phase === 'loading' && load.data.length === 0) || page.choosing
-  const total = view === 'working' ? workingInSpace.length : rows.length
+  // 「스페이스가 비었다」 는 받아 둔 목록으로 가른다 — 서버 필터 결과가 비면 검색·필터 원인이다(CORR-33).
+  const total = view === 'working' ? workingInSpace.length : receivedRows.length
   // 백로그는 화면에 그리는 `shelved` 를 센다 — `filtered` 를 세도 결과는 같지만(숨김뿐인 0 은 `shelvedOnly` 가 가린다) 보이는 것을 센다는 뜻을 지킨다(LIFE-702 G4).
   const shown = view === 'working' ? workingViews.length : view === 'board' ? boardRows.length : view === 'backlog' ? shelved.length : filtered.length
   // 숨김이 걸린 0 은 필터를 지웠을 때 이 보기(보드는 백로그 배치 제외)에 보일 카드가 없으면 빈 상태 대신 보기를 그대로 그린다 —

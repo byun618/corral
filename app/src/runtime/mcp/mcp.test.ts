@@ -113,7 +113,9 @@ const D2_TOOLS = ['space_list', 'status_list', 'issue_list', 'issue_get', 'issue
   // LIFE-901 명령면 — 새 도구 여섯.
   'issue_link_create', 'issue_link_delete', 'issue_work_link_add', 'issue_work_link_remove', 'issue_work_link_list', 'issue_history_list',
   // LIFE-862 보관·삭제 — 새 도구 일곱(C10ⓐ).
-  'issue_archive', 'issue_unarchive', 'issue_delete', 'space_update', 'space_archive', 'space_unarchive', 'space_delete']
+  'issue_archive', 'issue_unarchive', 'issue_delete', 'space_update', 'space_archive', 'space_unarchive', 'space_delete',
+  // CORR-20 코멘트 수정·삭제 — 새 도구 둘.
+  'issue_comment_update', 'issue_comment_delete']
 
 describe('C4 corral mcp 규격 — dual-era', () => {
   it('ⓐ 옛 판 — initialize(2025-11-25·2025-06-18) → 협상 판·capabilities.tools·serverInfo, initialized 에 답 없음, tools/list·tools/call·ping', async () => {

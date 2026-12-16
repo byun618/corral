@@ -113,6 +113,8 @@ workContractSuite({
       doneItem: seeded.done,
       spaceCreate: 'on',
       archiveDelete: 'on', kindChange: 'on',
+      // CORR-20 — 코멘트 수정·삭제는 로컬만.
+      commentEdit: 'on',
     }
   },
 })

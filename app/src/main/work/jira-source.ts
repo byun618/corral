@@ -12,6 +12,7 @@
 
 import { randomUUID } from 'node:crypto'
 import {
+  COMMENT_EDIT_OFF,
   createFieldsProblem,
   WORK_PRIORITIES,
   type WorkCall,
@@ -108,6 +109,8 @@ export const JIRA_CAPABILITIES: WorkCapabilities = {
   cursorPaging: { state: 'on' },
   conflictCheck: { state: 'disabled', reason: 'Jira 는 조건부 수정을 받지 않습니다 — 동시 편집 충돌을 검사하지 못합니다(마지막 저장이 남습니다).' },
   comments: { state: 'on' },
+  // CORR-20 D1 — 코멘트 수정·삭제는 로컬만. 흐림 + 사유.
+  commentEdit: { state: 'disabled', reason: COMMENT_EDIT_OFF },
   history: { state: 'on' },
   workLinkStore: { state: 'disabled', reason: 'Jira 에는 작업 링크(worktree·브랜치)를 남기지 않습니다 — 로컬 경로가 팀이 보는 이슈에 자동으로 기록되기 때문입니다. 링크는 이 Mac 의 corral 에만 있습니다.' },
   resolution: { state: 'disabled', reason: 'Jira 의 해결(resolution) 값은 워크플로가 정합니다 — corral 은 「완료함/취소함」 을 고르지 않습니다.' },
@@ -305,6 +308,8 @@ export class JiraSource implements WorkSourceClient {
       case 'removeRelation': return this.removeRelation(call.relationId)
       case 'listComments': return this.listComments(call.itemId)
       case 'addComment': return this.addComment({ itemId: call.itemId, body: call.body })
+      case 'updateComment':
+      case 'deleteComment': return closed('commentEdit')
       case 'saveWorkLink':
       case 'removeWorkLink':
         return closed('workLinkStore')
@@ -993,7 +998,7 @@ export class JiraSource implements WorkSourceClient {
 
 // --- 도움 ---
 
-function closed(name: 'conflictCheck' | 'placement' | 'resolution' | 'workLinkStore' | 'spaceCreate' | 'itemArchive' | 'itemDelete' | 'spaceUpdate' | 'spaceArchive' | 'spaceDelete' | 'kindChange'): WorkOutcome {
+function closed(name: 'conflictCheck' | 'placement' | 'commentEdit' | 'resolution' | 'workLinkStore' | 'spaceCreate' | 'itemArchive' | 'itemDelete' | 'spaceUpdate' | 'spaceArchive' | 'spaceDelete' | 'kindChange'): WorkOutcome {
   const capability = JIRA_CAPABILITIES[name]
   return { ok: false, error: workError({ kind: 'unsupported', message: capability.state === 'disabled' ? capability.reason : `Jira 에는 ${name} 능력이 없습니다.` }) }
 }

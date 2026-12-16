@@ -29,7 +29,7 @@
 // LIFE-604 E10·E11: 만들기 = `issue_create`(description·statusId·priority·onBoard 명시) · 생성 메타 = 열린 상태 아무거나 · 필수 필드 없음.
 
 import { isRecord, safeParse } from '../../shared/json.js'
-import { createFieldsProblem, WORK_HISTORY_FIELDS } from '../../shared/work.js'
+import { COMMENT_EDIT_OFF, createFieldsProblem, WORK_HISTORY_FIELDS } from '../../shared/work.js'
 import type {
   WorkCall,
   WorkCreateMeta,
@@ -121,6 +121,8 @@ export const LA_CAPABILITIES: WorkCapabilities = {
   cursorPaging: { state: 'on' },
   conflictCheck: { state: 'on' },
   comments: { state: 'on' },
+  // CORR-20 D1 — LA 에 도구(`issue_comment_update`·`issue_comment_delete`)는 있지만 이 출처 구현은 뒤 일감. 흐림 + 사유.
+  commentEdit: { state: 'disabled', reason: COMMENT_EDIT_OFF },
   history: { state: 'on' },
   workLinkStore: { state: 'on' },
   resolution: { state: 'on' },
@@ -242,6 +244,9 @@ export class LaSource implements WorkSourceClient {
       case 'reorder': return unsupported('order')
       case 'listComments': return this.listComments(call.itemId)
       case 'addComment': return this.addComment({ itemId: call.itemId, body: call.body })
+      case 'updateComment':
+      case 'deleteComment':
+        return unsupported('commentEdit')
       case 'saveWorkLink': {
         // repo 는 늘 싣는다(null 이어도) — 생략하면 LA 가 기존 repo 를 null 로 덮는 것과 같지만, 무엇을 보냈는지가 인자에 드러나게(F7).
         const saved = await this.tool({ name: 'issue_work_link_add', args: { issueId: call.itemId, link: call.link, machine: call.machine, repo: call.repo }, read: readWorkLinks })
@@ -728,7 +733,7 @@ function conflictMessage(key: string): string {
   return `${key} 이(가) 연 뒤에 바뀌었습니다 — 새로 불러오거나 덮어쓰세요.`
 }
 
-function unsupported(name: 'order' | 'querySearch' | 'spaceCreate' | 'itemArchive' | 'itemDelete' | 'spaceUpdate' | 'spaceArchive' | 'spaceDelete' | 'kindChange'): WorkOutcome {
+function unsupported(name: 'order' | 'commentEdit' | 'querySearch' | 'spaceCreate' | 'itemArchive' | 'itemDelete' | 'spaceUpdate' | 'spaceArchive' | 'spaceDelete' | 'kindChange'): WorkOutcome {
   const capability = LA_CAPABILITIES[name]
   const reason = capability.state === 'disabled' ? capability.reason : 'LA 는 이 연산을 하지 않습니다.'
   return { ok: false, error: workError({ kind: 'unsupported', message: reason }) }

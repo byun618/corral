@@ -12,6 +12,9 @@
 //   상세가 보낸 쓰기는 30초 늦음이어도 늦은 확정까지 앞 쓰기다(S3 — 모든 출처, r1 A). 늦은 확정이 실패면 S2.
 //   회차가 바뀌면 줄은 조용히 버린다(S5 — `left`). 상세가 닫히면(패널 숨김 포함) 사유 있는 `dropped` 로 버린다(r1 B·r2 R2-A — 닫힘은 회차를 안 올린다). 연결 쓰기 막힘(끊김·권한)이 켜지면 줄을 비우고 그 칸에 알린다(r1 G). 상세 읽기 중·연결 끊김·미확인(`blocked`)에는 줄 서지 않고 지금처럼 막는다(S7).
 //   화면은 칸별 상태(`slots` — 저장 중·대기·보내지 않음)를 그 칸에 그린다. 앞 쓰기 중에도 입력·메뉴 열기는 막히지 않는다(S8).
+//   **코멘트 칸(CORR-20 D4)**: 새 코멘트(`addComment`)는 칸 `comment` 하나, 코멘트 X 의 수정·삭제는 X 만의 칸 `comment:<X id>`(`commentSlot`).
+//   그래서 같은 코멘트의 나중 쓰기만 앞 쓰기를 대신하고(수정 뒤 수정 = 나중 본문, 수정 뒤 삭제 = 삭제만), 다른 코멘트·새 코멘트와는 서로 대신하지 않고 들어온 순서로 간다.
+//   수정·삭제는 출처가 거절하면(`rejected` — 이미 지워짐 등) 코멘트 목록을 다시 읽는다(D9). 성공하면 받은 결과로 목록을 바로 고치고 다시 읽는다.
 // - **편집 기준(basis)**: 초안(본문 편집기·제목)은 편집을 시작한 때의 base 를 기준으로 그 판으로 저장한다 — 다른 곳의 변경이 보여도 조용히 오르지 않는다(R3-A, C8).
 //   오르는 것은 셋뿐: 읽기 값과 칸이 하나도 다르지 않을 때(판만 오름) · 내 쓰기가 기준의 판을 실어 보내 성공했을 때(그 결과로) ·
 //   덮기가 성공한 그 칸(과 결과가 덮은 칸만 다른 초안). 덮기는 판 없이 가므로 다른 초안의 기준을 판 비교로 올리지 않는다(R6-A).
@@ -68,7 +71,12 @@ export type DetailFinal = { kind: 'ok'; result: WorkResult } | { kind: 'failed';
 export type DetailOutcome = DetailFinal | { kind: 'late'; settled: Promise<DetailFinal> }
 
 /** 쓰기의 칸 — 줄 서기·칸별 「저장 중」 의 단위(CORR-18 C5). */
-export type WriteSlot = 'title' | 'body' | 'status' | 'priority' | 'due' | 'placement' | 'parent' | 'kind' | 'relation' | 'child' | 'comment' | 'override'
+export type WriteSlot = 'title' | 'body' | 'status' | 'priority' | 'due' | 'placement' | 'parent' | 'kind' | 'relation' | 'child' | 'comment' | `comment:${string}` | 'override'
+
+/** 코멘트 하나의 수정·삭제 칸(CORR-20 D4) — 코멘트마다 다르다. 새 코멘트 칸 `comment` 와도 다르다. */
+export function commentSlot(commentId: string): WriteSlot {
+  return `comment:${commentId}`
+}
 
 /** 칸 하나의 쓰기 상태 — 보내 확인 중 · 줄에서 대기 · 앞 쓰기 실패로 보내지 않음. 없으면 조용함. */
 export type SlotState = { state: 'saving' } | { state: 'waiting' } | { state: 'dropped'; message: string }
@@ -202,6 +210,9 @@ function slotOfCall(call: WorkCall): WriteSlot {
       return 'child'
     case 'addComment':
       return 'comment'
+    case 'updateComment':
+    case 'deleteComment':
+      return commentSlot(call.commentId)
     default:
       return 'override'
   }
@@ -775,7 +786,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     const done = refreshItem(origin)
     void refreshActivity(origin)
     if (op === 'createItem') void refreshChildren(origin)
-    if (op === 'addComment') void refreshComments(origin)
+    if (op === 'addComment' || op === 'updateComment' || op === 'deleteComment') void refreshComments(origin)
     return done
   }, [refreshItem, refreshActivity, refreshChildren, refreshComments])
 
@@ -800,6 +811,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
             const onlyMine = spec.force === true && explainedBy({ basis: held, next: carried, mine: call, statuses })
             if (proven || forced || onlyMine) basesRef.current.set(slot, carried)
           }
+        }
+        // 코멘트 수정·삭제는 받은 결과로 목록을 바로 고친다(뒤 재조회가 정본으로 다시 그린다 — CORR-20 C7·C8).
+        if (outcome.result.op === 'updateComment' || outcome.result.op === 'deleteComment') {
+          const result = outcome.result
+          setComments((value) => value.state !== 'ready' ? value : { state: 'ready', value: result.op === 'updateComment' ? value.value.map((comment) => (comment.id === result.comment.id ? result.comment : comment)) : value.value.filter((comment) => comment.id !== result.commentId) })
         }
         const fresh = carried === null ? afterForeign({ op: call.op, origin }) : null
         if (spec.undoing === true) notify({ kind: 'undone', label: `${current.key} 를 되돌렸습니다` })
@@ -857,11 +873,13 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
           if (spec.quiet !== true && !late) notify({ kind: 'failed', message: `${current.key} — ${outcome.error.message}` })
           // 늦은 실패는 그 사이 화면이 움직였을 수 있다 — 서버 정본을 다시 읽는다(R1-C). 적용됐을 수 있는 실패는 작업 페이지 신호로 미확인 재조회가 맡는다(R4-A).
           if (late && outcome.error.maybeApplied !== true) void refreshItem(origin)
+          // 출처가 그 코멘트를 거절했다(이미 지워짐·다른 작업의 것) — 화면의 목록이 낡았다. 다시 읽어 없는 행을 걷는다(CORR-20 D9).
+          if ((call.op === 'updateComment' || call.op === 'deleteComment') && outcome.error.kind === 'rejected') void refreshComments(origin)
         }
         return outcome
       }
     }
-  }, [afterForeign, notify, alive, refreshItem, expire, dropQueue])
+  }, [afterForeign, notify, alive, refreshItem, refreshComments, expire, dropQueue])
 
   /** 보내기 — 판은 초안 칸이면 그 칸의 편집 기준, 아니면 지금 base. 결과는 시작한 회차에서만 `finish` 로. */
   const sendNow = useCallback(async ({ spec, origin, current }: { spec: DetailWrite; origin: Origin; current: WorkItem }): Promise<DetailOutcome> => {
@@ -1054,13 +1072,15 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   }, [target, page])
 
   const commentsGate = useMemo(() => gateOf(caps?.comments), [caps])
+  /** 코멘트 수정·삭제(CORR-20) — 켜짐이면 null, 숨김이면 reason null, 흐림이면 이유. */
+  const commentEditGate = useMemo(() => gateOf(caps?.commentEdit), [caps])
   /** 이 작업 스페이스의 받아 둔 자료(종류 정의·목록) — 부모 후보·받는 종류 이름(CORR-18 C1·C2). 받지 않은 스페이스면 null. */
   const spaceKey = item?.spaceKey ?? null
   const spaceData = useMemo(() => (target === null || spaceKey === null ? null : page.load.data.find((entry) => entry.connectionId === target.connectionId && entry.spaceKey === spaceKey) ?? null), [page.load.data, target, spaceKey])
 
   return {
     target, uid, session, item, base, phase, gone, statuses, kinds, parents, children, comments, history, records, conflict, transitions, transitionBlocks,
-    caps, descriptor, connection, blocked, busy, holding, slots, commentsGate, canReload, spaceData,
+    caps, descriptor, connection, blocked, busy, holding, slots, commentsGate, commentEditGate, canReload, spaceData,
     write, finalOf, versionOf, reloadFromServer, refreshLinks, reloadActivity, reloadChildren, overrideConflict, loadTransitions, openKey, openItem, lookupKey, holdBasis, dropBasis,
   }
 }

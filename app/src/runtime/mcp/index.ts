@@ -101,6 +101,7 @@ const linkField: Field = { name: 'link', type: 'link', required: true, descripti
 const machineField: Field = { name: 'machine', type: 'string', minLength: 1, nonBlank: true, description: `Machine of the link (part of what makes a link the same): at most ${MACHINE_MAX} characters after trimming, no control characters. Omitted = the app's name for this Mac; refused when the app has not saved one yet.` }
 /** 보관 읽기 선택(LIFE-862) — LA `issue_list` 의 `archived` 와 같은 값. */
 const archivedField: Field = { name: 'archived', type: 'string', values: WORK_ARCHIVED_FILTERS, description: 'exclude (default) leaves archived ones out, only lists just the archived ones, all lists both. Archived ones carry archived: true.' }
+const commentIdField: Field = { name: 'id', type: 'string', required: true, minLength: 1, nonBlank: true, description: 'Comment id: comments[].id of issue_comment_list, or the id from issue_comment_add. A comment of another item is refused.' }
 const NO_UNDO = 'This cannot be undone — there is no trash.'
 /** issue_update 의 갈래 — 한 호출은 한 갈래만 저장한다(LIFE-901 D2: 섞으면 저장 전에 거절 — 일부만 저장되는 일이 없게). */
 const UPDATE_GROUPS = [['title', 'description', 'priority', 'dueAt'], ['parentId'], ['onBoard'], ['kind']]
@@ -171,6 +172,13 @@ export const MCP_TOOLS: Tool[] = [
   { name: 'issue_comment_add', description: 'Add a comment to a local item. Not idempotent.', fields: [issueId, { name: 'body', type: 'string', required: true, minLength: 1, nonBlank: true, description: 'Comment text (not only whitespace).' }],
     map: (args) => ({ command: 'work comment', flags: flags({ body: str(args, 'body') }), args: [str(args, 'issueId') ?? ''] }) },
   { name: 'issue_comment_list', description: 'List comments of a local item, oldest first.', fields: [issueId], map: (args) => ({ command: 'work comments', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
+  // CORR-20 — LA 와 같은 이름·`id`·`body`. 로컬 CLI 는 일감으로 코멘트를 찾으므로 issueId 도 받는다(그 일감의 코멘트가 아니면 거절).
+  { name: 'issue_comment_update', description: 'Replace the text of a comment on a local item. Only the text changes: id, author and createdAt stay. Leaves no history row. Not idempotent.',
+    fields: [issueId, commentIdField, { name: 'body', type: 'string', required: true, minLength: 1, nonBlank: true, description: 'New comment text (not only whitespace).' }],
+    map: (args) => ({ command: 'work comment-update', flags: flags({ comment: str(args, 'id'), body: str(args, 'body') }), args: [str(args, 'issueId') ?? ''] }) },
+  { name: 'issue_comment_delete', description: `Delete a comment from a local item. ${NO_UNDO} Leaves no history row. Not idempotent: deleting it again is refused.`,
+    fields: [issueId, commentIdField],
+    map: (args) => ({ command: 'work comment-delete', flags: flags({ comment: str(args, 'id') }), args: [str(args, 'issueId') ?? ''] }) },
   { name: 'issue_link_create', description: 'Link two local items: "<id|key> <relation> <otherKey>". Both items show the link and get a history row. The same link again (or its mirror) is refused. Not idempotent.',
     fields: [idField, keyField, { name: 'relation', type: 'string', required: true, values: WORK_RELATION_KINDS, description: 'Relation from this item to the other.' },
       { name: 'otherKey', type: 'string', required: true, minLength: 1, description: 'Key of the other item such as DEMO-2.' }, clientWriteId],

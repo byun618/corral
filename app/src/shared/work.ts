@@ -41,6 +41,11 @@ export type WorkCapabilities = {
   /** 조건부 수정(`ifVersion`) — 꺼져 있으면 저장 충돌을 검사하지 못한다. */
   conflictCheck: WorkCapability
   comments: WorkCapability
+  /**
+   * 코멘트 수정·삭제(CORR-20) — 연산 `updateComment`·`deleteComment`. 로컬만 켜짐, LA·Jira·모의는 흐림 + 사유(D1 — 뒤 일감).
+   * 수정·삭제는 변경 기록·corral 활동을 남기지 않는다(`addComment` 와 같다 — D7).
+   */
+  commentEdit: WorkCapability
   /** 변경 이력(E8 · LIFE-602) — 코멘트와 별개다(Jira 는 둘 다, LA 는 L1e 뒤). 꺼져 있으면 활동은 corral 기록·코멘트만. */
   history: WorkCapability
   /** 작업 링크(worktree·브랜치·PR·세션)를 출처 쪽에 저장. */
@@ -363,6 +368,10 @@ export type WorkCall =
   | { op: 'removeRelation'; itemId: string; relationId: string }
   | { op: 'listComments'; itemId: string }
   | { op: 'addComment'; itemId: string; body: string }
+  /** 코멘트 본문 교체(CORR-20) — 능력 `commentEdit`. id·작성자·작성 시각은 그대로. `itemId` 의 코멘트가 아니면·없으면·본문이 공백뿐이면 거절(`rejected`). */
+  | { op: 'updateComment'; itemId: string; commentId: string; body: string }
+  /** 코멘트 지우기(CORR-20) — 능력 `commentEdit`. **되돌릴 수 없다.** `itemId` 의 코멘트가 아니면·없으면 거절(`rejected`). */
+  | { op: 'deleteComment'; itemId: string; commentId: string }
   /**
    * 작업 링크 쓰기·지우기(LIFE-603 C14 · L1a 대비) — 능력 `workLinkStore`. main 만 보낸다(렌더러 요청 손검증은 받지 않는다).
    * corral 로컬 링크(`repos.json`)가 정본이고, 이 연산은 출처에도 같은 링크를 남기는 사본이다 — 실패해도 로컬 링크는 그대로다.
@@ -425,6 +434,9 @@ export type WorkResult =
   | { op: 'removeRelation'; relationId: string }
   | { op: 'listComments'; comments: WorkComment[] }
   | { op: 'addComment'; comment: WorkComment }
+  /** 바뀐 코멘트 — 직후 `listComments` 의 그 행과 같다. */
+  | { op: 'updateComment'; comment: WorkComment }
+  | { op: 'deleteComment'; itemId: string; commentId: string }
   /** 그 작업의 출처 링크 목록 전체(LA 응답 그대로 — 다른 machine 의 행 포함). */
   | { op: 'saveWorkLink' | 'removeWorkLink'; workLinks: WorkLinkRecord[] }
   | { op: 'createSpace'; space: WorkSpace }
@@ -628,6 +640,9 @@ export function capabilityOf(call: WorkCall): WorkCapabilityName | null {
     case 'listComments':
     case 'addComment':
       return 'comments'
+    case 'updateComment':
+    case 'deleteComment':
+      return 'commentEdit'
     case 'saveWorkLink':
     case 'removeWorkLink':
       return 'workLinkStore'
@@ -687,6 +702,12 @@ export function readWorkPriority(value: unknown): WorkPriority | null {
 /** 질의 검색 상한(LIFE-605) — 검색어 길이 · 한 번에 묻는 스페이스 수. */
 export const WORK_QUERY_MAX = 500
 export const WORK_SEARCH_SPACES_MAX = 50
+
+/** 코멘트 수정·삭제를 하지 않는 출처의 흐림 사유(CORR-20 D1) — LA·Jira·모의가 같은 글을 쓴다. */
+export const COMMENT_EDIT_OFF = '이 출처에서는 코멘트 수정·삭제를 지원하지 않습니다 — 로컬 작업에서만 됩니다.'
+
+/** 코멘트 본문 상한(`addComment`·`updateComment` 손검증). */
+export const WORK_COMMENT_MAX = 65_536
 
 /** 본문 상한 — 렌더러가 보내는 본문(편집기·체크 칸 저장). 출처 상한은 출처가 따로 거절한다. */
 export const WORK_BODY_MAX = 200_000
@@ -944,6 +965,12 @@ export function readWorkCall(value: unknown): WorkCall | null {
       return isNonEmpty(itemId) && isNonEmpty(value.relationId) ? { op, itemId, relationId: value.relationId } : null
     case 'addComment':
       return isNonEmpty(itemId) && isString(value.body) && value.body.length > 0 && value.body.length <= 65_536 ? { op, itemId, body: value.body } : null
+    case 'updateComment':
+      return onlyKeys({ value, allowed: ['itemId', 'commentId', 'body'] }) && isNonEmpty(itemId) && isNonEmpty(value.commentId) && isString(value.body) && value.body.length > 0 && value.body.length <= WORK_COMMENT_MAX
+        ? { op, itemId, commentId: value.commentId, body: value.body }
+        : null
+    case 'deleteComment':
+      return onlyKeys({ value, allowed: ['itemId', 'commentId'] }) && isNonEmpty(itemId) && isNonEmpty(value.commentId) ? { op, itemId, commentId: value.commentId } : null
     case 'searchItems': {
       const keys = value.spaceKeys
       if (!Array.isArray(keys) || keys.length === 0 || keys.length > WORK_SEARCH_SPACES_MAX || !keys.every(isNonEmpty) || new Set(keys).size !== keys.length) return null

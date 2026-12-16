@@ -1,0 +1,835 @@
+// @vitest-environment happy-dom
+// CORR-30 — 목록·보드 조작(C1~C15, C18 방식). 실제 이벤트(contextmenu · keydown Shift+F10/메뉴 키 · mousedown/mousemove/mouseup 끌기 · click)로 넣고
+// `window.corral.workRequest` 호출 기록(op·인자·횟수)과 DOM 을 단언한다. 능력 표는 가짜 출처가 정한다(mock 토큰은 itemArchive·resolution 을 덮지 못한다 —
+// main 을 고치지 않고 이 가짜 `getWorkSettings` 로 on/disabled/hidden 을 만든다). 시험마다 양성 대조(켜짐이면 쓰기 1, 막힘이면 0)를 둔다.
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { Toaster, toast } from 'sonner'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { RepoRow, WorktreeRow } from '../../../shared/types.js'
+import type { WorkCall, WorkCapabilities, WorkCreateMeta, WorkItem, WorkKind, WorkRequest, WorkResponse, WorkSettingsState, WorkStatus } from '../../../shared/work.js'
+import { dueFromInput, dueInputValue } from '../task-detail-model.js'
+import { TasksPageInPanel } from './TasksPage.harness.js'
+
+Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+
+/** 로컬 모양 — 전부 켜짐(상태 any · 갈래 on · 보관 on). 시험이 칸을 덮어 쓴다. */
+const LOCAL: WorkCapabilities = {
+  transition: { mode: 'any' }, placement: { state: 'on' }, relations: { state: 'on' }, parentChange: { state: 'on' }, order: { state: 'on' },
+  cursorPaging: { state: 'disabled', reason: '커서 없음' }, conflictCheck: { state: 'on' }, comments: { state: 'on' }, history: { state: 'on' },
+  workLinkStore: { state: 'on' }, resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' },
+  itemArchive: { state: 'on' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' },
+}
+/** Jira 모양 — 허용 전이만 · 갈래 꺼짐 · 보관 숨김. */
+const JIRA: WorkCapabilities = { ...LOCAL, transition: { mode: 'allowed' }, resolution: { state: 'disabled', reason: 'Jira 는 해결 상태를 워크플로가 정합니다' }, itemArchive: { state: 'hidden' } }
+
+const STATUSES: WorkStatus[] = [
+  { key: 'todo', label: '할 일', category: 'todo', order: 0, color: null },
+  { key: 'doing', label: '개발 중', category: 'in_progress', order: 1, color: null },
+  { key: 'done', label: '완료', category: 'done', order: 2, color: null },
+]
+const EPIC: WorkKind = { key: 'epic', label: 'Epic', childKinds: ['task'] }
+const TASK: WorkKind = { key: 'task', label: 'Task', childKinds: [] }
+const BUG: WorkKind = { key: 'bug', label: 'Bug', childKinds: [] }
+const KINDS = [EPIC, TASK, BUG]
+
+const item = (over: Partial<WorkItem> & { id: string; key: string }): WorkItem => ({
+  bodyLock: null, doneAt: null, spaceKey: 's1', title: `제목 ${over.key}`, body: null, kind: TASK, statusKey: 'todo', category: 'todo', priority: 'medium', dueAt: null,
+  parentId: null, placement: 'board', rank: over.key, resolution: null, openBlockerCount: 0, openBlockers: [], updatedAt: '', version: '1', relations: null, workLinks: [], ...over,
+})
+const seedItems = (): WorkItem[] => [
+  item({ id: 'i1', key: 'K-1', rank: '1' }),
+  item({ id: 'i2', key: 'K-2', rank: '2', statusKey: 'doing', category: 'in_progress', priority: 'high' }),
+  item({ id: 'i3', key: 'K-3', rank: '3', kind: EPIC, priority: 'low' }),
+  item({ id: 'i4', key: 'K-4', rank: '4', parentId: 'i3', priority: null }),
+]
+
+const GIT = { branch: 'x', upstream: null, ahead: null, behind: null, staged: 0, unstaged: 0, untracked: 0, conflicted: 0, dirty: false, error: null }
+const tree = ({ path, branch, key }: { path: string; branch: string; key: string }): WorktreeRow => ({
+  path, branch, head: null, repoName: 'repo', isLinked: true, openWorkspaceId: null, workspace: null, gitStatus: GIT, displayName: null, comment: null, parentPath: null,
+  workLink: { mode: 'auto', sourceId: 'src-a', connectionId: 'c1', key, itemId: null, connected: true },
+})
+
+const READS = new Set(['listSpaces', 'listStatuses', 'listItems', 'findByKey', 'getItem', 'getCreateMeta', 'listTransitions', 'listHistory', 'listChildren', 'listComments'])
+
+let host: HTMLDivElement
+let root: Root
+let caps: WorkCapabilities
+let items: WorkItem[]
+let calls: WorkCall[]
+let stored: unknown
+let opened: string[]
+/** 붙든 응답 — op → 풀기. 시험이 늦은 응답·잠금을 만든다. */
+let holds: Map<string, (() => void)[]>
+let held: Set<string>
+let createFields: Record<string, WorkCreateMeta['fields']>
+let connectionStatus: WorkSettingsState['connections'][number]['status']
+
+function respond(request: WorkRequest, result: Extract<WorkResponse, { ok: true }>['result']): WorkResponse {
+  return { requestId: request.requestId, connectionId: request.connectionId, ok: true, result }
+}
+function fail(request: WorkRequest, message: string): WorkResponse {
+  return { requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'unsupported', message, status: null } }
+}
+function patchItem(id: string, patch: Partial<WorkItem>): WorkItem {
+  const found = items.find((entry) => entry.id === id)
+  if (found === undefined) throw new Error(`없는 작업 ${id}`)
+  const next = { ...found, ...patch, version: String(Number(found.version ?? '0') + 1) }
+  items = items.map((entry) => (entry.id === id ? next : entry))
+  return next
+}
+function answer(request: WorkRequest): WorkResponse {
+  const { call } = request
+  switch (call.op) {
+    case 'listSpaces': return respond(request, { op: 'listSpaces', spaces: [], capabilities: caps })
+    case 'listStatuses': return respond(request, { op: 'listStatuses', statuses: STATUSES, kinds: KINDS })
+    case 'listItems': return respond(request, { op: 'listItems', items: items.filter((entry) => entry.spaceKey === call.spaceKey), nextCursor: null, truncated: false })
+    case 'findByKey': return respond(request, { op: 'findByKey', item: items.find((entry) => entry.key === call.key) ?? null })
+    case 'getItem': {
+      const found = items.find((entry) => entry.id === call.itemId)
+      return found === undefined ? fail(request, '없음') : respond(request, { op: 'getItem', item: found })
+    }
+    case 'listTransitions': return respond(request, { op: 'listTransitions', statusKeys: ['doing'], blocked: [{ statusKey: 'done', reason: '해결 필드가 필요한 전이' }] })
+    case 'listChildren': return respond(request, { op: 'listChildren', items: items.filter((entry) => entry.parentId === call.itemId) })
+    case 'listComments': return respond(request, { op: 'listComments', comments: [] })
+    case 'listHistory': return respond(request, { op: 'listHistory', entries: [] })
+    case 'getCreateMeta': return respond(request, { op: 'getCreateMeta', meta: { spaceKey: call.spaceKey, kindKey: call.kindKey, statusKeys: ['todo', 'doing', 'done'], defaultStatusKey: 'todo', placement: 'applies', accepts: { body: true, priority: true }, fields: createFields[call.kindKey] ?? [] } })
+    case 'changeStatus': {
+      const status = STATUSES.find((entry) => entry.key === call.statusKey)
+      const category = status?.category ?? 'todo'
+      return respond(request, { op: 'changeStatus', item: patchItem(call.itemId, { statusKey: call.statusKey, category, resolution: category === 'done' ? (call.resolution ?? 'completed') : null }) })
+    }
+    case 'updateItem': return respond(request, { op: 'updateItem', item: patchItem(call.itemId, call.fields) })
+    case 'archiveItem': {
+      const found = items.find((entry) => entry.id === call.itemId)
+      if (found === undefined) return fail(request, '없음')
+      items = items.filter((entry) => entry.id !== call.itemId)
+      return respond(request, { op: 'archiveItem', item: found })
+    }
+    case 'createItem': {
+      const created = item({ id: `n${items.length + 1}`, key: `K-${items.length + 1}`, rank: `9${items.length}`, title: call.title, spaceKey: call.spaceKey, parentId: call.parentId,
+        kind: KINDS.find((kind) => kind.key === call.kindKey) ?? TASK, statusKey: call.statusKey ?? 'todo', category: STATUSES.find((entry) => entry.key === call.statusKey)?.category ?? 'todo', priority: call.priority ?? null })
+      items = [...items, created]
+      return respond(request, { op: 'createItem', item: created })
+    }
+    default: return fail(request, 'x')
+  }
+}
+
+function source(): WorkSettingsState['sources'][number] {
+  return { accountFields: [], tokenHint: null, queryPattern: null, id: 'src-a', name: 'Source A', mono: 'SA', addLabel: '', formTitle: '', tokenLabel: '', tokenPrefix: null, keyPattern: 'K-\\d+', credential: 'none' }
+}
+function settingsOf(): WorkSettingsState {
+  return {
+    sources: [source()],
+    connections: [{ account: {}, id: 'c1', sourceId: 'src-a', name: 'Source A', mono: 'SA', tokenTail: 'wxyz', addedAt: 0, generation: 1, status: connectionStatus, pending: null, error: null, checkedAt: 0,
+      spaces: [{ key: 's1', name: 'corral', color: null, openCount: 3, hidden: false, capabilities: {} }, { key: 's2', name: 'other', color: null, openCount: 0, hidden: false, capabilities: {} }],
+      hiddenSpaceKeys: [], capabilities: caps }],
+    repoDefaults: [],
+  }
+}
+
+beforeEach(() => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  caps = LOCAL
+  items = seedItems()
+  calls = []
+  stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'board' }
+  opened = []
+  holds = new Map()
+  held = new Set()
+  createFields = {}
+  connectionStatus = 'ok'
+  Reflect.set(window, 'corral', {
+    getUiPrefs: async () => ({ tasksPage: stored }),
+    setUiPrefs: (patch: { tasksPage?: unknown }) => { if ('tasksPage' in patch) stored = patch.tasksPage },
+    getWorkSettings: async () => settingsOf(),
+    onWorkSettings: () => () => {},
+    workRequest: (request: WorkRequest) => {
+      calls.push(request.call)
+      if (!held.has(request.call.op)) return Promise.resolve(answer(request))
+      return new Promise<WorkResponse>((resolve) => { holds.set(request.call.op, [...(holds.get(request.call.op) ?? []), () => resolve(answer(request))]) })
+    },
+    workActivity: async () => ({ records: [] }),
+    startWork: async () => null,
+    startWorkStatus: async () => null,
+    prRefreshItem: async () => ({ ok: true, recorded: 0 }),
+  })
+})
+afterEach(() => {
+  act(() => { toast.dismiss() })
+  act(() => root.unmount())
+  host.remove()
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+const settle = async (rounds = 8): Promise<void> => {
+  for (let index = 0; index < rounds; index += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+}
+async function render({ repos = [] }: { repos?: RepoRow[] } = {}): Promise<void> {
+  act(() => root.render(createElement('div', null, createElement(TasksPageInPanel, {
+    open: true, repos, activeRepoRoot: null, shortcut: '⌘I', yieldKeys: false, onClose: () => {}, onOpenSettings: () => {},
+    onOpenWorktree: (target) => { opened.push(target.path) },
+  }), createElement(Toaster))))
+  await settle()
+}
+const q = (selector: string): HTMLElement | null => document.querySelector<HTMLElement>(selector)
+const qa = (selector: string): HTMLElement[] => [...document.querySelectorAll<HTMLElement>(selector)]
+function el(selector: string): HTMLElement {
+  const found = q(selector)
+  if (found === null) throw new Error(`없음: ${selector}`)
+  return found
+}
+function click(selector: string | HTMLElement): void {
+  const target = typeof selector === 'string' ? el(selector) : selector
+  act(() => { target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+}
+function rightClick(selector: string, x = 40, y = 60): void {
+  const target = el(selector)
+  act(() => { target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: x, clientY: y })) })
+}
+function key(target: EventTarget, init: KeyboardEventInit): void {
+  act(() => { target.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
+}
+function mouse(target: EventTarget, name: string, x = 10, y = 10): void {
+  act(() => { target.dispatchEvent(new MouseEvent(name, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y })) })
+}
+function setValue(target: HTMLElement, value: string): void {
+  if (target instanceof HTMLInputElement) {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(target, value)
+      target.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    return
+  }
+  if (target instanceof HTMLSelectElement) {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set?.call(target, value)
+      target.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    return
+  }
+  throw new Error('입력 칸 아님')
+}
+/** 실제 끌기 — 카드 mousedown → 문턱 넘는 mousemove(놓을 영역은 elementFromPoint) → mouseup. 포인터 이벤트는 놓을 영역에서 난다. */
+async function dragTo({ card, zone }: { card: string; zone: string }): Promise<void> {
+  const target = el(`[data-drop-zone="${zone}"]`)
+  vi.spyOn(document, 'elementFromPoint').mockReturnValue(target)
+  mouse(el(`[data-tasks-board] [data-issue-card="${card}"]`), 'mousedown')
+  mouse(target, 'mousemove', 120, 300)
+  await settle()
+  mouse(target, 'mouseup', 120, 300)
+  await settle()
+}
+const writes = (): WorkCall[] => calls.filter((call) => !READS.has(call.op))
+const reads = (op: WorkCall['op']): WorkCall[] => calls.filter((call) => call.op === op)
+const menu = (): HTMLElement | null => q('[data-item-menu]')
+const action = (name: string): HTMLElement => el(`[data-context-menu] [data-menu-action="${name}"]`)
+const topActions = (): string[] => qa('[data-item-menu] > [data-menu-action]').map((entry) => entry.getAttribute('data-menu-action') ?? '')
+function openSub(name: string): void { click(action(name)) }
+function subLabels(): string[] { return qa('[data-context-submenu] [data-menu-action]').map((entry) => entry.textContent ?? '') }
+function subItem(label: string): HTMLElement {
+  const found = qa('[data-context-submenu] [data-menu-action]').find((entry) => entry.textContent === label)
+  if (found === undefined) throw new Error(`서브메뉴 항목 없음: ${label} — ${subLabels().join(',')}`)
+  return found
+}
+const columnOf = (key: string): string | null => document.querySelector(`[data-tasks-board] [data-issue-card="${key}"]`)?.closest('[data-board-column]')?.getAttribute('data-board-column') ?? null
+const detailOpen = (): boolean => q('[data-issue-detail]') !== null
+const toastText = (): string => qa('[data-toast]').map((entry) => entry.textContent ?? '').join(' | ')
+const listView = (): void => click('[data-tasks-view-tab="list"]')
+
+describe('C1 우클릭(키) 메뉴 — 열기', () => {
+  it('보드 카드 우클릭 = 상태·우선순위·마감·시작·보관 순서, 상세는 열리지 않는다(선택 불변) · 쓰기 0', async () => {
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    expect(menu()?.getAttribute('data-item-menu')).toBe('menu')
+    expect(topActions()).toEqual(['menu:status', 'menu:priority', 'menu:due', 'start', 'archive'])
+    expect(detailOpen()).toBe(false)
+    expect(q('[data-issue-card="K-1"]')?.getAttribute('aria-selected')).toBe('false')
+    expect(writes()).toEqual([])
+    // 양성 대조 — 카드 클릭은 상세를 연다(메뉴만 선택을 일으키지 않는다).
+    key(document, { key: 'Escape' })
+    click('[data-tasks-board] [data-issue-card="K-1"]')
+    await settle()
+    expect(detailOpen()).toBe(true)
+  })
+
+  it('포커스된 카드 Shift+F10 · 백로그 행 메뉴 키 · 리스트 행(키 일치 포함) 우클릭이 같은 메뉴', async () => {
+    await render()
+    const card = el('[data-tasks-board] [data-issue-card="K-2"]')
+    act(() => card.focus())
+    key(card, { key: 'F10', shiftKey: true })
+    expect(menu()?.getAttribute('data-item-menu-key')).toBe('K-2')
+    expect(topActions()).toEqual(['menu:status', 'menu:priority', 'menu:due', 'start', 'archive'])
+    key(document, { key: 'Escape' })
+    expect(menu()).toBeNull()
+    // F10 만(Shift 없음)은 열지 않는다 — 음성 대조.
+    key(card, { key: 'F10' })
+    expect(menu()).toBeNull()
+    click('[data-tasks-view-tab="backlog"]')
+    await settle()
+    const row = el('[data-backlog-section="board"] [data-issue-row="K-3"]')
+    key(row, { key: 'ContextMenu' })
+    expect(menu()?.getAttribute('data-item-menu-key')).toBe('K-3')
+    key(document, { key: 'Escape' })
+    listView()
+    await settle()
+    rightClick('[data-tasks-list] [data-issue-row="K-4"]')
+    expect(menu()?.getAttribute('data-item-menu-key')).toBe('K-4')
+    key(document, { key: 'Escape' })
+    // 키 일치 행
+    const search = el('[data-tasks-search]')
+    setValue(search, 'K-1')
+    await settle()
+    rightClick('.tasks-row.is-key-hit[data-issue-row="K-1"]')
+    expect(menu()?.getAttribute('data-item-menu-key')).toBe('K-1')
+    expect(detailOpen()).toBe(false)
+    expect(writes()).toEqual([])
+  })
+
+  it('Esc 로 닫으면 포커스가 연 카드로 돌아간다(R3)', async () => {
+    await render()
+    const card = el('[data-tasks-board] [data-issue-card="K-1"]')
+    act(() => card.focus())
+    key(card, { key: 'ContextMenu' })
+    expect(menu()).not.toBeNull()
+    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    key(document, { key: 'Escape' })
+    await settle()
+    expect(document.activeElement).toBe(card)
+  })
+})
+
+describe('C2 메뉴 — 상태', () => {
+  it('상세와 같은 행(완료함·취소함 두 줄) → 고르면 changeStatus 1 + 낙관 이동 + 되돌리기', async () => {
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    openSub('menu:status')
+    expect(subLabels()).toEqual(['✓ 할 일', '개발 중', '완료함', '취소함'])
+    click(subItem('개발 중'))
+    await settle()
+    expect(writes()).toEqual([{ op: 'changeStatus', itemId: 'i1', statusKey: 'doing', ifVersion: null }])
+    expect(columnOf('K-1')).toBe('st:doing')
+    expect(menu()).toBeNull()
+    expect(toastText()).toContain('K-1 → 개발 중')
+    click('[data-toast-undo]')
+    await settle()
+    expect(writes()).toHaveLength(2)
+    expect(writes()[1]).toMatchObject({ op: 'changeStatus', itemId: 'i1', statusKey: 'todo' })
+    expect(columnOf('K-1')).toBe('st:todo')
+  })
+
+  it('취소함 행 = resolution cancelled 로 1회, 되돌리면 원래 상태', async () => {
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-2"]')
+    openSub('menu:status')
+    click(subItem('취소함'))
+    await settle()
+    expect(writes()).toEqual([{ op: 'changeStatus', itemId: 'i2', statusKey: 'done', ifVersion: null, resolution: 'cancelled' }])
+    expect(items.find((entry) => entry.id === 'i2')?.resolution).toBe('cancelled')
+    expect(columnOf('K-2')).toBe('st:done')
+  })
+
+  it('allowed 출처(Jira 모양) — 열 때 listTransitions 1, 받기 전 「받는 중」, 막힌 전이는 흐림 + 이유 · 눌러도 쓰기 0 · 갈래 한 줄', async () => {
+    caps = JIRA
+    held.add('listTransitions')
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    openSub('menu:status')
+    expect(reads('listTransitions')).toHaveLength(1)
+    expect(q('[data-context-submenu]')?.textContent).toContain('허용 전이를 받는 중…')
+    await act(async () => { for (const release of holds.get('listTransitions') ?? []) release() })
+    await settle()
+    expect(subLabels()).toEqual(['✓ 할 일', '개발 중', '완료'])
+    const blocked = subItem('완료')
+    expect(blocked.getAttribute('aria-disabled')).toBe('true')
+    expect(blocked.getAttribute('title')).toBe('해결 필드가 필요한 전이')
+    click(blocked)
+    await settle()
+    expect(writes()).toEqual([])
+    // 양성 대조 — 허용된 전이는 1회.
+    click(subItem('개발 중'))
+    await settle()
+    expect(writes()).toEqual([{ op: 'changeStatus', itemId: 'i1', statusKey: 'doing', ifVersion: null }])
+  })
+
+  it('늦게 온 전이 응답은 닫힌 메뉴에 쓰지 않는다(R3 — 회차 다름)', async () => {
+    caps = JIRA
+    held.add('listTransitions')
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    key(document, { key: 'Escape' })
+    rightClick('[data-tasks-board] [data-issue-card="K-2"]')
+    const first = holds.get('listTransitions')?.[0]
+    await act(async () => { first?.() })
+    await settle()
+    openSub('menu:status')
+    expect(q('[data-context-submenu]')?.textContent).toContain('허용 전이를 받는 중…')
+    expect(writes()).toEqual([])
+  })
+})
+
+describe('C3 메뉴 — 우선순위·마감', () => {
+  it('우선순위 → updateItem{priority} 1 · 낙관 반영 · 되돌리면 이전 값으로 updateItem', async () => {
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    openSub('menu:priority')
+    expect(subLabels()).toEqual(['가장 높음', '높음', '✓ 보통', '낮음', '가장 낮음', '우선순위 없음'])
+    click(subItem('높음'))
+    await settle()
+    expect(writes()).toEqual([{ op: 'updateItem', itemId: 'i1', fields: { priority: 'high' }, ifVersion: null }])
+    expect(q('[data-issue-card="K-1"] .tasks-prio.prio-high')).not.toBeNull()
+    click('[data-toast-undo]')
+    await settle()
+    expect(writes()[1]).toEqual({ op: 'updateItem', itemId: 'i1', fields: { priority: 'medium' }, ifVersion: null })
+    expect(items.find((entry) => entry.id === 'i1')?.priority).toBe('medium')
+  })
+
+  it('마감 — 오늘·내일·다음 주 월요일·날짜 고르기… (지우기는 값 있을 때만) → updateItem{dueAt} = dueFromInput 규칙', async () => {
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    openSub('menu:due')
+    expect(subLabels()).toEqual(['오늘', '내일', '다음 주 월요일', '날짜 고르기…'])
+    click(subItem('내일'))
+    await settle()
+    const tomorrow = new Date()
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    const expected = dueFromInput(dueInputValue(tomorrow.toISOString()))
+    expect(writes()).toEqual([{ op: 'updateItem', itemId: 'i1', fields: { dueAt: expected }, ifVersion: null }])
+    // 값이 생겼으니 지우기가 있다.
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    openSub('menu:due')
+    expect(subLabels()).toContain('지우기')
+    click(subItem('날짜 고르기…'))
+    await settle()
+    const input = el('[data-due-picker] [data-due-input]')
+    setValue(input, '2027-03-15')
+    key(input, { key: 'Enter' })
+    await settle()
+    expect(writes()[1]).toEqual({ op: 'updateItem', itemId: 'i1', fields: { dueAt: dueFromInput('2027-03-15') }, ifVersion: null })
+    expect(q('[data-due-picker]')).toBeNull()
+  })
+
+  it('날짜 고르기 Esc = 보내지 않음', async () => {
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    openSub('menu:due')
+    click(subItem('날짜 고르기…'))
+    await settle()
+    setValue(el('[data-due-input]'), '2027-03-15')
+    key(el('[data-due-input]'), { key: 'Escape' })
+    await settle()
+    expect(q('[data-due-picker]')).toBeNull()
+    expect(writes()).toEqual([])
+  })
+
+  it('잠긴 작업(앞 쓰기 확인 중)은 항목이 흐림 + 이유 · 눌러도 쓰기 0', async () => {
+    held.add('updateItem')
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    openSub('menu:priority')
+    click(subItem('높음'))
+    await settle()
+    expect(writes()).toHaveLength(1)
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    openSub('menu:priority')
+    const row = subItem('✓ 높음')
+    expect(row.getAttribute('aria-disabled')).toBe('true')
+    expect(row.getAttribute('title')).toContain('확인하는 중')
+    click(subItem('낮음'))
+    await settle()
+    expect(writes()).toHaveLength(1)
+  })
+})
+
+describe('C4 메뉴 — 보관', () => {
+  it('itemArchive on → archiveItem 1 · 토스트 · 목록에서 빠짐', async () => {
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    click(action('archive'))
+    await settle()
+    expect(writes()).toEqual([{ op: 'archiveItem', itemId: 'i1' }])
+    expect(toastText()).toContain('K-1 을(를) 보관했습니다')
+    expect(q('[data-tasks-board] [data-issue-card="K-1"]')).toBeNull()
+  })
+
+  it('hidden(Jira·LA·mock 모양) = 항목 없음 · disabled = 흐림 + 이유 줄 · 쓰기 0', async () => {
+    caps = { ...LOCAL, itemArchive: { state: 'hidden' } }
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    expect(topActions()).not.toContain('archive')
+    key(document, { key: 'Escape' })
+    act(() => root.unmount())
+    root = createRoot(host)
+    caps = { ...LOCAL, itemArchive: { state: 'disabled', reason: '모의 출처가 이 능력을 껐습니다 (cap-itemArchive-off).' } }
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    const entry = action('archive')
+    expect(entry.getAttribute('aria-disabled')).toBe('true')
+    expect(menu()?.textContent).toContain('cap-itemArchive-off')
+    click(entry)
+    await settle()
+    expect(writes()).toEqual([])
+  })
+})
+
+describe('C5 리스트 인라인 편집', () => {
+  it('우선순위 칸 → 그 칸 편집기(행 클릭과 갈림) → 확정 = updateItem 1, Esc = 0', async () => {
+    await render()
+    listView()
+    await settle()
+    click('[data-tasks-list] [data-issue-row="K-1"] [data-cell-edit="priority"]')
+    expect(menu()?.getAttribute('data-item-menu')).toBe('cell:priority')
+    expect(detailOpen()).toBe(false)
+    key(document, { key: 'Escape' })
+    expect(menu()).toBeNull()
+    expect(writes()).toEqual([])
+    click('[data-tasks-list] [data-issue-row="K-1"] [data-cell-edit="priority"]')
+    click(qa('[data-item-menu] [data-menu-action]').find((entry) => entry.textContent === '가장 높음') ?? el('missing'))
+    await settle()
+    expect(writes()).toEqual([{ op: 'updateItem', itemId: 'i1', fields: { priority: 'highest' }, ifVersion: null }])
+    expect(detailOpen()).toBe(false)
+  })
+
+  it('상태 칸 → changeStatus · 마감 칸 → 날짜 입력 확정 = updateItem · 지우기', async () => {
+    items = items.map((entry) => (entry.id === 'i2' ? { ...entry, dueAt: dueFromInput('2027-01-02') ?? null } : entry))
+    await render()
+    listView()
+    await settle()
+    click('[data-tasks-list] [data-issue-row="K-1"] [data-cell-edit="status"]')
+    expect(menu()?.getAttribute('data-item-menu')).toBe('cell:status')
+    click(qa('[data-item-menu] [data-menu-action]').find((entry) => entry.textContent === '개발 중') ?? el('missing'))
+    await settle()
+    expect(writes()).toEqual([{ op: 'changeStatus', itemId: 'i1', statusKey: 'doing', ifVersion: null }])
+    click('[data-tasks-list] [data-issue-row="K-2"] [data-cell-edit="due"]')
+    expect(q('[data-due-picker]')).not.toBeNull()
+    expect((el('[data-due-input]') as HTMLInputElement).value).toBe('2027-01-02')
+    click('[data-due-clear]')
+    await settle()
+    expect(writes()[1]).toEqual({ op: 'updateItem', itemId: 'i2', fields: { dueAt: null }, ifVersion: null })
+  })
+
+  it('막힌 칸(잠금) = 흐림 + 이유, 편집기가 열리지 않는다 · 쓰기 0', async () => {
+    held.add('updateItem')
+    await render()
+    listView()
+    await settle()
+    click('[data-tasks-list] [data-issue-row="K-1"] [data-cell-edit="priority"]')
+    click(qa('[data-item-menu] [data-menu-action]').find((entry) => entry.textContent === '높음') ?? el('missing'))
+    await settle()
+    expect(writes()).toHaveLength(1)
+    const cell = el('[data-tasks-list] [data-issue-row="K-1"] [data-cell-edit="due"]')
+    expect(cell.getAttribute('aria-disabled')).toBe('true')
+    expect(cell.getAttribute('title')).toContain('확인하는 중')
+    click(cell)
+    expect(q('[data-due-picker]')).toBeNull()
+    expect(writes()).toHaveLength(1)
+    // 양성 대조 — 다른 행 칸은 열린다.
+    click('[data-tasks-list] [data-issue-row="K-2"] [data-cell-edit="due"]')
+    expect(q('[data-due-picker]')).not.toBeNull()
+  })
+})
+
+describe('C6 「▶ 시작 / 열기」 한 버튼', () => {
+  it('연결 없음 = ▶ 시작 → 시작 창(상세를 열지 않음·선택 불변) · 1개 = 열기 → 그 worktree · 2개 = 열기 ▾ → 골라 열기', async () => {
+    const repos: RepoRow[] = [{ root: '/repo', name: 'repo', error: null, worktrees: [
+      tree({ path: '/repo/wt-k2', branch: 'K-2-a', key: 'K-2' }),
+      tree({ path: '/repo/wt-k3a', branch: 'K-3-a', key: 'K-3' }),
+      tree({ path: '/repo/wt-k3b', branch: 'K-3-b', key: 'K-3' }),
+    ] }]
+    await render({ repos })
+    expect(q('[data-issue-card="K-1"] [data-item-work]')?.getAttribute('data-item-work')).toBe('start')
+    expect(q('[data-issue-card="K-2"] [data-item-work]')?.getAttribute('data-item-work')).toBe('open')
+    expect(q('[data-issue-card="K-3"] [data-item-work]')?.getAttribute('data-item-work')).toBe('open-menu')
+    click('[data-issue-card="K-1"] [data-item-work]')
+    await settle(16)
+    expect(q('[data-start-work]')?.textContent).toContain('K-1')
+    expect(detailOpen()).toBe(false)
+    expect(q('[data-issue-card="K-1"]')?.getAttribute('aria-selected')).toBe('false')
+    click('[data-start-work] .modal-close')
+    await settle()
+    expect(q('[data-start-work]')).toBeNull()
+    click('[data-issue-card="K-2"] [data-item-work]')
+    expect(opened).toEqual(['/repo/wt-k2'])
+    click('[data-issue-card="K-3"] [data-item-work]')
+    expect(menu()?.getAttribute('data-item-menu')).toBe('trees')
+    click(qa('[data-item-menu] [data-menu-action]').find((entry) => entry.textContent === 'repo / K-3-b') ?? el('missing'))
+    expect(opened).toEqual(['/repo/wt-k2', '/repo/wt-k3b'])
+    expect(detailOpen()).toBe(false)
+    expect(writes()).toEqual([])
+  })
+
+  it('메뉴의 「작업 시작」 은 버튼과 같은 시작 창', async () => {
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-4"]')
+    click(action('start'))
+    await settle(16)
+    expect(q('[data-start-work]')?.textContent).toContain('K-4')
+    expect(detailOpen()).toBe(false)
+  })
+})
+
+describe('C7·C8 빠른 추가 — 종류 고르기 · 묶기=부모', () => {
+  it('칸 끝 추가에 종류 고르기(기본 = 기본 종류) — 고른 종류로 createItem', async () => {
+    await render()
+    click('[data-board-column="st:doing"] [data-inline-add-open]')
+    await settle()
+    const kind = el('[data-inline-add-kind]')
+    expect(kind.getAttribute('data-inline-add-kind')).toBe('task')
+    expect(qa('[data-inline-add-kind] option').map((entry) => entry.getAttribute('value'))).toEqual(['epic', 'task', 'bug'])
+    setValue(kind, 'bug')
+    await settle()
+    const input = el('[data-inline-add]')
+    setValue(input, '새 버그')
+    key(input, { key: 'Enter' })
+    await settle()
+    expect(writes()).toEqual([expect.objectContaining({ op: 'createItem', kindKey: 'bug', title: '새 버그', statusKey: 'doing', parentId: null })])
+  })
+
+  it('고른 종류에 필수 필드가 있으면 만들기 창으로(고른 종류·제목 유지) · 쓰기 0', async () => {
+    createFields = { epic: [{ key: 'goal', label: '목표', shape: 'text' }] }
+    await render()
+    click('[data-board-column="st:todo"] [data-inline-add-open]')
+    await settle()
+    setValue(el('[data-inline-add-kind]'), 'epic')
+    await settle()
+    setValue(el('[data-inline-add]'), '큰 일')
+    key(el('[data-inline-add]'), { key: 'Enter' })
+    await settle()
+    expect(q('[data-quick-create]')).not.toBeNull()
+    expect(q('[data-quick-create-kind="epic"]')?.getAttribute('aria-checked')).toBe('true')
+    expect((el('[data-quick-create-title]') as HTMLInputElement).value).toBe('큰 일')
+    expect(writes()).toEqual([])
+  })
+
+  it('묶기=부모 레인 칸 끝 추가 — 부모 = 레인 부모, 종류 = 받는 자식 종류만, 상태 = 그 칸 · 「부모 없음」 레인은 부모 없이', async () => {
+    await render()
+    setValue(el('[data-tasks-swimlane]'), 'parent')
+    await settle()
+    const lane = 'c1::i3'
+    click(`[data-board-lane="${lane}"] [data-board-column="st:doing"] [data-inline-add-open]`)
+    await settle()
+    // 받는 자식 종류가 하나(task)면 고르기 없이 그 종류.
+    expect(q('[data-inline-add-kind]')).toBeNull()
+    setValue(el('[data-inline-add]'), '레인 자식')
+    key(el('[data-inline-add]'), { key: 'Enter' })
+    await settle()
+    expect(writes()).toEqual([expect.objectContaining({ op: 'createItem', parentId: 'i3', kindKey: 'task', statusKey: 'doing' })])
+    expect(q(`[data-board-lane="${lane}"] [data-board-column="st:doing"] [data-issue-card="K-5"]`)).not.toBeNull()
+    key(el('[data-inline-add]'), { key: 'Escape' })
+    click('[data-board-lane="none"] [data-board-column="st:todo"] [data-inline-add-open]')
+    await settle()
+    setValue(el('[data-inline-add]'), '부모 없이')
+    key(el('[data-inline-add]'), { key: 'Enter' })
+    await settle()
+    expect(writes()[1]).toEqual(expect.objectContaining({ op: 'createItem', parentId: null, statusKey: 'todo' }))
+  })
+
+  it('받는 자식 종류가 없는 부모 레인은 추가가 흐림 + 이유 · 쓰기 0', async () => {
+    items = [...items, item({ id: 'i9', key: 'K-9', rank: '9', parentId: 'i1' })]
+    await render()
+    setValue(el('[data-tasks-swimlane]'), 'parent')
+    await settle()
+    const add = el('[data-board-lane="c1::i1"] [data-board-column="st:todo"] [data-inline-add-open]')
+    expect(add.getAttribute('aria-disabled')).toBe('true')
+    expect(add.getAttribute('data-inline-add-reason')).toContain('자식 종류를 받지 않습니다')
+    click(add)
+    await settle()
+    expect(q('[data-inline-add]')).toBeNull()
+    expect(writes()).toEqual([])
+  })
+})
+
+describe('C9 빠른 추가 — 「전체」', () => {
+  it('보드 분류 칸 추가 → 만들기 창(스페이스 고르기) → 고른 스페이스의 그 분류 첫 상태로 createItem', async () => {
+    stored = { space: { kind: 'all' }, view: 'board' }
+    await render()
+    click('[data-category-add="in_progress"]')
+    await settle()
+    expect(q('[data-quick-create-target]')).not.toBeNull()
+    setValue(el('[data-quick-create-title]'), '전체에서')
+    await settle()
+    click('[data-quick-create-submit]')
+    await settle()
+    expect(writes()).toEqual([expect.objectContaining({ op: 'createItem', title: '전체에서', statusKey: 'doing' })])
+  })
+
+  it('쓰기가 막히면 흐림 + 이유 · 열리지 않는다', async () => {
+    stored = { space: { kind: 'all' }, view: 'board' }
+    connectionStatus = 'forbidden'
+    await render()
+    const add = el('[data-category-add="todo"]')
+    expect(add.getAttribute('aria-disabled')).toBe('true')
+    click(add)
+    await settle()
+    expect(q('[data-quick-create]')).toBeNull()
+    expect(writes()).toEqual([])
+  })
+})
+
+describe('C10 빠른 추가 — 리스트 그룹 끝', () => {
+  it('상태 그룹 → 그 상태로 · 우선순위 그룹 → 그 우선순위로 채운 만들기 창', async () => {
+    await render()
+    listView()
+    await settle()
+    click('[data-group-add="st:doing"]')
+    await settle()
+    expect(q('[data-quick-create-status]')?.getAttribute('data-quick-create-status')).toBe('doing')
+    setValue(el('[data-quick-create-title]'), '그룹 끝')
+    click('[data-quick-create-submit]')
+    await settle()
+    expect(writes()).toEqual([expect.objectContaining({ op: 'createItem', statusKey: 'doing', title: '그룹 끝' })])
+    expect(q('[data-list-group="st:doing"]')).not.toBeNull()
+    setValue(el('[data-tasks-group]'), 'priority')
+    await settle()
+    click('[data-group-add="prio:low"]')
+    await settle()
+    expect(q('[data-quick-create-priority]')?.getAttribute('data-quick-create-priority')).toBe('low')
+  })
+})
+
+describe('C11 만들기 창 부모 후보 빈 이유', () => {
+  it('후보 0 이면 종류 이름과 받는 종류 이름(없으면 「받는 종류 없음」)', async () => {
+    await render()
+    click('[data-tasks-create]')
+    await settle()
+    click('[data-quick-create-kind="bug"]')
+    click('[data-quick-create-parent]')
+    expect(q('[data-quick-create-parent-empty]')?.textContent).toBe('이 종류(Bug)를 자식으로 받는 작업이 받아 둔 목록에 없습니다 — 받는 종류 없음')
+    // 양성 대조 — task 는 Epic 후보(K-3)가 있어 빈 이유가 없다.
+    click('[data-quick-create-parent]')
+    click('[data-quick-create-kind="task"]')
+    click('[data-quick-create-parent]')
+    expect(q('[data-quick-create-parent-empty]')).toBeNull()
+    expect(q('[data-quick-create-parent-row="K-3"]')).not.toBeNull()
+  })
+})
+
+describe('C12 완료 칸 놓기 갈래', () => {
+  it('resolution on — 놓은 자리에 완료함/취소함, 고르기 전 쓰기 0·카드는 원래 칸 → 취소함 = changeStatus 1 · 되돌리기', async () => {
+    await render()
+    await dragTo({ card: 'K-1', zone: 'col:st:done' })
+    expect(q('[data-drop-resolution="done"]')).not.toBeNull()
+    expect(writes()).toEqual([])
+    expect(columnOf('K-1')).toBe('st:todo')
+    click(action('cancelled'))
+    await settle()
+    expect(writes()).toEqual([{ op: 'changeStatus', itemId: 'i1', statusKey: 'done', ifVersion: null, resolution: 'cancelled' }])
+    expect(columnOf('K-1')).toBe('st:done')
+    click('[data-toast-undo]')
+    await settle()
+    expect(writes()[1]).toMatchObject({ op: 'changeStatus', itemId: 'i1', statusKey: 'todo' })
+  })
+
+  it('Esc·바깥 누름 = 쓰기 0', async () => {
+    await render()
+    await dragTo({ card: 'K-1', zone: 'col:st:done' })
+    key(document, { key: 'Escape' })
+    expect(q('[data-drop-resolution]')).toBeNull()
+    await dragTo({ card: 'K-1', zone: 'col:st:done' })
+    mouse(document.body, 'mousedown')
+    expect(q('[data-drop-resolution]')).toBeNull()
+    await settle()
+    expect(writes()).toEqual([])
+  })
+
+  it('완료 아닌 칸은 지금처럼 즉시 · resolution 이 on 이 아닌 출처는 완료 칸도 즉시(갈래 없음)', async () => {
+    await render()
+    await dragTo({ card: 'K-1', zone: 'col:st:doing' })
+    expect(q('[data-drop-resolution]')).toBeNull()
+    expect(writes()).toEqual([{ op: 'changeStatus', itemId: 'i1', statusKey: 'doing', ifVersion: null }])
+    act(() => root.unmount())
+    root = createRoot(host)
+    calls = []
+    caps = { ...LOCAL, resolution: { state: 'disabled', reason: '갈래 없음' } }
+    await render()
+    await dragTo({ card: 'K-2', zone: 'col:st:done' })
+    expect(q('[data-drop-resolution]')).toBeNull()
+    expect(writes()).toEqual([{ op: 'changeStatus', itemId: 'i2', statusKey: 'done', ifVersion: null }])
+  })
+
+  it('「전체」 분류 칸 놓기도 같은 규칙', async () => {
+    stored = { space: { kind: 'all' }, view: 'board' }
+    await render()
+    await dragTo({ card: 'K-1', zone: 'col:cat:done' })
+    expect(q('[data-drop-resolution="done"]')).not.toBeNull()
+    expect(writes()).toEqual([])
+    click(action('completed'))
+    await settle()
+    expect(writes()).toEqual([{ op: 'changeStatus', itemId: 'i1', statusKey: 'done', ifVersion: null, resolution: 'completed' }])
+  })
+})
+
+describe('C13·C14 열 머리 정렬 · 「열 ▾」', () => {
+  const order = (): string[] => qa('[data-tasks-list] [data-issue-row]:not(.is-key-hit)').map((entry) => entry.getAttribute('data-issue-row') ?? '')
+  it('머리 누름 = 그 열 오름 ▲ · 다시 = 내림 ▼ · select 와 같은 값 · 보기 설정에 남는다(옛 설정 = 오름)', async () => {
+    stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'list', group: 'none' }
+    await render()
+    expect(qa('[data-list-head] > *').map((entry) => entry.className.split(' ')[0])).toEqual(['tasks-list-head-lead', 'tasks-list-head-kind', 'tasks-row-key', 'tasks-row-title', 'tasks-row-parent', 'tasks-row-badges', 'tasks-row-status', 'tasks-row-prio', 'tasks-row-due', 'tasks-row-work'])
+    click('[data-list-head-sort="priority"]')
+    await settle()
+    expect((el('[data-tasks-sort]') as HTMLSelectElement).value).toBe('priority')
+    expect(q('[data-list-head-dir]')?.getAttribute('data-list-head-dir')).toBe('asc')
+    expect(order()).toEqual(['K-2', 'K-1', 'K-3', 'K-4'])
+    click('[data-list-head-sort="priority"]')
+    await settle()
+    expect(q('[data-list-head-dir]')?.textContent).toBe('▼')
+    expect(order()).toEqual(['K-3', 'K-1', 'K-2', 'K-4'])
+    expect(stored).toMatchObject({ sort: 'priority', list: { sortDir: 'desc', hidden: [] } })
+    // 다시 그려도(재기동과 같은 읽기) 방향이 남는다.
+    act(() => root.unmount())
+    root = createRoot(host)
+    await render()
+    expect(q('[data-list-head-dir]')?.getAttribute('data-list-head-dir')).toBe('desc')
+    expect(writes()).toEqual([])
+  })
+
+  it('「열 ▾」 로 끈 열은 머리·칸 둘 다 사라지고 인라인 편집 대상이 아니다 · 설정에 남는다', async () => {
+    stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'list' }
+    await render()
+    expect(q('[data-list-head] .tasks-row-status')).not.toBeNull()
+    click('[data-list-columns]')
+    click('[data-list-column="status"]')
+    await settle()
+    expect(q('[data-list-head] .tasks-row-status')).toBeNull()
+    expect(q('[data-tasks-list] [data-cell-edit="status"]')).toBeNull()
+    expect(q('[data-tasks-list] [data-cell-edit="priority"]')).not.toBeNull()
+    expect(stored).toMatchObject({ list: { sortDir: 'asc', hidden: ['status'] } })
+  })
+})
+
+describe('C15 다른 출처 회귀 없음 — 출처 모양별 R1(흐린 항목 = 쓰기 0, 켜진 항목 = 쓰기 1)', () => {
+  /** mock(`main/work/mock-source.ts` MOCK_CAPABILITIES 모양) · Jira · LA(`la-source.ts` — any · 순서 꺼짐 · 보관 숨김). */
+  const SHAPES: { name: string; caps: WorkCapabilities; doneRows: string[] }[] = [
+    { name: 'mock', caps: { ...LOCAL, transition: { mode: 'allowed' }, itemArchive: { state: 'hidden' } }, doneRows: ['완료함', '취소함'] },
+    { name: 'Jira', caps: { ...JIRA, workLinkStore: { state: 'disabled', reason: 'Jira 링크 저장 없음' } }, doneRows: ['완료'] },
+    { name: 'LA', caps: { ...LOCAL, order: { state: 'disabled', reason: 'LA 에는 순서를 바꾸는 MCP 도구가 없습니다' }, itemArchive: { state: 'hidden' } }, doneRows: ['완료함', '취소함'] },
+  ]
+  for (const shape of SHAPES) {
+    it(`${shape.name} — 보관 항목 없음 · 상태 행 = 능력대로 · 막힌 행 쓰기 0 · 우선순위 쓰기 1`, async () => {
+      caps = shape.caps
+      await render()
+      rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+      expect(topActions()).toEqual(['menu:status', 'menu:priority', 'menu:due', 'start'])
+      openSub('menu:status')
+      await settle()
+      const labels = subLabels()
+      for (const row of shape.doneRows) expect(labels).toContain(row)
+      const blocked = qa('[data-context-submenu] [data-menu-action][aria-disabled="true"]')
+      if (shape.caps.transition.mode === 'allowed') expect(blocked.length).toBeGreaterThan(0)
+      else expect(blocked).toEqual([])
+      for (const row of blocked) click(row)
+      await settle()
+      expect(writes()).toEqual([])
+      key(document, { key: 'Escape' })
+      rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+      openSub('menu:priority')
+      click(subItem('낮음'))
+      await settle()
+      expect(writes()).toEqual([{ op: 'updateItem', itemId: 'i1', fields: { priority: 'low' }, ifVersion: null }])
+    })
+  }
+})

@@ -80,9 +80,8 @@ describe('종류 바꾸기 — 통과 (C2)', () => {
     const after = outcome.result.item
     expect(after.kind).toEqual({ key: 'checkpoint', label: '체크포인트', childKinds: ['task', 'bug'] })
     expect(Number(after.version)).toBe(Number(before.version) + 1)
-    const { kind: _beforeKind, version: _beforeVersion, updatedAt: _beforeAt, ...restBefore } = before
-    const { kind: _afterKind, version: _afterVersion, updatedAt: _afterAt, ...restAfter } = after
-    expect(restAfter).toEqual(restBefore)
+    // 종류·판·바뀐 시각 말고는 그대로.
+    expect(after).toEqual({ ...before, kind: after.kind, version: after.version, updatedAt: after.updatedAt })
     expect(after.relations?.map((relation) => relation.other.key)).toEqual([other.key])
     expect(after.workLinks.map((link) => link.link)).toEqual([{ kind: 'branch', name: 'feature/x', repoRoot: null }])
     const comments = store.answer({ call: { op: 'listComments', itemId: item.id }, writeId: null })

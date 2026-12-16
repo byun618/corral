@@ -955,6 +955,21 @@ describe('r2 L·O 부모 경로', () => {
     expect(el('[data-detail-path]').textContent).toContain('Alpha three')
   })
 
+  it('L 경로가 빈 채여도(첫 부모 읽기 실패) 부모 바깥 신호 → 경로를 다시 짓는다 — 조상 판정이 그려 둔 경로에만 기대지 않는다', async () => {
+    const r = await rig()
+    const alpha = await r.find('DEMO-1')
+    // 부모를 보관해 보드 자료에서 빼면 경로는 단건으로 읽는다 — 그 첫 읽기를 거절시켜 경로를 비운다.
+    await r.outside({ op: 'archiveItem', itemId: alpha.id })
+    await settle(24)
+    expect(cardTitle('DEMO-1')).toBeNull()
+    r.hold((call) => call.op === 'getItem' && call.itemId === alpha.id, { refuse: true })
+    await openCard('DEMO-2')
+    expect(el('[data-detail-path]').textContent).not.toContain('Alpha')
+    await r.outside({ op: 'updateItem', itemId: alpha.id, fields: { title: 'Alpha back' }, ifVersion: null })
+    await settle(24)
+    expect(el('[data-detail-path]').textContent).toContain('Alpha back')
+  })
+
   it('O 목록 읽기 답이 늦어도(보드 자료가 옛 값) 조상 바깥 제목 → 부모 경로는 단건으로 새 값', async () => {
     const r = await rig()
     await openCard('DEMO-2')

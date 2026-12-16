@@ -29,3 +29,11 @@ export function undoVerdict({ lock, outside, holds }: { lock: string | null; out
   if (!holds()) return { kind: 'skip', why: 'changed', reason: CHANGED_SINCE, keep: false }
   return { kind: 'send' }
 }
+
+/**
+ * 바깥 신호 뒤 읽기가 그 표지를 걷을 자격이 있나 — 성공했고 묻던 때와 지금의 연결 세대가 같다. 세대가 바뀐 답은 옛 연결의 값이라 「확인 못 함」 이다.
+ * (세대가 바뀌면 새 읽기가 나가 옛 읽기는 대개 버려지지만, 세대 반영(렌더)과 새 읽기 발행(효과) 사이에 도착한 답은 받아진다.)
+ */
+export function readSettles({ ok, askedGeneration, nowGeneration }: { ok: boolean; askedGeneration: number | undefined; nowGeneration: number }): boolean {
+  return ok && askedGeneration === nowGeneration
+}

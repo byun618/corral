@@ -21,6 +21,8 @@ import type { SpaceData } from '../tasks-model.js'
 
 /** 받은 바깥 신호 하나 — 로컬 연결마다 하나(`seq` 는 이 hook 안 순번). */
 export type LiveEntry = { seq: number; connectionId: string; change: LocalWorkChange }
+/** 바깥 변경 표지를 세울 신호 하나(CORR-34 R1 ②) — `shown` = 지금 열린 페이지에 보이는 스페이스라 곧 목록 읽기가 나간다. */
+export type OutsideEntry = LiveEntry & { shown: boolean }
 /** 상세가 읽는 신호 묶음 — `seq` 는 마지막 순번, `entries` 는 최근 것부터 잘린 꼬리(`FEED_MAX`). */
 export type LiveFeed = { seq: number; entries: readonly LiveEntry[] }
 
@@ -89,9 +91,10 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
   reload: (options: { quiet: boolean; only: ReadonlySet<string> }) => Promise<unknown>
   notify: (line: string) => void
   /**
-   * 목록 다시 읽기를 내기 **직전**에 그 신호들을 알린다(CORR-34 R1 ② 바깥 변경 표지) — 표지 시각이 그 뒤 시작하는 읽기보다 앞서야 그 읽기가 표지를 걷는다.
+   * 바깥 신호(스페이스 연산 밖)를 목록 다시 읽기를 내기 **직전**에 알린다(CORR-34 R1 ② 바깥 변경 표지) — 표지 시각이 그 뒤 시작하는 읽기보다 앞서야 그 읽기가 표지를 걷는다.
+   * 보이지 않는 스페이스·닫힌 페이지의 신호도 알린다(`shown: false` — 그 스페이스를 읽지 않으니 받는 쪽이 곧바로 「확인 못 함」, r1 B).
    */
-  onOutside?: (entries: readonly LiveEntry[]) => void
+  onOutside?: (entries: readonly OutsideEntry[]) => void
 }): LiveFeed {
   const latest = useRef({ open, settings, targets, selected, data, unanswered, reload, notify, onOutside })
   latest.current = { open, settings, targets, selected, data, unanswered, reload, notify, onOutside }
@@ -159,13 +162,13 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
     const detail = entries.filter((entry) => now.selected !== null && entry.connectionId === now.selected.connectionId
       && (entry.change.item?.id === now.selected.itemId || entry.change.related.includes(now.selected.itemId)))
     const lists = LOCAL_SPACE_OPS.has(change.op) ? [] : visible
+    if (!LOCAL_SPACE_OPS.has(change.op)) now.onOutside?.(entries.map((entry) => ({ ...entry, shown: now.open && visible.includes(entry) })))
     if (now.open && lists.length > 0) {
       for (const entry of lists) {
         const uid = entry.change.item === null ? null : `${entry.connectionId}::${entry.change.item.id}`
         if (uid === null || !now.unanswered.has(uid)) continue
         afterWrites.current.set(uid, (afterWrites.current.get(uid) ?? new Set()).add(`${entry.connectionId}::${entry.change.spaceKey}`))
       }
-      now.onOutside?.(lists)
       raise(lists.map((entry) => `${entry.connectionId}::${entry.change.spaceKey}`))
     }
     const touched = visible[0] ?? detail[0]

@@ -861,8 +861,9 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
               const verdict = undoVerdict({ lock: reason, outside: due === null ? null : due.failed ? 'unknown' : 'receiving', holds: () => true })
               if (verdict.kind === 'skip') {
                 notify({ kind: 'failed', message: `${current.key} — ${verdict.reason}` })
+                // 거둘 때는 `expire` 하나가 토스트까지 닫는다(다른 판 검사 갈래와 같다 — false 를 돌려 부르는 쪽이 따로 닫지 않는다).
                 if (!verdict.keep) expire(entry)
-                return !verdict.keep
+                return false
               }
               void writeRef.current({ ...undo(now), label: null, undo: null, undoing: true })
               return true

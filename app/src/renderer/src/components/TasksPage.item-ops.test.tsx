@@ -86,6 +86,8 @@ let createFields: Record<string, WorkCreateMeta['fields']>
 let connectionStatus: WorkSettingsState['connections'][number]['status']
 /** 출처가 답하는 상태 목록 — 시험이 다시 읽기 사이에 칸을 없앤다. */
 let statuses: WorkStatus[]
+/** 받은 목록(listItems)에는 없고 단건 조회로만 보이는 작업 — 목록 밖 부모. */
+let outside: WorkItem[]
 /** 출처가 답하는 허용 전이(allowed 출처). */
 let transitions: { statusKeys: string[]; blocked: { statusKey: string; reason: string }[] }
 
@@ -108,9 +110,9 @@ function answer(request: WorkRequest): WorkResponse {
     case 'listSpaces': return respond(request, { op: 'listSpaces', spaces: [], capabilities: caps })
     case 'listStatuses': return respond(request, { op: 'listStatuses', statuses, kinds: KINDS })
     case 'listItems': return respond(request, { op: 'listItems', items: items.filter((entry) => entry.spaceKey === call.spaceKey), nextCursor: null, truncated: false })
-    case 'findByKey': return respond(request, { op: 'findByKey', item: items.find((entry) => entry.key === call.key) ?? null })
+    case 'findByKey': return respond(request, { op: 'findByKey', item: [...items, ...outside].find((entry) => entry.key === call.key) ?? null })
     case 'getItem': {
-      const found = items.find((entry) => entry.id === call.itemId)
+      const found = [...items, ...outside].find((entry) => entry.id === call.itemId)
       return found === undefined ? fail(request, '없음') : respond(request, { op: 'getItem', item: found })
     }
     case 'listTransitions': return respond(request, { op: 'listTransitions', ...transitions })
@@ -168,6 +170,7 @@ beforeEach(() => {
   createFields = {}
   connectionStatus = 'ok'
   statuses = STATUSES
+  outside = []
   transitions = { statusKeys: ['doing'], blocked: [{ statusKey: 'done', reason: '해결 필드가 필요한 전이' }] }
   Reflect.set(window, 'corral', {
     getUiPrefs: async () => ({ tasksPage: stored }),
@@ -1334,5 +1337,60 @@ describe('r3 E — 리스트 들어가기·앱 시작이 정렬을 바꿔도 방
     await render()
     await settle()
     expect(stored).toMatchObject({ sort: 'due', list: { sortDir: 'asc' } })
+  })
+})
+
+describe('r4 낮음 — 부모 시드 기본 종류·목록 밖 부모·다른 스페이스 부모', () => {
+  it('A 부모 childKinds 순서가 스페이스 순서와 달라도 인라인 레인 기본 = 만들기 창 기본 = childKinds 첫 값', async () => {
+    // 스페이스 순서는 epic·task·bug, 부모가 받는 순서는 bug·task.
+    items = items.map((entry) => (entry.id === 'i3' ? { ...entry, kind: { ...EPIC, childKinds: ['bug', 'task'] } } : entry))
+    await render()
+    setValue(el('[data-tasks-swimlane]'), 'parent')
+    await settle()
+    click('[data-board-lane="c1::i3"] [data-board-column="st:todo"] [data-inline-add-open]')
+    await settle()
+    expect(valueOf('[data-inline-add-kind]')).toBe('bug')
+    key(el('[data-inline-add]'), { key: 'Escape' })
+    await settle()
+    listView()
+    await settle()
+    setValue(el('[data-tasks-group]'), 'parent')
+    await settle()
+    click('[data-group-add="parent:c1::i3"]')
+    await settle()
+    expect(q('[data-quick-create-kind="bug"]')?.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('B 받은 목록 밖 부모로 연 창은 부모를 비우고 종류 좁힘도 푼다', async () => {
+    outside = [item({ id: 'p9', key: 'K-9', kind: EPIC, rank: '9' })]
+    items = items.map((entry) => (entry.id === 'i4' ? { ...entry, parentId: 'p9' } : entry))
+    stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'list', group: 'parent' }
+    await render()
+    await settle()
+    click('[data-group-add="parent:c1::p9"]')
+    await settle()
+    expect(q('[data-quick-create-parent]')?.textContent).toContain('부모 없음')
+    expect(qa('[data-quick-create-kind]').map((entry) => entry.getAttribute('data-quick-create-kind'))).toEqual(['epic', 'task', 'bug'])
+  })
+
+  it('C 단일 스페이스 보기의 다른 스페이스 부모 레인·그룹 = 「다른 스페이스의 부모」 이유 · 쓰기 0', async () => {
+    outside = [item({ id: 'q1', key: 'K-90', kind: EPIC, rank: '9', spaceKey: 's2' })]
+    items = items.map((entry) => (entry.id === 'i4' ? { ...entry, parentId: 'q1' } : entry))
+    await render()
+    setValue(el('[data-tasks-swimlane]'), 'parent')
+    await settle()
+    const add = el('[data-board-lane="c1::q1"] [data-board-column="st:todo"] [data-inline-add-open]')
+    expect(add.getAttribute('aria-disabled')).toBe('true')
+    expect(add.getAttribute('data-inline-add-reason')).toContain('다른 스페이스의 부모입니다')
+    listView()
+    await settle()
+    setValue(el('[data-tasks-group]'), 'parent')
+    await settle()
+    const group = el('[data-group-add="parent:c1::q1"]')
+    expect(group.getAttribute('title')).toContain('다른 스페이스의 부모입니다')
+    click(group)
+    await settle()
+    expect(q('[data-quick-create]')).toBeNull()
+    expect(writes()).toEqual([])
   })
 })

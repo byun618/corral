@@ -122,6 +122,7 @@ const NO_TRANSITION = '워크플로에 이 전이가 없습니다'
 /** 묶기=부모 에서 다른 레인으로 놓기 — 끌어서 부모를 바꾸지 않는다(LIFE-745 C6, 쓰기 0). 부모는 상세 「부모」 칸에서 바꾼다(CORR-18 C4). */
 const LANE_LOCKED = '부모 바꾸기는 상세 「부모」 칸에서 — 다른 부모 줄로는 옮길 수 없습니다'
 const BUSY = '앞 변경을 출처가 확인하는 중…'
+const DIFFERENT_SPACE_PARENT = '다른 스페이스의 부모입니다 — 부모 상세에서 자식을 만드세요'
 
 /** 첫 실행 빈 화면(LIFE-860 C7ⓐ) — 비개발자 문(C8). */
 const FIRST_SPACE_COPY = {
@@ -726,6 +727,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     const { lookup } = parent
     if (lookup.state === 'loading') return { ok: false, reason: '부모를 받는 중…' }
     if (lookup.state === 'error') return { ok: false, reason: `부모를 불러오지 못함 — ${lookup.message}` }
+    // 단일 스페이스 보기에서 다른 스페이스 부모 — 종류보다 먼저 이 이유(r4 C).
+    if (space?.kind === 'space' && lookup.item.spaceKey !== space.spaceKey) return { ok: false, reason: DIFFERENT_SPACE_PARENT }
     const kinds = load.data.find((entry) => entry.connectionId === parent.connectionId && entry.spaceKey === lookup.item.spaceKey)?.kinds ?? []
     const childKinds = lookup.item.kind.childKinds.filter((key) => kinds.some((kind) => kind.key === key))
     if (childKinds.length === 0) return { ok: false, reason: `${lookup.item.key}(${lookup.item.kind.label})는 자식 종류를 받지 않습니다` }
@@ -738,9 +741,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     if (parent === null) return { parentId: null, childKinds: null, reason: '부모를 찾지 못했습니다' }
     const found = parentSeed(parent)
     if (!found.ok) return { parentId: parent.itemId, childKinds: [], reason: found.reason }
-    const { seed } = found
-    if (space?.kind === 'space' && seed.target.spaceKey !== space.spaceKey) return { parentId: seed.parentId, childKinds: [], reason: '다른 스페이스의 부모입니다 — 부모 상세에서 자식을 만드세요' }
-    return { parentId: seed.parentId, childKinds: seed.childKinds, reason: null }
+    return { parentId: found.seed.parentId, childKinds: found.seed.childKinds, reason: null }
   }
   /** 만들기 창으로 여는 추가 버튼(「전체」 분류 칸 C9 · 리스트 그룹 끝 C10) — 쓰기가 막혔으면 흐림 + 이유. */
   const addButton = ({ attrs, reason, onOpen }: { attrs: Record<string, string>; reason: string | null; onOpen: () => void }): React.JSX.Element => (

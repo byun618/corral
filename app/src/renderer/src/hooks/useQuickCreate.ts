@@ -235,7 +235,8 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     if (lane === null || lane.childKinds === null) return { kinds: all, fallback: defaultKind(all) }
     const accepted = lane.childKinds
     const kinds = all.filter((kind) => accepted.includes(kind.key))
-    return { kinds, fallback: kinds[0] ?? null }
+    // 기본 = 부모 `childKinds` 의 첫 값(만들기 창·상세 「자식으로 만들기」 와 같은 기본) — 목록 표시 순서는 스페이스 순서 그대로(r4 A).
+    return { kinds, fallback: kinds.find((kind) => kind.key === accepted[0]) ?? kinds[0] ?? null }
   }, [single?.connectionId, single?.spaceKey, kindsOf])
   const prepareInline = useCallback(() => {
     if (single === null || singleKind === null || writeBlockOf(single.connectionId) !== null) return
@@ -299,7 +300,9 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     sessionSeq.current += 1
     setModal({
       session: sessionSeq.current, target, form: checked.form, another: anotherPref.current, notice: checked.notice, error: unknown ? UNKNOWN_CREATE : null,
-      phase: page.createBusy.has(MODAL_LOCK) ? 'late' : unknown ? 'unknown' : 'idle', focusSeq: 1, keepDraft: entry && draft !== null, draftAtOpen: draft, category, kindKeys: parent?.childKinds ?? null,
+      phase: page.createBusy.has(MODAL_LOCK) ? 'late' : unknown ? 'unknown' : 'idle', focusSeq: 1, keepDraft: entry && draft !== null, draftAtOpen: draft, category,
+      // 종류 좁힘은 부모 시드에 딸린다 — 열 때 부모가 목록에 없어 비웠으면 좁힘도 푼다(r4 B, `setTarget` 과 같은 규칙).
+      kindKeys: checked.form.parentId === null ? null : (parent?.childKinds ?? null),
     })
     return true
   }, [defaultTarget, writeBlockOf, draftKey, freshForm, dataOf, page.createBusy, categoryStatus])

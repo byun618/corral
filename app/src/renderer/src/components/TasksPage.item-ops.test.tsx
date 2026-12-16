@@ -897,6 +897,9 @@ describe('r1 B① — 열린 사이 대상이 목록에서 빠지면 닫힘·쓰
   }
   async function reload({ drop }: { drop: boolean }): Promise<void> {
     if (drop) items = items.filter((entry) => entry.id !== 'i1')
+    // 앞 토스트를 걷는다 — 토스트는 한 번에 3개까지만 보여 이유 토스트가 줄 밖으로 밀릴 수 있다.
+    act(() => { toast.dismiss() })
+    await settle()
     const lists = reads('listItems').length
     const pending = holds.get('changeStatus') ?? []
     holds.set('changeStatus', [])
@@ -920,6 +923,8 @@ describe('r1 B① — 열린 사이 대상이 목록에서 빠지면 닫힘·쓰
     expect(done()).toEqual([{ op: 'updateItem', itemId: 'i1', fields: { priority: 'high' }, ifVersion: null }])
     await pendingReload({ card: 'K-2' })
     rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    // 다시 읽기 전에는 열려 있다 — 닫힘이 빠짐 때문인지 가른다.
+    expect(menu()?.getAttribute('data-item-menu-key')).toBe('K-1')
     await reload({ drop: true })
     expect(menu()).toBeNull()
     expect(toastText()).toContain(gone)

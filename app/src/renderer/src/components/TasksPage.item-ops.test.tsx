@@ -17,7 +17,7 @@ Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 const LOCAL: WorkCapabilities = {
   transition: { mode: 'any' }, placement: { state: 'on' }, relations: { state: 'on' }, parentChange: { state: 'on' }, order: { state: 'on' },
   cursorPaging: { state: 'disabled', reason: '커서 없음' }, conflictCheck: { state: 'on' }, comments: { state: 'on' }, history: { state: 'on' },
-  workLinkStore: { state: 'on' }, resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, commentEdit: { state: 'on' },
+  workLinkStore: { state: 'on' }, resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, commentEdit: { state: 'on' }, kindChange: { state: 'on' },
   itemArchive: { state: 'on' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' },
 }
 /** Jira 모양 — 허용 전이만 · 갈래 꺼짐 · 보관 숨김. */

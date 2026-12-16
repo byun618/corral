@@ -75,6 +75,12 @@ export type QuickCreateModal = {
   kindKeys: string[] | null
 }
 
+/**
+ * 부모로 시드한 만들기 — `childKinds` 가 있으면(레인·그룹 자리: 보드 레인 분류 칸 · 리스트 부모 그룹 끝 · 레인 인라인이 만들기 창으로 넘김 — CORR-30 C8·C10)
+ * 만들기 창의 종류 목록을 그 종류로 좁힌다(규칙은 `openModal` 한 곳). 상세 「이 작업의 자식으로 만들기」(CORR-18 C12)는 null — 좁히지 않고 기존 안내를 쓴다.
+ */
+export type ParentSeed = { target: CreateTarget; parentId: string; kindKey: string; childKinds: string[] | null }
+
 export type InlineAdd = {
   target: CreateTarget
   statusKey: string
@@ -83,6 +89,8 @@ export type InlineAdd = {
   kindKey: string
   /** 묶기=부모 레인의 부모(C8) — null = 부모 없이. */
   parentId: string | null
+  /** 그 레인 부모가 받는 자식 종류 — 만들기 창으로 넘기면 종류 목록을 좁힌다(`ParentSeed`). 부모 없음 = null. */
+  childKinds: string[] | null
   text: string
   phase: ModalPhase
   error: string | null
@@ -262,7 +270,7 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     return writeBlockOf(target.connectionId)
   }, [defaultTarget, writeBlockOf])
 
-  const openModal = useCallback(({ statusKey = null, placement = null, title = null, parent = null, kindKey = null, priority = null, category = null, kindKeys = null }: {
+  const openModal = useCallback(({ statusKey = null, placement = null, title = null, parent = null, kindKey = null, priority = null, category = null }: {
     statusKey?: string | null
     placement?: WorkPlacement | null
     title?: string | null
@@ -272,10 +280,8 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     priority?: WorkPriority | null
     /** 「전체」 분류 칸·분류 그룹 끝 추가(C9·C10) — 고른 스페이스의 그 분류 첫 상태로 만든다(스페이스를 바꾸면 다시 고른다). */
     category?: WorkCategory | null
-    /** 고를 수 있는 종류(C8 부모 레인 — 그 부모의 `childKinds`). */
-    kindKeys?: string[] | null
     /** 「이 작업의 자식으로 만들기」(CORR-18 C12) — 그 작업의 스페이스에서 부모·종류를 채워 연다. 부모가 받아 둔 목록에 없으면 `checkParent` 가 비우고 알린다. */
-    parent?: { target: CreateTarget; parentId: string; kindKey: string } | null
+    parent?: ParentSeed | null
   } = {}): boolean => {
     if (modalRef.current !== null) return false
     const target = parent?.target ?? defaultTarget()
@@ -293,7 +299,7 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     sessionSeq.current += 1
     setModal({
       session: sessionSeq.current, target, form: checked.form, another: anotherPref.current, notice: checked.notice, error: unknown ? UNKNOWN_CREATE : null,
-      phase: page.createBusy.has(MODAL_LOCK) ? 'late' : unknown ? 'unknown' : 'idle', focusSeq: 1, keepDraft: entry && draft !== null, draftAtOpen: draft, category, kindKeys,
+      phase: page.createBusy.has(MODAL_LOCK) ? 'late' : unknown ? 'unknown' : 'idle', focusSeq: 1, keepDraft: entry && draft !== null, draftAtOpen: draft, category, kindKeys: parent?.childKinds ?? null,
     })
     return true
   }, [defaultTarget, writeBlockOf, draftKey, freshForm, dataOf, page.createBusy, categoryStatus])
@@ -498,7 +504,7 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     const key = targetKey(single)
     const unknown = uncertain.current.has(key)
     setInline({
-      target: single, statusKey, columnId, kindKey: kind.key, parentId: lane?.parentId ?? null, text: inlineTexts.current.get(`${key}::${columnId}`) ?? '',
+      target: single, statusKey, columnId, kindKey: kind.key, parentId: lane?.parentId ?? null, childKinds: lane?.parentId == null ? null : lane.childKinds, text: inlineTexts.current.get(`${key}::${columnId}`) ?? '',
       phase: page.createBusy.has(`create:inline:${key}`) ? 'late' : unknown ? 'unknown' : 'idle', error: unknown ? UNKNOWN_CREATE : null, closeRequested: false,
     })
   }, [single?.connectionId, single?.spaceKey, page.createBusy, laneKinds, fetchMeta])
@@ -544,7 +550,7 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     // 기본 종류에 필수 필드가 있으면 그 값으로 모달을 연다 — 빈 값을 보내지 않는다(C7).
     // 고른 종류·부모는 그대로 넘긴다(C7·C8).
     if (meta.meta.fields.length > 0) {
-      const parent = current.parentId === null ? null : { target: current.target, parentId: current.parentId, kindKey: kind.key }
+      const parent = current.parentId === null ? null : { target: current.target, parentId: current.parentId, kindKey: kind.key, childKinds: current.childKinds }
       if (openModal({ statusKey: current.statusKey, placement: 'board', title: current.text.trim(), kindKey: kind.key, parent })) {
         inlineTexts.current.delete(`${targetKey(current.target)}::${current.columnId}`)
         setInline(null)

@@ -210,6 +210,17 @@ function el(selector: string): HTMLElement {
   if (found === null) throw new Error(`없음: ${selector}`)
   return found
 }
+/** 입력·select 의 값 — 좁힘으로(단언 없이). */
+function valueOf(selector: string): string {
+  const found = el(selector)
+  if (found instanceof HTMLInputElement || found instanceof HTMLSelectElement) return found.value
+  throw new Error(`값 칸 아님: ${selector}`)
+}
+/** 지금 포커스를 뺀다(닫힘 뒤 포커스 되돌림 시험의 출발점). */
+function blurActive(): void {
+  const active = document.activeElement
+  if (active instanceof HTMLElement) act(() => active.blur())
+}
 function click(selector: string | HTMLElement): void {
   const target = typeof selector === 'string' ? el(selector) : selector
   act(() => { target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
@@ -323,7 +334,7 @@ describe('C1 우클릭(키) 메뉴 — 열기', () => {
     act(() => card.focus())
     key(card, { key: 'ContextMenu' })
     expect(menu()).not.toBeNull()
-    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    blurActive()
     key(document, { key: 'Escape' })
     await settle()
     expect(document.activeElement).toBe(card)
@@ -548,7 +559,7 @@ describe('C5 리스트 인라인 편집', () => {
     expect(writes()).toEqual([{ op: 'changeStatus', itemId: 'i1', statusKey: 'doing', ifVersion: null }])
     click('[data-tasks-list] [data-issue-row="K-2"] [data-cell-edit="due"]')
     expect(q('[data-due-picker]')).not.toBeNull()
-    expect((el('[data-due-input]') as HTMLInputElement).value).toBe('2027-01-02')
+    expect(valueOf('[data-due-input]')).toBe('2027-01-02')
     click('[data-due-clear]')
     await settle()
     expect(writes()[1]).toEqual({ op: 'updateItem', itemId: 'i2', fields: { dueAt: null }, ifVersion: null })
@@ -643,7 +654,7 @@ describe('C7·C8 빠른 추가 — 종류 고르기 · 묶기=부모', () => {
     await settle()
     expect(q('[data-quick-create]')).not.toBeNull()
     expect(q('[data-quick-create-kind="epic"]')?.getAttribute('aria-checked')).toBe('true')
-    expect((el('[data-quick-create-title]') as HTMLInputElement).value).toBe('큰 일')
+    expect(valueOf('[data-quick-create-title]')).toBe('큰 일')
     expect(writes()).toEqual([])
   })
 
@@ -815,7 +826,7 @@ describe('C13·C14 열 머리 정렬 · 「열 ▾」', () => {
     expect(qa('[data-list-head] > *').map((entry) => entry.className.split(' ')[0])).toEqual(['tasks-list-head-lead', 'tasks-list-head-kind', 'tasks-row-key', 'tasks-row-title', 'tasks-row-parent', 'tasks-row-badges', 'tasks-row-status', 'tasks-row-prio', 'tasks-row-due', 'tasks-row-work'])
     click('[data-list-head-sort="priority"]')
     await settle()
-    expect((el('[data-tasks-sort]') as HTMLSelectElement).value).toBe('priority')
+    expect(valueOf('[data-tasks-sort]')).toBe('priority')
     expect(q('[data-list-head-dir]')?.getAttribute('data-list-head-dir')).toBe('asc')
     expect(order()).toEqual(['K-2', 'K-1', 'K-3', 'K-4'])
     click('[data-list-head-sort="priority"]')
@@ -1105,13 +1116,13 @@ describe('r1 C — 갈래 고르기를 닫으면 포커스가 끌던 카드로',
     key(document, { key: 'Escape' })
     await settle()
     expect(document.activeElement).toBe(el('[data-tasks-board] [data-issue-card="K-1"]'))
-    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    blurActive()
     await dragTo({ card: 'K-1', zone: 'col:st:done' })
     mouse(document.body, 'mousedown')
     await settle()
     expect(q('[data-drop-resolution]')).toBeNull()
     expect(document.activeElement).toBe(el('[data-tasks-board] [data-issue-card="K-1"]'))
-    act(() => { (document.activeElement as HTMLElement | null)?.blur() })
+    blurActive()
     await dragTo({ card: 'K-1', zone: 'col:st:done' })
     const search = el('[data-tasks-search]')
     act(() => search.focus())
@@ -1182,9 +1193,12 @@ describe('r2 H — 늦은 전이 응답이 새 메뉴가 받은 응답을 덮지
     await settle()
     openSub('menu:status')
     expect(subLabels()).toContain('개발 중')
+    // 옛 응답은 다른 전이를 답한다(r3 F) — 덮으면 「개발 중」 이 흐려지고 「완료」 가 켜진다.
+    transitions = { statusKeys: ['done'], blocked: [] }
     await act(async () => { first?.() })
     await settle()
-    expect(subLabels()).toContain('개발 중')
+    expect(subItem('개발 중').getAttribute('aria-disabled')).toBeNull()
+    expect(subItem('완료').getAttribute('aria-disabled')).toBe('true')
     expect(q('[data-context-submenu]')?.textContent).not.toContain('허용 전이를 받는 중…')
   })
 })
@@ -1215,5 +1229,110 @@ describe('r2 B — 마감 날짜 칸·메뉴는 창 안으로 민다(같은 계�
     expect(clampToView({ x: 750, y: 560, size, view })).toEqual({ left: 596, top: 476 })
     expect(clampToView({ x: -10, y: -10, size, view })).toEqual({ left: 4, top: 4 })
     expect(clampToView({ x: 100, y: 300, above: true, size, view })).toEqual({ left: 100, top: 180 })
+  })
+})
+
+describe('r3 A — 레인·그룹 자리의 부모 시드 만들기 창 = 받는 자식 종류만 (상세 「자식으로 만들기」 는 그대로)', () => {
+  const kindsShown = (): string[] => qa('[data-quick-create-kind]').map((entry) => entry.getAttribute('data-quick-create-kind') ?? '')
+  it('① 리스트 그룹=부모 끝 추가 — 종류 = [task] · 부모 칩 = K-3 (C10 부모 시드)', async () => {
+    stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'list', group: 'parent' }
+    await render()
+    click('[data-group-add="parent:c1::i3"]')
+    await settle()
+    expect(kindsShown()).toEqual(['task'])
+    expect(q('[data-quick-create-kind="task"]')?.getAttribute('aria-checked')).toBe('true')
+    expect(q('[data-quick-create-parent]')?.textContent).toContain('K-3')
+    setValue(el('[data-quick-create-title]'), '그룹 자식')
+    await settle()
+    click('[data-quick-create-submit]')
+    await settle()
+    expect(writes()).toEqual([expect.objectContaining({ op: 'createItem', parentId: 'i3', kindKey: 'task', title: '그룹 자식' })])
+  })
+
+  it('② 부모 레인 인라인 → 필수 칸 때문에 만들기 창으로 넘김 — 종류 = [task]', async () => {
+    createFields = { task: [{ key: 'goal', label: '목표', shape: 'text' }] }
+    await render()
+    setValue(el('[data-tasks-swimlane]'), 'parent')
+    await settle()
+    click('[data-board-lane="c1::i3"] [data-board-column="st:doing"] [data-inline-add-open]')
+    await settle()
+    setValue(el('[data-inline-add]'), '레인 필수')
+    key(el('[data-inline-add]'), { key: 'Enter' })
+    await settle()
+    expect(q('[data-quick-create]')).not.toBeNull()
+    expect(kindsShown()).toEqual(['task'])
+    expect(q('[data-quick-create-parent]')?.textContent).toContain('K-3')
+    expect(writes()).toEqual([])
+  })
+
+  it('양성 대조 — 상세 「이 작업의 자식으로 만들기」 는 종류 목록을 좁히지 않는다(CORR-18 C12)', async () => {
+    await render()
+    click('[data-tasks-board] [data-issue-card="K-3"]')
+    await settle(16)
+    click('[data-child-create]')
+    await settle()
+    expect(q('[data-quick-create]')).not.toBeNull()
+    expect(kindsShown()).toEqual(['epic', 'task', 'bug'])
+    expect(q('[data-quick-create-kind="task"]')?.getAttribute('aria-checked')).toBe('true')
+  })
+})
+
+describe('r3 B — 그룹 끝 시드 · 스페이스 바꾸면 종류 목록 복원', () => {
+  it('「전체」 분류 그룹 끝 = 고른 스페이스의 그 분류 첫 상태', async () => {
+    stored = { space: { kind: 'all' }, view: 'list', group: 'category' }
+    await render()
+    click('[data-group-add="cat:in_progress"]')
+    await settle()
+    expect(q('[data-quick-create-status]')?.getAttribute('data-quick-create-status')).toBe('doing')
+  })
+
+  it('레인 부모로 좁힌 창에서 스페이스를 바꾸면 부모가 비고 종류 목록이 전부로', async () => {
+    stored = { space: { kind: 'all' }, view: 'board', swimlane: 'parent' }
+    await render()
+    click('[data-board-lane="c1::i3"] [data-category-add="todo"]')
+    await settle()
+    expect(qa('[data-quick-create-kind]').map((entry) => entry.getAttribute('data-quick-create-kind'))).toEqual(['task'])
+    click('[data-quick-create-target]')
+    click('[data-quick-create-target-row="s2"]')
+    await settle()
+    expect(qa('[data-quick-create-kind]').map((entry) => entry.getAttribute('data-quick-create-kind'))).toEqual(['epic', 'task', 'bug'])
+    expect(q('[data-quick-create-parent]')?.textContent).toContain('부모 없음')
+  })
+})
+
+describe('r3 D — 마감 날짜 칸이 실제로 창 안으로 밀린다(배선)', () => {
+  it('창 오른쪽·아래 끝 칸에서 열어도 날짜 칸이 창 안', async () => {
+    await render()
+    listView()
+    await settle()
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.matches('[data-due-picker]')) return DOMRect.fromRect({ x: 0, y: 0, width: 200, height: 120 })
+      if (this.matches('[data-cell-edit="due"]')) return DOMRect.fromRect({ x: window.innerWidth - 20, y: window.innerHeight - 10, width: 20, height: 10 })
+      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 })
+    })
+    try {
+      click('[data-tasks-list] [data-issue-row="K-1"] [data-cell-edit="due"]')
+      await settle()
+      const { style } = el('[data-due-picker]')
+      expect(parseFloat(style.left) + 200 + 4).toBeLessThanOrEqual(window.innerWidth)
+      expect(parseFloat(style.top) + 120 + 4).toBeLessThanOrEqual(window.innerHeight)
+    } finally { rect.mockRestore() }
+  })
+})
+
+describe('r3 E — 리스트 들어가기·앱 시작이 정렬을 바꿔도 방향은 오름', () => {
+  const week = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, group: 'none', sort: 'priority', defaultPreset: 'week', list: { sortDir: 'desc', hidden: [] } }
+  it('보드 → 리스트 들어가기(기본 프리셋 week = 마감 정렬)', async () => {
+    stored = { ...week, view: 'board' }
+    await render()
+    listView()
+    await settle()
+    expect(stored).toMatchObject({ sort: 'due', list: { sortDir: 'asc' } })
+  })
+  it('앱 시작이 리스트(저장된 보기 복원)', async () => {
+    stored = { ...week, view: 'list' }
+    await render()
+    await settle()
+    expect(stored).toMatchObject({ sort: 'due', list: { sortDir: 'asc' } })
   })
 })

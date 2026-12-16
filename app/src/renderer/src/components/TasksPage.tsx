@@ -90,7 +90,7 @@ import { useStartWork } from '../hooks/useStartWork.js'
 import { prTargets, treesFor } from '../work-links-model.js'
 import type { WorkRepoDefault } from '../../../shared/work.js'
 import { InlineAddSlot, QuickCreateModal } from './QuickCreate.js'
-import { useQuickCreate, type InlineLane } from '../hooks/useQuickCreate.js'
+import { useQuickCreate, type InlineLane, type ParentSeed } from '../hooks/useQuickCreate.js'
 import { ItemOpsLayer } from './ItemOps.js'
 import { useParentLookup } from '../hooks/useParentLookup.js'
 import { SpaceCreateForm, takenPrefixes } from './SpaceCreateForm.js'
@@ -718,23 +718,27 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   }
 
   // --- 빠른 추가 진입점 (C7–C10) ---
-  /** 부모로 만들기 — 부모를 받았고 같은 스페이스 종류 중 그 부모가 받는 자식 종류가 있어야 한다. 없으면 이유. */
-  const parentSeed = (parent: ParentInfo): { ok: true; target: { connectionId: string; spaceKey: string }; parentId: string; childKinds: string[] } | { ok: false; reason: string } => {
+  /**
+   * 레인·그룹 자리의 부모 시드(C8·C10) — 부모를 받았고 같은 스페이스 종류 중 그 부모가 받는 자식 종류가 있어야 한다. 없으면 이유.
+   * 시드는 종류 = 받는 첫 자식 종류, 고를 수 있는 종류 = 받는 자식 종류(만들기 창이 좁힌다). 보드 레인 분류 칸 · 리스트 부모 그룹 · 레인 인라인이 이 시드를 쓴다.
+   */
+  const parentSeed = (parent: ParentInfo): { ok: true; seed: ParentSeed & { childKinds: string[] } } | { ok: false; reason: string } => {
     const { lookup } = parent
     if (lookup.state === 'loading') return { ok: false, reason: '부모를 받는 중…' }
     if (lookup.state === 'error') return { ok: false, reason: `부모를 불러오지 못함 — ${lookup.message}` }
     const kinds = load.data.find((entry) => entry.connectionId === parent.connectionId && entry.spaceKey === lookup.item.spaceKey)?.kinds ?? []
     const childKinds = lookup.item.kind.childKinds.filter((key) => kinds.some((kind) => kind.key === key))
     if (childKinds.length === 0) return { ok: false, reason: `${lookup.item.key}(${lookup.item.kind.label})는 자식 종류를 받지 않습니다` }
-    return { ok: true, target: { connectionId: parent.connectionId, spaceKey: lookup.item.spaceKey }, parentId: lookup.item.id, childKinds }
+    return { ok: true, seed: { target: { connectionId: parent.connectionId, spaceKey: lookup.item.spaceKey }, parentId: lookup.item.id, kindKey: childKinds[0] ?? '', childKinds } }
   }
   /** 묶기=부모 레인의 인라인 추가(C8) — 「부모 없음」 레인은 부모 없이. */
   const laneOf = (laneId: string): InlineLane => {
     if (laneId === 'none') return { parentId: null, childKinds: null, reason: null }
     const parent = boardLanes?.find((entry) => entry.lane.id === laneId)?.lane.parent ?? null
     if (parent === null) return { parentId: null, childKinds: null, reason: '부모를 찾지 못했습니다' }
-    const seed = parentSeed(parent)
-    if (!seed.ok) return { parentId: parent.itemId, childKinds: [], reason: seed.reason }
+    const found = parentSeed(parent)
+    if (!found.ok) return { parentId: parent.itemId, childKinds: [], reason: found.reason }
+    const { seed } = found
     if (space?.kind === 'space' && seed.target.spaceKey !== space.spaceKey) return { parentId: seed.parentId, childKinds: [], reason: '다른 스페이스의 부모입니다 — 부모 상세에서 자식을 만드세요' }
     return { parentId: seed.parentId, childKinds: seed.childKinds, reason: null }
   }
@@ -760,8 +764,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     if (parent === null) return addButton({ attrs, reason: '부모를 찾지 못했습니다', onOpen: () => {} })
     const found = parentSeed(parent)
     if (!found.ok) return addButton({ attrs, reason: found.reason, onOpen: () => {} })
-    const kindKey = found.childKinds[0] ?? ''
-    return addButton({ attrs, reason: writeBlockOf(found.target.connectionId), onOpen: () => creator.openModal({ category, kindKeys: found.childKinds, parent: { target: found.target, parentId: found.parentId, kindKey } }) })
+    const { seed } = found
+    return addButton({ attrs, reason: writeBlockOf(seed.target.connectionId), onOpen: () => creator.openModal({ category, parent: seed }) })
   }
   /** 리스트 그룹 끝 추가(C10) — 그룹 값(상태·분류·우선순위·부모)으로 채운 만들기 창. 칸 없는 상태 그룹은 채울 값이 없어 없다. */
   const groupAdd = ({ seed, id }: { seed: GroupSeed; id: string }): React.ReactNode => {
@@ -777,8 +781,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         if (parent === null) return addButton({ attrs, reason: createBlocked, onOpen: () => creator.openModal({ placement: 'board' }) })
         const found = parentSeed(parent)
         if (!found.ok) return addButton({ attrs, reason: found.reason, onOpen: () => {} })
-        const kindKey = found.childKinds[0] ?? ''
-        return addButton({ attrs, reason: writeBlockOf(found.target.connectionId), onOpen: () => creator.openModal({ parent: { target: found.target, parentId: found.parentId, kindKey } }) })
+        return addButton({ attrs, reason: writeBlockOf(found.seed.target.connectionId), onOpen: () => creator.openModal({ parent: found.seed }) })
       }
     }
   }
@@ -944,7 +947,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const createChild = ({ parentId, kindKey }: { parentId: string; kindKey: string }): void => {
     const current = detail.item
     if (detailTarget === null || current === null) return
-    const opened = creator.openModal({ parent: { target: { connectionId: detailTarget.connectionId, spaceKey: current.spaceKey }, parentId, kindKey } })
+    // 종류 목록은 좁히지 않는다(childKinds null) — 종류를 바꿔 부모가 안 맞으면 기존 안내(CORR-18 C12).
+    const opened = creator.openModal({ parent: { target: { connectionId: detailTarget.connectionId, spaceKey: current.spaceKey }, parentId, kindKey, childKinds: null } })
     // 열리지 않았으면(쓰기 막힘·창이 이미 열림) 그 사유를 알린다(r1 L).
     if (!opened) notify({ kind: 'failed', message: `${current.key} — 만들기 창을 열지 못했습니다: ${writeBlockOf(detailTarget.connectionId) ?? '만들기 창이 이미 열려 있습니다.'}` })
   }

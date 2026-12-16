@@ -68,7 +68,7 @@ import { linkedTrees, workingFromLinks } from '../work-links-model.js'
 import { looksLikeQuery, progressData, serverBlocks, serverFilterOf, shownData, spaceUid, type ServerResult, type ServerSpec } from '../server-filter-model.js'
 import { nextWorkStamp } from '../work-clock.js'
 import { readSettles, undoVerdict, type OutsideState } from '../undo-rule.js'
-import { useWorkLive, type OutsideEntry } from './useWorkLive.js'
+import { useWorkLive, type LiveEntry } from './useWorkLive.js'
 
 export type TasksBanner = { kind: 'auth' | 'forbidden' | 'offline' | 'error'; message: string }
 
@@ -390,42 +390,80 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   /** 답을 기다리는 목록 읽기(토큰) — 바깥 변경의 일부 읽기는 이것이 비었을 때만(CORR-32 C11, 진행 중 읽기를 일부 읽기로 밀어내지 않게). */
   const loadsInFlight = useRef(new Set<string>())
   /**
-   * 바깥 변경 표지(CORR-34 R1 ②) — 바깥 신호가 닿은 작업(uid) → 그 작업 id·스페이스(`연결::스페이스`)·신호 시각(`at`, work-clock)·상태.
-   * 세우는 것 = 이 앱이 받은 바깥 신호(`useWorkLive` 가 목록 읽기를 내기 직전) — 보이는 스페이스·페이지 열림과 무관하다. 그 스페이스를 읽지 않을 상황(안 보임·닫힘)이면
-   * 곧바로 `unknown`(r1 B · 기준 정정 2). 지우는 것 = 그 신호 **뒤에 시작한** 읽기가 **그 작업 값을 서버 값으로** 쓴 것(r1 A · 기준 정정 1) —
-   * 그 작업에 확인 안 된 내 쓰기가 있던 읽기(시작 때 답 없음 · 읽는 동안 쓰기가 시작·끝남)는 그 쓰기를 다시 얹으므로 걷지 않고 `waitWrite` 로 두며,
-   * 쓰기가 답한 뒤 시작하는 읽기가 맡는다(신호 때 답 없던 작업 = `useWorkLive` 의 답 뒤 읽기 · 그 밖 = 아래 효과의 읽기). 받아 둔 목록에 없고 서버 필터 결과에만 있는
-   * 작업은 그 결과 읽기가 맡는다(r1 D). 맡은 읽기가 실패로 끝나면 `unknown` — 그 뒤 받아진 읽기가 걷는다. 시각은 신호 순번과 읽기 시작 순번(같은 시계)으로만 견준다.
+   * 바깥 변경 표지(CORR-34 R1 ②) — 바깥 신호가 닿은 작업(uid) → 그 작업이 있는 스페이스(`연결::스페이스`)·신호 시각(`at`, work-clock)·상태(`kind`).
+   * - `receiving` — 신호 뒤 시작한 그 스페이스 읽기를 기다린다. 그 읽기가 **그 작업 값을 서버 값으로** 쓰면 걷는다(r1 A · 기준 정정 1).
+   *   그 작업에 확인 안 된 내 쓰기가 있던 읽기(시작 때 답 없음 · 읽는 동안 쓰기 시작)는 그 쓰기를 다시 얹으므로 걷지 않는다 — 쓰기가 아직 답 없으면
+   *   `waiting-write` 로, 이미 다 답했으면 그 자리에서 후속 읽기를 낸다(r2 I — 「받는 중」 으로 멈춘 채 남는 길이 없다).
+   * - `waiting-write` — 그 작업에 답 없는 내 쓰기가 있다. 다 답하면(아래 효과 — 답 뒤 읽기의 주인은 여기 하나, r2 J) `receiving` 으로 돌리고 읽기를 낸다.
+   *   이 상태에서 오는 읽기는 판정하지 않는다(답 뒤 읽기가 정한다).
+   * - `unknown` — 맡은 읽기가 실패했거나 그 스페이스를 읽지 않을 상황(안 보임·닫힘 — r1 B). 그 뒤 받아진 읽기가 걷는다.
+   * 세우는 것 = 이 앱이 받은 바깥 신호(보이는 스페이스·페이지 열림과 무관). 신호의 `related` 작업은 받아 둔 목록에서 그 작업이 있는 스페이스를 찾아 그 기준으로(r2 M).
+   * 서버 필터가 걸린 스페이스는 받아 둔 목록에 있는 작업 = 목록 읽기, 없는 작업 = 결과 읽기가 맡고, 둘 다에서 빠진 작업은 나중에 끝난 쪽이 맡는다(r1 D · r2 K). 시각은 신호 순번과 읽기 시작 순번(같은 시계)으로만 견준다.
    */
-  const outsideMarks = useRef(new Map<string, { itemId: string; space: string; at: number; state: 'receiving' | 'unknown'; afterWrite: boolean; waitWrite: boolean }>())
-  /** 작업(uid)마다 마지막 쓰기 시작·답 시각(work-clock) — 읽기 시작 뒤에 쓰기가 오갔으면 그 읽기는 그 작업 값을 서버 값으로 쓰지 않았을 수 있다. */
+  type OutsideMark = { itemId: string; space: string; at: number; kind: 'receiving' | 'waiting-write' | 'unknown' }
+  const outsideMarks = useRef(new Map<string, OutsideMark>())
+  /** 작업(uid)마다 마지막 쓰기 시작 시각(work-clock) — 읽기 시작 뒤에 쓰기가 시작했으면 그 읽기는 그 쓰기를 다시 얹었을 수 있다. */
   const writeMarks = useRef(new Map<string, number>())
-  const markOutside = useCallback((entries: readonly OutsideEntry[]): void => {
+  /**
+   * 스페이스(`연결::스페이스`)마다 마지막으로 받아진 목록 읽기·서버 필터 결과 읽기의 작업 id — 받는 그 자리에서 적는다(렌더를 기다리는 `loadRef`·`serverRef` 는
+   * 같은 틱에 끝난 다른 읽기를 아직 모른다). 서버 필터 스페이스에서 어느 읽기가 그 작업 표지를 맡는지 가른다(r1 D · r2 K).
+   */
+  const readIds = useRef(new Map<string, { list: ReadonlySet<string> | null; result: ReadonlySet<string> | null }>())
+  const noteIds = useCallback(({ space: key, list, result }: { space: string; list?: ReadonlySet<string>; result?: ReadonlySet<string> }): void => {
+    const known = readIds.current.get(key) ?? { list: null, result: null }
+    readIds.current.set(key, { list: list ?? known.list, result: result ?? known.result })
+  }, [])
+  /** 보이는 스페이스 — 표지를 세울 때 읽기가 올 스페이스인지 본다(아래에서 매 렌더 채운다). */
+  const shownRef = useRef<ReadonlySet<string>>(new Set())
+  /** 후속 읽기 — 그 스페이스 목록(·서버 필터 결과)을 조용히 다시 읽는다. 다른 목록 읽기가 진행 중이면 전부(`liveReload` 와 같은 규칙). */
+  const readAgain = useCallback((space: string): void => {
+    void reloadRef.current({ quiet: true, only: loadsInFlight.current.size > 0 ? undefined : new Set([space]) })
+  }, [])
+  const markOutside = useCallback((entries: readonly LiveEntry[]): void => {
+    // 신호 스페이스는 `useWorkLive` 가 읽는다 — 그 밖 스페이스에 선 `related` 표지(보이는 스페이스)는 여기서 그 스페이스를 읽는다(받는 중으로 멈추지 않게).
+    const elsewhere = new Set<string>()
     for (const entry of entries) {
       const at = nextWorkStamp()
-      const space = `${entry.connectionId}::${entry.change.spaceKey}`
+      const own = (itemId: string): string | null => {
+        if (itemId === entry.change.item?.id) return `${entry.connectionId}::${entry.change.spaceKey}`
+        const found = loadRef.current.data.find((data) => data.connectionId === entry.connectionId && data.items.some((item) => item.id === itemId))
+        return found === undefined ? null : `${found.connectionId}::${found.spaceKey}`
+      }
       const ids = [...(entry.change.item === null ? [] : [entry.change.item.id]), ...entry.change.related]
       for (const id of ids) {
         const uid = itemUid({ connectionId: entry.connectionId, itemId: id })
-        // 신호 때 답 없는 내 쓰기가 있던 작업 자신 — `useWorkLive` 가 그 답 뒤 한 번 더 읽는다(afterWrites).
-        const afterWrite = entry.shown && entry.change.item?.id === id && outstanding.current.has(uid)
-        outsideMarks.current.set(uid, { itemId: id, space, at, state: entry.shown ? 'receiving' : 'unknown', afterWrite, waitWrite: false })
+        const space = own(id)
+        const kind: OutsideMark['kind'] = space === null || !shownRef.current.has(space) ? 'unknown' : outstanding.current.has(uid) ? 'waiting-write' : 'receiving'
+        outsideMarks.current.set(uid, { itemId: id, space: space ?? `${entry.connectionId}::${entry.change.spaceKey}`, at, kind })
+        if (kind === 'receiving' && space !== null && space !== `${entry.connectionId}::${entry.change.spaceKey}`) elsewhere.add(space)
       }
     }
-  }, [])
+    for (const key of elsewhere) readAgain(key)
+  }, [readAgain])
   /**
-   * 그 스페이스를 읽기 시작한 시각(`readAt`) 앞의 표지 중 이 읽기가 맡은 작업(`covers`)을 — 실패면 「확인 못 함」, 받아졌으면 걷되
-   * 그 작업에 확인 안 된 내 쓰기가 있던 읽기(`busyAt` · 읽는 동안 쓰기 오감)는 걷지 않는다.
+   * 그 스페이스를 읽기 시작한 시각(`readAt`) 앞의 `receiving` 표지 중 이 읽기가 맡은 작업(`covers`)을 — 실패면 「확인 못 함」, 받아졌으면 걷되
+   * 그 작업에 확인 안 된 내 쓰기가 있던 읽기(`busyAt` · 읽는 동안 쓰기 시작)는 걷지 않는다. 돌려주는 값 = 후속 읽기가 필요한가(쓰기가 이미 다 답함).
    */
-  const settleOutside = useCallback(({ space: key, readAt, ok, busyAt, covers }: { space: string; readAt: number; ok: boolean; busyAt: ReadonlySet<string>; covers: (itemId: string) => boolean }): void => {
+  const settleOutside = useCallback(({ space: key, readAt, ok, busyAt, covers }: { space: string; readAt: number; ok: boolean; busyAt: ReadonlySet<string>; covers: (itemId: string) => boolean }): boolean => {
+    let again = false
     for (const [uid, mark] of outsideMarks.current) {
-      if (mark.space !== key || mark.at >= readAt || !covers(mark.itemId)) continue
-      if (!ok) outsideMarks.current.set(uid, { ...mark, state: 'unknown' })
-      else if (busyAt.has(uid) || (writeMarks.current.get(uid) ?? 0) > readAt) outsideMarks.current.set(uid, { ...mark, waitWrite: true })
-      else outsideMarks.current.delete(uid)
+      if (mark.kind === 'waiting-write' || mark.space !== key || mark.at >= readAt || !covers(mark.itemId)) continue
+      if (!ok) outsideMarks.current.set(uid, { ...mark, kind: 'unknown' })
+      else if (!busyAt.has(uid) && (writeMarks.current.get(uid) ?? 0) <= readAt) outsideMarks.current.delete(uid)
+      else if (outstanding.current.has(uid)) outsideMarks.current.set(uid, { ...mark, kind: 'waiting-write' })
+      else again = true
+    }
+    return again
+  }, [])
+  const outsideOf = useCallback((uid: string): OutsideState => {
+    const mark = outsideMarks.current.get(uid)
+    switch (mark?.kind) {
+      case undefined: return null
+      case 'unknown': return 'unknown'
+      case 'receiving':
+      case 'waiting-write': return 'receiving'
     }
   }, [])
-  const outsideOf = useCallback((uid: string): OutsideState => outsideMarks.current.get(uid)?.state ?? null, [])
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   /**
    * 답이 안 온 쓰기가 있는 카드(uid) — 잠금 중이든 30초 늦음이든(정합화 단위 `outstanding` 그대로, LIFE-632 C5). 열린 상세는 이 카드의 쓰기를 막고 기다린다:
@@ -682,7 +720,6 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   const endWrite = useCallback(({ uid, written }: { uid: string; written: Override }): boolean => {
     const open = outstanding.current.get(uid)
     open?.delete(written)
-    writeMarks.current.set(uid, nextWorkStamp())
     if (open !== undefined && open.size > 0) return false
     outstanding.current.delete(uid)
     setUnanswered(new Set(outstanding.current.keys()))
@@ -737,8 +774,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     const startSeq = writeSeq.current
     const readAt = nextWorkStamp()
     const busyAt = new Set(outstanding.current.keys())
-    /** 서버 결과에만 있는 작업(받아 둔 목록에 없음)의 표지는 이 읽기가 맡는다(r1 D). */
-    const resultOnly = (itemId: string): boolean => !(loadRef.current.data.find((entry) => entry.connectionId === spec.connectionId && entry.spaceKey === spec.spaceKey)?.items.some((item) => item.id === itemId) ?? false)
+    /** 받아 둔 목록에 없는 작업(결과에만 있거나 둘 다에 없음)의 표지는 이 읽기가 맡는다(r1 D · r2 K — 둘 다에 없으면 ③ 이 「빠짐」 으로 거둔다). */
+    const resultOnly = (itemId: string): boolean => !(readIds.current.get(spec.uid)?.list?.has(itemId) ?? loadRef.current.data.find((entry) => entry.connectionId === spec.connectionId && entry.spaceKey === spec.spaceKey)?.items.some((item) => item.id === itemId) ?? false)
     const items: WorkItem[] = []
     let cursor: string | null = null
     let truncated = false
@@ -759,7 +796,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     // 적용 시점 확인(R4) — gate 수락 + 그 스페이스의 지금 필터(검색어·루트·세대)가 이 읽기의 필터인가. 아니면 버린다(지금 필터의 읽기가 표지를 지운다).
     if (!current()) return
     if (error !== null) {
-      settleOutside({ space: spec.uid, readAt, ok: false, busyAt, covers: resultOnly })
+      void settleOutside({ space: spec.uid, readAt, ok: false, busyAt, covers: resultOnly })
       const failed = error
       setServer((current) => (quiet && current.get(spec.uid)?.phase === 'ready' ? current : new Map(current).set(spec.uid, { key: spec.key, phase: 'error', error: failed })))
       return
@@ -773,9 +810,9 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       .sort((a, b) => a.seq - b.seq)
       .reduce((current, entry) => entry.apply(current), items.slice(0, WORK_FILTER_RESULT_MAX))
     setServer((current) => new Map(current).set(spec.uid, { key: spec.key, phase: 'ready', items: replayed, partial: cursor !== null || truncated || items.length > WORK_FILTER_RESULT_MAX }))
-    const found = new Set(items.map((item) => item.id))
-    settleOutside({ space: spec.uid, readAt, ok: true, busyAt, covers: (itemId) => found.has(itemId) && resultOnly(itemId) })
-  }, [gate, currentGeneration, settleOutside])
+    noteIds({ space: spec.uid, result: new Set(items.map((item) => item.id)) })
+    if (settleOutside({ space: spec.uid, readAt, ok: true, busyAt, covers: resultOnly })) readAgain(spec.uid)
+  }, [gate, currentGeneration, settleOutside, readAgain, noteIds])
   const readServerRef = useRef(readServer)
   readServerRef.current = readServer
 
@@ -889,42 +926,46 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     // 바깥 변경 표지(R1 ②) — 받아 쓴 대상은 그 앞 표지를 걷고(확인 안 된 내 쓰기가 있던 작업은 빼고), 실패한 대상은 「확인 못 함」. 읽지 않은 대상(일부 읽기)은 둔다.
     // 받은 목록에 없는 작업은 서버 필터가 걸린 스페이스면 그 결과 읽기가 맡는다(r1 D) — 아니면 목록에서 빠진 것이라 이 읽기가 맡는다(③ 이 거둔다).
     // 버려진 읽기(겹친 재조회 — 위 이른 반환)는 표지를 건드리지 않는다: 그 읽기를 밀어낸 뒤 읽기가 더 늦게 시작해 같은 판정을 한다.
+    const again = new Set<string>()
     results.forEach((result, index) => {
       const target = targets[index]
       if (result === null || target === undefined) return
       const ok = readSettles({ ok: result.ok, askedGeneration: generations.get(target.connectionId), nowGeneration: currentGeneration(target.connectionId) })
       const listed = new Set(result.ok ? result.data.items.map((item) => item.id) : [])
       const filtered = specsRef.current.some((spec) => spec.uid === spaceUid(target))
-      settleOutside({ space: `${target.connectionId}::${target.spaceKey}`, readAt, ok, busyAt, covers: (itemId) => !ok || listed.has(itemId) || !filtered })
+      const key = `${target.connectionId}::${target.spaceKey}`
+      if (ok) noteIds({ space: key, list: listed })
+      const inResult = (itemId: string): boolean => readIds.current.get(key)?.result?.has(itemId) ?? false
+      // 목록에 없고 지금 결과에도 없으면(둘 다에서 빠짐) 이 읽기가 맡는다 — 결과 읽기가 먼저 끝났을 때 그 작업은 아직 받아 둔 목록에 있어 결과 읽기가 맡지 않았다(r2 K).
+      if (settleOutside({ space: key, readAt, ok, busyAt, covers: (itemId) => !ok || listed.has(itemId) || !filtered || !inResult(itemId) })) again.add(key)
     })
+    for (const key of again) readAgain(key)
     // 실패 뒤에 시작한 재조회가 다 받아졌다 — 그 갈래의 화면은 이제 서버 값이다(R1-B). 일부 읽기(CORR-32)는 안 읽은 대상이 있어 걷지 않는다.
     if (error === null && results.every((result) => result !== null)) for (const [lane, mark] of doubt.current) if (mark <= startDoubt) doubt.current.delete(lane)
     void refreshCreated(data)
     return results.flatMap((result) => (result !== null && result.ok && generations.get(result.data.connectionId) === currentGeneration(result.data.connectionId) ? [`${result.data.connectionId}::${result.data.spaceKey}`] : []))
-  }, [space, targets, gate, currentGeneration, refreshCreated, settleOutside])
+  }, [space, targets, gate, currentGeneration, refreshCreated, settleOutside, readAgain, noteIds])
   reloadRef.current = reload
 
   // 바깥 변경 실시간 반영(CORR-32) — 보이는 스페이스면 조용히 다시 읽고, 열린 상세에는 `live` 로 넘기고, 한 줄로 알린다(`useWorkLive`).
   const liveSelected = useMemo(() => (selectedId === null ? null : parseUid(selectedId)), [selectedId])
   // 다른 목록 읽기가 진행 중이면 전부 읽는다 — 그 읽기를 밀어낸 자리를 일부 읽기가 대신하면 다른 출처 스페이스가 새로 받을 값을 잃는다.
   const liveReload = useCallback(({ quiet, only }: { quiet: boolean; only: ReadonlySet<string> }) => reloadRef.current({ quiet, only: loadsInFlight.current.size > 0 ? undefined : only }), [])
-  const live = useWorkLive({ open, settings, targets, selected: liveSelected, data: load.data, unanswered, reload: liveReload, notify: (label) => notify({ kind: 'outside', label }), onOutside: markOutside })
-  // 표지가 선 스페이스가 더는 보이지 않거나(전환) 페이지가 닫히면 그 신호 뒤 읽기는 오지 않는다(`useWorkLive` 가 대기를 버린다) — 「받는 중」 으로 멈춰 두지 않고
-  // 「확인 못 함」 으로 바꾼다. 다시 보이면 그 읽기(뒤에 시작)가 받아질 때 걷힌다.
+  const live = useWorkLive({ open, settings, targets, selected: liveSelected, data: load.data, reload: liveReload, notify: (label) => notify({ kind: 'outside', label }), onOutside: markOutside })
+  // 표지가 선 스페이스가 더는 보이지 않거나(전환) 페이지가 닫히면 그 읽기·답 뒤 읽기는 오지 않는다(`useWorkLive` 가 대기를 버린다) — 「받는 중」 으로 멈춰 두지 않고
+  // 「확인 못 함」 으로 바꾼다. 다시 보이면 그 뒤 시작한 읽기가 받아질 때 걷힌다.
+  shownRef.current = new Set(open ? targets.map((target) => `${target.connectionId}::${target.spaceKey}`) : [])
   useEffect(() => {
-    const shown = new Set(open ? targets.map((target) => `${target.connectionId}::${target.spaceKey}`) : [])
-    for (const [uid, mark] of outsideMarks.current) if (!shown.has(mark.space) && mark.state === 'receiving') outsideMarks.current.set(uid, { ...mark, state: 'unknown' })
+    for (const [uid, mark] of outsideMarks.current) if (!shownRef.current.has(mark.space) && mark.kind !== 'unknown') outsideMarks.current.set(uid, { ...mark, kind: 'unknown' })
   }, [open, targets])
-  // 내 쓰기 때문에 걷지 못한 표지(`waitWrite`) — 그 작업의 쓰기가 다 답하면(요청 없이 일어난다 — 답이 올 때마다 본다) 서버 값을 쓸 읽기를 낸다.
-  // 신호 때 이미 답 없던 작업(`afterWrite`)은 `useWorkLive` 의 답 뒤 읽기가 같은 일을 해 여기서는 내지 않는다(읽기 중복 없음). 안 보이면 「확인 못 함」.
+  // 답 뒤 읽기(r2 J — 주인은 여기 하나): `waiting-write` 표지의 쓰기가 다 답하면(요청 없이 일어난다 — 답이 올 때마다 본다) `receiving` 으로 돌리고 그 스페이스를 읽는다.
+  // 그 사이 안 보이게 된 표지는 위 효과가 이미 「확인 못 함」 으로 바꿨다.
   useEffect(() => {
-    const shown = new Set(open ? targets.map((target) => `${target.connectionId}::${target.spaceKey}`) : [])
     const due = new Set<string>()
     for (const [uid, mark] of outsideMarks.current) {
-      if (!mark.waitWrite || unanswered.has(uid)) continue
-      if (!shown.has(mark.space)) { outsideMarks.current.set(uid, { ...mark, waitWrite: false, state: 'unknown' }); continue }
-      outsideMarks.current.set(uid, { ...mark, waitWrite: false })
-      if (!mark.afterWrite) due.add(mark.space)
+      if (mark.kind !== 'waiting-write' || unanswered.has(uid)) continue
+      outsideMarks.current.set(uid, { ...mark, kind: 'receiving' })
+      due.add(mark.space)
     }
     if (due.size > 0) void liveReload({ quiet: true, only: due })
   }, [unanswered])

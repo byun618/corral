@@ -267,8 +267,8 @@ export function outside({ id, patch, op }: { id: string; patch: Partial<WorkItem
   const next = patchItem(id, patch)
   emit({ op, item: { id, key: next.key }, statusKey: patch.statusKey ?? null, fields: Object.keys(patch) })
 }
-export function emit({ op, item: target, statusKey = null, fields = [], spaceKey = 's1' }: { op: LocalWorkChange['op']; item: { id: string; key: string }; statusKey?: string | null; fields?: string[]; spaceKey?: string }): void {
-  const change: LocalWorkChange = { op, origin: 'outside', spaceKey, item: target, related: [], statusKey, fields, changed: true }
+export function emit({ op, item: target, statusKey = null, fields = [], spaceKey = 's1', related = [] }: { op: LocalWorkChange['op']; item: { id: string; key: string }; statusKey?: string | null; fields?: string[]; spaceKey?: string; related?: string[] }): void {
+  const change: LocalWorkChange = { op, origin: 'outside', spaceKey, item: target, related, statusKey, fields, changed: true }
   act(() => { for (const listener of [...fx.listeners]) listener(change) })
 }
 /** 다음 `op` 요청 하나(·`match` 가 참인 것)를 붙든다 — 놓기 함수. */

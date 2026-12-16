@@ -21,8 +21,6 @@ import type { SpaceData } from '../tasks-model.js'
 
 /** 받은 바깥 신호 하나 — 로컬 연결마다 하나(`seq` 는 이 hook 안 순번). */
 export type LiveEntry = { seq: number; connectionId: string; change: LocalWorkChange }
-/** 바깥 변경 표지를 세울 신호 하나(CORR-34 R1 ②) — `shown` = 지금 열린 페이지에 보이는 스페이스라 곧 목록 읽기가 나간다. */
-export type OutsideEntry = LiveEntry & { shown: boolean }
 /** 상세가 읽는 신호 묶음 — `seq` 는 마지막 순번, `entries` 는 최근 것부터 잘린 꼬리(`FEED_MAX`). */
 export type LiveFeed = { seq: number; entries: readonly LiveEntry[] }
 
@@ -75,7 +73,7 @@ export function noticeLine({ count, change, statusLabel, spaceName }: { count: n
   return count > 1 ? `바깥 변경 ${count}건 — 마지막: ${last}` : `바깥 변경 — ${last}`
 }
 
-export function useWorkLive({ open, settings, targets, selected, data, unanswered, reload, notify, onOutside }: {
+export function useWorkLive({ open, settings, targets, selected, data, reload, notify, onOutside }: {
   /** 작업 페이지가 열려 있는가 — 닫혀 있으면 목록을 읽지 않고 알리지 않는다. */
   open: boolean
   settings: WorkSettingsState | null
@@ -85,19 +83,17 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
   selected: { connectionId: string; itemId: string } | null
   /** 받아 둔 목록 자료 — 알림의 상태 이름·스페이스 이름. */
   data: readonly SpaceData[]
-  /** 답이 안 온 내 쓰기(카드 uid `연결::작업`) — 그 작업에 바깥 신호가 오면 그 쓰기의 답(바깥 쓰기 전 값일 수 있다) 뒤에 한 번 더 읽는다. */
-  unanswered: ReadonlySet<string>
   /** 목록 다시 읽기 — `only` = 다시 읽을 대상(`연결::스페이스`, 보이는 로컬 스페이스). 다른 출처 스페이스는 읽지 않는다(C11). */
   reload: (options: { quiet: boolean; only: ReadonlySet<string> }) => Promise<unknown>
   notify: (line: string) => void
   /**
    * 바깥 신호(스페이스 연산 밖)를 목록 다시 읽기를 내기 **직전**에 알린다(CORR-34 R1 ② 바깥 변경 표지) — 표지 시각이 그 뒤 시작하는 읽기보다 앞서야 그 읽기가 표지를 걷는다.
-   * 보이지 않는 스페이스·닫힌 페이지의 신호도 알린다(`shown: false` — 그 스페이스를 읽지 않으니 받는 쪽이 곧바로 「확인 못 함」, r1 B).
+   * 보이지 않는 스페이스·닫힌 페이지의 신호도 알린다(그 스페이스를 읽지 않으니 받는 쪽이 곧바로 「확인 못 함」, r1 B).
    */
-  onOutside?: (entries: readonly OutsideEntry[]) => void
+  onOutside?: (entries: readonly LiveEntry[]) => void
 }): LiveFeed {
-  const latest = useRef({ open, settings, targets, selected, data, unanswered, reload, notify, onOutside })
-  latest.current = { open, settings, targets, selected, data, unanswered, reload, notify, onOutside }
+  const latest = useRef({ open, settings, targets, selected, data, reload, notify, onOutside })
+  latest.current = { open, settings, targets, selected, data, reload, notify, onOutside }
   const [feed, setFeed] = useState<LiveFeed>(EMPTY_FEED)
   const seqRef = useRef(0)
   /** 다시 읽기 대기 — 신호가 닿았고 아직 읽기를 내지 않은 대상(`연결::스페이스`). */
@@ -106,8 +102,6 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
   const alive = useRef(true)
   const batch = useRef<Batch | null>(null)
   const timer = useRef<number | null>(null)
-  /** 바깥 신호가 닿은 작업에 답 안 온 내 쓰기가 있었다 — 그 uid → 다시 읽을 대상. 그 쓰기가 답하면(집합에서 빠지면) 표지를 다시 세운다. */
-  const afterWrites = useRef(new Map<string, Set<string>>())
 
   /** 대기에 담고 목록 읽기를 돌린다. */
   const raise = (keys: Iterable<string>): void => {
@@ -162,13 +156,8 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
     const detail = entries.filter((entry) => now.selected !== null && entry.connectionId === now.selected.connectionId
       && (entry.change.item?.id === now.selected.itemId || entry.change.related.includes(now.selected.itemId)))
     const lists = LOCAL_SPACE_OPS.has(change.op) ? [] : visible
-    if (!LOCAL_SPACE_OPS.has(change.op)) now.onOutside?.(entries.map((entry) => ({ ...entry, shown: now.open && visible.includes(entry) })))
+    if (!LOCAL_SPACE_OPS.has(change.op)) now.onOutside?.(entries)
     if (now.open && lists.length > 0) {
-      for (const entry of lists) {
-        const uid = entry.change.item === null ? null : `${entry.connectionId}::${entry.change.item.id}`
-        if (uid === null || !now.unanswered.has(uid)) continue
-        afterWrites.current.set(uid, (afterWrites.current.get(uid) ?? new Set()).add(`${entry.connectionId}::${entry.change.spaceKey}`))
-      }
       raise(lists.map((entry) => `${entry.connectionId}::${entry.change.spaceKey}`))
     }
     const touched = visible[0] ?? detail[0]
@@ -182,15 +171,6 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
   }, [flush])
   pumpRef.current = pump
 
-  // 답이 오는 것은 요청 없이 일어난다 — 집합이 바뀔 때마다 본다(R4 — 외부 상태로 풀리는 표지). 그 쓰기의 답이 목록에 쓴 값 위로 서버를 다시 읽는다.
-  useEffect(() => {
-    const due = [...afterWrites.current].filter(([uid]) => !unanswered.has(uid))
-    if (due.length === 0) return
-    for (const [uid] of due) afterWrites.current.delete(uid)
-    if (!latest.current.open) return
-    raise(due.flatMap(([, keys]) => [...keys]))
-  }, [unanswered])
-
   useEffect(() => {
     alive.current = true
     // 옛 시험의 가짜 `window.corral` 에는 이 손잡이가 없을 수 있다 — 없으면 구독하지 않는다(실제 preload 는 늘 노출한다).
@@ -203,7 +183,6 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
       timer.current = null
       batch.current = null
       pending.current.clear()
-      afterWrites.current.clear()
     }
   }, [receive])
 

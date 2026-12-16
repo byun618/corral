@@ -58,7 +58,7 @@ async function rig({ seed, parentChange }: { seed?: (state: MockState) => void; 
     repos: () => [], onChange: (value) => listener(tweak(value)), now: () => Date.now(), newId: () => `id-${(seq += 1)}`,
   })
   // G5 — 부모 바꾸기 능력만 바꾼 능력 표(모의 출처는 늘 켬).
-  const tweak = (value: WorkSettingsState): WorkSettingsState => (parentChange === undefined ? value : { ...value, connections: value.connections.map((connection) => ({ ...connection, capabilities: { ...connection.capabilities, parentChange } })) })
+  const tweak = (value: WorkSettingsState): WorkSettingsState => (parentChange === undefined ? value : { ...value, connections: value.connections.map((connection) => ({ ...connection, capabilities: connection.capabilities === null ? null : { ...connection.capabilities, parentChange } })) })
   const added = await service.addConnection({ sourceId: 'mock-jira', token: 'mock_l602_fixture', replaceId: null })
   if (!added.ok) throw new Error('연결 실패')
   const connectionId = service.settings().connections[0]?.id ?? ''

@@ -70,6 +70,13 @@ export type WorkCapabilities = {
   spaceDelete: WorkCapability
   /** 종류 바꾸기(CORR-19) — 연산 `changeKind`. 로컬만 켜짐, Jira·LA·모의는 흐림(이유 — 그 서비스에서 바꾼다). */
   kindChange: WorkCapability
+  /**
+   * 본문 포함 검색(CORR-33) — `listItems` 의 `filter.text`. 출처가 그 스페이스 안에서 제목·본문·키로 찾는다(대소문자 무시).
+   * 꺼진 출처에 보내면 거절한다(필터를 버리고 전체를 돌려주지 않는다) — 화면은 보내지 않고 받아 둔 행의 키·제목만 거른다.
+   */
+  bodySearch: WorkCapability
+  /** 「X 아래 전체」(CORR-33) — `listItems` 의 `filter.rootId`. 그 작업의 자손 전부(깊이 무관, 루트 제외). 꺼진 출처에 보내면 거절. */
+  subtreeFilter: WorkCapability
 }
 
 /**
@@ -323,13 +330,22 @@ export type WorkCreateMeta = { spaceKey: string; kindKey: string; statusKeys: st
 export const WORK_CREATE_FIELD_VALUE_MAX = 10_000
 export const WORK_CREATE_FIELDS_MAX = 50
 
+/**
+ * 목록 서버 필터(CORR-33) — 준 칸은 모두 AND, 하나 이상. `text` = 제목·본문·키(능력 `bodySearch`) · `rootId` = 그 작업의 자손 전부(능력 `subtreeFilter`).
+ * 결과는 목록 모양(본문 null 허용, LIFE-623). 출처가 상한에서 잘랐으면 `truncated`.
+ */
+export type WorkListFilter = { text?: string; rootId?: string }
+
 /** 출처에 보내는 연산 하나 — 연결·요청 id 는 바깥 봉투(`WorkRequest`)가 든다. */
 export type WorkCall =
   /** `archived` — 보관 스페이스 읽기 선택(LIFE-862). 없으면 `exclude`. */
   | { op: 'listSpaces'; archived?: WorkArchivedFilter }
   | { op: 'listStatuses'; spaceKey: string }
-  /** `archived` — 보관 일감 읽기 선택(LIFE-862). 없으면 `exclude`(보관 일감 빠짐). */
-  | { op: 'listItems'; spaceKey: string; cursor: string | null; archived?: WorkArchivedFilter }
+  /**
+   * `archived` — 보관 일감 읽기 선택(LIFE-862). 없으면 `exclude`(보관 일감 빠짐).
+   * `filter` — 서버 필터(CORR-33). 커서는 같은 필터로 이어진다(다음 쪽도 같은 `filter` 를 싣는다). 보관 읽기(`archived` ≠ exclude)와 함께 쓰지 않는다.
+   */
+  | { op: 'listItems'; spaceKey: string; cursor: string | null; archived?: WorkArchivedFilter; filter?: WorkListFilter }
   | { op: 'getItem'; itemId: string }
   /** 키로 작업 하나 찾기 (E2 · LIFE-601) — 스페이스 무관. 키 모양 판별은 화면이 descriptor 의 `keyPattern` 으로만 한다. */
   | { op: 'findByKey'; key: string }
@@ -674,6 +690,9 @@ export function capabilitiesOf(call: WorkCall): WorkCapabilityName[] {
   if (call.op === 'changeStatus' && call.resolution !== undefined && call.resolution !== null) list.push('resolution')
   // 보관 일감 읽기(LIFE-862) — 보관 능력이 꺼진 출처에 보관 목록을 묻지 않는다.
   if (call.op === 'listItems' && (call.archived ?? 'exclude') !== 'exclude') list.push('itemArchive')
+  // 서버 필터(CORR-33) — 능력이 꺼진 출처에 필터를 보내지 않는다(필터를 버린 전체 목록이 「결과」 로 오지 않게).
+  if (call.op === 'listItems' && call.filter?.text !== undefined) list.push('bodySearch')
+  if (call.op === 'listItems' && call.filter?.rootId !== undefined) list.push('subtreeFilter')
   return list
 }
 
@@ -698,6 +717,13 @@ export function readWorkRelationKind(value: unknown): WorkRelationKind | null {
 export function readWorkPriority(value: unknown): WorkPriority | null {
   return pick(WORK_PRIORITIES, value)
 }
+
+/**
+ * 서버 필터 결과 상한(CORR-33) — 한 스페이스의 서버 필터 결과를 이만큼까지 이어 받는다(화면이 쪽을 따라가다 여기서 멈추면 부분 결과).
+ * 로컬 쪽 100 × 5 · LA 200 × 3(600 에서 멈춤) · Jira 50 × 10 — 한 화면이 그릴 만한 수이면서 「끝까지 받은」 결과가 흔하도록(작업 수백 건 스페이스).
+ * Jira 「아래 전체」 는 출처가 단계를 돌며 이 값에서 멈추고 `truncated` 로 알린다.
+ */
+export const WORK_FILTER_RESULT_MAX = 500
 
 /** 질의 검색 상한(LIFE-605) — 검색어 길이 · 한 번에 묻는 스페이스 수. */
 export const WORK_QUERY_MAX = 500
@@ -877,6 +903,25 @@ function onlyKeys({ value, allowed }: { value: Record<string, unknown>; allowed:
   return Object.keys(value).every((key) => value[key] === undefined || key === 'op' || allowed.includes(key))
 }
 
+/**
+ * 목록 서버 필터 손검증(CORR-33) — 없으면 undefined, 잘못된 모양은 null. 모르는 칸 · 빈 필터 · 글이 아닌 값 · 빈 글·공백뿐 · 상한 초과 길이 ·
+ * 루트가 하나가 아님(배열 등)은 거절한다.
+ */
+function readListFilter(value: unknown): WorkListFilter | undefined | null {
+  if (value === undefined) return undefined
+  if (!isRecord(value) || !onlyKeys({ value, allowed: ['text', 'rootId'] })) return null
+  const filter: WorkListFilter = {}
+  if (value.text !== undefined) {
+    if (!isString(value.text) || value.text.trim().length === 0 || value.text.length > WORK_QUERY_MAX) return null
+    filter.text = value.text
+  }
+  if (value.rootId !== undefined) {
+    if (!isNonEmpty(value.rootId)) return null
+    filter.rootId = value.rootId
+  }
+  return filter.text === undefined && filter.rootId === undefined ? null : filter
+}
+
 /** 보관 읽기 선택 — 없으면 undefined(= exclude), 모르는 값은 null. */
 function readArchivedFilter(value: unknown): WorkArchivedFilter | undefined | null {
   return value === undefined ? undefined : pick(WORK_ARCHIVED_FILTERS, value)
@@ -913,8 +958,14 @@ export function readWorkCall(value: unknown): WorkCall | null {
     case 'listItems': {
       const cursor = value.cursor ?? null
       const archived = readArchivedFilter(value.archived)
-      if (archived === null || !isNonEmpty(value.spaceKey) || !isNullableString(cursor)) return null
-      return archived === undefined ? { op, spaceKey: value.spaceKey, cursor } : { op, spaceKey: value.spaceKey, cursor, archived }
+      const filter = readListFilter(value.filter)
+      if (archived === null || filter === null || !isNonEmpty(value.spaceKey) || !isNullableString(cursor)) return null
+      // 서버 필터는 보관 읽기와 함께 쓰지 않는다(보관된 작업 보기는 받아 둔 목록을 글로 거른다 — CORR-33 범위 밖).
+      if (filter !== undefined && (archived ?? 'exclude') !== 'exclude') return null
+      const call: Extract<WorkCall, { op: 'listItems' }> = { op, spaceKey: value.spaceKey, cursor }
+      if (archived !== undefined) call.archived = archived
+      if (filter !== undefined) call.filter = filter
+      return call
     }
     case 'getItem':
     case 'listTransitions':

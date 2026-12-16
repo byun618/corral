@@ -17,7 +17,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { toast } from 'sonner'
 import type { RepoRow } from '../../../shared/types.js'
-import type { WorkCall, WorkCapabilities, WorkCategory, WorkItem, WorkPriority, WorkStatus } from '../../../shared/work.js'
+import type { WorkCall, WorkCapabilities, WorkCategory, WorkItem, WorkListFilter, WorkPriority, WorkStatus } from '../../../shared/work.js'
+import { partialData, SERVER_PARTIAL, spaceUid, subtreeBlocked } from '../server-filter-model.js'
 import { spaceCapabilities, WORK_PRIORITIES } from '../../../shared/work.js'
 import { useTaskDrag, type TaskDrop } from '../hooks/useTaskDrag.js'
 import { DETAIL_READING, request, useTasksPage, type MoveNotice } from '../hooks/useTasksPage.js'
@@ -73,6 +74,8 @@ import {
   type TasksPrefs,
   type TasksSort,
   type TasksFilters,
+  parentScopeOf,
+  withParentScope,
   type TasksGroup,
   type TasksRow,
   type TasksSpace,
@@ -212,7 +215,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     }
   }
   const page = useTasksPage({ open, detailShown: detailPanel.shown, repos, activeRepoRoot, notify, unreadPanes })
-  const { prefs, setPrefs, space, settings, groups, load, rows, banner, query, setQuery, selectedId, setSelectedId } = page
+  const { prefs, setPrefs, space, settings, groups, load, rows: receivedRows, banner, query, setQuery, selectedId, setSelectedId } = page
+  // 화면 행(CORR-33) — 서버 필터 결과가 있는 스페이스는 그 결과(`page.shownRows`). 받아 둔 행(`receivedRows`)은 부모 필터 선택지에만 쓴다(R2 · C14).
+  const rows = page.shownRows
   const all = space?.kind === 'all'
 
   // --- 상세 (LIFE-602 · LIFE-682) ---
@@ -293,6 +298,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const archiveCap = space?.kind === 'space' ? settings?.connections.find((connection) => connection.id === space.connectionId)?.capabilities?.itemArchive ?? null : null
   const archivedSpace = space?.kind === 'space' && archiveCap !== null && archiveCap.state !== 'hidden' ? space : null
   const showArchived = archivedOpen && archivedSpace !== null
+  const { setArchivedView } = page
+  useEffect(() => { setArchivedView(showArchived) }, [showArchived, setArchivedView])
   // 상세의 ⋯ 메뉴가 보낸다 — 성공하면 목록·보관 목록을 다시 읽고, 지웠으면 선택을 비운다(지운 작업의 상세를 남기지 않는다). 상세는 단건을 다시 받는다.
   const manageTarget = useRef(detailTarget)
   manageTarget.current = detailTarget
@@ -393,13 +400,25 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const view: TasksView = views.includes(prefs.view) && viewReason(prefs.view) === null ? prefs.view : 'board'
 
   // --- 거르기 ---
-  const passes = (item: WorkItem, connectionId: string): boolean => passesFilters({ item, connectionId, filters: prefs.filters, workingKeys: page.workingKeys, now })
+  const passes = (item: WorkItem, connectionId: string, filters: TasksFilters = prefs.filters): boolean => passesFilters({ item, connectionId, filters, workingKeys: page.workingKeys, now })
+  /**
+   * 행 하나의 칩 거르기(R3) — 서버 필터 결과 행은 출처가 이미 맞춘 조건(아래 전체 → 부모)을 다시 보지 않는다. 나머지 칩은 같은 함수 그대로.
+   * 찾는 중·실패한 스페이스는 받아 둔 행에 base 거르기(직계 부모·키·제목) 그대로(R4).
+   */
+  const appliedOf = (row: TasksRow): WorkListFilter | undefined => page.server.applied.get(spaceUid(row.space))
+  const passesChips = (row: TasksRow): boolean => passes(row.item, row.space.connectionId, appliedOf(row)?.rootId === undefined ? prefs.filters : { ...prefs.filters, parent: null })
+  const passesQuery = (row: TasksRow): boolean => appliedOf(row)?.text !== undefined || passesText({ item: row.item, query })
   // 키 일치(E2) — 필터를 우회하지 않고(R1-I), 정확히 그 키인 작업은 맨 앞 영역으로 옮기고 나머지 목록에서 뺀다(R1-J).
-  const hits = page.hits.filter((hit) => passes(hit.item, hit.connectionId))
+  // 「아래 전체」 가 걸린 스페이스의 키 일치는 부모 칩 대신 그 결과(자손 전부)에 드는지로 본다 — 갈래를 따른다(리뷰 r2 SC2-4).
+  const subtreeUids = new Set(rows.filter((row) => appliedOf(row)?.rootId !== undefined).map(rowUid))
+  const hits = page.hits.filter((hit) => {
+    if (page.server.applied.get(spaceUid({ connectionId: hit.connectionId, spaceKey: hit.item.spaceKey }))?.rootId === undefined) return passes(hit.item, hit.connectionId)
+    return passes(hit.item, hit.connectionId, { ...prefs.filters, parent: null }) && subtreeUids.has(itemUid({ connectionId: hit.connectionId, itemId: hit.item.id }))
+  })
   const hitUids = new Set(hits.map((hit) => itemUid({ connectionId: hit.connectionId, itemId: hit.item.id })))
   const filtered = useMemo(
-    () => rows.filter((row) => passes(row.item, row.space.connectionId) && passesText({ item: row.item, query }) && !hitUids.has(rowUid(row))),
-    [rows, prefs.filters, page.workingKeys, now, query, page.hits],
+    () => rows.filter((row) => passesChips(row) && passesQuery(row) && !hitUids.has(rowUid(row))),
+    [rows, prefs.filters, page.workingKeys, now, query, page.hits, page.server],
   )
   // 오래된 완료 숨김(LIFE-702) — 보드·백로그 보기에서 검색어가 없을 때만. 필터·프리셋은 풀지 않는다.
   // 숨긴 건수 안내 「N건 숨김 · 보이기」(CORR-29 C3) — 「보이기」 는 이 실행 안의 화면 토글이다(영속하지 않는다). 켜면 숨기지 않는다.
@@ -410,7 +429,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   // `now` 는 `filtered` 도 이미 의존하지만, 이 계산이 직접 쓰는 값이라 의존 목록에 둔다(LIFE-702 G4).
   const shelved = useMemo(() => (shelving ? filtered.filter((row) => onShelf(row.item)) : filtered), [filtered, shelving, now])
   // 숨긴 행은 세지 않는다 — 필터를 통과한 숨긴 행만 남은 빈 상태가 「검색 결과 없음」 으로 꾸며지지 않게(LIFE-702 H4 — G4 에서 뺀 것을 되살림).
-  const afterFilter = useMemo(() => rows.filter((row) => passes(row.item, row.space.connectionId) && onShelf(row.item)).length, [rows, prefs.filters, page.workingKeys, now, shelving])
+  const afterFilter = useMemo(() => rows.filter((row) => passesChips(row) && onShelf(row.item)).length, [rows, prefs.filters, page.workingKeys, now, shelving, page.server])
   const statuses: WorkStatus[] = load.data.length === 1 ? (load.data[0]?.statuses ?? []) : []
   const kinds = useMemo(() => {
     const map = new Map<string, string>()
@@ -452,18 +471,23 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
 
   // --- 부모 (LIFE-745) ---
   // 받은 행에 없는 부모만 단건으로 보충한다 — 보드·백로그·리스트 행, 키 일치 결과, 작업 중 머리의 부모. 스페이스 자료를 다시 읽으면 다시 받는다.
+  // 부모를 찾을 행 — 받아 둔 행 + 서버 결과에만 있는 행(결과의 부모가 받아 둔 쪽에 있으면 단건으로 다시 묻지 않는다).
+  const knownRows = useMemo(() => {
+    const seen = new Set(receivedRows.map(rowUid))
+    return [...receivedRows, ...rows.filter((row) => !seen.has(rowUid(row)))]
+  }, [receivedRows, rows])
   const parentNeeds = missingParents({
     entries: [
       ...rows.map((row) => ({ connectionId: row.space.connectionId, item: row.item })),
       ...page.hits.map((hit) => ({ connectionId: hit.connectionId, item: hit.item })),
       ...workingInSpace.flatMap(({ entry, lookup }) => (lookup.state === 'found' ? [{ connectionId: entry.connectionId, item: lookup.item }] : [])),
     ],
-    rows,
+    rows: knownRows,
   })
   const fetchedParents = useParentLookup({ needs: parentNeeds, epoch: `${load.spaceId ?? ''}#${page.readSeq}`, active: open })
-  const parentOfRow = (row: TasksRow): ParentInfo | null => parentInfo({ connectionId: row.space.connectionId, item: row.item, rows, fetched: fetchedParents })
+  const parentOfRow = (row: TasksRow): ParentInfo | null => parentInfo({ connectionId: row.space.connectionId, item: row.item, rows: knownRows, fetched: fetchedParents })
   const parents = useMemo((): ParentsView => ({
-    parentOf: ({ connectionId, item }) => parentInfo({ connectionId, item, rows, fetched: fetchedParents }),
+    parentOf: ({ connectionId, item }) => parentInfo({ connectionId, item, rows: knownRows, fetched: fetchedParents }),
     open: (uid) => leaveRef.current(() => setSelectedId(uid)),
     statusLabel: (parent) => {
       if (parent.lookup.state !== 'found') return null
@@ -471,7 +495,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       const statuses = load.data.find((entry) => entry.connectionId === parent.connectionId && entry.spaceKey === item.spaceKey)?.statuses ?? []
       return statuses.find((status) => status.key === item.statusKey)?.label ?? CATEGORY_LABEL[item.category]
     },
-  }), [rows, fetchedParents, load.data, setSelectedId])
+  }), [knownRows, fetchedParents, load.data, setSelectedId])
   const leaveRef = useRef(leaveDetail)
   leaveRef.current = leaveDetail
   /** 사이드바 작업 줄 진입 — 지금 보는 작업이면 확인 없이 패널만 보인다(r2 R2-C), 다른 작업이면 초안 확인(C7). */
@@ -481,7 +505,14 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   }
   const focusRef = useRef(focusDetail)
   focusRef.current = focusDetail
-  const parentChoices = useMemo(() => parentOptions({ rows, fetched: fetchedParents }), [rows, fetchedParents])
+  // 받아 둔 목록 기준(R2 · C14) — 서버 필터로 선택지가 줄거나 늘지 않는다.
+  const parentChoices = useMemo(() => parentOptions({ rows: receivedRows, fetched: fetchedParents }), [receivedRows, fetchedParents])
+  /** 「아래 전체」 갈래를 못 쓰는 이유 — 고른 부모 연결의 능력(CORR-33). */
+  const scopeBlocked = subtreeBlocked({ settings, parentUid: prefs.filters.parent })
+  // 막힌 출처의 부모면 갈래는 직계로 그린다(저장된 갈래가 아래 전체여도 동작은 직계다 — SC3-6).
+  const parentScope = scopeBlocked === null ? parentScopeOf(prefs.filters) : 'direct'
+  /** 수가 받은 것만의 집계인가(CORR-33 C10) — 보드 칸·띠·레인·백로그 수에 「받은 것」. */
+  const countPartial = partialData(page.shown)
 
   // --- 끌기 (C7·C8) ---
   const writeBlockOf = (connectionId: string): string | null => {
@@ -611,7 +642,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     return null
   }
   const ops = useItemOps({
-    page, open,
+    // 메뉴·편집기 대상 찾기는 화면 행으로 — 서버 결과에만 있는 행도 메뉴가 열려 있다(CORR-33 C13).
+    page: { ...page, rows }, open,
     spaceCapsOf: ({ connectionId, spaceKey }) => {
       const connection = settings?.connections.find((entry) => entry.id === connectionId)
       if (connection === undefined || connection.capabilities === null) return null
@@ -731,10 +763,10 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     // 완료 레인은 진행 레인 뒤·「부모 없음」 앞(LIFE-746) — 완료 판정은 레인 머리 진행과 같은 행(`rows`)으로.
     // 검색 중(레인 = 일치 카드만)이거나 상세가 열린 카드가 든 레인은 완료여도 기본 펼침(r1 지적 1).
     const searching = query.trim().length > 0
-    return boardLaneOrder({ lanes: parentLanes({ rows: boardRows, parentOf: parentOfRow }), rows }).map(({ lane, complete }) => ({
+    return boardLaneOrder({ lanes: parentLanes({ rows: boardRows, parentOf: parentOfRow }), rows: page.progressRows }).map(({ lane, complete }) => ({
       lane, complete, reveal: searching || (detailMounted && lane.rows.some((row) => rowUid(row) === selectedId)), bands: laneBands({ bands, lane }),
     }))
-  }, [prefs.swimlane, boardRows, bands, rows, fetchedParents, query, detailMounted, selectedId])
+  }, [prefs.swimlane, boardRows, bands, rows, page.progressRows, fetchedParents, query, detailMounted, selectedId])
   // 레인 토글 기록(LIFE-746 C1 ⓒ) — 보드가 빠지는 보기 전환·빈 상태를 넘어 이 페이지가 살아 있는 동안 남는다. 영속하지 않는다.
   // 부모 레인 id(부모 uid)는 연결·부모로 이미 유일하다. 「부모 없음」 은 스페이스·「전체」 마다 다른 레인이라 지금 보는 범위로 가른다(r2 지적 1).
   const [laneToggles, setLaneToggles] = useState<ReadonlyMap<string, boolean>>(new Map())
@@ -777,9 +809,12 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const rowByUid = new Map(rows.map((row) => [rowUid(row), row]))
   const bulkTargets: BulkTarget[] = navOrder.flatMap((uid) => {
     const row = rowByUid.get(uid)
-    return row === undefined || !selection.uids.has(uid) ? [] : [{ row, caps: spaceCapsOf(row), lock: lockOf(row) }]
+    if (row === undefined || !selection.uids.has(uid)) return []
+    // 일괄 부모 후보는 받아 둔 목록에서(CORR-31 인계 3 · CORR-33 C14) — 서버 결과 행이어도 그 스페이스의 받아 둔 자료를 싣는다.
+    const received = load.data.find((entry) => entry.connectionId === row.space.connectionId && entry.spaceKey === row.space.spaceKey) ?? row.space
+    return [{ row: { ...row, space: received }, caps: spaceCapsOf(row), lock: lockOf(row) }]
   })
-  const bulk = useTaskBulk({ page, notify, targetsNow: () => bulkTargets, lockOf, archiveOne, unarchiveOne, afterArchive })
+  const bulk = useTaskBulk({ page: { ...page, rows }, notify, targetsNow: () => bulkTargets, lockOf, archiveOne, unarchiveOne, afterArchive })
   /** 카드·행 요소 — 키 이동 대상(`data-nav-uid`). */
   const navElement = (uid: string): HTMLElement | null => [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-nav-uid]') ?? [])].find((element) => element.getAttribute('data-nav-uid') === uid) ?? null
   const focusNav = (uid: string): void => {
@@ -961,9 +996,11 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     }
   }
   const more = ((): MoreState => {
-    if (load.data.some((entry) => entry.nextCursor !== null)) return { kind: 'cursor', loaded: rows.length, loading: load.loadingMore }
-    const capped = load.data.find((entry) => entry.truncated)
+    if (page.shown.some((entry) => entry.nextCursor !== null)) return { kind: 'cursor', loaded: rows.length, loading: load.loadingMore }
+    const capped = page.shown.find((entry) => entry.truncated)
     if (capped === undefined) return null
+    // 서버 필터 결과가 상한·출처에서 잘렸다(CORR-33 C10ⓑ) — 더 받는 길은 없다(검색어를 좁힌다).
+    if (page.server.applied.has(spaceUid(capped))) return { kind: 'capped', loaded: capped.items.length, reason: SERVER_PARTIAL }
     const paging = capsOf(capped.connectionId)?.cursorPaging
     return { kind: 'capped', loaded: capped.items.length, reason: paging?.state === 'disabled' ? paging.reason : null }
   })()
@@ -1162,7 +1199,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const firstSpace = noSpaces && settings !== null ? settings.connections.find((connection) => connection.capabilities?.spaceCreate.state === 'on') ?? null : null
   const noConnection = noSpaces && firstSpace === null
   const loading = (load.phase === 'loading' && load.data.length === 0) || page.choosing
-  const total = view === 'working' ? workingInSpace.length : rows.length
+  // 「스페이스가 비었다」 는 받아 둔 목록으로 가른다 — 서버 필터 결과가 비면 검색·필터 원인이다(CORR-33).
+  const total = view === 'working' ? workingInSpace.length : receivedRows.length
   // 백로그는 화면에 그리는 `shelved` 를 센다 — `filtered` 를 세도 결과는 같지만(숨김뿐인 0 은 `shelvedOnly` 가 가린다) 보이는 것을 센다는 뜻을 지킨다(LIFE-702 G4).
   const shown = view === 'working' ? workingViews.length : view === 'board' ? boardRows.length : view === 'backlog' ? shelved.length : filtered.length
   // 숨김이 걸린 0 은 필터를 지웠을 때 이 보기(보드는 백로그 배치 제외)에 보일 카드가 없으면 빈 상태 대신 보기를 그대로 그린다 —
@@ -1239,7 +1277,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
           <div className="tasks-scroll" data-tasks-scroll="board">
             {hits.length > 0 ? <KeyHits hits={hits} selectedId={shownId} onSelect={toggleSelect} /> : null}
             <Board
-              bands={bands} lanes={boardLanes} laneToggles={shownToggles} onLaneToggle={({ id, folded }) => setLaneToggles((current) => new Map(current).set(toggleKey(id), folded))} rows={rows} all={all} density={prefs.density} selectedId={shownId} drag={drag} now={now} columnView={columnView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))}
+              bands={bands} lanes={boardLanes} laneToggles={shownToggles} onLaneToggle={({ id, folded }) => setLaneToggles((current) => new Map(current).set(toggleKey(id), folded))} rows={page.progressRows} all={all} density={prefs.density} selectedId={shownId} drag={drag} now={now} columnView={columnView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))} partial={countPartial}
               columnFooter={(column) => {
                 if (column.unmapped) return null
                 // 「전체」 분류 칸(C9) — 만들기 창(스페이스는 창 머리에서), 고른 스페이스의 그 분류 첫 상태로. 부모 레인 안이면 그 레인 부모의 자식으로(C8).
@@ -1258,7 +1296,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
           <div className="tasks-scroll" data-tasks-scroll="backlog">
             {hits.length > 0 ? <KeyHits hits={hits} selectedId={shownId} onSelect={toggleSelect} /> : null}
             <Backlog
-              sections={backlogSections} all={all} selectedId={shownId} drag={drag} now={now} sectionView={sectionView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))}
+              sections={backlogSections} all={all} selectedId={shownId} drag={drag} now={now} sectionView={sectionView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))} partial={countPartial}
               sectionAdd={(id) => (
                 <button
                   type="button"
@@ -1277,7 +1315,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         return (
           <ListView
             groups={listGroups}
-            allRows={rows}
+            allRows={page.progressRows}
             all={all}
             now={now}
             selectedId={shownId}
@@ -1457,14 +1495,38 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
           onToggle={() => setMenu(menu === 'parent' ? null : 'parent')}
           options={parentChoices.map((choice) => ({ key: choice.uid, label: `${choice.item.key} ${choice.item.title}` }))}
           selected={prefs.filters.parent === null ? [] : [prefs.filters.parent]}
-          onPick={(uid) => setFilters({ ...prefs.filters, parent: prefs.filters.parent === uid ? null : uid })}
+          onPick={(uid) => setFilters(prefs.filters.parent === uid
+            ? withParentScope({ filters: { ...prefs.filters, parent: null }, scope: 'direct' })
+            // 다른 부모로 바꾸면 갈래는 이어 가되, 그 부모의 출처가 「아래 전체」 를 못 하면 직계로(리뷰 r3 SC3-6 — 두 칩 모두 안 눌린 모양을 만들지 않는다).
+            : withParentScope({ filters: { ...prefs.filters, parent: uid }, scope: subtreeBlocked({ settings, parentUid: uid }) === null ? parentScope : 'direct' }))}
         />
+        {prefs.filters.parent === null ? null : (
+          // 부모 갈래(CORR-33) — 직계 · 아래 전체. 막힌 출처는 흐림 + 이유(요청 없음 — 직계로 거른다).
+          <span className="tasks-scope" data-parent-scope={parentScope}>
+            <button type="button" className={`tasks-filter${parentScope === 'direct' ? ' is-on' : ''}`} data-scope="direct" aria-pressed={parentScope === 'direct'} onClick={() => setFilters(withParentScope({ filters: prefs.filters, scope: 'direct' }))}>직계</button>
+            <button
+              type="button"
+              className={`tasks-filter${parentScope === 'subtree' && scopeBlocked === null ? ' is-on' : ''}${scopeBlocked === null ? '' : ' is-disabled'}`}
+              data-scope="subtree"
+              aria-pressed={parentScope === 'subtree' && scopeBlocked === null}
+              aria-disabled={scopeBlocked === null ? undefined : true}
+              title={scopeBlocked ?? '고른 부모의 자손 전부(깊이 무관)'}
+              onClick={() => { if (scopeBlocked === null) setFilters(withParentScope({ filters: prefs.filters, scope: 'subtree' })) }}
+            >아래 전체</button>
+            {scopeBlocked === null ? null : <span className="tasks-search-note" data-scope-blocked="" title={scopeBlocked}>{scopeBlocked}</span>}
+          </span>
+        )}
         <button type="button" className={`tasks-filter${prefs.filters.blocked ? ' is-on' : ''}`} data-filter="blocked" aria-pressed={prefs.filters.blocked} onClick={() => setFilters({ ...prefs.filters, blocked: !prefs.filters.blocked })}>막힘</button>
         <button type="button" className={`tasks-filter${prefs.filters.working ? ' is-on' : ''}`} data-filter="working" aria-pressed={prefs.filters.working} onClick={() => setFilters({ ...prefs.filters, working: !prefs.filters.working })}>작업 중</button>
         {prefs.filters.dueWeek ? <span className="tasks-filter is-on is-static" data-filter="due-week">이번 주 마감</span> : null}
         {filtersActive(prefs.filters) ? <button type="button" className="tasks-clear" data-clear-filters="" onClick={() => setFilters(NO_FILTERS)}>필터 지우기</button> : null}
         {/* 출처 질의 검색의 안내(LIFE-605 C5 — 질의를 거부해 텍스트로 찾은 사유 등). 출처가 준 글 그대로. */}
         {page.searchNotes.map((note) => <span key={`${note.connectionId}:${note.text}`} className="tasks-search-note" data-search-note={note.connectionId} title={note.text}>{note.text}</span>)}
+        {/* 서버 필터(CORR-33) — 찾는 중 · 실패(「결과 없음」 이 아니다 — 받아 둔 작업만 거른다) · 잘린 결과 · 본문 검색이 막힌 출처의 이유. */}
+        {page.server.searching.length > 0 ? <span className="tasks-search-note" data-server-searching="">찾는 중…</span> : null}
+        {page.server.errors.map((entry) => <span key={entry.uid} className="tasks-search-note is-error" data-server-error={entry.uid} title={entry.message}>서버에서 찾지 못했습니다 — 받아 둔 작업만 거릅니다 ({entry.message})</span>)}
+        {page.server.partial.map((entry) => <span key={entry.uid} className="tasks-search-note" data-server-partial={entry.uid} title={SERVER_PARTIAL}>결과가 많아 앞 {entry.count}건만 보입니다</span>)}
+        {page.server.blocks.map((entry) => <span key={entry.connectionId} className="tasks-search-note" data-server-blocked={entry.connectionId} title={entry.text}>{entry.text}</span>)}
         {shelfCount > 0 ? (
           <button type="button" className="tasks-shelf" data-tasks-shelf={shelfOpen ? 'shown' : 'hidden'} onClick={() => setShelfOpen(!shelfOpen)}>
             {shelfOpen ? `오래된 완료 ${shelfCount}건 보임 · 숨기기` : `${shelfCount}건 숨김 · 보이기`}

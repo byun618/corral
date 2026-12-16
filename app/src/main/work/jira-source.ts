@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto'
 import {
   COMMENT_EDIT_OFF,
   createFieldsProblem,
+  WORK_FILTER_RESULT_MAX,
   WORK_PRIORITIES,
   type WorkCall,
   type WorkCapabilities,
@@ -27,6 +28,7 @@ import {
   type WorkHistoryField,
   type WorkItem,
   type WorkKind,
+  type WorkListFilter,
   type WorkPriority,
   type WorkRelation,
   type WorkRelationKind,
@@ -124,6 +126,10 @@ export const JIRA_CAPABILITIES: WorkCapabilities = {
   spaceDelete: { state: 'hidden' },
   // CORR-19 — Jira 의 이슈 유형 바꾸기는 「이동」 절차(필드·워크플로 대응)라 corral 이 하지 않는다.
   kindChange: { state: 'disabled', reason: 'Jira 의 이슈 유형 바꾸기는 「이동」 절차(필드·워크플로 대응)입니다 — corral 은 바꾸지 않습니다. Jira 에서 바꾸세요.' },
+  // CORR-33 — 본문 검색 = `text ~`(요약·설명·코멘트를 낱말 단위로 — 로컬·LA 의 부분 일치와 다르다) · 아래 전체 = 단계별 `parent in (...)`
+  // (요금제에 따라 없는 `portfolioChildIssuesOf` 를 쓰지 않는다).
+  bodySearch: { state: 'on' },
+  subtreeFilter: { state: 'on' },
 }
 
 /**
@@ -138,6 +144,10 @@ const ITEM_FIELDS = [...LIST_FIELDS, 'description']
 const PAGE_GUARD = 100
 const CHILD_PAGE_GUARD = 20
 const SEARCH_LIMIT = 100
+/** 「아래 전체」 한 절의 부모 id 수(CORR-33) — `parent in (…)` 하나에 넣는 수. JQL 길이(id 50개 ≈ 400자)·Jira 절 한도 안에서 단계 요청 수를 줄인다. */
+export const JIRA_PARENT_CHUNK = 50
+/** 「아래 전체」 단계 상한 — 부모 사슬이 이보다 깊으면(또는 돌면) 멈추고 부분 결과로. Jira 계층(에픽·작업·하위 작업)은 보통 3단계다. */
+const SUBTREE_DEPTH_MAX = 20
 const PRIORITY_NAME: Record<WorkPriority, string> = { highest: 'highest', high: 'high', medium: 'medium', low: 'low', lowest: 'lowest' }
 /** Jira Cloud 기본 우선순위 id(1 Highest … 5 Lowest) — 이름은 사이트 언어로 번역돼 오므로(R1-J) 이름이 안 맞으면 id 로 대응한다. 실제 로케일 응답 대조는 F19. */
 const PRIORITY_DEFAULT_ID: Record<WorkPriority, string> = { highest: '1', high: '2', medium: '3', low: '4', lowest: '5' }
@@ -206,6 +216,8 @@ export type JiraSourceOptions = {
   sleep?: (ms: number) => Promise<void>
   /** 지금 시각(ms) — 메타 캐시 수명(R3-B). 시험만 바꾼다. 기본 `Date.now`. */
   now?: () => number
+  /** 서버 필터 결과 상한(CORR-33) — 시험만 바꾼다. 기본 `WORK_FILTER_RESULT_MAX`. */
+  filterLimit?: number
 }
 
 /** 상태·우선순위·연결 종류(R3-B)·프로젝트(종류·계층)·보드 순서 능력(R4-E) 캐시 수명 — 작업 페이지에는 스페이스 목록 새로 고침이 없어, Jira 에서 바꾼 워크플로·종류·보드가 이만큼 뒤에는 보이게. */
@@ -236,6 +248,7 @@ export class JiraSource implements WorkSourceClient {
   private readonly http: JiraHttp | null
   private readonly siteProblem: string | null
   private readonly pageSize: number
+  private readonly filterLimit: number
   private readonly projects = new Map<string, ProjectInfo>()
   private readonly statusCache = new Map<string, StatusInfo>()
   private readonly orderOf = new Map<string, WorkCapability>()
@@ -249,6 +262,7 @@ export class JiraSource implements WorkSourceClient {
     const checked = checkJiraAccount(credentials.account)
     this.siteProblem = checked.ok ? null : checked.message
     this.pageSize = options.pageSize ?? 50
+    this.filterLimit = options.filterLimit ?? WORK_FILTER_RESULT_MAX
     this.now = options.now ?? Date.now
     this.metaSince = this.now()
     this.http = !checked.ok
@@ -281,7 +295,7 @@ export class JiraSource implements WorkSourceClient {
     switch (call.op) {
       case 'listSpaces': return this.listSpaces()
       case 'listStatuses': return this.listStatuses(call.spaceKey)
-      case 'listItems': return this.listItems({ spaceKey: call.spaceKey, cursor: call.cursor })
+      case 'listItems': return call.filter === undefined ? this.listItems({ spaceKey: call.spaceKey, cursor: call.cursor }) : this.filteredItems({ spaceKey: call.spaceKey, cursor: call.cursor, filter: call.filter })
       case 'getItem': return this.itemResult({ op: 'getItem', itemId: call.itemId })
       case 'findByKey': return this.findByKey(call.key)
       case 'listTransitions': return this.listTransitions(call.itemId)
@@ -508,6 +522,103 @@ export class JiraSource implements WorkSourceClient {
     const items = await this.toItems({ issues: found.issues, withBody: false })
     if (!items.ok) return items.outcome
     return { ok: true, result: { op: 'listItems', items: items.value, nextCursor: found.next, truncated: false } }
+  }
+
+  /**
+   * 서버 필터(CORR-33). 본문 검색만 = `project = S AND text ~ "<낱말>"`(예약 글자를 지운 낱말 — `textSearchWords`·`jqlString`, 스페이스 조건을 벗어나지 않는다)를
+   * 스페이스 목록 순서로 한 쪽씩(같은 필터 + 커서). 첫 쪽에는 검색어가 이 스페이스의 키 모양이면 그 작업을 앞에 둔다(`text ~` 는 키를 보지 않는다).
+   * 아래 전체가 있으면 한 번에 — 단계별 `project = S AND parent in (…)` 로 이 스페이스 이슈만 따라 내려가며 모으고(상한을 넘으면 `truncated`),
+   * 본문 검색이 같이 오면 그 결과(같은 상한)와 겹치는 것만. 다른 프로젝트 이슈는 세지도 따라 내려가지도 않는다 — 그 아래 이 프로젝트 손자는 이 스페이스의
+   * 「아래 전체」 에 없다(스페이스 트리 = 로컬·LA 와 같은 뜻, 리뷰 r1 GK2).
+   */
+  private async filteredItems({ spaceKey, cursor, filter }: { spaceKey: string; cursor: string | null; filter: WorkListFilter }): Promise<WorkOutcome> {
+    const project = await this.project(spaceKey)
+    if (!project.ok) return project.outcome
+    const words = filter.text === undefined ? null : textSearchWords(filter.text)
+    const textJql = words === null || words.length === 0 ? null : `project = ${jqlString(spaceKey)} AND text ~ ${jqlString(words)} ${await this.orderClause(spaceKey)}`
+    if (filter.rootId === undefined) {
+      const keyed = cursor === null && filter.text !== undefined ? await this.keyHit({ spaceKey, text: filter.text }) : { ok: true as const, value: null }
+      if (!keyed.ok) return keyed.outcome
+      const found = textJql === null ? { ok: true as const, issues: [], next: null } : await this.search({ jql: textJql, cursor, maxResults: this.pageSize })
+      if (!found.ok) return { ok: false, error: found.reply.status === 400 ? rejectedError('Jira 가 본문 검색을 거절했습니다 — 커서가 만료됐으면 처음부터 다시 찾으세요.', 400) : found.reply.error }
+      const issues = keyed.value === null ? found.issues : [keyed.value, ...found.issues.filter((issue) => issue.id !== keyed.value?.id)]
+      const items = await this.toItems({ issues, withBody: false })
+      return items.ok ? { ok: true, result: { op: 'listItems', items: items.value, nextCursor: found.next, truncated: false } } : items.outcome
+    }
+    // 아래 전체는 한 번에 준다(커서 없음) — 이어 달라는 커서는 받지 않는다.
+    if (cursor !== null) return rejected('「아래 전체」 는 한 번에 받습니다 — 다음 쪽이 없습니다. 처음부터 다시 찾으세요.')
+    const tree = await this.subtree({ spaceKey, rootId: filter.rootId })
+    if (!tree.ok) return tree.outcome
+    let issues = tree.value.issues
+    let truncated = tree.value.truncated
+    if (filter.text !== undefined) {
+      const texted = textJql === null ? { ok: true as const, value: { issues: [], truncated: false } } : await this.issuesUpTo({ jql: textJql, what: '본문 검색' })
+      if (!texted.ok) return texted.outcome
+      const hit = new Set(texted.value.issues.map((issue) => issue.id))
+      issues = issues.filter((issue) => hit.has(issue.id))
+      truncated ||= texted.value.truncated
+    }
+    const items = await this.toItems({ issues, withBody: false })
+    return items.ok ? { ok: true, result: { op: 'listItems', items: items.value, nextCursor: null, truncated } } : items.outcome
+  }
+
+  /** 검색어가 이 스페이스의 키면 그 이슈(목록 모양 칸). 아니면·없으면 null. */
+  private async keyHit({ spaceKey, text }: { spaceKey: string; text: string }): Promise<Step<JiraIssue | null>> {
+    const upper = text.trim().toUpperCase()
+    if (!JIRA_KEY.test(upper) || !upper.startsWith(`${spaceKey}-`)) return { ok: true, value: null }
+    const reply = await this.send({ method: 'GET', path: `/rest/api/3/issue/${encodeURIComponent(upper)}`, query: { fields: LIST_FIELDS.join(',') } })
+    if (!reply.ok) return reply.status === 404 ? { ok: true, value: null } : { ok: false, outcome: { ok: false, error: reply.error } }
+    const issue = readIssue(reply.json)
+    return { ok: true, value: issue.projectKey === spaceKey ? issue : null }
+  }
+
+  /**
+   * 이 스페이스의 자손 전부 — 단계마다 앞 단계 id 를 `JIRA_PARENT_CHUNK` 개씩 `project = S AND parent in (…)` 로 묻는다. 이미 본 이슈는 다시 내려가지 않는다(사슬이 돌아도 멈춤).
+   * 부분 여부는 단계 질의가 남은 몫(`limit`)보다 더 있다고 말할 때만이다 — 남은 몫이 0 이어도 다음 단계·다음 묶음을 한 번 물어 본다.
+   * 그래서 정확히 상한에서 끝난 자손은 완전한 결과다(리뷰 r1 SC5 · r2 m20: 「한 건 더」 상수는 필요 없어 뺐다).
+   */
+  private async subtree({ spaceKey, rootId }: { spaceKey: string; rootId: string }): Promise<Step<{ issues: JiraIssue[]; truncated: boolean }>> {
+    const seen = new Set<string>([rootId])
+    const out: JiraIssue[] = []
+    let frontier = [rootId]
+    for (let depth = 0; frontier.length > 0; depth += 1) {
+      if (depth >= SUBTREE_DEPTH_MAX) return { ok: true, value: { issues: out.slice(0, this.filterLimit), truncated: true } }
+      const next: string[] = []
+      for (let index = 0; index < frontier.length; index += JIRA_PARENT_CHUNK) {
+        const ids = frontier.slice(index, index + JIRA_PARENT_CHUNK)
+        const level = await this.issuesUpTo({ jql: `project = ${jqlString(spaceKey)} AND parent in (${ids.join(', ')}) ORDER BY created ASC`, what: '「아래 전체」', limit: this.filterLimit - out.length })
+        if (!level.ok) return level
+        for (const issue of level.value.issues) {
+          if (seen.has(issue.id)) continue
+          seen.add(issue.id)
+          out.push(issue)
+          next.push(issue.id)
+        }
+        if (level.value.truncated) return { ok: true, value: { issues: out, truncated: true } }
+      }
+      frontier = next
+    }
+    return { ok: true, value: { issues: out, truncated: false } }
+  }
+
+  /** 질의 결과를 `limit`(기본 결과 상한)까지 — 더 있으면 `truncated`. 쪽 순회 규칙은 `collect` 와 같다(빈 쪽 + 다음 표지 · 같은 표지 반복은 응답 어긋남). */
+  private async issuesUpTo({ jql, what, limit = this.filterLimit }: { jql: string; what: string; limit?: number }): Promise<Step<{ issues: JiraIssue[]; truncated: boolean }>> {
+    const issues: JiraIssue[] = []
+    const seen = new Set<string>()
+    let cursor: string | null = null
+    for (let page = 0; page < PAGE_GUARD; page += 1) {
+      const found = await this.search({ jql, cursor, maxResults: this.pageSize })
+      if (!found.ok) return { ok: false, outcome: { ok: false, error: found.reply.status === 400 ? rejectedError(`Jira 가 ${what} 질의를 거절했습니다.`, 400) : found.reply.error } }
+      // 빈 쪽 + 다음 표지는 남은 몫(0 포함)과 무관하게 응답 어긋남이다 — 「더 있음」 으로 읽지 않는다(리뷰 r3 GK3-2).
+      if (found.issues.length === 0 && found.next !== null) break
+      issues.push(...found.issues)
+      if (issues.length > limit || (issues.length === limit && found.next !== null)) return { ok: true, value: { issues: issues.slice(0, limit), truncated: true } }
+      if (found.next === null) return { ok: true, value: { issues, truncated: false } }
+      if (seen.has(found.next)) break
+      seen.add(found.next)
+      cursor = found.next
+    }
+    return { ok: false, outcome: { ok: false, error: pagingError(what) } }
   }
 
   private async fetchIssue(itemIdOrKey: string): Promise<Step<JiraIssue>> {
@@ -1084,6 +1195,8 @@ function issueIdsOf(call: WorkCall): string[] {
   if ('itemId' in call) out.push(call.itemId)
   if ('afterId' in call && call.afterId !== null) out.push(call.afterId)
   if ('parentId' in call && call.parentId !== null && call.parentId !== undefined) out.push(call.parentId)
+  // 「아래 전체」 루트도 JQL 에 들어간다(CORR-33) — 숫자 id 모양만.
+  if (call.op === 'listItems' && call.filter?.rootId !== undefined) out.push(call.filter.rootId)
   return out
 }
 

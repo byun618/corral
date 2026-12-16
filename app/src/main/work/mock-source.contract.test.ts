@@ -29,6 +29,8 @@ workContractSuite({
       workLinkStore: 'on',
       spaceCreate: 'off',
       archiveDelete: 'off', kindChange: 'off',
+      // CORR-33 — 모의 출처는 서버 필터가 막힘(흐림 + 이유).
+      serverFilter: { declared: { bodySearch: 'off', subtreeFilter: 'off' } },
       // CORR-20 — 코멘트 수정·삭제는 로컬만.
       commentEdit: 'off',
       sourceRequests: () => calls,

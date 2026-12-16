@@ -158,6 +158,13 @@ export function ParentChipOf({ connectionId, item, compact }: { connectionId: st
   return parent === null ? null : <ParentChip parent={parent} compact={compact} />
 }
 
+/**
+ * 수 자리 하나(CORR-33 C10) — 받은 것만의 집계면 「/ 받은 것」(리스트 그룹 수와 같은 글). `data-count-partial` 은 시험이 수 자리마다 본다.
+ */
+function Count({ value, partial, className = 'tasks-column-count' }: { value: number; partial: boolean; className?: string }): React.JSX.Element {
+  return <span className={className} data-count={value} data-count-partial={partial ? '' : undefined} title={partial ? '받아 둔 작업 기준 — 더 있을 수 있습니다' : undefined}>{value}{partial ? ' / 받은 것' : ''}</span>
+}
+
 /** 레인·그룹 머리의 진행 n/m — 받은 자식 기준, 덜 받았으면 「받은 것」. */
 function LaneProgress({ parent, rows }: { parent: ParentInfo; rows: TasksRow[] }): React.JSX.Element | null {
   const progress = laneProgress({ parent, rows })
@@ -366,6 +373,8 @@ type BandsProps = {
   onSelect: (row: TasksRow) => void
   /** 칸 끝 「+ 추가」(LIFE-604 C7) — 그리지 않으면 null. */
   columnFooter?: (column: BoardColumn) => React.ReactNode
+  /** 수가 받은 것만의 집계인가(CORR-33 C10) — 칸·띠·레인 수 옆에 「받은 것」. */
+  partial?: boolean
 }
 
 export function Board({ bands, lanes = null, laneToggles, onLaneToggle, ...rest }: BandsProps & {
@@ -385,10 +394,12 @@ export function Board({ bands, lanes = null, laneToggles, onLaneToggle, ...rest 
       {lanes.map(({ lane, complete, reveal, bands: laneBands }) => {
         const folded = laneToggles.get(lane.id) ?? (complete && !reveal)
         const name = lane.parent === null ? '부모 없음' : parentLabel(lane.parent)
+        // 레인 머리·레인 안 띠·칸의 부분 표기는 그 레인 행의 스페이스로(리뷰 r3 GK3-1) — 끝까지 온 스페이스의 레인에 다른 스페이스 때문에 「받은 것」 을 붙이지 않는다.
+        const lanePartial = rest.partial === true && lane.rows.some((row) => row.space.nextCursor !== null || row.space.truncated)
         return (
           <section key={lane.id} className={`tasks-lane${folded ? ' is-collapsed' : ''}`} data-board-lane={lane.id} data-lane-complete={complete ? '' : undefined} aria-label={`${name} 레인`}>
-            <LaneHead lane={lane} name={name} rows={rest.rows} folded={folded} onToggle={() => onLaneToggle({ id: lane.id, folded: !folded })} />
-            {folded ? null : <div className="tasks-board"><Bands bands={laneBands} hideParent {...rest} /></div>}
+            <LaneHead lane={lane} name={name} rows={rest.rows} folded={folded} partial={lanePartial} onToggle={() => onLaneToggle({ id: lane.id, folded: !folded })} />
+            {folded ? null : <div className="tasks-board"><Bands bands={laneBands} hideParent {...rest} partial={lanePartial} /></div>}
           </section>
         )
       })}
@@ -396,7 +407,7 @@ export function Board({ bands, lanes = null, laneToggles, onLaneToggle, ...rest 
   )
 }
 
-function LaneHead({ lane, name, rows, folded, onToggle }: { lane: ParentLane; name: string; rows: TasksRow[]; folded: boolean; onToggle: () => void }): React.JSX.Element {
+function LaneHead({ lane, name, rows, folded, partial, onToggle }: { lane: ParentLane; name: string; rows: TasksRow[]; folded: boolean; partial: boolean; onToggle: () => void }): React.JSX.Element {
   const view = useContext(ParentsContext)
   const { parent } = lane
   const status = parent === null ? null : (view?.statusLabel(parent) ?? null)
@@ -410,17 +421,17 @@ function LaneHead({ lane, name, rows, folded, onToggle }: { lane: ParentLane; na
           <LaneProgress parent={parent} rows={rows} />
         </>
       )}
-      <span className="tasks-column-count">{lane.rows.length}</span>
+      <Count value={lane.rows.length} partial={partial} />
     </header>
   )
 }
 
-function Bands({ bands, rows, all, density, selectedId, drag, now, columnView, handleOf, onSelect, columnFooter, hideParent }: BandsProps & { bands: BoardBand[]; hideParent: boolean }): React.JSX.Element {
+function Bands({ bands, rows, all, density, selectedId, drag, now, columnView, handleOf, onSelect, columnFooter, hideParent, partial = false }: BandsProps & { bands: BoardBand[]; hideParent: boolean }): React.JSX.Element {
   return (
     <>
       {bands.map((band) => (
         <section key={band.id} className={`tasks-band cat-${band.category}${band.id === 'unmapped' ? ' is-unmapped' : ''}`} data-board-band={band.id}>
-          <header className="tasks-band-head"><span className="tasks-band-label">{band.label}</span><span className="tasks-band-count">{band.count}</span></header>
+          <header className="tasks-band-head"><span className="tasks-band-label">{band.label}</span><Count value={band.count} partial={partial} className="tasks-band-count" /></header>
           <div className="tasks-band-columns">
             {band.columns.map((column) => {
               const view = drag === null ? IDLE_VIEW : columnView(column)
@@ -441,7 +452,7 @@ function Bands({ bands, rows, all, density, selectedId, drag, now, columnView, h
                   <header className="tasks-column-head">
                     {column.unmapped ? <span className="tasks-unmapped-mark" aria-hidden>⋯</span> : <StatusCircle category={column.category} fill={column.fill} />}
                     <span className="tasks-column-label">{column.label}</span>
-                    <span className="tasks-column-count">{column.rows.length}</span>
+                    <Count value={column.rows.length} partial={partial} />
                   </header>
                   {column.unmapped ? <div className="tasks-column-note">출처 워크플로에 칸이 없는 상태입니다 — 여기로 옮길 수는 없습니다.</div> : null}
                   {showReason ? <div className="tasks-column-reason" data-column-reason="">{view.reason}</div> : null}
@@ -492,7 +503,7 @@ function withGap({ rows, drag, showGap }: { rows: TasksRow[]; drag: TaskDragStat
 
 // --- 백로그 (C8) ---
 
-export function Backlog({ sections, all, selectedId, drag, now, sectionView, handleOf, onSelect, sectionAdd }: {
+export function Backlog({ sections, all, selectedId, drag, now, sectionView, handleOf, onSelect, sectionAdd, partial = false }: {
   sections: { id: 'board' | 'backlog'; label: string; rows: TasksRow[] }[]
   all: boolean
   selectedId: string | null
@@ -503,6 +514,8 @@ export function Backlog({ sections, all, selectedId, drag, now, sectionView, han
   onSelect: (row: TasksRow) => void
   /** 섹션 머리 「추가」(LIFE-604) — 그 섹션 배치로 빠른 생성을 연다. 그리지 않으면 null. */
   sectionAdd?: (id: 'board' | 'backlog') => React.ReactNode
+  /** 수가 받은 것만의 집계인가(CORR-33 C10). */
+  partial?: boolean
 }): React.JSX.Element {
   return (
     <div className="tasks-backlog" data-tasks-backlog="">
@@ -512,7 +525,7 @@ export function Backlog({ sections, all, selectedId, drag, now, sectionView, han
         const showGap = drag !== null && drag.zone === zone && view.mode === 'target'
         return (
           <section key={section.id} className={`tasks-backlog-section drag-${view.mode}${drag?.zone === zone ? ' is-over' : ''}`} data-backlog-section={section.id}>
-            <header className="tasks-backlog-head"><span className="tasks-backlog-title"><span>{section.label}</span><span className="tasks-column-count">{section.rows.length}</span></span>{sectionAdd?.(section.id) ?? null}</header>
+            <header className="tasks-backlog-head"><span className="tasks-backlog-title"><span>{section.label}</span><Count value={section.rows.length} partial={partial} /></span>{sectionAdd?.(section.id) ?? null}</header>
             {view.reason !== null ? <div className="tasks-column-reason" data-column-reason="">{view.reason}</div> : null}
             <div className="tasks-backlog-list" data-drop-zone={zone}>
               {section.rows.length === 0 && !showGap ? <div className="tasks-backlog-empty">비어 있음</div> : null}
@@ -731,7 +744,7 @@ export function ListView({ groups, allRows, all, now, selectedId, sort, group, p
             <div className="tasks-list-group" data-list-group={entry.id} title={hasMore ? '받아 둔 행 기준 — 더 있을 수 있습니다' : undefined}>
               <span className="tasks-list-group-title">
                 {entry.lane?.parent != null ? <ParentChip parent={entry.lane.parent} compact={false} /> : <span>{entry.label}</span>}
-                <span className="tasks-column-count">{entry.rows.length}{hasMore ? ' / 받은 것' : ''}</span>
+                <Count value={entry.rows.length} partial={hasMore} />
                 {entry.lane?.parent != null ? <LaneProgress parent={entry.lane.parent} rows={allRows} /> : null}
               </span>
             </div>

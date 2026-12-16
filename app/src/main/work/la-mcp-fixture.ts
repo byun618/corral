@@ -461,6 +461,8 @@ export class LaMcpFixture {
           .filter((issue) => args.kind === undefined || issue.kind === args.kind)
           .filter((issue) => args.parentId === undefined || issue.parentId === args.parentId)
           .filter((issue) => args.categoryKey === undefined || this.status(issue).categoryKey === args.categoryKey)
+          // CORR-33 — `q` = 제목·본문·LIFE-N(대소문자 무시 부분 일치, LA issue_list 스키마).
+          .filter((issue) => typeof args.q !== 'string' || [issue.title, issue.description ?? '', `LIFE-${issue.sequentialId}`].some((value) => value.toLowerCase().includes(String(args.q).toLowerCase())))
         if (args.paginate !== true && args.cursor === undefined) return ok(rows.slice(0, limit).map((issue) => this.listRow(issue)))
         // 커서 모드 — seq 내림차순 고정(orderBy 무시), 커서 = 마지막 행의 seq.
         const sorted = [...rows].sort((a, b) => b.sequentialId - a.sequentialId)

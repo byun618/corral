@@ -394,10 +394,12 @@ export function Board({ bands, lanes = null, laneToggles, onLaneToggle, ...rest 
       {lanes.map(({ lane, complete, reveal, bands: laneBands }) => {
         const folded = laneToggles.get(lane.id) ?? (complete && !reveal)
         const name = lane.parent === null ? '부모 없음' : parentLabel(lane.parent)
+        // 레인 머리·레인 안 띠·칸의 부분 표기는 그 레인 행의 스페이스로(리뷰 r3 GK3-1) — 끝까지 온 스페이스의 레인에 다른 스페이스 때문에 「받은 것」 을 붙이지 않는다.
+        const lanePartial = rest.partial === true && lane.rows.some((row) => row.space.nextCursor !== null || row.space.truncated)
         return (
           <section key={lane.id} className={`tasks-lane${folded ? ' is-collapsed' : ''}`} data-board-lane={lane.id} data-lane-complete={complete ? '' : undefined} aria-label={`${name} 레인`}>
-            <LaneHead lane={lane} name={name} rows={rest.rows} folded={folded} partial={rest.partial === true} onToggle={() => onLaneToggle({ id: lane.id, folded: !folded })} />
-            {folded ? null : <div className="tasks-board"><Bands bands={laneBands} hideParent {...rest} /></div>}
+            <LaneHead lane={lane} name={name} rows={rest.rows} folded={folded} partial={lanePartial} onToggle={() => onLaneToggle({ id: lane.id, folded: !folded })} />
+            {folded ? null : <div className="tasks-board"><Bands bands={laneBands} hideParent {...rest} partial={lanePartial} /></div>}
           </section>
         )
       })}

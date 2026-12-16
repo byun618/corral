@@ -50,5 +50,9 @@ describe('CORR-33 리뷰 r2 SC2-5·SC2-1 — 화면 자료', () => {
     expect(tree).toMatchObject({ nextCursor: null, truncated: false })
     expect(tree?.items.map((entry) => entry.id)).toEqual(['z', 'b'])
     expect(progressData({ data: [space], results, specs: [spec({ text: 'z' }, 'other')] })).toEqual([space])
+    // 리뷰 r3 SC3-2 — 받아 둔 쪽이 커서 없이 잘렸으면(truncated) 결과가 끝까지 와도 진행은 부분.
+    const cut: SpaceData = { ...space, nextCursor: null, truncated: true }
+    expect(progressData({ data: [cut], results, specs: [spec({ text: 'z' }, 'k')] })[0]).toMatchObject({ nextCursor: null, truncated: true })
+    expect(progressData({ data: [{ ...cut, truncated: false }], results, specs: [spec({ text: 'z' }, 'k')] })[0]).toMatchObject({ truncated: false })
   })
 })

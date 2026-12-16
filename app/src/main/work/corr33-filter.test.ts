@@ -5,7 +5,7 @@ import { LOCAL_CAPABILITIES } from '../../shared/local-work.js'
 import { capabilitiesOf, readWorkCall, readWorkRequest, WORK_QUERY_MAX, type WorkCall, type WorkResponse } from '../../shared/work.js'
 import { JIRA_CAPABILITIES, JIRA_PARENT_CHUNK } from './jira-source.js'
 import { LA_CAPABILITIES, LA_CATCH_ALL_KEY } from './la-source.js'
-import { FIXTURE_STATUS } from './la-mcp-fixture.js'
+import { FIXTURE_IDS, FIXTURE_STATUS } from './la-mcp-fixture.js'
 import { MOCK_CAPABILITIES, mockSourceEntry, seedMockState } from './mock-source.js'
 import { FAKE_JIRA_TOKEN, FAKE_LA_TOKEN, JIRA_ACCOUNT, jiraFixtureHarness, laFixtureHarness } from './test-kit.js'
 
@@ -146,6 +146,14 @@ describe('CORR-33 C4·C6 — LA', () => {
     expect(itemsOf(await la.send({ op: 'listItems', spaceKey: laId(960), cursor: null, filter: { rootId: laId(960) } })).keys).toEqual(['LIFE-961'])
   })
 
+  it('리뷰 r3 SC3-4 s13 — 「미분류」 본문 검색: LA 검색 목록이 상한(200)에 닿으면 부분(종류별 목록은 상한 밑이어도)', async () => {
+    const la = await laConnected({ pageSize: 10 })
+    const base = { description: 'yakzz', priority: 'medium', resolution: null, color: null, onBoard: true, dueAt: null, archivedAt: null, doneAt: null, updatedAt: '2026-10-13T00:00:00.000Z', version: 1, statusId: FIXTURE_STATUS.todo, parentId: FIXTURE_IDS.corral }
+    for (let index = 0; index < 200; index += 1) la.fixture.issues.push({ ...base, id: laId(2000 + index), sequentialId: 2000 + index, kind: index % 2 === 0 ? 'task' : 'bug', title: `넘침 ${index}`, position: String(2000 + index) })
+    expect(itemsOf(await la.send({ op: 'listItems', spaceKey: LA_CATCH_ALL_KEY, cursor: null, filter: { text: 'yakzz' } }))).toMatchObject({ keys: [], truncated: true })
+    expect(itemsOf(await la.send({ op: 'listItems', spaceKey: LA_CATCH_ALL_KEY, cursor: null, filter: { text: 'zebra' } }))).toMatchObject({ keys: ['LIFE-958'], truncated: false })
+  })
+
   it('「미분류」 — 한 번에 받은 목록을 LA 검색 결과·사슬로 거른다', async () => {
     const la = await laConnected()
     const text = itemsOf(await la.send({ op: 'listItems', spaceKey: LA_CATCH_ALL_KEY, cursor: null, filter: { text: 'zebra' } }))
@@ -259,6 +267,41 @@ describe('CORR-33 C6 — Jira 아래 전체(단계별 parent in)', () => {
     expect(sub.keys.sort()).toEqual(['LAB-12', 'LAB-14'])
     expect(sub).toMatchObject({ truncated: false })
     expect(jira.jqls().filter((jql) => jql.includes('parent in')).every((jql) => jql.startsWith('project = "LAB" AND '))).toBe(true)
+  })
+
+  it('리뷰 r3 SC3-3 — 본문 + 아래 전체: 본문 쪽이 상한을 넘으면(자손은 상한 안) 교집합도 부분', async () => {
+    const jira = await jiraConnected({ filterLimit: 2 })
+    const lab = { resolution: null, priorityId: '3', duedate: null, created: Date.parse('2026-08-01T00:00:00.000Z'), updated: Date.parse('2026-10-10T00:00:00.000Z'), categoryChanged: Date.parse('2026-08-01T00:00:00.000Z'), fieldValues: {}, typeId: '10004', statusId: '10010', description: null }
+    jira.fixture.issues.push(
+      { ...lab, id: '20415', key: 'LAB-15', projectKey: 'LAB', summary: 'zebra 먼저 1', rank: 15, parentId: null },
+      { ...lab, id: '20416', key: 'LAB-16', projectKey: 'LAB', summary: 'zebra 먼저 2', rank: 16, parentId: null },
+    )
+    // LAB-11 아래 = 12·14 (상한 2 안) · 본문 「zebra」 = 15·16·10·12 (상한 2 를 넘음, 15·16 이 먼저).
+    const both = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20411', text: 'zebra' } }))
+    expect(both).toMatchObject({ truncated: true })
+    expect(itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20411' } }))).toMatchObject({ keys: ['LAB-12', 'LAB-14'], truncated: false })
+  })
+
+  it('리뷰 r3 SC3-4 s12·s4 — 깊이 상한(20단)을 넘는 사슬은 부분 · 순환 자료는 루트·본 이슈를 다시 넣지 않는다', async () => {
+    const jira = await jiraConnected()
+    const lab = { resolution: null, priorityId: '3', duedate: null, created: Date.parse('2026-10-01T00:00:00.000Z'), updated: Date.parse('2026-10-10T00:00:00.000Z'), categoryChanged: Date.parse('2026-10-01T00:00:00.000Z'), fieldValues: {}, typeId: '10004', statusId: '10010', description: null }
+    jira.fixture.issues.push({ ...lab, id: '21000', key: 'LAB-1000', projectKey: 'LAB', summary: '사슬 뿌리', rank: 1000, parentId: null })
+    for (let depth = 1; depth <= 21; depth += 1) jira.fixture.issues.push({ ...lab, id: String(21000 + depth), key: `LAB-${1000 + depth}`, projectKey: 'LAB', summary: `사슬 ${depth}`, rank: 1000 + depth, parentId: String(21000 + depth - 1) })
+    const chain = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '21000' } }))
+    expect(chain.keys).toHaveLength(20)
+    expect(chain.truncated).toBe(true)
+    // 순환(Jira 가 막는 모양이지만 응답이 그렇게 오면) — LAB-2000 ↔ LAB-2001.
+    jira.fixture.issues.push(
+      { ...lab, id: '22000', key: 'LAB-2000', projectKey: 'LAB', summary: '고리 A', rank: 2000, parentId: '22001' },
+      { ...lab, id: '22001', key: 'LAB-2001', projectKey: 'LAB', summary: '고리 B', rank: 2001, parentId: '22000' },
+    )
+    expect(itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '22000' } }))).toMatchObject({ keys: ['LAB-2001'], truncated: false })
+  })
+
+  it('리뷰 r3 GK3-2 — 정확히 상한까지 모은 뒤 다음 단계가 빈 쪽 + 다음 표지면 응답 어긋남(부분 성공 아님)', async () => {
+    const jira = await jiraConnected({ filterLimit: 4 })
+    jira.fixture.faults.push({ match: (request) => request.path === '/rest/api/3/search/jql' && (request.query.jql ?? '').includes('parent in (20414)'), status: 200, body: { issues: [], nextPageToken: 'MORE', isLast: false } })
+    expect(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20410' } })).toMatchObject({ ok: false, error: { kind: 'invalid_response' } })
   })
 
   it('본문 검색과 함께면 둘 다 맞는 것만 · 다음 쪽 커서와 숫자가 아닌 루트는 거절', async () => {

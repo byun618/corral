@@ -509,7 +509,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const parentChoices = useMemo(() => parentOptions({ rows: receivedRows, fetched: fetchedParents }), [receivedRows, fetchedParents])
   /** 「아래 전체」 갈래를 못 쓰는 이유 — 고른 부모 연결의 능력(CORR-33). */
   const scopeBlocked = subtreeBlocked({ settings, parentUid: prefs.filters.parent })
-  const parentScope = parentScopeOf(prefs.filters)
+  // 막힌 출처의 부모면 갈래는 직계로 그린다(저장된 갈래가 아래 전체여도 동작은 직계다 — SC3-6).
+  const parentScope = scopeBlocked === null ? parentScopeOf(prefs.filters) : 'direct'
   /** 수가 받은 것만의 집계인가(CORR-33 C10) — 보드 칸·띠·레인·백로그 수에 「받은 것」. */
   const countPartial = partialData(page.shown)
 
@@ -1494,7 +1495,10 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
           onToggle={() => setMenu(menu === 'parent' ? null : 'parent')}
           options={parentChoices.map((choice) => ({ key: choice.uid, label: `${choice.item.key} ${choice.item.title}` }))}
           selected={prefs.filters.parent === null ? [] : [prefs.filters.parent]}
-          onPick={(uid) => setFilters(prefs.filters.parent === uid ? withParentScope({ filters: { ...prefs.filters, parent: null }, scope: 'direct' }) : { ...prefs.filters, parent: uid })}
+          onPick={(uid) => setFilters(prefs.filters.parent === uid
+            ? withParentScope({ filters: { ...prefs.filters, parent: null }, scope: 'direct' })
+            // 다른 부모로 바꾸면 갈래는 이어 가되, 그 부모의 출처가 「아래 전체」 를 못 하면 직계로(리뷰 r3 SC3-6 — 두 칩 모두 안 눌린 모양을 만들지 않는다).
+            : withParentScope({ filters: { ...prefs.filters, parent: uid }, scope: subtreeBlocked({ settings, parentUid: uid }) === null ? parentScope : 'direct' }))}
         />
         {prefs.filters.parent === null ? null : (
           // 부모 갈래(CORR-33) — 직계 · 아래 전체. 막힌 출처는 흐림 + 이유(요청 없음 — 직계로 거른다).

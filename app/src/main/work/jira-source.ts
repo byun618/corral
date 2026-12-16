@@ -609,10 +609,12 @@ export class JiraSource implements WorkSourceClient {
     for (let page = 0; page < PAGE_GUARD; page += 1) {
       const found = await this.search({ jql, cursor, maxResults: this.pageSize })
       if (!found.ok) return { ok: false, outcome: { ok: false, error: found.reply.status === 400 ? rejectedError(`Jira 가 ${what} 질의를 거절했습니다.`, 400) : found.reply.error } }
+      // 빈 쪽 + 다음 표지는 남은 몫(0 포함)과 무관하게 응답 어긋남이다 — 「더 있음」 으로 읽지 않는다(리뷰 r3 GK3-2).
+      if (found.issues.length === 0 && found.next !== null) break
       issues.push(...found.issues)
       if (issues.length > limit || (issues.length === limit && found.next !== null)) return { ok: true, value: { issues: issues.slice(0, limit), truncated: true } }
       if (found.next === null) return { ok: true, value: { issues, truncated: false } }
-      if (found.issues.length === 0 || seen.has(found.next)) break
+      if (seen.has(found.next)) break
       seen.add(found.next)
       cursor = found.next
     }

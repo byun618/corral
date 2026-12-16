@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { WorkCall, WorkListFilter, WorkRequest, WorkResponse } from '../../../shared/work.js'
+import type { WorkCall, WorkItem, WorkListFilter, WorkRequest, WorkResponse } from '../../../shared/work.js'
 import { LOCAL_WORK_COMMAND, type LocalWorkChange } from '../../../shared/local-work.js'
 import { startRuntime } from '../../../runtime/server.js'
 import { localCall, request as rpcRequest, socketPath } from '../../../runtime/transport.js'
@@ -94,7 +94,7 @@ function seed(file: string): { demo: string; other: string } {
   }
 }
 
-type Hold = { match: (call: WorkCall, connectionId: string) => boolean; release: () => void; pending: Promise<void>; refuse: false | 'network' | 'rejected' }
+type Hold = { match: (call: WorkCall, connectionId: string) => boolean; release: () => void; pending: Promise<void>; refuse: false | 'network' | 'rejected'; answered: boolean }
 
 async function rig({ mock = false, all = false, mockView = false, prefs }: { mock?: boolean; all?: boolean; mockView?: boolean; prefs?: (ctx: { connectionId: string; find: (key: string) => Promise<{ id: string; parentId: string | null }> }) => Promise<Record<string, unknown>> } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'c33r-'))
@@ -158,8 +158,10 @@ async function rig({ mock = false, all = false, mockView = false, prefs }: { moc
         if (hold !== undefined) holds.splice(holds.indexOf(hold), 1)
         if (hold !== undefined && hold.refuse === 'network') return { requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'network', message: 'fixture 끊김', status: null } }
         if (hold !== undefined && hold.refuse === 'rejected') return { requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'rejected', message: 'fixture 거절', status: 400 } }
-        if (hold !== undefined) await hold.pending
+        // `answered` — 출처에는 바로 보내고 답만 붙든다(읽기가 쓰기 전 값을 이미 받았다). 아니면 보내기 전에 붙든다.
+        if (hold !== undefined && !hold.answered) await hold.pending
         const response = await harness.service.request(request)
+        if (hold !== undefined && hold.answered) await hold.pending
         return alter === null ? response : alter(request.call, response)
       } finally {
         pushSettings()
@@ -177,16 +179,16 @@ async function rig({ mock = false, all = false, mockView = false, prefs }: { moc
     if (!response.ok) throw new Error(`바깥 쓰기 실패: ${JSON.stringify(response)}`)
   }
   /** 맞는 첫 요청을 붙든다(`refuse` = 끊김·거절로 답, 출처엔 안 간다). 놓으면 원래대로 간다. */
-  const hold = (match: (call: WorkCall, connectionId: string) => boolean, { refuse = false }: { refuse?: false | 'network' | 'rejected' } = {}): { release: () => Promise<void> } => {
+  const hold = (match: (call: WorkCall, connectionId: string) => boolean, { refuse = false, answered = false }: { refuse?: false | 'network' | 'rejected'; answered?: boolean } = {}): { release: () => Promise<void> } => {
     let release: () => void = () => {}
     const pending = new Promise<void>((resolve) => { release = resolve })
-    holds.push({ match, release, pending, refuse })
+    holds.push({ match, release, pending, refuse, answered })
     return { release: async () => { release(); await settle(24) } }
   }
   /** 서버 필터 읽기(첫 쪽 요청 = 읽기 한 번) — 결과가 쪽보다 크면 같은 필터 + 커서로 이어 받는다(그 쪽 요청은 세지 않는다). */
   const filterCalls = (connection = connectionId): WorkListFilter[] => calls.flatMap((entry) => (entry.connectionId === connection && entry.call.op === 'listItems' && entry.call.filter !== undefined && entry.call.cursor === null ? [entry.call.filter] : []))
   return {
-    demo, other, connectionId, mockId, harness, calls, outside, find, hold, render, saved, filterCalls,
+    demo, other, connectionId, mockId, harness, calls, outside, find, hold, render, saved, filterCalls, pushSettings,
     writes: () => calls.flatMap((entry) => (['updateItem', 'changeStatus', 'moveItem', 'archiveItem', 'setParent'].includes(entry.call.op) ? [entry.call] : [])),
     setAlter: (value: typeof alter) => { alter = value },
     lists: () => calls.filter((entry) => entry.call.op === 'listItems').length,
@@ -1089,5 +1091,123 @@ describe('리뷰 r2 수정', () => {
     search('DEMO-8')
     await searched()
     expect(keyHits()).toEqual([])
+  })
+})
+
+describe('리뷰 r3 수정', () => {
+  it('SC3-1 — 본문 검색 결과에서 맞은 자식이 모두 완료여도 받아 둔 미완 자식이 있으면 그 레인은 완료 레인이 아니다(진행 행으로 판정)', async () => {
+    const r = await rig({ prefs: async () => ({ swimlane: 'parent' }) })
+    // 「Eps」 = DEMO-5(완료, DEMO-1 의 자식). 받아 둔 DEMO-2(미완)도 DEMO-1 의 자식.
+    search('Eps')
+    await searched()
+    expect(cards()).toEqual(['DEMO-5'])
+    const lane = el(`[data-board-lane$="${(await r.find('DEMO-1')).id}"]`)
+    expect(lane.querySelector('[data-lane-progress]')?.textContent).toContain('1/2')
+    expect(lane.hasAttribute('data-lane-complete')).toBe(false)
+  })
+
+  it('SC3-5 n7 — 출처가 쪽을 겹쳐 줘도 결과에 같은 작업이 두 번 들지 않는다', async () => {
+    const r = await rig()
+    let first: WorkItem[] = []
+    r.setAlter((call, response) => {
+      if (call.op !== 'listItems' || call.filter === undefined || !response.ok || response.result.op !== 'listItems') return response
+      if (call.cursor === null) { first = response.result.items; return response }
+      return { ...response, result: { ...response.result, items: [...first.slice(0, 1), ...response.result.items] } }
+    })
+    search('a')
+    await searched()
+    const shown = qa('[data-tasks-board] [data-issue-card]').map((entry) => entry.getAttribute('data-issue-card'))
+    expect(shown).toHaveLength(7)
+    expect(new Set(shown).size).toBe(7)
+  })
+
+  it('SC3-5 (n8 대조) — 디바운스 안에 페이지를 닫았다 열면 그 필터를 읽는다(다시 열기의 조용한 다시 읽기가 읽는다 — n8 없이도 통과)', async () => {
+    const r = await rig()
+    search('zebra')
+    await settle(2)
+    expect(r.filterCalls()).toEqual([])
+    r.render(false)
+    await settle()
+    r.render(true)
+    await searched()
+    expect(r.filterCalls().length).toBeGreaterThan(0)
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6'])
+    expect(q('[data-server-searching]')).toBeNull()
+  })
+
+  it('SC3-5 n8 — 「전체」: 디바운스 안에 새 스페이스가 생겨(바깥 만들기) 필터 효과가 다시 돌아도, 이미 찾는 중이던 스페이스를 읽는다', async () => {
+    const r = await rig({ all: true })
+    // 바깥 만들기 — 서비스의 스페이스 목록은 바뀌었지만 화면 설정은 다음 push 때 받는다.
+    await r.outside({ op: 'createSpace', name: 'New space', prefix: 'NEWS' })
+    await wait(50)
+    search('zebra')
+    await settle(2)
+    expect(r.filterCalls()).toEqual([])
+    // 디바운스 안에 설정 push — 「전체」 대상에 새 스페이스가 붙어 필터 효과가 다시 돈다(DEMO·OTHER 는 같은 키로 찾는 중).
+    act(() => { r.pushSettings() })
+    await settle(4)
+    await searched()
+    await searched()
+    expect(r.filterCalls().length).toBeGreaterThanOrEqual(3)
+    const spaces = new Set(r.calls.flatMap((entry) => (entry.call.op === 'listItems' && entry.call.filter !== undefined ? [entry.call.spaceKey] : [])))
+    expect(spaces.has(r.demo)).toBe(true)
+    expect(spaces.has(r.other)).toBe(true)
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6', 'OTHER-1'])
+    expect(q('[data-server-searching]')).toBeNull()
+  })
+
+  it('SC3-5 n11 — 서버 다시 읽기 A(쓰기 전 값을 이미 받음)가 늦게 와도, 그 사이 시작해 끝난 쓰기의 확정 값을 덮지 않는다', async () => {
+    const r = await rig()
+    search('zebra')
+    await searched()
+    const a = r.hold(isFilter({ text: 'zebra' }), { answered: true })
+    const theta = await r.find('DEMO-8')
+    await r.outside({ op: 'updateItem', itemId: theta.id, fields: { title: 'Theta n11' }, ifVersion: null })
+    await settle(8)
+    rightClick('DEMO-4')
+    click('[data-context-menu] [data-menu-action="menu:priority"]')
+    click(subItem('높음'))
+    await settle(24)
+    expect(r.writes().some((call) => call.op === 'updateItem')).toBe(true)
+    expect(prioOf('DEMO-4')).toBe('prio-high')
+    await a.release()
+    expect(prioOf('DEMO-4')).toBe('prio-high')
+  })
+
+  it('SC3-6 — 「아래 전체」 를 건 채 막힌 출처의 부모로 바꾸면 갈래는 직계(직계 칩이 눌림)', async () => {
+    const r = await rig({ mock: true, all: true })
+    if (r.mockId === null) throw new Error('모의 연결')
+    await pickParent('DEMO-1')
+    click('[data-scope="subtree"]')
+    await searched()
+    expect(q('[data-parent-scope="subtree"]')).not.toBeNull()
+    const mockRow = qa('[data-tasks-menu="parent"] [role="menuitemcheckbox"]').find((entry) => !(entry.textContent ?? '').includes('DEMO-'))
+    if (mockRow === undefined) {
+      click('[data-filter="parent"]')
+    }
+    const row = qa('[data-tasks-menu="parent"] [role="menuitemcheckbox"]').find((entry) => !(entry.textContent ?? '').includes('DEMO-') && !(entry.textContent ?? '').includes('OTHER-'))
+    if (row === undefined) throw new Error('모의 부모 선택지')
+    click(row)
+    await settle()
+    expect(q('[data-parent-scope="direct"]')).not.toBeNull()
+    expect(el('[data-scope="direct"]').getAttribute('aria-pressed')).toBe('true')
+    expect(JSON.stringify(r.saved.at(-1))).not.toContain('parentScope')
+  })
+
+  it('GK3-1 — 「전체」 + 묶기=부모: 끝까지 온 스페이스(OTHER) 레인의 머리·띠·칸 수에는 「받은 것」 0, 다음 쪽 남은 스페이스(DEMO) 레인에는 표기', async () => {
+    const r = await rig({ all: true, prefs: async () => ({ swimlane: 'parent' }) })
+    await r.outside({ op: 'createItem', spaceKey: r.other, parentId: null, kindKey: 'epic', title: 'Other epic' })
+    await settle(24)
+    const epic = await r.find('OTHER-2')
+    await r.outside({ op: 'createItem', spaceKey: r.other, parentId: epic.id, kindKey: 'checkpoint', title: 'Other child' })
+    await settle(24)
+    expect(cards()).toContain('OTHER-3')
+    const otherLane = el(`[data-board-lane$="${epic.id}"]`)
+    const laneCounts = (lane: HTMLElement): boolean[] => [...lane.querySelectorAll('[data-count]')].map((entry) => entry.hasAttribute('data-count-partial'))
+    expect(laneCounts(otherLane).length).toBeGreaterThan(0)
+    expect(laneCounts(otherLane).every((partial) => !partial)).toBe(true)
+    const demoLane = el(`[data-board-lane$="${(await r.find('DEMO-1')).id}"]`)
+    expect(laneCounts(demoLane).length).toBeGreaterThan(0)
+    expect(laneCounts(demoLane).every((partial) => partial)).toBe(true)
   })
 })

@@ -121,6 +121,25 @@ describe('CORR-33 C4·C6 — LA', () => {
     expect(tree.parents.get('LIFE-953')).toBe(laId(951))
   })
 
+  it('리뷰 r1 SC1 — 다른 스페이스의 루트로 아래 전체 → 빈 결과(쪽 요청 0), 자기 스페이스 루트·하위 작업 루트는 그대로', async () => {
+    const la = await laConnected({ pageSize: 10 })
+    const base = { description: null, priority: 'medium', resolution: null, color: null, onBoard: true, dueAt: null, archivedAt: null, doneAt: null, updatedAt: '2026-10-13T00:00:00.000Z', version: 1, statusId: FIXTURE_STATUS.todo }
+    la.fixture.issues.push(
+      { ...base, id: laId(960), sequentialId: 960, kind: 'project', parentId: null, title: 'yak', position: '60', onBoard: false },
+      { ...base, id: laId(961), sequentialId: 961, kind: 'task', parentId: laId(960), title: 'yak 작업', position: '61' },
+    )
+    const before = la.fixture.toolCalls.length
+    const cross = itemsOf(await la.send({ op: 'listItems', spaceKey: laId(960), cursor: null, filter: { rootId: laId(951) } }))
+    expect(cross).toMatchObject({ keys: [], nextCursor: null, truncated: false })
+    expect(la.fixture.toolCalls.slice(before).filter((call) => call.tool === 'issue_list' && call.args.rootId === laId(951))).toEqual([])
+    // 자기 스페이스 — 체크포인트 루트·작업 루트(구조 밖 사슬은 단건 부모로 푼다).
+    expect(itemsOf(await la.send({ op: 'listItems', spaceKey: laId(950), cursor: null, filter: { rootId: laId(951) } })).keys.sort()).toEqual(['LIFE-953', 'LIFE-954'])
+    expect(itemsOf(await la.send({ op: 'listItems', spaceKey: laId(950), cursor: null, filter: { rootId: laId(954) } })).keys).toEqual([])
+    expect(itemsOf(await la.send({ op: 'listItems', spaceKey: laId(960), cursor: null, filter: { rootId: laId(961) } })).keys).toEqual([])
+    // 루트 = 스페이스 자신은 스페이스 목록과 같다.
+    expect(itemsOf(await la.send({ op: 'listItems', spaceKey: laId(960), cursor: null, filter: { rootId: laId(960) } })).keys).toEqual(['LIFE-961'])
+  })
+
   it('「미분류」 — 한 번에 받은 목록을 LA 검색 결과·사슬로 거른다', async () => {
     const la = await laConnected()
     const text = itemsOf(await la.send({ op: 'listItems', spaceKey: LA_CATCH_ALL_KEY, cursor: null, filter: { text: 'zebra' } }))
@@ -177,10 +196,10 @@ describe('CORR-33 C6 — Jira 아래 전체(단계별 parent in)', () => {
     const jira = await jiraConnected()
     const tree = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20410' } }))
     expect(jira.jqls()).toEqual([
-      'parent in (20410) ORDER BY created ASC',
-      'parent in (20411, 20413) ORDER BY created ASC',
-      'parent in (20412) ORDER BY created ASC',
-      'parent in (20414) ORDER BY created ASC',
+      'project = "LAB" AND parent in (20410) ORDER BY created ASC',
+      'project = "LAB" AND parent in (20411, 20413) ORDER BY created ASC',
+      'project = "LAB" AND parent in (20412) ORDER BY created ASC',
+      'project = "LAB" AND parent in (20414) ORDER BY created ASC',
     ])
     expect(tree.keys.sort()).toEqual(['LAB-11', 'LAB-12', 'LAB-13', 'LAB-14'])
     expect(tree).toMatchObject({ nextCursor: null, truncated: false })
@@ -205,7 +224,35 @@ describe('CORR-33 C6 — Jira 아래 전체(단계별 parent in)', () => {
     const tree = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20410' } }))
     expect(tree.keys).toHaveLength(3)
     expect(tree).toMatchObject({ nextCursor: null, truncated: true })
-    expect(jira.jqls()).not.toContain('parent in (20414) ORDER BY created ASC')
+    expect(jira.jqls()).not.toContain('project = "LAB" AND parent in (20414) ORDER BY created ASC')
+  })
+
+  it('리뷰 r1 SC5 — 정확히 상한에서 끝난 자손은 완전한 결과(한 건 더 찾아 보고 판정) · 한 건 넘으면 부분', async () => {
+    const exact = await jiraConnected({ filterLimit: 4 })
+    const tree = itemsOf(await exact.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20410' } }))
+    expect(tree.keys.sort()).toEqual(['LAB-11', 'LAB-12', 'LAB-13', 'LAB-14'])
+    expect(tree).toMatchObject({ nextCursor: null, truncated: false })
+    const over = await jiraConnected({ filterLimit: 3 })
+    expect(itemsOf(await over.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20410' } }))).toMatchObject({ truncated: true })
+  })
+
+  it('리뷰 r1 GK2 — 다른 프로젝트 자식이 먼저 와도 상한을 채우지 않는다 · 같은 프로젝트 자손이 나오고 거짓 부분 표기 없음', async () => {
+    const jira = await jiraConnected({ filterLimit: 2 })
+    const web = { resolution: null, priorityId: '3', duedate: null, created: Date.parse('2026-09-01T00:00:00.000Z'), updated: Date.parse('2026-10-10T00:00:00.000Z'), categoryChanged: Date.parse('2026-09-01T00:00:00.000Z'), fieldValues: {}, typeId: '10004', statusId: '10010', description: null }
+    jira.fixture.issues.push(
+      { ...web, id: '20151', key: 'WEB-51', projectKey: 'WEB', summary: '다른 프로젝트 자식 1', rank: 51, parentId: '20410' },
+      { ...web, id: '20152', key: 'WEB-52', projectKey: 'WEB', summary: '다른 프로젝트 자식 2', rank: 52, parentId: '20410' },
+    )
+    // 루트 LAB-10 아래 LAB 자손 = 11·12·13·14 (4) — 상한 2 라 부분이지만 LAB 만 센다.
+    const limited = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20410' } }))
+    expect(limited.keys).toHaveLength(2)
+    expect(limited.keys.every((key) => key.startsWith('LAB-'))).toBe(true)
+    // 같은 프로젝트 자손이 상한 안이면(LAB-13 아래: 0, LAB-11 아래: 12·14 = 2) 다른 프로젝트 자식이 있어도 완전한 결과.
+    jira.fixture.issues.push({ ...web, id: '20153', key: 'WEB-53', projectKey: 'WEB', summary: '다른 프로젝트 손자', rank: 53, parentId: '20411' })
+    const sub = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20411' } }))
+    expect(sub.keys.sort()).toEqual(['LAB-12', 'LAB-14'])
+    expect(sub).toMatchObject({ truncated: false })
+    expect(jira.jqls().filter((jql) => jql.includes('parent in')).every((jql) => jql.startsWith('project = "LAB" AND '))).toBe(true)
   })
 
   it('본문 검색과 함께면 둘 다 맞는 것만 · 다음 쪽 커서와 숫자가 아닌 루트는 거절', async () => {

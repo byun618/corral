@@ -527,7 +527,9 @@ export class JiraSource implements WorkSourceClient {
   /**
    * 서버 필터(CORR-33). 본문 검색만 = `project = S AND text ~ "<낱말>"`(예약 글자를 지운 낱말 — `textSearchWords`·`jqlString`, 스페이스 조건을 벗어나지 않는다)를
    * 스페이스 목록 순서로 한 쪽씩(같은 필터 + 커서). 첫 쪽에는 검색어가 이 스페이스의 키 모양이면 그 작업을 앞에 둔다(`text ~` 는 키를 보지 않는다).
-   * 아래 전체가 있으면 한 번에 — 단계별 `parent in (…)` 로 내려가며 모으고(상한에서 멈추면 `truncated`), 본문 검색이 같이 오면 그 결과(같은 상한)와 겹치는 것만.
+   * 아래 전체가 있으면 한 번에 — 단계별 `project = S AND parent in (…)` 로 이 스페이스 이슈만 따라 내려가며 모으고(상한을 넘으면 `truncated`),
+   * 본문 검색이 같이 오면 그 결과(같은 상한)와 겹치는 것만. 다른 프로젝트 이슈는 세지도 따라 내려가지도 않는다 — 그 아래 이 프로젝트 손자는 이 스페이스의
+   * 「아래 전체」 에 없다(스페이스 트리 = 로컬·LA 와 같은 뜻, 리뷰 r1 GK2).
    */
   private async filteredItems({ spaceKey, cursor, filter }: { spaceKey: string; cursor: string | null; filter: WorkListFilter }): Promise<WorkOutcome> {
     const project = await this.project(spaceKey)
@@ -545,9 +547,9 @@ export class JiraSource implements WorkSourceClient {
     }
     // 아래 전체는 한 번에 준다(커서 없음) — 이어 달라는 커서는 받지 않는다.
     if (cursor !== null) return rejected('「아래 전체」 는 한 번에 받습니다 — 다음 쪽이 없습니다. 처음부터 다시 찾으세요.')
-    const tree = await this.subtree({ rootId: filter.rootId })
+    const tree = await this.subtree({ spaceKey, rootId: filter.rootId })
     if (!tree.ok) return tree.outcome
-    let issues = tree.value.issues.filter((issue) => issue.projectKey === spaceKey)
+    let issues = tree.value.issues
     let truncated = tree.value.truncated
     if (filter.text !== undefined) {
       const texted = textJql === null ? { ok: true as const, value: { issues: [], truncated: false } } : await this.issuesUpTo({ jql: textJql, what: '본문 검색' })
@@ -570,17 +572,21 @@ export class JiraSource implements WorkSourceClient {
     return { ok: true, value: issue.projectKey === spaceKey ? issue : null }
   }
 
-  /** 자손 전부 — 단계마다 앞 단계 id 를 `JIRA_PARENT_CHUNK` 개씩 `parent in (…)` 로 묻는다. 이미 본 이슈는 다시 내려가지 않는다(사슬이 돌아도 멈춤). */
-  private async subtree({ rootId }: { rootId: string }): Promise<Step<{ issues: JiraIssue[]; truncated: boolean }>> {
+  /**
+   * 이 스페이스의 자손 전부 — 단계마다 앞 단계 id 를 `JIRA_PARENT_CHUNK` 개씩 `project = S AND parent in (…)` 로 묻는다. 이미 본 이슈는 다시 내려가지 않는다(사슬이 돌아도 멈춤).
+   * 상한보다 한 건 더 찾아 본다 — 정확히 상한에서 끝난 자손은 완전한 결과다(리뷰 r1 SC5).
+   */
+  private async subtree({ spaceKey, rootId }: { spaceKey: string; rootId: string }): Promise<Step<{ issues: JiraIssue[]; truncated: boolean }>> {
     const seen = new Set<string>([rootId])
     const out: JiraIssue[] = []
+    const probe = this.filterLimit + 1
     let frontier = [rootId]
     for (let depth = 0; frontier.length > 0; depth += 1) {
-      if (depth >= SUBTREE_DEPTH_MAX) return { ok: true, value: { issues: out, truncated: true } }
+      if (depth >= SUBTREE_DEPTH_MAX) return { ok: true, value: { issues: out.slice(0, this.filterLimit), truncated: true } }
       const next: string[] = []
       for (let index = 0; index < frontier.length; index += JIRA_PARENT_CHUNK) {
         const ids = frontier.slice(index, index + JIRA_PARENT_CHUNK)
-        const level = await this.issuesUpTo({ jql: `parent in (${ids.join(', ')}) ORDER BY created ASC`, what: '「아래 전체」', limit: this.filterLimit - out.length })
+        const level = await this.issuesUpTo({ jql: `project = ${jqlString(spaceKey)} AND parent in (${ids.join(', ')}) ORDER BY created ASC`, what: '「아래 전체」', limit: probe - out.length })
         if (!level.ok) return level
         for (const issue of level.value.issues) {
           if (seen.has(issue.id)) continue
@@ -588,7 +594,7 @@ export class JiraSource implements WorkSourceClient {
           out.push(issue)
           next.push(issue.id)
         }
-        if (level.value.truncated || out.length >= this.filterLimit) return { ok: true, value: { issues: out.slice(0, this.filterLimit), truncated: true } }
+        if (level.value.truncated || out.length > this.filterLimit) return { ok: true, value: { issues: out.slice(0, this.filterLimit), truncated: true } }
       }
       frontier = next
     }

@@ -420,6 +420,8 @@ export class LaSource implements WorkSourceClient {
    * 부모가 뒤 쪽에 있어도 구조가 사슬을 풀어 준다. 커서는 LA 값 그대로 — 끝 = `nextCursor: null`, `truncated` 는 늘 false(끝은 커서가 말한다).
    * 서버 필터(CORR-33) — 쪽 호출만 바뀐다: `text` = 같은 호출에 `q`, `rootId` = 루트를 그 작업으로(보관 포함 자손 탐색은 LA 가 한다). 구조는 스페이스 루트 그대로라
    * 거름(보관·project 제외)과 표시 부모(보관된 중간 노드 → 가장 가까운 미보관 조상)가 스페이스 목록과 같다. 다음 쪽은 같은 필터 + 커서.
+   * 아래 전체는 루트가 이 스페이스 소속일 때만 — 구조를 먼저 받아 루트 사슬이 이 스페이스에 닿는지 보고, 아니면 쪽을 묻지 않고 빈 결과(리뷰 r1 SC1:
+   * LA 는 루트 아래를 스페이스와 상관없이 돌려줘 다른 스페이스 작업이 이 스페이스 소속으로 붙었다). 「전체」 보기의 다른 스페이스 spec 은 쪽 요청 0 이다(SC2).
    */
   private async listItems({ spaceKey, cursor, filter }: { spaceKey: string; cursor: string | null; filter: WorkListFilter | null }): Promise<WorkOutcome> {
     const page = cursor === null ? 1 : this.listPages.get(cursor) ?? 2
@@ -431,11 +433,15 @@ export class LaSource implements WorkSourceClient {
     if (!isSpace(space.value)) return { ok: false, error: workError({ kind: 'rejected', message: '이 키는 스페이스가 아닙니다 — 완료·보관된 프로젝트의 작업은 「미분류」 에 있습니다.' }) }
     const rootArgs = { rootId: spaceKey, archived: 'all', paginate: true }
     const filterArgs = { ...(filter?.rootId === undefined ? {} : { rootId: filter.rootId }), ...(filter?.text === undefined ? {} : { q: filter.text }) }
-    const [rows, checkpoints, bugs] = await Promise.all([
-      this.tool({ name: 'issue_list', args: { ...rootArgs, ...filterArgs, limit: this.pageSize, ...(cursor === null ? {} : { cursor }) }, read: readIssuePage }),
+    const structure = Promise.all([
       this.follow({ name: 'issue_list', args: { ...rootArgs, kind: 'checkpoint' }, read: readIssuePage, what: '목록 구조' }),
       this.follow({ name: 'issue_list', args: { ...rootArgs, kind: 'bug' }, read: readIssuePage, what: '목록 구조' }),
     ])
+    const rowsPage = (): Promise<Step<LaPage<LaIssue>>> => this.tool({ name: 'issue_list', args: { ...rootArgs, ...filterArgs, limit: this.pageSize, ...(cursor === null ? {} : { cursor }) }, read: readIssuePage })
+    const outside = filter?.rootId === undefined || filter.rootId === spaceKey ? null : await this.rootOutside({ space: space.value, rootId: filter.rootId, structure })
+    if (outside !== null && !outside.ok) return outside.outcome
+    if (outside !== null && outside.value) return { ok: true, result: { op: 'listItems', items: [], nextCursor: null, truncated: false } }
+    const [rows, [checkpoints, bugs]] = await Promise.all([rowsPage(), structure])
     if (!rows.ok) return rows.outcome
     if (!checkpoints.ok) return checkpoints.outcome
     if (!bugs.ok) return bugs.outcome
@@ -451,6 +457,18 @@ export class LaSource implements WorkSourceClient {
       .filter((issue) => issue.kind !== 'project' && issue.archivedAt === null)
       .map((issue) => toItem({ issue, spaceKey, parentId: visibleParent({ issue, byId }) }))
     return { ok: true, result: { op: 'listItems', items, nextCursor, truncated: false } }
+  }
+
+  /** 「아래 전체」 루트가 이 스페이스 밖인가 — 루트(단건)의 사슬이 구조(이 스페이스의 checkpoint·bug)를 타고 이 스페이스 프로젝트에 닿지 않으면 밖. */
+  private async rootOutside({ space, rootId, structure }: { space: LaIssue; rootId: string; structure: Promise<[Step<LaIssue[]>, Step<LaIssue[]>]> }): Promise<Step<boolean>> {
+    const [root, [checkpoints, bugs]] = await Promise.all([this.tool({ name: 'issue_get', args: { id: rootId }, read: readIssueDetail }), structure])
+    if (!root.ok) return root
+    if (!checkpoints.ok) return checkpoints
+    if (!bugs.ok) return bugs
+    const byId = new Map<string, LaIssue>()
+    for (const issue of [...checkpoints.value, ...bugs.value]) byId.set(issue.id, issue)
+    byId.set(space.id, space)
+    return { ok: true, value: spaceOf({ issue: root.value, byId }) !== space.id }
   }
 
   private rememberListPage({ cursor, page }: { cursor: string; page: number }): void {

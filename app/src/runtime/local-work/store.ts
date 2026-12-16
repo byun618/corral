@@ -762,7 +762,7 @@ export class LocalWorkStore {
     return { ok: true, result: { op: 'deleteComment', itemId, commentId } }
   }
 
-  private storeWorkLink({ call }:{ call: Extract<WorkCall, { op: 'saveWorkLink' | 'removeWorkLink' }> }): LocalOutcome {
+  private storeWorkLink({ call }: { call: Extract<WorkCall, { op: 'saveWorkLink' | 'removeWorkLink' }> }): LocalOutcome {
     const item = this.item(call.itemId)
     if (item === null) return rejected('없는 작업입니다.')
     const identity = workLinkIdentity({ link: call.link, machine: call.machine })

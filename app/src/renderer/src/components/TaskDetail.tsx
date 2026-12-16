@@ -1110,7 +1110,8 @@ function Activity({ detail, statuses, sourceName, now, keyPattern, onOpenKey }: 
     else next.set(commentId, message)
     return next
   })
-  const gone = [...notes].filter(([id]) => !comments.some((comment) => comment.id === id))
+  // 사라짐은 목록을 읽었을 때만 판정한다 — 읽는 중·실패면 빈 목록이라 남은 메모가 전부 사라진 것처럼 보인다.
+  const gone = detail.comments.state === 'ready' ? [...notes].filter(([id]) => !comments.some((comment) => comment.id === id)) : []
 
   const submit = async (): Promise<void> => {
     if (item === null || draft.trim().length === 0) return

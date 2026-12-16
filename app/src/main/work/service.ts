@@ -1085,9 +1085,9 @@ export function changesOf({ call, result, statusLabel, seen }: {
     }
     // 스페이스 만들기(createSpace)는 일감 활동이 아니다(활동 기록은 일감 단위 — LIFE-860 H4).
     // 보관·꺼내기는 출처 이력에 한 줄이 남는다(LIFE-862) — 활동에 따로 남기지 않는다. 삭제·스페이스 쓰기는 남길 일감이 없다.
+    // 코멘트 수정·삭제도 활동을 남기지 않는다(CORR-20 D7 — 남기기와 같다).
     case 'reorder':
     case 'addComment':
-    // 코멘트 수정·삭제도 활동을 남기지 않는다(CORR-20 D7 — 남기기와 같다).
     case 'updateComment':
     case 'deleteComment':
     case 'saveWorkLink':

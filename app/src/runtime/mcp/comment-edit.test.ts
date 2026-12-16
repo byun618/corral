@@ -44,6 +44,17 @@ async function runtimeOn(data: string) {
 }
 
 type Message = { id?: unknown; result?: Record<string, unknown> }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** tools/list 답에서 한 도구의 inputSchema — 없으면 시험 실패. */
+function inputSchemaOf({ tools, name }: { tools: unknown; name: string }): Record<string, unknown> {
+  const tool = Array.isArray(tools) ? tools.find((each) => isRecord(each) && each.name === name) : undefined
+  if (!isRecord(tool) || !isRecord(tool.inputSchema)) throw new Error(`tools/list 에 ${name} 의 inputSchema 가 없다`)
+  return tool.inputSchema
+}
 const MODERN_META = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} }
 
 class Client {
@@ -109,13 +120,13 @@ describe('C6 MCP — 코멘트 수정·삭제', () => {
     await runtimeOn(data)
     const client = await Client.start(data)
     const listed = await client.request('tools/list', {})
-    const tools = (listed.result?.tools ?? []) as { name: string; inputSchema: { required: string[]; properties: Record<string, Record<string, unknown>>; additionalProperties: boolean } }[]
-    const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool.inputSchema]))
-    expect(byName.issue_comment_update?.required).toEqual(['issueId', 'id', 'body'])
-    expect(byName.issue_comment_delete?.required).toEqual(['issueId', 'id'])
-    for (const field of ['issueId', 'id', 'body']) expect(byName.issue_comment_update?.properties[field], field).toMatchObject({ type: 'string', minLength: 1 })
-    expect(Object.keys(byName.issue_comment_delete?.properties ?? {}).sort()).toEqual(['id', 'issueId'])
-    expect(byName.issue_comment_update?.additionalProperties).toBe(false)
+    const update = inputSchemaOf({ tools: listed.result?.tools, name: 'issue_comment_update' })
+    const remove = inputSchemaOf({ tools: listed.result?.tools, name: 'issue_comment_delete' })
+    expect(update.required).toEqual(['issueId', 'id', 'body'])
+    expect(remove.required).toEqual(['issueId', 'id'])
+    for (const field of ['issueId', 'id', 'body']) expect(isRecord(update.properties) ? update.properties[field] : undefined, field).toMatchObject({ type: 'string', minLength: 1 })
+    expect(isRecord(remove.properties) ? Object.keys(remove.properties).sort() : undefined).toEqual(['id', 'issueId'])
+    expect(update.additionalProperties).toBe(false)
 
     const success = async (tool: string, args: Record<string, unknown>) => {
       const answer = await client.call(tool, args)

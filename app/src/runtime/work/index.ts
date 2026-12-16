@@ -246,8 +246,8 @@ function invalidMessage(op: unknown): string {
   switch (op) {
     case 'createItem': return `${prefix} — check for an empty title or a title/body over the length limit.`
     case 'updateItem': return `${prefix} — check for an empty title, a title/body over the length limit or a due date that is not UTC ISO (2026-01-31T00:00:00Z).`
-    case 'addComment':
-    case 'updateComment': return `${prefix} — a comment must be 1..65536 characters.`
+    case 'addComment': return `${prefix} — a comment must be 1..65536 characters.`
+    case 'updateComment': return `${prefix} — a comment must be 1..65536 characters and the item and comment ids 1..512 characters.`
     case 'updateSpace': return `${prefix} — check the name and description length.`
     default: return `${prefix} — check the key, id or cursor.`
   }

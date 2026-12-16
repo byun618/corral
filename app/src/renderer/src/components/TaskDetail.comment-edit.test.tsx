@@ -217,6 +217,32 @@ describe('C7 화면 — 코멘트 수정', () => {
     expect(bodyOf('c-a')).toBe('alpha')
     expect(writes(r.calls)).toEqual([])
   })
+
+  it('상세 단건 읽기를 붙든 동안 쓰기 0 — 첫 읽기(base 없음)엔 코멘트 행·단추가 없고, 다시 읽는 중엔 수정·삭제가 흐리고 사유를 단다', async () => {
+    const r = await rig()
+    // 첫 읽기: base 가 없는 동안(`stale` 이 나는 유일한 때) 코멘트 목록을 읽지 않아 수정·삭제 단추가 없다.
+    const first = holdWhere(r, (call) => call.op === 'getItem')
+    await openCard('CORE-2')
+    expect(q('[data-comment-edit]')).toBeNull()
+    expect(q('[data-comment-delete]')).toBeNull()
+    await first.release()
+    expect(el(`${row('c-b')} [data-comment-edit]`).hasAttribute('disabled')).toBe(false)
+    // 다시 읽기: A 수정 뒤 단건 재조회를 붙든다 — 다른 코멘트의 단추가 흐리고 사유를 달며, 눌러도 쓰기 0.
+    const again = holdWhere(r, (call) => call.op === 'getItem')
+    startEdit('c-a', 'alpha 2'); save('c-a'); await settle()
+    expect(bodyOf('c-a')).toBe('alpha 2')
+    for (const selector of ['[data-comment-edit]', '[data-comment-delete]']) {
+      const button = el(`${row('c-b')} ${selector}`)
+      expect(button.hasAttribute('disabled'), selector).toBe(true)
+      expect(button.getAttribute('title'), selector).toBe('상세를 다시 받는 중…')
+    }
+    click(`${row('c-b')} [data-comment-edit]`); click(`${row('c-b')} [data-comment-delete]`); await settle()
+    expect(q(`${row('c-b')} [data-md-editor]`)).toBeNull()
+    expect(q(`${row('c-b')} [data-comment-delete-confirm]`)).toBeNull()
+    expect(commentWrites(r.calls)).toEqual([{ op: 'updateComment', itemId: 'm-2', commentId: 'c-a', body: 'alpha 2' }])
+    await again.release()
+    expect(el(`${row('c-b')} [data-comment-edit]`).hasAttribute('disabled')).toBe(false)
+  })
 })
 
 describe('C8 화면 — 코멘트 삭제', () => {
@@ -382,6 +408,32 @@ describe('C9 상태 표 — 코멘트 쓰기 줄 서기(코멘트마다 칸)', (
     await held.release()
     expect(commentWrites(r.calls)).toEqual([{ op: 'updateComment', itemId: 'm-2', commentId: 'c-a', body: 'alpha 2' }, { op: 'updateComment', itemId: 'm-2', commentId: 'c-b', body: 'bravo 2' }])
     expect(bodyOf('c-a')).toBe('alpha 2'); expect(bodyOf('c-b')).toBe('bravo 2')
+  })
+
+  it('늦게 온 옛 코멘트 목록은 새 목록을 덮지 않는다 — A 수정의 재조회 응답을 붙든 채 B 삭제 완료 → 붙든 응답 전달 → B 행이 되살아나지 않음', async () => {
+    const r = await rig(); await openCard('CORE-2')
+    const original = window.corral.workRequest
+    let release: (() => void) | undefined
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    let stolen: WorkResponse | null = null
+    // A 수정 뒤 첫 코멘트 목록 읽기: 응답은 지금(B 가 있을 때) 계산하고 전달만 붙든다.
+    window.corral.workRequest = async (request: WorkRequest) => {
+      if (stolen !== null || request.call.op !== 'listComments' || !r.calls.some((call) => call.op === 'updateComment')) return original(request)
+      r.calls.push(request.call)
+      const answer = await r.service.request(request)
+      stolen = answer
+      await pending
+      return answer
+    }
+    startEdit('c-a', 'alpha 2'); save('c-a'); await settle()
+    expect(stolen).toMatchObject({ ok: true, result: { op: 'listComments', comments: expect.arrayContaining([expect.objectContaining({ id: 'c-b' })]) } })
+    confirmDelete('c-b'); await settle()
+    expect(shownIds()).toEqual(['c-c', 'c-a'])
+    release?.(); await settle(20)
+    expect(commentWrites(r.calls)).toEqual([{ op: 'updateComment', itemId: 'm-2', commentId: 'c-a', body: 'alpha 2' }, { op: 'deleteComment', itemId: 'm-2', commentId: 'c-b' }])
+    expect(shownIds()).toEqual(['c-c', 'c-a'])
+    expect(bodyOf('c-a')).toBe('alpha 2')
+    expect(serverBodies(r)).toEqual(['c-a:alpha 2', 'c-c:charlie'])
   })
 })
 

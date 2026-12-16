@@ -283,7 +283,7 @@ export class LocalWorkStore {
 
   /**
    * 거른 목록(LIFE-901) — 계약 연산 `searchItems`(능력 `querySearch`)와 별개다: 그 연산은 로컬에서 닫힌 채 두고(계약 묶음·화면 검색 경로 그대로)
-   * CLI·MCP 만 이 읽기를 쓴다. 커서는 `listItems` 와 같은 (rank, id) — 커서 뒤 행을 읽어 걸러 한 쪽을 자른다(거른 결과 위에서 이어진다).
+   * CLI·MCP 가 이 읽기를 쓰고, 화면의 서버 필터(`listItems` 의 `filter`, CORR-33)도 같은 판정(`filtered`)을 지난다. 커서는 `listItems` 와 같은 (rank, id) — 커서 뒤 행을 읽어 걸러 한 쪽을 자른다(거른 결과 위에서 이어진다).
    * `rootId` = 그 일감의 자손 전부(깊이 무관, 루트 제외). `query` = 제목·본문·키, 대소문자 무시 부분 일치.
    */
   filterItems(filter: LocalFilter): LocalOutcome {
@@ -342,6 +342,8 @@ export class LocalWorkStore {
         return { ok: true, result: { op: 'listStatuses', statuses: this.statuses(space.id), kinds: this.kinds(space.id) } }
       }
       case 'listItems':
+        // 서버 필터(CORR-33) — CLI·MCP 와 같은 거른 목록(`filterItems`) 판정 그대로. 커서도 그 결과 위에서 이어진다.
+        if (call.filter !== undefined) return this.filtered({ spaceKey: call.spaceKey, cursor: call.cursor, query: call.filter.text, rootId: call.filter.rootId, archived: call.archived })
         return this.listItems({ spaceKey: call.spaceKey, cursor: call.cursor, archived: call.archived })
       case 'getItem': {
         const item = this.item(call.itemId)

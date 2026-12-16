@@ -85,6 +85,35 @@ export type ContractTarget = {
    * 꺼진 출처는 `sourceRequests` 가 있어야 한다 — 종류 바꾸기가 출처에 닿지 않았음(요청 0)을 센다.
    */
   kindChange: 'on' | 'off'
+  /**
+   * 서버 필터(CORR-33) — 이 출처가 켠 두 능력 선언과(묶음은 능력 표가 이 선언과 같은지 먼저 본다) 켜진 능력의 시험 재료.
+   * 꺼진 출처는 `sourceRequests` 가 있어야 한다 — 필터를 실은 목록이 출처에 닿지 않았음(요청 0)을 센다.
+   */
+  serverFilter: { declared: { bodySearch: 'on' | 'off'; subtreeFilter: 'on' | 'off' }; plan?: ServerFilterPlan }
+}
+
+/**
+ * 서버 필터 시험 재료(CORR-33) — 한 스페이스 안. `textKeys` = `word` 로 찾을 때 나와야 할 키 전부(제목·본문 일치, 대소문자 무시) ·
+ * `bodyOnlyKey` = 그중 제목에 낱말이 없는(본문에만 있는) 작업 · `absentKeys` = 낱말이 있지만 나오면 안 되는 작업(다른 스페이스·보관) ·
+ * `titleWord`/`titleKey` = 제목 일치 · `keyQuery`/`keyHit` = 키 일치 · `rootId`/`descendantKeys` = 그 작업의 자손 전부(루트 제외, 손자 포함) ·
+ * `visibleParent` = 아래 전체 결과의 표시 부모(보관된 중간 노드 아래 작업 — 스페이스 목록 규칙과 같아야 한다).
+ */
+export type ServerFilterPlan = {
+  spaceKey: string
+  word: string
+  textKeys: string[]
+  bodyOnlyKey: string
+  absentKeys: string[]
+  titleWord: string
+  titleKey: string
+  keyQuery: string
+  keyHit: string
+  /** 루트의 스페이스 — 없으면 `spaceKey`. */
+  rootSpaceKey?: string
+  rootId: string
+  rootKey: string
+  descendantKeys: string[]
+  visibleParent?: { key: string; parentId: string | null }
 }
 
 /** LIFE-862 새 능력 다섯 — 묶음이 한꺼번에 본다. */
@@ -946,6 +975,64 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       const listed = await okResult({ op: 'listComments', itemId: item.id })
       const mine = listed.op === 'listComments' ? listed.comments.filter((comment) => comment.id === first.comment.id || comment.id === second.comment.id) : null
       expect(mine).toEqual([{ ...first.comment, body: '계약 묶음 A2' }])
+    })
+
+    it('서버 필터(CORR-33) — 켜져 있으면 본문에만 있는 낱말·제목·키로 찾고(대소문자 무시, 다른 스페이스·보관 제외, 커서는 같은 필터로 이어짐) 자손 전부를 준다 · 꺼져 있으면 사유와 함께 거절 · 출처 요청 0', async () => {
+      const { capabilities } = await listSpaces()
+      const { declared, plan } = target.serverFilter
+      expect({ bodySearch: capabilities.bodySearch.state === 'on' ? 'on' : 'off', subtreeFilter: capabilities.subtreeFilter.state === 'on' ? 'on' : 'off' }).toEqual(declared)
+      const { spaces } = await listSpaces()
+      const anySpace = plan?.spaceKey ?? spaces[0]?.key ?? 'X'
+      /** 필터 목록을 끝까지 — 쪽마다 같은 필터 + 커서. 겹친 행이 없어야 한다. */
+      const filtered = async (filter: NonNullable<Extract<WorkCall, { op: 'listItems' }>['filter']>, spaceKey = anySpace): Promise<{ items: WorkItem[]; pages: number }> => {
+        const items: WorkItem[] = []
+        let cursor: string | null = null
+        for (let page = 1; page <= 20; page += 1) {
+          const result = await okResult({ op: 'listItems', spaceKey, cursor, filter })
+          if (result.op !== 'listItems') throw new Error(result.op)
+          items.push(...result.items)
+          cursor = result.nextCursor
+          if (cursor === null) {
+            expect(new Set(items.map((item) => item.id)).size).toBe(items.length)
+            return { items, pages: page }
+          }
+        }
+        throw new Error('필터 커서가 끝나지 않는다')
+      }
+      const keysOf = (items: WorkItem[]): string[] => items.map((item) => item.key).sort()
+      const closedWith = async ({ capability, filter }: { capability: WorkCapability; filter: NonNullable<Extract<WorkCall, { op: 'listItems' }>['filter']> }): Promise<void> => {
+        const counter = target.sourceRequests
+        if (counter === undefined) throw new Error('서버 필터가 꺼진 출처는 sourceRequests 를 줘야 한다')
+        const before = counter()
+        await expectClosed({ capability, call: { op: 'listItems', spaceKey: anySpace, cursor: null, filter } })
+        expect(counter()).toBe(before)
+      }
+      if (declared.bodySearch === 'off') await closedWith({ capability: capabilities.bodySearch, filter: { text: 'x' } })
+      if (declared.subtreeFilter === 'off') await closedWith({ capability: capabilities.subtreeFilter, filter: { rootId: 'x' } })
+      if (declared.bodySearch === 'off' && declared.subtreeFilter === 'off') return
+      if (plan === undefined) throw new Error('서버 필터가 켜진 출처는 시험 재료를 줘야 한다 — ContractTarget.serverFilter.plan')
+      if (declared.bodySearch === 'on') {
+        const found = await filtered({ text: plan.word })
+        expect(keysOf(found.items)).toEqual([...plan.textKeys].sort())
+        for (const item of found.items) expect(item.spaceKey).toBe(plan.spaceKey)
+        for (const key of plan.absentKeys) expect(found.items.map((item) => item.key)).not.toContain(key)
+        // 본문에만 있는 낱말 — 그 작업의 제목에는 낱말이 없다(제목 거르기로는 못 찾는 작업).
+        const bodyOnly = found.items.find((item) => item.key === plan.bodyOnlyKey)
+        expect(bodyOnly?.title.toLowerCase().includes(plan.word.toLowerCase())).toBe(false)
+        // 재료가 쪽보다 크면 커서가 같은 필터로 이어진다(여러 쪽을 이어 붙여도 같은 집합).
+        if (plan.textKeys.length > 3) expect(found.pages).toBeGreaterThan(1)
+        expect(keysOf((await filtered({ text: plan.word.toUpperCase() })).items)).toEqual([...plan.textKeys].sort())
+        expect((await filtered({ text: plan.titleWord })).items.map((item) => item.key)).toContain(plan.titleKey)
+        expect((await filtered({ text: plan.keyQuery })).items.map((item) => item.key)).toContain(plan.keyHit)
+      }
+      if (declared.subtreeFilter === 'on') {
+        const tree = await filtered({ rootId: plan.rootId }, plan.rootSpaceKey ?? plan.spaceKey)
+        expect(keysOf(tree.items)).toEqual([...plan.descendantKeys].sort())
+        expect(tree.items.map((item) => item.key)).not.toContain(plan.rootKey)
+        if (plan.visibleParent !== undefined) expect(tree.items.find((item) => item.key === plan.visibleParent?.key)?.parentId).toBe(plan.visibleParent.parentId)
+      }
+      // 잘못된 모양은 손검증이 거절한다(출처에 닿기 전).
+      expect(await send({ op: 'listItems', spaceKey: anySpace, cursor: null, filter: { text: '   ' } })).toMatchObject({ ok: false, error: { kind: 'invalid_request' } })
     })
 
     it('질의 검색(LIFE-605 C5) — 켜져 있으면 질의로 찾고, 거부된 질의는 텍스트로 다시 찾아 사유를 준다 · 꺼져 있으면 이유와 함께 거절', async () => {

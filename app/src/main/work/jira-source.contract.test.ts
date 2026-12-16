@@ -12,6 +12,21 @@ workContractSuite({
     const harness = await jiraFixtureHarness()
     const added = await harness.service.addConnection({ sourceId: 'jira', token: FAKE_JIRA_TOKEN, account: JIRA_ACCOUNT, replaceId: null })
     if (!added.ok) throw new Error(`연결 실패: ${added.error.kind} ${added.error.message}`)
+    // CORR-33 서버 필터 재료(본문 검색) — 따로 둔 프로젝트 LAB(다른 시험의 무대 CORE 를 바꾸지 않는다). 아래 전체도 LAB 안의 3단계 사슬.
+    const zebra = (text: string): (typeof harness.fixture.issues)[number]['description'] => ({ type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] })
+    const lab = { resolution: null, priorityId: '3', duedate: null, created: Date.parse('2026-10-01T00:00:00.000Z'), updated: Date.parse('2026-10-10T00:00:00.000Z'), categoryChanged: Date.parse('2026-10-01T00:00:00.000Z'), fieldValues: {}, typeId: '10004', statusId: '10010', parentId: null }
+    harness.fixture.issues.push(
+      { ...lab, id: '20401', key: 'LAB-1', projectKey: 'LAB', summary: 'Zebra 정리', description: null, rank: 1 },
+      { ...lab, id: '20402', key: 'LAB-2', projectKey: 'LAB', summary: '검토', description: zebra('여기 zebra 노트'), rank: 2 },
+      { ...lab, id: '20403', key: 'LAB-3', projectKey: 'LAB', summary: '마감', description: zebra('ZEBRA 끝'), rank: 3 },
+      { ...lab, id: '20404', key: 'LAB-4', projectKey: 'LAB', summary: '떨어진 zebra', description: null, rank: 4 },
+      { ...lab, id: '20102', key: 'WEB-2', projectKey: 'WEB', summary: 'zebra 바깥', description: null, rank: 2 },
+      // 아래 전체 — 루트 LAB-10 → LAB-11 → LAB-12(손자), LAB-10 → LAB-13.
+      { ...lab, id: '20410', key: 'LAB-10', projectKey: 'LAB', summary: '루트', description: null, rank: 10 },
+      { ...lab, id: '20411', key: 'LAB-11', projectKey: 'LAB', summary: '자식', description: null, rank: 11, parentId: '20410' },
+      { ...lab, id: '20412', key: 'LAB-12', projectKey: 'LAB', summary: '손자', description: null, rank: 12, parentId: '20411' },
+      { ...lab, id: '20413', key: 'LAB-13', projectKey: 'LAB', summary: '둘째 자식', description: null, rank: 13, parentId: '20410' },
+    )
     const broken = BREAKS.find((entry) => entry === process.env.L605_BREAK)
     if (broken !== undefined) harness.fixture.corrupt = broken
     return {
@@ -32,6 +47,13 @@ workContractSuite({
       workLinkStore: 'off',
       spaceCreate: 'off',
       archiveDelete: 'off', kindChange: 'off',
+      serverFilter: {
+        declared: { bodySearch: 'on', subtreeFilter: 'on' },
+        plan: {
+          spaceKey: 'LAB', word: 'zebra', textKeys: ['LAB-1', 'LAB-2', 'LAB-3', 'LAB-4'], bodyOnlyKey: 'LAB-2', absentKeys: ['WEB-2'],
+          titleWord: '정리', titleKey: 'LAB-1', keyQuery: 'lab-3', keyHit: 'LAB-3', rootId: '20410', rootKey: 'LAB-10', descendantKeys: ['LAB-11', 'LAB-12', 'LAB-13'],
+        },
+      },
       // CORR-20 — 코멘트 수정·삭제는 로컬만.
       commentEdit: 'off',
       declared: { cursorPaging: 'on', comments: 'on', history: 'on' },

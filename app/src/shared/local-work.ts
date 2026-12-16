@@ -27,6 +27,9 @@ export const LOCAL_CAPABILITIES: WorkCapabilities = {
   spaceArchive: { state: 'on' },
   spaceDelete: { state: 'on' },
   kindChange: { state: 'on' },
+  // CORR-33 — 런타임 `filterItems`(CLI `work list`·MCP `issue_list` 와 같은 판정)로 찾는다.
+  bodySearch: { state: 'on' },
+  subtreeFilter: { state: 'on' },
 }
 
 /** LA 가 쓰는 접두사 — 로컬 스페이스는 이 접두사를 가질 수 없다(LA 키 `LIFE-n` 과 섞이지 않게). 대소문자 무시. */

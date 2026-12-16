@@ -40,6 +40,7 @@ import type {
   WorkHistoryField,
   WorkItem,
   WorkKind,
+  WorkListFilter,
   WorkRelation,
   WorkResolutionChoice,
   WorkSourceDescriptor,
@@ -136,6 +137,9 @@ export const LA_CAPABILITIES: WorkCapabilities = {
   spaceDelete: { state: 'hidden' },
   // CORR-19 — LA 출처는 들어낼 예정(CORR-27)이라 종류 바꾸기 계약을 넣지 않는다.
   kindChange: { state: 'disabled', reason: 'LA 출처에서는 corral 이 종류를 바꾸지 않습니다 — LA 에서 바꾸세요.' },
+  // CORR-33 — `issue_list` 의 `q`(제목·본문·LIFE-N)·`rootId`(모든 자손). 스페이스 목록과 같은 커서 모드·거름·표시 부모.
+  bodySearch: { state: 'on' },
+  subtreeFilter: { state: 'on' },
 }
 
 const KIND_LABELS: Record<'checkpoint' | 'task' | 'bug', string> = { checkpoint: 'Checkpoint', task: 'Task', bug: 'Bug' }
@@ -200,10 +204,10 @@ export class LaSource implements WorkSourceClient {
       case 'listItems':
         // 빈 글자 커서 — LA `cursor` 는 minLength 1 이라 보내면 입력 검증 거절. 보내기 전에 낡은 커서와 같은 거절로(S1-6, 두 스페이스 종류 모두).
         if (call.cursor === '') return { ok: false, error: workError({ kind: 'rejected', message: STALE_CURSOR_MESSAGE }) }
-        if (call.spaceKey !== LA_CATCH_ALL_KEY) return this.listItems({ spaceKey: call.spaceKey, cursor: call.cursor })
+        if (call.spaceKey !== LA_CATCH_ALL_KEY) return this.listItems({ spaceKey: call.spaceKey, cursor: call.cursor, filter: call.filter ?? null })
         // 「미분류」 는 한 번에 다 준다(D3) — 커서가 오면 첫 쪽을 다시 주지 않고 거절.
         if (call.cursor !== null) return { ok: false, error: workError({ kind: 'rejected', message: '「미분류」 는 한 번에 다 받습니다 — 다음 쪽이 없습니다. 새로 고치세요.' }) }
-        return this.listCatchAll()
+        return this.listCatchAll(call.filter ?? null)
       case 'getItem': {
         const item = await this.item(call.itemId)
         return item.ok ? { ok: true, result: { op: 'getItem', item: item.value } } : item.outcome
@@ -414,8 +418,10 @@ export class LaSource implements WorkSourceClient {
    * 정규 스페이스 목록 한 쪽(LIFE-638 D1·D2). 스페이스 확인 → 그 쪽(`rootId` 커서 모드)과 구조(같은 루트의 checkpoint·bug 전부, 보관 포함)를 함께 받는다.
    * 쪽을 다 이어 붙인 결과는 옛 깊이별 탐색과 같다 — 같은 작업 집합(미보관 · 조상의 보관 무관, R2-C) · 같은 표시 부모(가장 가까운 미보관 조상, 스페이스면 null).
    * 부모가 뒤 쪽에 있어도 구조가 사슬을 풀어 준다. 커서는 LA 값 그대로 — 끝 = `nextCursor: null`, `truncated` 는 늘 false(끝은 커서가 말한다).
+   * 서버 필터(CORR-33) — 쪽 호출만 바뀐다: `text` = 같은 호출에 `q`, `rootId` = 루트를 그 작업으로(보관 포함 자손 탐색은 LA 가 한다). 구조는 스페이스 루트 그대로라
+   * 거름(보관·project 제외)과 표시 부모(보관된 중간 노드 → 가장 가까운 미보관 조상)가 스페이스 목록과 같다. 다음 쪽은 같은 필터 + 커서.
    */
-  private async listItems({ spaceKey, cursor }: { spaceKey: string; cursor: string | null }): Promise<WorkOutcome> {
+  private async listItems({ spaceKey, cursor, filter }: { spaceKey: string; cursor: string | null; filter: WorkListFilter | null }): Promise<WorkOutcome> {
     const page = cursor === null ? 1 : this.listPages.get(cursor) ?? 2
     if (page > MAX_LIST_PAGES) return { ok: false, error: pagingError('목록') }
     const space = await this.tool({ name: 'issue_get', args: { id: spaceKey }, read: readIssueDetail })
@@ -424,8 +430,9 @@ export class LaSource implements WorkSourceClient {
     // 그 아래 미보관 일감은 미분류에 나오고 단건도 미분류 키를 말한다. 옛 키로 그 프로젝트 키를 붙인 목록을 내지 않는다.
     if (!isSpace(space.value)) return { ok: false, error: workError({ kind: 'rejected', message: '이 키는 스페이스가 아닙니다 — 완료·보관된 프로젝트의 작업은 「미분류」 에 있습니다.' }) }
     const rootArgs = { rootId: spaceKey, archived: 'all', paginate: true }
+    const filterArgs = { ...(filter?.rootId === undefined ? {} : { rootId: filter.rootId }), ...(filter?.text === undefined ? {} : { q: filter.text }) }
     const [rows, checkpoints, bugs] = await Promise.all([
-      this.tool({ name: 'issue_list', args: { ...rootArgs, limit: this.pageSize, ...(cursor === null ? {} : { cursor }) }, read: readIssuePage }),
+      this.tool({ name: 'issue_list', args: { ...rootArgs, ...filterArgs, limit: this.pageSize, ...(cursor === null ? {} : { cursor }) }, read: readIssuePage }),
       this.follow({ name: 'issue_list', args: { ...rootArgs, kind: 'checkpoint' }, read: readIssuePage, what: '목록 구조' }),
       this.follow({ name: 'issue_list', args: { ...rootArgs, kind: 'bug' }, read: readIssuePage, what: '목록 구조' }),
     ])
@@ -506,17 +513,28 @@ export class LaSource implements WorkSourceClient {
     }
   }
 
-  /** 「미분류」 — 부모 사슬이 프로젝트에 닿지 않거나, 닿은 프로젝트가 스페이스가 아닌(보관·완료) 미보관 일감. 4번 받아 메모리에서 사슬을 푼다. */
-  private async listCatchAll(): Promise<WorkOutcome> {
-    const steps = await Promise.all(['project', 'checkpoint', 'task', 'bug'].map((kind) => this.list({ kind })))
+  /**
+   * 「미분류」 — 부모 사슬이 프로젝트에 닿지 않거나, 닿은 프로젝트가 스페이스가 아닌(보관·완료) 미보관 일감. 4번 받아 메모리에서 사슬을 푼다.
+   * 서버 필터(CORR-33) — 루트가 없어 한 번에 받은 목록을 거른다: `text` 는 LA 검색(`q`, 같은 상한)이 준 id 와 겹치는 것만 · `rootId` 는 받은 사슬로 자손을 푼다.
+   */
+  private async listCatchAll(filter: WorkListFilter | null): Promise<WorkOutcome> {
+    const text = filter?.text
+    const [steps, found] = await Promise.all([
+      Promise.all(['project', 'checkpoint', 'task', 'bug'].map((kind) => this.list({ kind }))),
+      text === undefined ? Promise.resolve(null) : this.list({ q: text }),
+    ])
     const failed = steps.find((step) => !step.ok)
     if (failed !== undefined && !failed.ok) return failed.outcome
+    if (found !== null && !found.ok) return found.outcome
     const lists = steps.map((step) => (step.ok ? step.value : []))
-    const truncated = lists.some((list) => list.length >= LIST_LIMIT)
+    const matched = found === null ? null : new Set(found.value.map((issue) => issue.id))
+    const truncated = lists.some((list) => list.length >= LIST_LIMIT) || (found !== null && found.value.length >= LIST_LIMIT)
     const byId = new Map<string, LaIssue>()
     for (const issue of lists.flat()) byId.set(issue.id, issue)
+    const rootId = filter?.rootId
     const items = [...byId.values()]
       .filter((issue) => issue.kind !== 'project' && issue.archivedAt === null && spaceOf({ issue, byId }) === LA_CATCH_ALL_KEY)
+      .filter((issue) => (matched === null || matched.has(issue.id)) && (rootId === undefined || descendsFrom({ issue, rootId, byId })))
       .map((issue) => toItem({ issue, spaceKey: LA_CATCH_ALL_KEY, parentId: visibleParent({ issue, byId }) }))
     return { ok: true, result: { op: 'listItems', items, nextCursor: null, truncated } }
   }
@@ -763,6 +781,16 @@ function spaceOf({ issue, byId }: { issue: LaIssue; byId: Map<string, LaIssue> }
     cursor = byId.get(cursor.parentId)
   }
   return undefined
+}
+
+/** 부모 사슬(보관 포함)에 `rootId` 가 있는가 — 루트 자신은 아니다(CORR-33 「미분류」 의 아래 전체). */
+function descendsFrom({ issue, rootId, byId }: { issue: LaIssue; rootId: string; byId: Map<string, LaIssue> }): boolean {
+  let parentId = issue.parentId
+  for (let depth = 0; depth <= MAX_DEPTH && parentId !== null; depth += 1) {
+    if (parentId === rootId) return true
+    parentId = byId.get(parentId)?.parentId ?? null
+  }
+  return false
 }
 
 /** 화면의 부모 — 가장 가까운 미보관 조상 작업. 프로젝트·부모 없음에 닿으면 null(스페이스 바로 아래). 사슬이 끊기면 끊긴 id 를 그대로(목록은 truncated). */

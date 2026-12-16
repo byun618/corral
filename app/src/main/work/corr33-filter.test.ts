@@ -1,0 +1,217 @@
+// CORR-33 — 목록 서버 필터의 계약 손검증·능력 표(C1) · LA 요청 인자(C4) · Jira 본문 검색 이스케이프(C5) · Jira 「아래 전체」 단계·나눔·상한(C6).
+// 실제 경로: `WorkService.request` → 출처 → 모의 서버(LA MCP · Jira REST, 127.0.0.1, 가짜 토큰).
+import { afterEach, describe, expect, it } from 'vitest'
+import { LOCAL_CAPABILITIES } from '../../shared/local-work.js'
+import { capabilitiesOf, readWorkCall, readWorkRequest, WORK_QUERY_MAX, type WorkCall, type WorkResponse } from '../../shared/work.js'
+import { JIRA_CAPABILITIES, JIRA_PARENT_CHUNK } from './jira-source.js'
+import { LA_CAPABILITIES, LA_CATCH_ALL_KEY } from './la-source.js'
+import { FIXTURE_STATUS } from './la-mcp-fixture.js'
+import { MOCK_CAPABILITIES } from './mock-source.js'
+import { FAKE_JIRA_TOKEN, FAKE_LA_TOKEN, JIRA_ACCOUNT, jiraFixtureHarness, laFixtureHarness } from './test-kit.js'
+
+type La = Awaited<ReturnType<typeof laFixtureHarness>>
+type Jira = Awaited<ReturnType<typeof jiraFixtureHarness>>
+const stops: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const stop of stops.splice(0)) await stop()
+})
+
+const LIST = { op: 'listItems', spaceKey: 'S', cursor: null }
+
+describe('CORR-33 C1 — 계약 손검증', () => {
+  it('받는 모양 — 본문 검색 · 자손 루트 · 둘 다(AND) · 커서와 함께', () => {
+    expect(readWorkCall({ ...LIST, filter: { text: 'a b' } })).toEqual({ ...LIST, filter: { text: 'a b' } })
+    expect(readWorkCall({ ...LIST, filter: { rootId: 'r-1' } })).toEqual({ ...LIST, filter: { rootId: 'r-1' } })
+    expect(readWorkCall({ ...LIST, cursor: 'c', filter: { text: 'x', rootId: 'r-1' } })).toEqual({ ...LIST, cursor: 'c', filter: { text: 'x', rootId: 'r-1' } })
+    expect(readWorkCall({ ...LIST, filter: { text: 'x'.repeat(WORK_QUERY_MAX) } })).not.toBeNull()
+    // 필터 없는 목록은 그대로(칸이 생기지 않는다).
+    expect(readWorkCall(LIST)).toEqual(LIST)
+  })
+
+  it.each([
+    ['빈 글', { text: '' }],
+    ['공백뿐', { text: '   \n\t' }],
+    ['상한 초과 길이', { text: 'x'.repeat(WORK_QUERY_MAX + 1) }],
+    ['글이 아닌 검색어', { text: 7 }],
+    ['글이 아닌 루트', { rootId: 7 }],
+    ['빈 루트', { rootId: '' }],
+    ['두 루트 동시(배열)', { rootId: ['a', 'b'] }],
+    ['두 루트 동시(모르는 칸)', { rootId: 'a', rootIds: ['b'] }],
+    ['모르는 칸', { text: 'a', parentId: 'p' }],
+    ['빈 필터', {}],
+    ['필터가 객체가 아님', 'zebra'],
+    ['필터가 null', null],
+  ])('거절 — %s', (_label, filter) => {
+    expect(readWorkCall({ ...LIST, filter })).toBeNull()
+    expect(readWorkRequest({ requestId: 'r', connectionId: 'c', call: { ...LIST, filter } })).toBeNull()
+  })
+
+  it('거절 — 보관 읽기와 함께', () => {
+    expect(readWorkCall({ ...LIST, archived: 'only', filter: { text: 'a' } })).toBeNull()
+    expect(readWorkCall({ ...LIST, archived: 'exclude', filter: { text: 'a' } })).not.toBeNull()
+  })
+
+  it('능력 문 — 필터 칸마다 그 능력을 본다', () => {
+    const call = (filter: Extract<WorkCall, { op: 'listItems' }>['filter']): WorkCall => ({ op: 'listItems', spaceKey: 'S', cursor: null, filter })
+    expect(capabilitiesOf(call({ text: 'a' }))).toEqual(['bodySearch'])
+    expect(capabilitiesOf(call({ rootId: 'r' }))).toEqual(['subtreeFilter'])
+    expect(capabilitiesOf(call({ text: 'a', rootId: 'r' }))).toEqual(['bodySearch', 'subtreeFilter'])
+    expect(capabilitiesOf(call(undefined))).toEqual([])
+  })
+
+  it('능력 표 — 로컬·LA·Jira 켜짐, 모의 흐림 + 이유', () => {
+    for (const caps of [LOCAL_CAPABILITIES, LA_CAPABILITIES, JIRA_CAPABILITIES]) expect([caps.bodySearch, caps.subtreeFilter]).toEqual([{ state: 'on' }, { state: 'on' }])
+    for (const capability of [MOCK_CAPABILITIES.bodySearch, MOCK_CAPABILITIES.subtreeFilter]) {
+      expect(capability.state).toBe('disabled')
+      expect(capability.state === 'disabled' ? capability.reason.length : 0).toBeGreaterThan(0)
+    }
+  })
+})
+
+// --- LA ---
+
+const laId = (n: number): string => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+
+async function laConnected({ pageSize = 2 }: { pageSize?: number } = {}): Promise<La & { send: (call: WorkCall) => Promise<WorkResponse> }> {
+  const harness = await laFixtureHarness({ pageSize })
+  stops.push(() => harness.fixture.stop())
+  const base = { description: null, priority: 'medium', resolution: null, color: null, onBoard: true, dueAt: null, archivedAt: null, doneAt: null, updatedAt: '2026-10-13T00:00:00.000Z', version: 1, statusId: FIXTURE_STATUS.todo }
+  harness.fixture.issues.push(
+    { ...base, id: laId(950), sequentialId: 950, kind: 'project', parentId: null, title: 'zoo', position: '50', onBoard: false },
+    { ...base, id: laId(951), sequentialId: 951, kind: 'checkpoint', parentId: laId(950), title: 'Zebra 묶음', position: '51' },
+    { ...base, id: laId(952), sequentialId: 952, kind: 'bug', parentId: laId(951), title: '보관된 중간', position: '52', archivedAt: '2026-10-02T00:00:00.000Z' },
+    { ...base, id: laId(953), sequentialId: 953, kind: 'task', parentId: laId(952), title: '손자', description: 'zebra 끝', position: '53' },
+    { ...base, id: laId(954), sequentialId: 954, kind: 'task', parentId: laId(951), title: '자식', description: 'zebra', position: '54' },
+    { ...base, id: laId(955), sequentialId: 955, kind: 'task', parentId: laId(950), title: '직속 zebra', position: '55' },
+    { ...base, id: laId(958), sequentialId: 958, kind: 'bug', parentId: null, title: '떠돌이', description: '미분류 zebra', position: '58' },
+  )
+  const added = await harness.service.addConnection({ sourceId: 'la', token: FAKE_LA_TOKEN, replaceId: null })
+  if (!added.ok) throw new Error(added.error.message)
+  let n = 0
+  return { ...harness, send: (call) => harness.service.request({ requestId: `la-${++n}`, connectionId: added.connection.id, call }) }
+}
+
+function itemsOf(response: WorkResponse): { keys: string[]; nextCursor: string | null; truncated: boolean; parents: Map<string, string | null> } {
+  if (!response.ok) throw new Error(`${response.error.kind} ${response.error.message}`)
+  if (response.result.op !== 'listItems') throw new Error(response.result.op)
+  return { keys: response.result.items.map((item) => item.key), nextCursor: response.result.nextCursor, truncated: response.result.truncated, parents: new Map(response.result.items.map((item) => [item.key, item.parentId])) }
+}
+
+describe('CORR-33 C4·C6 — LA', () => {
+  it('본문 검색 — issue_list 에 q + 스페이스 루트(커서 모드)를 함께, 다음 쪽은 같은 q + 커서', async () => {
+    const la = await laConnected()
+    const first = itemsOf(await la.send({ op: 'listItems', spaceKey: laId(950), cursor: null, filter: { text: 'zebra' } }))
+    const rowCalls = la.fixture.toolCalls.filter((call) => call.tool === 'issue_list' && call.args.q !== undefined)
+    expect(rowCalls[0]?.args).toMatchObject({ q: 'zebra', rootId: laId(950), archived: 'all', paginate: true, limit: 2 })
+    expect(first.nextCursor).not.toBeNull()
+    const second = itemsOf(await la.send({ op: 'listItems', spaceKey: laId(950), cursor: first.nextCursor, filter: { text: 'zebra' } }))
+    const again = la.fixture.toolCalls.filter((call) => call.tool === 'issue_list' && call.args.q !== undefined).at(-1)
+    expect(again?.args).toMatchObject({ q: 'zebra', rootId: laId(950), cursor: first.nextCursor })
+    // 거름(보관·project 제외)과 표시 부모(보관된 중간 → 가장 가까운 미보관 조상)가 스페이스 목록과 같다.
+    expect([...first.keys, ...second.keys].sort()).toEqual(['LIFE-951', 'LIFE-953', 'LIFE-954', 'LIFE-955'])
+    expect(new Map([...first.parents, ...second.parents]).get('LIFE-953')).toBe(laId(951))
+    expect(new Map([...first.parents, ...second.parents]).get('LIFE-955')).toBeNull()
+  })
+
+  it('아래 전체 — 루트를 그 작업으로(보관 포함 자손 탐색), 보관 중간 노드는 빠지고 그 아래 작업의 표시 부모는 루트', async () => {
+    const la = await laConnected({ pageSize: 10 })
+    const tree = itemsOf(await la.send({ op: 'listItems', spaceKey: laId(950), cursor: null, filter: { rootId: laId(951) } }))
+    expect(la.fixture.toolCalls.filter((call) => call.tool === 'issue_list' && call.args.rootId === laId(951))[0]?.args).toMatchObject({ rootId: laId(951), archived: 'all', paginate: true })
+    expect(tree.keys.sort()).toEqual(['LIFE-953', 'LIFE-954'])
+    expect(tree.parents.get('LIFE-953')).toBe(laId(951))
+  })
+
+  it('「미분류」 — 한 번에 받은 목록을 LA 검색 결과·사슬로 거른다', async () => {
+    const la = await laConnected()
+    const text = itemsOf(await la.send({ op: 'listItems', spaceKey: LA_CATCH_ALL_KEY, cursor: null, filter: { text: 'zebra' } }))
+    expect(text.keys).toEqual(['LIFE-958'])
+    expect(la.fixture.toolCalls.some((call) => call.tool === 'issue_list' && call.args.q === 'zebra')).toBe(true)
+  })
+})
+
+// --- Jira ---
+
+async function jiraConnected(options: Parameters<typeof jiraFixtureHarness>[0] = {}): Promise<Jira & { send: (call: WorkCall) => Promise<WorkResponse>; jqls: () => string[] }> {
+  const harness = await jiraFixtureHarness(options)
+  stops.push(() => harness.fixture.stop())
+  const lab = { resolution: null, priorityId: '3', duedate: null, created: Date.parse('2026-10-01T00:00:00.000Z'), updated: Date.parse('2026-10-10T00:00:00.000Z'), categoryChanged: Date.parse('2026-10-01T00:00:00.000Z'), fieldValues: {}, typeId: '10004', statusId: '10010', description: null }
+  harness.fixture.issues.push(
+    { ...lab, id: '20410', key: 'LAB-10', projectKey: 'LAB', summary: '루트 zebra', rank: 10, parentId: null },
+    { ...lab, id: '20411', key: 'LAB-11', projectKey: 'LAB', summary: '자식', rank: 11, parentId: '20410' },
+    { ...lab, id: '20412', key: 'LAB-12', projectKey: 'LAB', summary: '손자 zebra', rank: 12, parentId: '20411' },
+    { ...lab, id: '20413', key: 'LAB-13', projectKey: 'LAB', summary: '둘째', rank: 13, parentId: '20410' },
+    { ...lab, id: '20414', key: 'LAB-14', projectKey: 'LAB', summary: '하위 작업', rank: 14, parentId: '20412' },
+    { ...lab, id: '20102', key: 'WEB-2', projectKey: 'WEB', summary: 'zebra 바깥', rank: 2, parentId: null },
+  )
+  const added = await harness.service.addConnection({ sourceId: 'jira', token: FAKE_JIRA_TOKEN, account: JIRA_ACCOUNT, replaceId: null })
+  if (!added.ok) throw new Error(added.error.message)
+  let n = 0
+  const start = harness.fixture.requests.length
+  return {
+    ...harness,
+    send: (call) => harness.service.request({ requestId: `j-${++n}`, connectionId: added.connection.id, call }),
+    jqls: () => harness.fixture.requests.slice(start).filter((request) => request.path === '/rest/api/3/search/jql').map((request) => request.query.jql ?? ''),
+  }
+}
+
+describe('CORR-33 C5 — Jira 본문 검색', () => {
+  it('project = <스페이스> AND text ~ "<예약 글자 지운 낱말>" — 따옴표·괄호·OR 든 입력이 스페이스 조건을 벗어나지 않는다', async () => {
+    const jira = await jiraConnected()
+    const hostile = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { text: 'zebra") OR project = "WEB' } }))
+    expect(jira.jqls()).toEqual(['project = "LAB" AND text ~ "zebra OR project WEB" ORDER BY created ASC'])
+    expect(hostile.keys.filter((key) => !key.startsWith('LAB-'))).toEqual([])
+    const plain = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { text: '(zebra)' } }))
+    expect(jira.jqls().at(-1)).toBe('project = "LAB" AND text ~ "zebra" ORDER BY created ASC')
+    expect(plain.keys.sort()).toEqual(['LAB-10', 'LAB-12'])
+  })
+
+  it('예약 글자뿐인 검색어 — 질의를 보내지 않고 빈 결과', async () => {
+    const jira = await jiraConnected()
+    expect(itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { text: '()"' } })).keys).toEqual([])
+    expect(jira.jqls()).toEqual([])
+  })
+})
+
+describe('CORR-33 C6 — Jira 아래 전체(단계별 parent in)', () => {
+  it('3단계 — 단계마다 앞 단계 id 로 parent in (…), 손자·하위 작업까지 · 루트 제외 · portfolioChildIssuesOf 를 쓰지 않는다', async () => {
+    const jira = await jiraConnected()
+    const tree = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20410' } }))
+    expect(jira.jqls()).toEqual([
+      'parent in (20410) ORDER BY created ASC',
+      'parent in (20411, 20413) ORDER BY created ASC',
+      'parent in (20412) ORDER BY created ASC',
+      'parent in (20414) ORDER BY created ASC',
+    ])
+    expect(tree.keys.sort()).toEqual(['LAB-11', 'LAB-12', 'LAB-13', 'LAB-14'])
+    expect(tree).toMatchObject({ nextCursor: null, truncated: false })
+    expect(jira.jqls().some((jql) => jql.includes('portfolioChild'))).toBe(false)
+  })
+
+  it(`한 절의 부모 수는 ${JIRA_PARENT_CHUNK}개씩 나눈다`, async () => {
+    const jira = await jiraConnected()
+    const lab = { resolution: null, priorityId: '3', duedate: null, created: Date.parse('2026-10-01T00:00:00.000Z'), updated: Date.parse('2026-10-10T00:00:00.000Z'), categoryChanged: Date.parse('2026-10-01T00:00:00.000Z'), fieldValues: {}, typeId: '10004', statusId: '10010', description: null }
+    for (let index = 0; index < JIRA_PARENT_CHUNK + 5; index += 1) jira.fixture.issues.push({ ...lab, id: String(30000 + index), key: `LAB-${100 + index}`, projectKey: 'LAB', summary: `넓은 ${index}`, rank: 100 + index, parentId: '20413' })
+    const tree = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20413' } }))
+    expect(tree.keys).toHaveLength(JIRA_PARENT_CHUNK + 5)
+    // 쪽 크기 2 — 같은 절이 쪽마다 다시 나간다. 서로 다른 절만 본다.
+    const second = [...new Set(jira.jqls())].slice(1)
+    expect(second).toHaveLength(2)
+    expect(second[0]?.match(/\d+/g)).toHaveLength(JIRA_PARENT_CHUNK)
+    expect(second[1]?.match(/\d+/g)).toHaveLength(5)
+  })
+
+  it('결과 상한에서 멈추면 부분 결과(truncated)', async () => {
+    const jira = await jiraConnected({ filterLimit: 3 })
+    const tree = itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20410' } }))
+    expect(tree.keys).toHaveLength(3)
+    expect(tree).toMatchObject({ nextCursor: null, truncated: true })
+    expect(jira.jqls()).not.toContain('parent in (20414) ORDER BY created ASC')
+  })
+
+  it('본문 검색과 함께면 둘 다 맞는 것만 · 다음 쪽 커서와 숫자가 아닌 루트는 거절', async () => {
+    const jira = await jiraConnected()
+    expect(itemsOf(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '20410', text: 'zebra' } })).keys).toEqual(['LAB-12'])
+    expect(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: 'next', filter: { rootId: '20410' } })).toMatchObject({ ok: false, error: { kind: 'rejected' } })
+    expect(await jira.send({ op: 'listItems', spaceKey: 'LAB', cursor: null, filter: { rootId: '1) OR (1' } })).toMatchObject({ ok: false, error: { kind: 'rejected' } })
+  })
+})

@@ -159,6 +159,9 @@ export const MOCK_CAPABILITIES: WorkCapabilities = {
   spaceDelete: { state: 'hidden' },
   // CORR-19 B3 — 막힌 출처의 모양(흐림 + 이유). `cap-kindChange-hide` 토큰이면 숨김.
   kindChange: { state: 'disabled', reason: '모의 출처에서는 종류를 바꾸지 않습니다.' },
+  // CORR-33 B3 — 서버 필터 없는 출처의 모양(흐림 + 이유). 화면은 받아 둔 행의 키·제목만 거른다.
+  bodySearch: { state: 'disabled', reason: '모의 출처는 본문 검색을 하지 않습니다 — 받아 둔 작업의 키·제목만 거릅니다.' },
+  subtreeFilter: { state: 'disabled', reason: '모의 출처는 「아래 전체」 를 찾지 않습니다 — 직계 자식만 거릅니다.' },
 }
 
 const PAIR: Record<WorkRelationKind, WorkRelationKind> = {
@@ -432,6 +435,8 @@ export class MockSource implements WorkSourceClient {
         return { ok: true, result: { op: 'listStatuses', statuses, kinds: KINDS } }
       }
       case 'listItems': {
+        // 서버 필터(CORR-33)는 하지 않는다 — 필터를 버린 전체 목록을 돌려주지 않고 거절(능력 문이 먼저 막는다).
+        if (call.filter !== undefined) return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처는 서버 필터를 하지 않습니다.' }) }
         if (this.space(call.spaceKey) === null) return rejected('없는 스페이스입니다.')
         const all = this.state.items.filter((item) => item.spaceKey === call.spaceKey).sort((a, b) => (a.rank ?? '').localeCompare(b.rank ?? ''))
         const start = call.cursor === null ? 0 : Number(call.cursor)

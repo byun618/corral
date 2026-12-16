@@ -66,6 +66,17 @@ export type ItemActions = {
 }
 export const ItemActionsContext = createContext<ItemActions | null>(null)
 
+/**
+ * 다중 선택(CORR-31 C6) — 고른 작업 uid. 카드·행은 표지(`data-multi-selected` + 체크)를 갖고 상세 선택 표시(`is-selected`)와 구별된다.
+ * 키 이동 대상은 `data-nav-uid`(받은 행이고 페이지 조작이 있을 때만 — 키 일치 결과·보관함·작업 중은 빠진다).
+ */
+export const MultiSelectContext = createContext<ReadonlySet<string>>(new Set())
+
+/** 다중 선택 체크 표지 — 선택되지 않았으면 없다. */
+function MultiMark({ on }: { on: boolean }): React.JSX.Element | null {
+  return on ? <span className="tasks-multi-check" data-multi-check="" aria-hidden>✓</span> : null
+}
+
 /** 우클릭·메뉴 키 — 카드·행 자신에서 난 키만(안의 버튼·입력에서 난 키는 그쪽 몫). */
 function menuHandlers({ actions, target }: { actions: ItemActions | null; target: OpTarget | null }): { onContextMenu?: (event: React.MouseEvent<HTMLElement>) => void; onKeyDown?: (event: React.KeyboardEvent<HTMLElement>) => void } {
   if (actions === null || target === null) return {}
@@ -256,12 +267,15 @@ export function IssueCard({ row, rows, all, density, selected, dragging, now, ha
   const progress = childProgress({ row, rows })
   const uid = rowUid(row)
   const actions = useContext(ItemActionsContext)
+  const multi = useContext(MultiSelectContext).has(uid)
   const target: OpTarget = { uid, connectionId: row.space.connectionId, item, row }
-  const className = `tasks-card${density === 'compact' ? ' is-compact' : ''}${selected ? ' is-selected' : ''}${dragging ? ' is-drag-source' : ''}${handle?.blocked ? ' is-locked' : ''}`
+  const className = `tasks-card${density === 'compact' ? ' is-compact' : ''}${selected ? ' is-selected' : ''}${multi ? ' is-multi-selected' : ''}${dragging ? ' is-drag-source' : ''}${handle?.blocked ? ' is-locked' : ''}`
   const common = {
     className,
     'data-issue-card': item.key,
     'data-drag-item': uid,
+    'data-nav-uid': actions === null ? undefined : uid,
+    'data-multi-selected': multi ? '' : undefined,
     'aria-selected': selected,
     title: handle?.blocked ?? undefined,
     tabIndex: actions === null ? undefined : 0,
@@ -273,6 +287,7 @@ export function IssueCard({ row, rows, all, density, selected, dragging, now, ha
     return (
       <div {...common}>
         <div className="tasks-card-line">
+          <MultiMark on={multi} />
           <KindIcon kind={item.kind} />
           <span className="tasks-key">{item.key}</span>
           <span className="tasks-card-title-one">{item.title}</span>
@@ -288,6 +303,7 @@ export function IssueCard({ row, rows, all, density, selected, dragging, now, ha
   return (
     <div {...common}>
       <div className="tasks-card-line">
+        <MultiMark on={multi} />
         <KindIcon kind={item.kind} />
         <span className="tasks-key">{item.key}</span>
         {all ? <span className="tasks-card-space"><SpaceDot color={row.space.color} index={row.space.colorIndex} />{row.space.spaceName}</span> : null}
@@ -534,7 +550,11 @@ export function IssueRow({ row, all, now, selected, dragging, handle, onSelect, 
   const connectionId = row.space?.connectionId ?? hitConnectionId
   const parent = connectionId === null || parentsView === null ? null : parentsView.parentOf({ connectionId, item })
   const target: OpTarget | null = connectionId === null ? null : { uid: itemUid({ connectionId, itemId: item.id }), connectionId, item, row: row.space === null ? null : row }
-  const className = `tasks-row${selected ? ' is-selected' : ''}${dragging ? ' is-drag-source' : ''}${keyHit ? ' is-key-hit' : ''}`
+  // 키 이동·다중 선택 대상 = 받은 행(키 일치 결과 제외)이고 페이지 조작이 있을 때(CORR-31 — 범위 밖 줄은 빠진다).
+  const navUid = actions === null || target === null || row.space === null || keyHit ? null : target.uid
+  const multiSet = useContext(MultiSelectContext)
+  const multi = navUid !== null && multiSet.has(navUid)
+  const className = `tasks-row${selected ? ' is-selected' : ''}${multi ? ' is-multi-selected' : ''}${dragging ? ' is-drag-source' : ''}${keyHit ? ' is-key-hit' : ''}`
   const statusText = row.status?.label ?? (row.space === null ? '' : '보드에 칸이 없는 상태')
   const spaceCell = (
     <span className="tasks-row-space">
@@ -546,6 +566,8 @@ export function IssueRow({ row, all, now, selected, dragging, handle, onSelect, 
     className: columns === null ? className : `${className} tasks-list-row`,
     'data-issue-row': item.key,
     'data-drag-item': handle === null || row.space === null ? undefined : itemUid({ connectionId: row.space.connectionId, itemId: item.id }),
+    'data-nav-uid': navUid ?? undefined,
+    'data-multi-selected': multi ? '' : undefined,
     'aria-selected': selected,
     tabIndex: actions === null || target === null ? undefined : 0,
     onClick: onSelect,
@@ -566,6 +588,7 @@ export function IssueRow({ row, all, now, selected, dragging, handle, onSelect, 
       <div {...common}>
         <StatusCircle category={item.category} fill={0.5} />
         <KindIcon kind={item.kind} />
+        <MultiMark on={multi} />
         <span className="tasks-row-key">{item.key}</span>
         {keyHit ? <span className="tasks-key-hit" data-search-hit="">키 일치</span> : null}
         {spaceName !== undefined && !columns.includes('space') ? <span className="tasks-row-hit-space">{spaceName}</span> : null}
@@ -585,6 +608,7 @@ export function IssueRow({ row, all, now, selected, dragging, handle, onSelect, 
       )}
       <StatusCircle category={item.category} fill={0.5} />
       <KindIcon kind={item.kind} />
+      <MultiMark on={multi} />
       <span className="tasks-row-key">{item.key}</span>
       {keyHit ? <span className="tasks-key-hit" data-search-hit="">키 일치</span> : null}
       <span className="tasks-row-title">{item.title}</span>

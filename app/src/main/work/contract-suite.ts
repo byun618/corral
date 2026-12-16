@@ -59,6 +59,11 @@ export type ContractTarget = {
    */
   workLinkStore: 'on' | 'off'
   /**
+   * 이 출처가 코멘트를 고치고 지우는가(CORR-20 D1 — 로컬만). 묶음은 능력 표가 이 선언과 같은지 먼저 본다.
+   * 꺼진 출처는 `sourceRequests` 가 있어야 한다 — 두 연산마다 `unsupported` + 사유와 출처 요청 0 을 센다.
+   */
+  commentEdit: 'on' | 'off'
+  /**
    * 이 출처가 켠 커서·코멘트·이력 능력(LIFE-638 D9) — 묶음은 능력 표가 이 선언과 같은지 먼저 본다. 세 시험은 꺼진 출처를 「거절」 갈래로 통과시키므로,
    * 켜짐 출처가 실수로 능력을 끄면(옛 동작으로 돌아가면) 여기서 실패한다(635 `workLinkStore` 꼴).
    */
@@ -83,7 +88,7 @@ const ARCHIVE_CAPABILITIES = ['itemArchive', 'itemDelete', 'spaceUpdate', 'space
 /** 정규형 본문(지원 표 안) — 출처 서식으로 바꿔 두는 출처도 바이트로 되돌려야 하는 꼴. */
 const CANONICAL_BODY = '# 제목\n\n- [ ] 한글 체크\n- [x] 끝\n\n```\n<b>raw</b>\n```\n\n끝 줄'
 
-const CAPABILITY_NAMES: WorkCapabilityName[] = ['placement', 'relations', 'parentChange', 'order', 'cursorPaging', 'conflictCheck', 'comments', 'history', 'workLinkStore', 'spaceCreate', ...ARCHIVE_CAPABILITIES]
+const CAPABILITY_NAMES: WorkCapabilityName[] = ['placement', 'relations', 'parentChange', 'order', 'cursorPaging', 'conflictCheck', 'comments', 'commentEdit', 'history', 'workLinkStore', 'spaceCreate', ...ARCHIVE_CAPABILITIES]
 
 export function workContractSuite({ name, setup }: { name: string; setup: () => Promise<ContractTarget> }): void {
   describe(`작업 계약 묶음 — ${name}`, () => {
@@ -858,6 +863,35 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       await okResult({ op: 'addComment', itemId: item.id, body: '계약 묶음' })
       const listed = await okResult({ op: 'listComments', itemId: item.id })
       if (listed.op === 'listComments') expect(listed.comments.some((comment) => comment.body === '계약 묶음')).toBe(true)
+    })
+
+    it('코멘트 수정·삭제(CORR-20) — 꺼져 있으면 두 연산 모두 사유와 함께 거절 · 출처 요청 0, 켜져 있으면 본문만 바꾸고(id·작성 시각 그대로) 그 행만 지운다', async () => {
+      const { items, capabilities } = await stage()
+      expect(capabilities.commentEdit.state === 'on' ? 'on' : 'off').toBe(target.commentEdit)
+      const [item, other] = items
+      if (item === undefined || other === undefined) throw new Error('no item')
+      if (target.commentEdit === 'off') {
+        const counter = target.sourceRequests
+        if (counter === undefined) throw new Error('코멘트 수정·삭제가 꺼진 출처는 sourceRequests 가 있어야 한다')
+        const before = counter()
+        await expectClosed({ capability: capabilities.commentEdit, call: { op: 'updateComment', itemId: item.id, commentId: 'c-any', body: '계약 묶음 수정' } })
+        await expectClosed({ capability: capabilities.commentEdit, call: { op: 'deleteComment', itemId: item.id, commentId: 'c-any' } })
+        expect(counter()).toBe(before)
+        return
+      }
+      const first = await okResult({ op: 'addComment', itemId: item.id, body: '계약 묶음 A' })
+      const second = await okResult({ op: 'addComment', itemId: item.id, body: '계약 묶음 B' })
+      if (first.op !== 'addComment' || second.op !== 'addComment') throw new Error('addComment')
+      const updated = await okResult({ op: 'updateComment', itemId: item.id, commentId: first.comment.id, body: '계약 묶음 A2' })
+      expect(updated).toEqual({ op: 'updateComment', comment: { ...first.comment, body: '계약 묶음 A2' } })
+      // 다른 작업의 코멘트 id 로는 고치지도 지우지도 못한다.
+      expect(await send({ op: 'updateComment', itemId: other.id, commentId: first.comment.id, body: 'x' })).toMatchObject({ ok: false, error: { kind: 'rejected' } })
+      expect(await send({ op: 'deleteComment', itemId: other.id, commentId: first.comment.id })).toMatchObject({ ok: false, error: { kind: 'rejected' } })
+      expect(await okResult({ op: 'deleteComment', itemId: item.id, commentId: second.comment.id })).toEqual({ op: 'deleteComment', itemId: item.id, commentId: second.comment.id })
+      expect(await send({ op: 'deleteComment', itemId: item.id, commentId: second.comment.id })).toMatchObject({ ok: false, error: { kind: 'rejected' } })
+      const listed = await okResult({ op: 'listComments', itemId: item.id })
+      const mine = listed.op === 'listComments' ? listed.comments.filter((comment) => comment.id === first.comment.id || comment.id === second.comment.id) : null
+      expect(mine).toEqual([{ ...first.comment, body: '계약 묶음 A2' }])
     })
 
     it('질의 검색(LIFE-605 C5) — 켜져 있으면 질의로 찾고, 거부된 질의는 텍스트로 다시 찾아 사유를 준다 · 꺼져 있으면 이유와 함께 거절', async () => {

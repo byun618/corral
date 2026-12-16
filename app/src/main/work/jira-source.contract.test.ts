@@ -32,6 +32,8 @@ workContractSuite({
       workLinkStore: 'off',
       spaceCreate: 'off',
       archiveDelete: 'off',
+      // CORR-20 — 코멘트 수정·삭제는 로컬만.
+      commentEdit: 'off',
       declared: { cursorPaging: 'on', comments: 'on', history: 'on' },
       // LIFE-711 — 완료 이슈(CORE-6)는 statuscategorychangedate 로 doneAt 을 싣는다.
       doneItem: JIRA_FIXTURE_IDS.done,

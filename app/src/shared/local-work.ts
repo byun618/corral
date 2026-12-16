@@ -15,6 +15,7 @@ export const LOCAL_CAPABILITIES: WorkCapabilities = {
   cursorPaging: { state: 'on' },
   conflictCheck: { state: 'on' },
   comments: { state: 'on' },
+  commentEdit: { state: 'on' },
   history: { state: 'on' },
   workLinkStore: { state: 'on' },
   resolution: { state: 'on' },

@@ -92,6 +92,10 @@ function fail({ kind, message }: { kind: WorkErrorKind; message: string }): Work
   return { kind, message, status: null }
 }
 
+/** 코멘트 수정·삭제 거절 사유(CORR-20) — 그 작업에 없는 코멘트(이미 지워졌거나 다른 작업의 것) · 공백뿐인 본문. */
+export const COMMENT_MISSING = '이 작업에 없는 코멘트입니다 — 이미 지워졌을 수 있습니다.'
+export const COMMENT_BLANK = '코멘트 본문이 비었습니다.'
+
 function rejected(message: string): LocalOutcome {
   return { ok: false, error: fail({ kind: 'rejected', message }) }
 }
@@ -339,6 +343,10 @@ export class LocalWorkStore {
         } })
         return { ok: true, result: { op: 'addComment', comment } }
       }
+      case 'updateComment':
+        return this.updateComment(call)
+      case 'deleteComment':
+        return this.deleteComment(call)
       case 'saveWorkLink':
       case 'removeWorkLink':
         return this.storeWorkLink({ call })
@@ -724,7 +732,37 @@ export class LocalWorkStore {
     return { ok: true, result: { op: 'removeRelation', relationId } }
   }
 
-  private storeWorkLink({ call }: { call: Extract<WorkCall, { op: 'saveWorkLink' | 'removeWorkLink' }> }): LocalOutcome {
+  // --- 코멘트 수정·삭제 (CORR-20) — 변경 기록·일감 판을 건드리지 않는다(D7, `addComment` 와 같다). ---
+
+  /** 그 일감의 코멘트 한 행 — 다른 일감의 코멘트 id 는 없는 것과 같다. */
+  private commentOf({ itemId, commentId }: { itemId: string; commentId: string }): WorkComment | null {
+    const row = this.db.prepare('SELECT id, author, body, created_at FROM comments WHERE id = ? AND item_id = ?').get(commentId, itemId)
+    return row === undefined ? null : { id: text({ row, column: 'id' }), author: nullableText({ row, column: 'author' }), body: text({ row, column: 'body' }), createdAt: text({ row, column: 'created_at' }) }
+  }
+
+  /** 본문만 바꾼다 — id·작성자·작성 시각은 그대로(목록 순서도 그대로). 공백뿐인 본문은 거절. */
+  private updateComment({ itemId, commentId, body }: { itemId: string; commentId: string; body: string }): LocalOutcome {
+    if (body.trim().length === 0) return rejected(COMMENT_BLANK)
+    if (this.item(itemId) === null) return rejected('없는 작업입니다.')
+    transaction({ db: this.db, run: () => {
+      if (this.commentOf({ itemId, commentId }) === null) throw new Refusal(fail({ kind: 'rejected', message: COMMENT_MISSING }))
+      this.db.prepare('UPDATE comments SET body = ? WHERE id = ? AND item_id = ?').run(body, commentId, itemId)
+    } })
+    const updated = this.commentOf({ itemId, commentId })
+    return updated === null ? rejected(COMMENT_MISSING) : { ok: true, result: { op: 'updateComment', comment: updated } }
+  }
+
+  /** 그 행만 지운다 — 되돌릴 수 없다. */
+  private deleteComment({ itemId, commentId }: { itemId: string; commentId: string }): LocalOutcome {
+    if (this.item(itemId) === null) return rejected('없는 작업입니다.')
+    transaction({ db: this.db, run: () => {
+      if (this.commentOf({ itemId, commentId }) === null) throw new Refusal(fail({ kind: 'rejected', message: COMMENT_MISSING }))
+      this.db.prepare('DELETE FROM comments WHERE id = ? AND item_id = ?').run(commentId, itemId)
+    } })
+    return { ok: true, result: { op: 'deleteComment', itemId, commentId } }
+  }
+
+  private storeWorkLink({ call }:{ call: Extract<WorkCall, { op: 'saveWorkLink' | 'removeWorkLink' }> }): LocalOutcome {
     const item = this.item(call.itemId)
     if (item === null) return rejected('없는 작업입니다.')
     const identity = workLinkIdentity({ link: call.link, machine: call.machine })

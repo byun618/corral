@@ -215,11 +215,12 @@ describe('D5 숨기지 않는 곳', () => {
     expect(q('[data-issue-card="K-10"] [data-issue-progress]')?.textContent).toContain('자식 1/2')
   })
 
-  it('숨긴 건수 안내를 그리지 않는다', async () => {
+  // CORR-29 C3 — 옛 「숨긴 건수 안내를 그리지 않는다」 를 바꿨다: 숨긴 건수를 「N건 숨김 · 보이기」 로 알린다(보드는 백로그 배치 K-5 를 세지 않는다).
+  it('숨긴 건수 안내 — 보드 1건(K-2) · 백로그 2건(K-2·K-5)', async () => {
     await renderPage()
-    expect(host.textContent).not.toMatch(/숨김|숨긴/)
+    expect(q('[data-tasks-shelf]')?.textContent).toBe('1건 숨김 · 보이기')
     view('backlog')
-    expect(host.textContent).not.toMatch(/숨김|숨긴/)
+    expect(q('[data-tasks-shelf]')?.textContent).toBe('2건 숨김 · 보이기')
   })
 })
 

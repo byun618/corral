@@ -204,6 +204,34 @@ describe('C1 리스트 진입 기본 프리셋', () => {
     expect(storedFilters()).toEqual({ ...NONE, working: true })
   })
 
+  it('ⓒ (r1 C) 기본 blocked · 리스트에서 「전체」 로 비움 → 닫았다 열기 → 필터 빈 채 유지(다시 적용 안 함)', async () => {
+    stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'list', defaultPreset: 'blocked' }
+    await renderPage()
+    expect(presetOn()).toEqual(['blocked'])
+    click(q('[data-tasks-preset="all"]'))
+    expect(storedFilters()).toEqual(NONE)
+    await renderPage(false)
+    await renderPage(true)
+    expect(storedFilters()).toEqual(NONE)
+    expect(presetOn()).toEqual(['all'])
+  })
+
+  it('ⓒ (r1 D) 필터 빈 리스트에서 리스트 탭 · 숫자키 3 다시 → 필터 그대로', async () => {
+    stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'list', defaultPreset: 'week', sort: 'rank' }
+    await renderPage()
+    click(q('[data-tasks-preset="all"]'))
+    expect(storedFilters()).toEqual(NONE)
+    // 시작 적용(week)이 정렬을 마감 순으로 바꿨고, 「전체」 는 정렬을 건드리지 않는다.
+    expect(storedField('sort')).toBe('due')
+    view('list')
+    await settle()
+    expect(storedFilters()).toEqual(NONE)
+    key('3')
+    await settle()
+    expect(storedFilters()).toEqual(NONE)
+    expect(storedField('sort')).toBe('due')
+  })
+
   it('대조 — 기본 all 은 리스트 진입에도 무변경', async () => {
     stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'board', sort: 'key' }
     await renderPage()
@@ -231,6 +259,7 @@ describe('C2 기본 표시·지정 경로', () => {
     click(q('[data-tasks-preset="working"]'))
     const control = q('[data-preset-set-default]')
     expect(control?.textContent).toBe('기본으로')
+    expect(control?.getAttribute('title')).toBe('‘작업 중’ 을(를) 리스트 기본 프리셋으로')
     click(control)
     expect(storedField('defaultPreset')).toBe('working')
     expect(chipsWithDefault()).toEqual(['working'])
@@ -332,6 +361,27 @@ describe('C3 숨긴 완료 안내·토글', () => {
     expect(q('[data-tasks-empty]')).toBeNull()
   })
 
+  it('ⓓ (r1 B) 「보이기」 상태에서 필터가 전부 거름 · 남은 행은 오래된 완료뿐 → 필터 빈 상태', async () => {
+    items = [done({ id: 'i2', key: 'K-2', rank: '2', doneAt: ago(20) })]
+    await renderPage()
+    click(q('[data-tasks-shelf]'))
+    expect(cards()).toEqual(['K-2'])
+    click(q('[data-filter="blocked"]'))
+    await settle()
+    expect(q('[data-tasks-empty="filter"]')).not.toBeNull()
+    expect(q('[data-tasks-empty="filter"] .tasks-empty-title')?.textContent).toBe('필터에 맞는 작업이 없습니다')
+  })
+
+  it('ⓐ (r1 G) 배치 능력 hidden 이면 백로그 배치 숨긴 완료도 보드 N 에 센다', async () => {
+    settings = { ...settings, connections: settings.connections.map((connection) => ({ ...connection, capabilities: { ...CAPS, placement: { state: 'hidden' } } })) }
+    items = [item({ id: 'i1', key: 'K-1', rank: '1' }), done({ id: 'i2', key: 'K-2', rank: '2', doneAt: ago(15) }), done({ id: 'i5', key: 'K-5', rank: '5', doneAt: ago(30), placement: 'backlog' })]
+    await renderPage()
+    expect(q('[data-tasks-board]')).not.toBeNull()
+    expect(shelf()).toBe('2건 숨김 · 보이기')
+    click(q('[data-tasks-shelf]'))
+    expect(cards()).toEqual(['K-1', 'K-2', 'K-5'])
+  })
+
   it('ⓒ 토글은 영속 prefs 에 새 칸을 넣지 않는다', async () => {
     items = [item({ id: 'i1', key: 'K-1', rank: '1' }), done({ id: 'i2', key: 'K-2', rank: '2', doneAt: ago(15) })]
     await renderPage()
@@ -379,6 +429,22 @@ describe('C4 빈 스페이스 안내', () => {
     await renderPage()
     expect(q('[data-tasks-empty="space"] .tasks-empty-body')?.textContent).toBe('Jira에서 만든 작업이 여기에 나타납니다.')
     expect(q('[data-tasks-empty-create-item]')).toBeNull()
+    expect(q('[data-tasks-empty] button')).toBeNull()
+  })
+
+  it('ⓓ (r1 A) 갈래는 자격만 본다 — 이름 Jira + 자격 none → 로컬 문구·버튼', async () => {
+    settings = { ...settings, sources: [source({ id: 'src-a', name: 'Jira', credential: 'none' })] }
+    items = []
+    await renderPage()
+    expect(q('[data-tasks-empty="space"] .tasks-empty-body')?.textContent).toBe('첫 작업을 만들어 보세요.')
+    expect(q('[data-tasks-empty-create-item]')?.textContent).toBe('작업 만들기')
+  })
+
+  it('ⓓ (r1 A) 이름 corral + 자격 token → 출처 이름 문구 · 버튼 0', async () => {
+    settings = { ...settings, sources: [source({ id: 'src-a', name: 'corral', credential: 'token' })] }
+    items = []
+    await renderPage()
+    expect(q('[data-tasks-empty="space"] .tasks-empty-body')?.textContent).toBe('corral에서 만든 작업이 여기에 나타납니다.')
     expect(q('[data-tasks-empty] button')).toBeNull()
   })
 

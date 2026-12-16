@@ -545,7 +545,7 @@ export function ListView({ groups, allRows, all, now, selectedId, sort, group, p
         ))}
         {/* 우클릭 말고 보이는 지정 길(CORR-29 C2ⓑ) — 켜진 프리셋이 기본이 아닐 때만. */}
         {preset !== null && preset !== defaultPreset ? (
-          <button type="button" className="tasks-preset-set-default" data-preset-set-default={preset} onClick={() => onDefaultPreset(preset)}>기본으로</button>
+          <button type="button" className="tasks-preset-set-default" data-preset-set-default={preset} title={`‘${TASKS_PRESET_LABEL[preset]}’ 을(를) 리스트 기본 프리셋으로`} onClick={() => onDefaultPreset(preset)}>기본으로</button>
         ) : null}
       </div>
       <div className="tasks-list-scroll" data-tasks-scroll="list">

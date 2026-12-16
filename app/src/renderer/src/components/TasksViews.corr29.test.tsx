@@ -43,4 +43,20 @@ describe('C5 종류 아이콘', () => {
     expect(colors.every((color) => color !== undefined)).toBe(true)
     expect(new Set(colors).size).toBe(5)
   })
+
+  it('ⓑ (r1 F) 다섯 토큰이 design-tokens.css 에 정의돼 있고, 별칭을 따라 푼 값도 서로 다르다', () => {
+    const css = readFileSync(new URL('./tasks.css', import.meta.url), 'utf8')
+    const tokens = readFileSync(new URL('../design-tokens.css', import.meta.url), 'utf8')
+    const defined = (name: string): string | undefined => new RegExp(`^\\s*--${name}:\\s*([^;]+);`, 'm').exec(tokens)?.[1]?.trim()
+    const resolve = (name: string, depth = 0): string | undefined => {
+      const value = defined(name)
+      const alias = value === undefined ? null : /^var\(--([a-z0-9-]+)\)$/.exec(value)
+      return alias === null || depth > 8 ? value : resolve(alias[1] ?? '', depth + 1)
+    }
+    const names = ['square', 'epic', 'checkpoint', 'project', 'bug'].map((shape) => new RegExp(`^\\.tasks-kind\\.kind-${shape} \\{ color: var\\(--([a-z0-9-]+)\\); \\}`, 'm').exec(css)?.[1] ?? '')
+    const values = names.map((name) => resolve(name))
+    expect(values.every((value) => value !== undefined && value.length > 0), `정의 안 된 토큰: ${names.filter((_, index) => values[index] === undefined).join(', ')}`).toBe(true)
+    expect(values).toEqual(['#a1a1a1', '#b98bd9', '#6ea8fe', '#d9a23f', '#e06c5f'])
+    expect(new Set(values).size).toBe(5)
+  })
 })

@@ -817,6 +817,31 @@ describe('r1 F · C8b 바깥 다시 읽기가 편집을 막지 않는다', () =>
   })
 })
 
+describe('r1 I · C10b 바뀐 것 없는 바깥 쓰기', () => {
+  it('같은 제목·없는 링크 삭제 → 신호는 렌더러에 닿지만(changed false) 목록 읽기 0 · 알림 0 · 열린 상세 단건 읽기 0 · 양성 대조: 다른 제목이면 읽기·알림', async () => {
+    const r = await rig()
+    await openCard('DEMO-3')
+    const gamma = await r.find('DEMO-3')
+    const lists = r.count('listItems', r.demo)
+    const reads = r.reads(gamma.id)
+    const pushed = r.pushed.length
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'Gamma' }, ifVersion: null })
+    await r.outside({ op: 'removeWorkLink', itemId: gamma.id, link: { kind: 'branch', name: 'feature/none', repoRoot: null }, machine: 'mac' })
+    await settle(16)
+    await afterNotice()
+    expect(r.pushed.slice(pushed).map((change) => [change.op, change.origin, change.changed])).toEqual([['updateItem', 'outside', false], ['removeWorkLink', 'outside', false]])
+    expect(r.count('listItems', r.demo)).toBe(lists)
+    expect(r.reads(gamma.id)).toBe(reads)
+    expect(toasts('outside')).toEqual([])
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'Gamma changed' }, ifVersion: null })
+    await settle(16)
+    await afterNotice()
+    expect(r.count('listItems', r.demo)).toBe(lists + 1)
+    expect(r.reads(gamma.id)).toBe(reads + 1)
+    expect(toasts('outside')).toEqual(['바깥 변경 — DEMO-3 제목 바뀜'])
+  })
+})
+
 describe('r1 H 가드 장면', () => {
   it('묶음 창 안에 페이지가 닫히면 알림 0 (M10)', async () => {
     const r = await rig()

@@ -239,8 +239,38 @@
 .tasks-row-title.is-missing { color: var(--fg-dim); }
 .tasks-row-space { width: 110px; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; color: var(--fg-dim); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tasks-row-status { width: 96px; flex: 0 0 auto; color: var(--fg-muted); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.tasks-row-prio { width: 14px; flex: 0 0 auto; text-align: center; }
+.tasks-row-prio { width: 52px; flex: 0 0 auto; text-align: center; }
 .tasks-row-due { width: 52px; flex: 0 0 auto; text-align: right; }
+/* --- CORR-30 리스트 열·칸 편집·시작 버튼 --- */
+.tasks-row-parent, .tasks-list-row > .tasks-parent-chip { width: 180px; max-width: 180px; flex: 0 0 auto; }
+.tasks-row-parent { display: inline-flex; align-items: center; overflow: hidden; }
+.tasks-row-badges { width: 180px; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; }
+.tasks-row-work { width: 56px; flex: 0 0 auto; display: inline-flex; justify-content: flex-end; }
+.tasks-row-hit-space { color: var(--fg-dim); font-size: 11px; flex: 0 0 auto; }
+.tasks-cell-edit { height: 24px; padding: 0 4px; border: 0; border-radius: var(--radius); background: transparent; font: inherit; font-size: 11px; color: var(--fg-muted); cursor: pointer; }
+.tasks-cell-edit:hover:not(.is-disabled) { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); }
+.tasks-cell-edit.is-disabled { opacity: .45; cursor: not-allowed; }
+.tasks-list-head { position: sticky; top: 0; z-index: 3; height: 28px; background: var(--bg-surface); color: var(--fg-dim); font-size: 10.5px; }
+.tasks-list-head:hover { background: var(--bg-surface); }
+.tasks-list-head ~ .tasks-list-group { top: 28px; }
+.tasks-list-head-lead { width: 10px; flex: 0 0 auto; }
+.tasks-list-head-kind { width: 12px; flex: 0 0 auto; }
+.tasks-list-head-cell { font-size: 10.5px; color: var(--fg-dim); font-family: inherit; }
+button.tasks-list-head-cell { height: 22px; padding: 0; border: 0; background: transparent; cursor: pointer; text-align: inherit; }
+button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: var(--fg); }
+.tasks-list-head-dir { margin-left: 3px; font-size: 9px; }
+.tasks-list-add { padding: 2px 12px 6px; border-bottom: 1px solid var(--line); }
+.tasks-columns-menu { right: 0; left: auto; }
+.tasks-work-btn { height: 20px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--fg-muted); font-size: 10.5px; cursor: pointer; white-space: nowrap; flex: 0 0 auto; }
+.tasks-work-btn:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.tasks-work-btn.is-open { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.tasks-card:focus-visible, .tasks-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tasks-due-picker { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+.tasks-due-input { height: 26px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-raised); color: var(--fg); font: inherit; font-size: 12px; padding: 0 6px; }
+.tasks-due-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.tasks-due-btn { height: 24px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--fg); font-size: 11.5px; cursor: pointer; }
+.tasks-due-btn.is-primary { background: var(--bg-accent); }
+.tasks-due-btn:disabled { opacity: .4; cursor: not-allowed; }
 .tasks-key-hit { height: 16px; padding: 0 5px; border-radius: 3px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-size: 10px; display: inline-flex; align-items: center; flex: 0 0 auto; }
 .tasks-key-hits { display: flex; flex-direction: column; margin-bottom: 12px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 8px; overflow: hidden; }
 .tasks-key-hit-row { height: var(--h-issue-row); display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; background: transparent; color: var(--fg); text-align: left; cursor: pointer; font-size: 12.5px; }

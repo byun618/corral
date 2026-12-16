@@ -206,6 +206,8 @@ it('X2-1(모의) — 본문 초안 + 보드 완료 이동 → 본문 저장 = �
   click('[data-tasks-board] [data-issue-card="CORE-2"]'); await settle()
   click('[data-issue-body-edit]'); setValue(input('[data-md-editor] textarea'), 'MY BODY')
   await dragTo({ card: 'CORE-2', zone: 'col:st:core-done' })
+  // CORR-30 C12 — 완료 칸 놓기 뒤 갈래 고르기 한 단계(원 기대값 그대로)
+  click('[data-drop-resolution] [data-menu-action="completed"]'); await settle()
   expect(server.statusKey).toBe('core-done')
   expect(server.resolution).toBe('completed')
   click('[data-md-save]'); await settle(30)

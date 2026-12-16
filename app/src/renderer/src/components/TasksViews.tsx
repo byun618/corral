@@ -1,12 +1,14 @@
 // 작업 페이지 보기 4 (LIFE-601) — 보드 · 백로그 · 리스트 · 작업 중. 계산은 `tasks-model.ts`, 자료·쓰기는 `useTasksPage`, 끌기는 `useTaskDrag`.
 // 출처 이름으로 분기하지 않는다 — 능력 표(흐림 + 이유 / 숨김)와 상태 목록만 본다(K3).
-import { createContext, Fragment, useContext, useState } from 'react'
+import { createContext, Fragment, useContext, useEffect, useRef, useState } from 'react'
 import type { PrLookup } from '../../../shared/pr-status.js'
 import type { WorkCapabilities, WorkCategory, WorkItem, WorkStatus } from '../../../shared/work.js'
 import { elapsedLabel } from '../../../shared/session-activity.js'
 import { AGENT_DOT_LABEL } from '../agent-dot.js'
 import type { TaskDragState } from '../hooks/useTaskDrag.js'
 import type { WorkingLookup } from '../hooks/useTasksPage.js'
+import type { OpTarget } from '../hooks/useItemOps.js'
+import type { LinkedTree } from '../work-links-model.js'
 import {
   PRIORITY_GLYPH,
   PRIORITY_LABEL,
@@ -15,6 +17,8 @@ import {
   TASKS_GROUPS,
   TASKS_SORT_LABEL,
   TASKS_SORTS,
+  TASKS_COLUMN_LABEL,
+  COLUMN_SORT,
   blockedLabel,
   childProgress,
   columnZone,
@@ -34,6 +38,8 @@ import {
   type TasksPreset,
   type TasksRow,
   type TasksSort,
+  type TasksSortDir,
+  type TasksColumn,
   type WorkingEntry,
   type WorkingTree,
 } from '../tasks-model.js'
@@ -41,6 +47,59 @@ import { AgentStateDot } from './AgentStateDot.js'
 import { PrChip, WorktreeChip, WorktreeDotMark } from './WorkLinkChips.js'
 
 const IDLE_VIEW: ColumnDragView = { mode: 'idle', reason: null }
+
+// --- 카드·행 조작 (CORR-30) ---
+
+/**
+ * 카드·행이 부르는 조작 — 페이지(`useItemOps`)가 준다. 없으면(null) 메뉴·버튼·칸 편집이 없다(키 일치 결과 등 페이지 밖에서 그린 행).
+ * 우클릭·키(Shift+F10·메뉴 키)·버튼·칸 클릭은 카드 선택(상세 열기)을 일으키지 않는다(R3 — 이벤트가 카드 onClick 으로 올라가지 않는다).
+ */
+export type ItemActions = {
+  menu: (input: { event: React.MouseEvent<HTMLElement> | React.KeyboardEvent<HTMLElement>; target: OpTarget }) => void
+  cell: (input: { event: React.MouseEvent<HTMLElement>; target: OpTarget; field: 'status' | 'priority' | 'due' }) => void
+  /** 칸이 편집기를 못 여는 이유(R1) — 없으면 null. */
+  cellBlock: (input: { target: OpTarget; field: 'status' | 'priority' | 'due' }) => string | null
+  trees: (target: OpTarget) => LinkedTree[]
+  start: (target: OpTarget) => void
+  open: (tree: LinkedTree) => void
+  openTrees: (input: { event: React.MouseEvent<HTMLElement>; target: OpTarget }) => void
+}
+export const ItemActionsContext = createContext<ItemActions | null>(null)
+
+/** 우클릭·메뉴 키 — 카드·행 자신에서 난 키만(안의 버튼·입력에서 난 키는 그쪽 몫). */
+function menuHandlers({ actions, target }: { actions: ItemActions | null; target: OpTarget | null }): { onContextMenu?: (event: React.MouseEvent<HTMLElement>) => void; onKeyDown?: (event: React.KeyboardEvent<HTMLElement>) => void } {
+  if (actions === null || target === null) return {}
+  return {
+    onContextMenu: (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      actions.menu({ event, target })
+    },
+    onKeyDown: (event) => {
+      if (event.target !== event.currentTarget) return
+      if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
+      event.preventDefault()
+      event.stopPropagation()
+      actions.menu({ event, target })
+    },
+  }
+}
+
+/** 「▶ 시작 / 열기」 한 버튼(C6) — 연결된 worktree 0 = 시작(시작 창), 1 = 열기, 2+ = 열기 ▾(목록). 누름은 카드 선택·끌기를 일으키지 않는다. */
+export function WorkStartButton({ target }: { target: OpTarget }): React.JSX.Element | null {
+  const actions = useContext(ItemActionsContext)
+  if (actions === null) return null
+  const trees = actions.trees(target)
+  const first = trees[0]
+  const stop = (event: React.MouseEvent<HTMLElement>): void => event.stopPropagation()
+  if (first === undefined) {
+    return <button type="button" className="tasks-work-btn" data-item-work="start" title="이 작업으로 시작" onClick={(event) => { stop(event); actions.start(target) }}>▶ 시작</button>
+  }
+  if (trees.length === 1) {
+    return <button type="button" className="tasks-work-btn is-open" data-item-work="open" title={`${first.repoName} / ${first.branch}`} onClick={(event) => { stop(event); actions.open(first) }}>열기</button>
+  }
+  return <button type="button" className="tasks-work-btn is-open" data-item-work="open-menu" title={`worktree ${trees.length}개`} aria-haspopup="menu" onClick={(event) => { stop(event); actions.openTrees({ event, target }) }}>열기 ▾</button>
+}
 
 // --- 부모 (LIFE-745) ---
 
@@ -196,6 +255,8 @@ export function IssueCard({ row, rows, all, density, selected, dragging, now, ha
   const [expanded, setExpanded] = useState(false)
   const progress = childProgress({ row, rows })
   const uid = rowUid(row)
+  const actions = useContext(ItemActionsContext)
+  const target: OpTarget = { uid, connectionId: row.space.connectionId, item, row }
   const className = `tasks-card${density === 'compact' ? ' is-compact' : ''}${selected ? ' is-selected' : ''}${dragging ? ' is-drag-source' : ''}${handle?.blocked ? ' is-locked' : ''}`
   const common = {
     className,
@@ -203,8 +264,10 @@ export function IssueCard({ row, rows, all, density, selected, dragging, now, ha
     'data-drag-item': uid,
     'aria-selected': selected,
     title: handle?.blocked ?? undefined,
+    tabIndex: actions === null ? undefined : 0,
     onMouseDown: handle?.onMouseDown,
     onClick: onSelect,
+    ...menuHandlers({ actions, target }),
   }
   if (density === 'compact') {
     return (
@@ -217,6 +280,7 @@ export function IssueCard({ row, rows, all, density, selected, dragging, now, ha
           <PriorityMark item={item} />
           {item.openBlockerCount > 0 ? <span className="tasks-blocked-dot" data-issue-blocked="" title={blockedLabel(item) ?? ''} /> : null}
           <WorktreeDotMark connectionId={row.space.connectionId} item={item} />
+          <WorkStartButton target={target} />
         </div>
       </div>
     )
@@ -230,6 +294,7 @@ export function IssueCard({ row, rows, all, density, selected, dragging, now, ha
         <span className="tasks-card-spacer" />
         <PriorityMark item={item} />
         <DueMark item={item} now={now} />
+        <WorkStartButton target={target} />
       </div>
       {hideParent ? null : <ParentChipOf connectionId={row.space.connectionId} item={item} compact={false} />}
       <div className="tasks-card-title">{item.title}</div>
@@ -448,7 +513,7 @@ export function Backlog({ sections, all, selectedId, drag, now, sectionView, han
 
 // --- 행 (리스트·백로그) ---
 
-export function IssueRow({ row, all, now, selected, dragging, handle, onSelect, keyHit, spaceName, hitConnectionId = null }: {
+export function IssueRow({ row, all, now, selected, dragging, handle, onSelect, keyHit, spaceName, hitConnectionId = null, columns = null }: {
   row: TasksRow | { item: WorkItem; space: null; status: WorkStatus | null }
   all: boolean
   now: number
@@ -460,11 +525,61 @@ export function IssueRow({ row, all, now, selected, dragging, handle, onSelect, 
   spaceName?: string
   /** 키 일치 결과 행(space 없음)의 연결 — 부모 칩이 (연결, 부모 id) 로 찾는다(LIFE-745). */
   hitConnectionId?: string | null
+  /** 리스트 열(CORR-30 C13·C14) — 있으면 열 머리와 같은 순서·폭의 칸으로 그리고 상태·우선순위·마감 칸은 눌러 고친다(C5). 백로그는 null(옛 배치). */
+  columns?: TasksColumn[] | null
 }): React.JSX.Element {
   const { item } = row
+  const actions = useContext(ItemActionsContext)
+  const parentsView = useContext(ParentsContext)
+  const connectionId = row.space?.connectionId ?? hitConnectionId
+  const parent = connectionId === null || parentsView === null ? null : parentsView.parentOf({ connectionId, item })
+  const target: OpTarget | null = connectionId === null ? null : { uid: itemUid({ connectionId, itemId: item.id }), connectionId, item, row: row.space === null ? null : row }
   const className = `tasks-row${selected ? ' is-selected' : ''}${dragging ? ' is-drag-source' : ''}${keyHit ? ' is-key-hit' : ''}`
+  const statusText = row.status?.label ?? (row.space === null ? '' : '보드에 칸이 없는 상태')
+  const spaceCell = (
+    <span className="tasks-row-space">
+      {row.space !== null ? <SpaceDot color={row.space.color} index={row.space.colorIndex} /> : null}
+      {spaceName ?? row.space?.spaceName ?? ''}
+    </span>
+  )
+  const common = {
+    className: columns === null ? className : `${className} tasks-list-row`,
+    'data-issue-row': item.key,
+    'data-drag-item': handle === null || row.space === null ? undefined : itemUid({ connectionId: row.space.connectionId, itemId: item.id }),
+    'aria-selected': selected,
+    tabIndex: actions === null || target === null ? undefined : 0,
+    onClick: onSelect,
+    ...menuHandlers({ actions, target }),
+  }
+  if (columns !== null) {
+    const cell = (column: TasksColumn): React.JSX.Element => {
+      switch (column) {
+        // 부모 칸은 칩 자신이 제목 바로 뒤 칸이다(LIFE-745 「제목 뒤 칩」) — 폭은 CSS 로 고정, 부모가 없으면 같은 폭의 빈 칸.
+        case 'parent': return parent === null ? <span key={column} className="tasks-row-parent" /> : <ParentChip key={column} parent={parent} compact={false} />
+        case 'space': return <Fragment key={column}>{spaceCell}</Fragment>
+        case 'status': return <EditCell key={column} field="status" target={target} className="tasks-row-status">{statusText}</EditCell>
+        case 'priority': return <EditCell key={column} field="priority" target={target} className="tasks-row-prio"><PriorityMark item={item} /></EditCell>
+        case 'due': return <EditCell key={column} field="due" target={target} className="tasks-row-due"><DueMark item={item} now={now} /></EditCell>
+      }
+    }
+    return (
+      <div {...common}>
+        <StatusCircle category={item.category} fill={0.5} />
+        <KindIcon kind={item.kind} />
+        <span className="tasks-row-key">{item.key}</span>
+        {keyHit ? <span className="tasks-key-hit" data-search-hit="">키 일치</span> : null}
+        {spaceName !== undefined && !columns.includes('space') ? <span className="tasks-row-hit-space">{spaceName}</span> : null}
+        <span className="tasks-row-title">{item.title}</span>
+        {columns.includes('parent') ? cell('parent') : null}
+        {/* 막힘·worktree 칩은 고정 폭 칸 하나에 — 뒤 열들이 머리와 같은 x 에 선다. */}
+        <span className="tasks-row-badges"><BlockedBadge item={item} /><WorktreeChip connectionId={connectionId} item={item} /></span>
+        {columns.filter((column) => column !== 'parent').map(cell)}
+        <span className="tasks-row-work">{target === null ? null : <WorkStartButton target={target} />}</span>
+      </div>
+    )
+  }
   return (
-    <div className={className} data-issue-row={item.key} data-drag-item={handle === null || row.space === null ? undefined : itemUid({ connectionId: row.space.connectionId, itemId: item.id })} aria-selected={selected} onClick={onSelect}>
+    <div {...common}>
       {handle === null ? null : (
         <span className={`tasks-grip${handle.blocked ? ' is-locked' : ''}`} title={handle.blocked ?? '끌어서 옮기기'} onMouseDown={handle.onMouseDown} aria-hidden>⋮⋮</span>
       )}
@@ -473,25 +588,41 @@ export function IssueRow({ row, all, now, selected, dragging, handle, onSelect, 
       <span className="tasks-row-key">{item.key}</span>
       {keyHit ? <span className="tasks-key-hit" data-search-hit="">키 일치</span> : null}
       <span className="tasks-row-title">{item.title}</span>
-      <ParentChipOf connectionId={row.space?.connectionId ?? hitConnectionId} item={item} compact={false} />
+      <ParentChipOf connectionId={connectionId} item={item} compact={false} />
       <BlockedBadge item={item} />
       <WorktreeChip connectionId={row.space?.connectionId ?? null} item={item} />
-      {all || spaceName !== undefined ? (
-        <span className="tasks-row-space">
-          {row.space !== null ? <SpaceDot color={row.space.color} index={row.space.colorIndex} /> : null}
-          {spaceName ?? row.space?.spaceName ?? ''}
-        </span>
-      ) : null}
-      <span className="tasks-row-status">{row.status?.label ?? (row.space === null ? '' : '보드에 칸이 없는 상태')}</span>
+      {all || spaceName !== undefined ? spaceCell : null}
+      <span className="tasks-row-status">{statusText}</span>
       <span className="tasks-row-prio"><PriorityMark item={item} /></span>
       <span className="tasks-row-due"><DueMark item={item} now={now} /></span>
+      {target === null ? null : <WorkStartButton target={target} />}
     </div>
+  )
+}
+
+/** 리스트의 고치는 칸(C5) — 누르면 그 칸 자리에 편집기. 막힌 칸은 흐림 + 이유(title·aria-disabled), 편집기가 열리지 않는다. 누름은 행 선택으로 가지 않는다. */
+function EditCell({ field, target, className, children }: { field: 'status' | 'priority' | 'due'; target: OpTarget | null; className: string; children: React.ReactNode }): React.JSX.Element {
+  const actions = useContext(ItemActionsContext)
+  if (actions === null || target === null) return <span className={className}>{children}</span>
+  const block = actions.cellBlock({ target, field })
+  return (
+    <button
+      type="button"
+      className={`${className} tasks-cell-edit${block === null ? '' : ' is-disabled'}`}
+      data-cell-edit={field}
+      aria-disabled={block === null ? undefined : true}
+      title={block ?? `${TASKS_COLUMN_LABEL[field]} 바꾸기`}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (block === null) actions.cell({ event, target, field })
+      }}
+    >{children}</button>
   )
 }
 
 // --- 리스트 (C9) ---
 
-export function ListView({ groups, allRows, all, now, selectedId, sort, group, preset, defaultPreset, groupLabel, hits, more, onSort, onGroup, onPreset, onDefaultPreset, onSelect, onLoadMore }: {
+export function ListView({ groups, allRows, all, now, selectedId, sort, group, preset, defaultPreset, groupLabel, hits, more, onSort, onGroup, onPreset, onDefaultPreset, onSelect, onLoadMore, sortDir = 'asc', columns = [], hidden = [], onHeadSort, onColumns, groupAdd }: {
   groups: ListGroup[]
   /** 받은 행 전부 — 그룹 「부모」 머리의 자식 진행을 센다(LIFE-745). */
   allRows: TasksRow[]
@@ -511,9 +642,22 @@ export function ListView({ groups, allRows, all, now, selectedId, sort, group, p
   onDefaultPreset: (preset: TasksPreset) => void
   onSelect: (uid: string) => void
   onLoadMore: () => void
+  /** 정렬 방향(CORR-30 C13). */
+  sortDir?: TasksSortDir
+  /** 보이는 열(순서대로) — 머리·칸 둘 다. */
+  columns?: TasksColumn[]
+  /** 「열 ▾」 에 고를 수 있는 열 중 끈 것. */
+  hidden?: TasksColumn[]
+  /** 열 머리 누름 — 같은 정렬이면 방향을 뒤집는다(페이지가 정한다). */
+  onHeadSort?: (sort: TasksSort) => void
+  /** 「열 ▾」 체크 — 고를 수 있는 열과 끈 열. */
+  onColumns?: (hidden: TasksColumn[]) => void
+  /** 그룹 끝 「+ 추가」(C10) — 그리지 않으면 null. */
+  groupAdd?: (group: ListGroup) => React.ReactNode
 }): React.JSX.Element {
   // 다음 커서가 있거나 상한에서 잘렸으면 그룹 수는 받은 것만의 집계다(R3-J).
   const hasMore = more?.kind === 'cursor' || more?.kind === 'capped'
+  const choosable: TasksColumn[] = ['parent', ...(all ? ['space' as const] : []), 'status', 'priority', 'due']
   return (
     <div className="tasks-list" data-tasks-list="">
       <div className="tasks-list-tools" data-tasks-list-tools="">
@@ -547,13 +691,16 @@ export function ListView({ groups, allRows, all, now, selectedId, sort, group, p
         {preset !== null && preset !== defaultPreset ? (
           <button type="button" className="tasks-preset-set-default" data-preset-set-default={preset} title={`‘${TASKS_PRESET_LABEL[preset]}’ 을(를) 리스트 기본 프리셋으로`} onClick={() => onDefaultPreset(preset)}>기본으로</button>
         ) : null}
+        <span className="tasks-head-spacer" />
+        {onColumns === undefined ? null : <ColumnsMenu choosable={choosable} hidden={hidden} onColumns={onColumns} />}
       </div>
       <div className="tasks-list-scroll" data-tasks-scroll="list">
         {/* 안쪽 래퍼 하나 — 행이 보기보다 넓으면 묶음 머리·행·푸터가 같은 폭(가장 넓은 행)으로 스크롤 폭을 채운다(LIFE-670 r3 L-F). */}
         <div className="tasks-list-inner">
+        <ListHead columns={columns} sort={sort} dir={sortDir} onHeadSort={onHeadSort} />
         {hits.map((hit) => {
           const uid = itemUid({ connectionId: hit.connectionId, itemId: hit.item.id })
-          return <IssueRow key={`hit-${uid}`} row={{ item: hit.item, space: null, status: null }} all={all} now={now} selected={selectedId === uid} dragging={false} handle={null} onSelect={() => onSelect(uid)} keyHit spaceName={hit.spaceName} hitConnectionId={hit.connectionId} />
+          return <IssueRow key={`hit-${uid}`} row={{ item: hit.item, space: null, status: null }} all={all} now={now} selected={selectedId === uid} dragging={false} handle={null} onSelect={() => onSelect(uid)} keyHit spaceName={hit.spaceName} hitConnectionId={hit.connectionId} columns={columns} />
         })}
         {groups.map((entry) => (
           <Fragment key={entry.id}>
@@ -565,14 +712,90 @@ export function ListView({ groups, allRows, all, now, selectedId, sort, group, p
               </span>
             </div>
             {entry.rows.map((row) => (
-              <IssueRow key={rowUid(row)} row={row} all={all} now={now} selected={selectedId === rowUid(row)} dragging={false} handle={null} onSelect={() => onSelect(rowUid(row))} keyHit={false} />
+              <IssueRow key={rowUid(row)} row={row} all={all} now={now} selected={selectedId === rowUid(row)} dragging={false} handle={null} onSelect={() => onSelect(rowUid(row))} keyHit={false} columns={columns} />
             ))}
+            <GroupAddSlot node={groupAdd?.(entry) ?? null} />
           </Fragment>
         ))}
         <MoreBar more={more} onLoadMore={onLoadMore} />
         </div>
       </div>
     </div>
+  )
+}
+
+/** 그룹 끝 「+ 추가」 줄(C10) — 그릴 것이 없으면 줄도 없다. */
+function GroupAddSlot({ node }: { node: React.ReactNode }): React.JSX.Element | null {
+  return node === null || node === undefined ? null : <div className="tasks-list-add">{node}</div>
+}
+
+/**
+ * 리스트 열 머리(C13) — 행과 같은 칸 순서·폭(같은 클래스)이라 머리와 칸이 같은 x 에 선다. 정렬되는 열(키·우선순위·마감)은 누르면 그 열로 정렬 + ▲,
+ * 같은 머리를 다시 = ▼. 기본 순서(rank)는 머리가 없다(정렬 select).
+ */
+function ListHead({ columns, sort, dir, onHeadSort }: { columns: TasksColumn[]; sort: TasksSort; dir: TasksSortDir; onHeadSort?: (sort: TasksSort) => void }): React.JSX.Element {
+  const head = ({ label, by, className }: { label: string; by: TasksSort | undefined; className: string }): React.JSX.Element => {
+    if (by === undefined || onHeadSort === undefined) return <span key={className} className={`${className} tasks-list-head-cell`}>{label}</span>
+    const on = sort === by
+    return (
+      <button key={className} type="button" className={`${className} tasks-list-head-cell is-sortable${on ? ' is-on' : ''}`} data-list-head-sort={by} aria-sort={on ? (dir === 'asc' ? 'ascending' : 'descending') : undefined} onClick={() => onHeadSort(by)}>
+        {label}{on ? <span className="tasks-list-head-dir" data-list-head-dir={dir}>{dir === 'asc' ? '▲' : '▼'}</span> : null}
+      </button>
+    )
+  }
+  const className: Record<TasksColumn, string> = { parent: 'tasks-row-parent', space: 'tasks-row-space', status: 'tasks-row-status', priority: 'tasks-row-prio', due: 'tasks-row-due' }
+  return (
+    <div className="tasks-row tasks-list-head" data-list-head="">
+      <span className="tasks-list-head-lead" aria-hidden />
+      <span className="tasks-list-head-kind" aria-hidden />
+      {head({ label: '키', by: 'key', className: 'tasks-row-key' })}
+      <span className="tasks-row-title tasks-list-head-cell">제목</span>
+      {columns.includes('parent') ? head({ label: TASKS_COLUMN_LABEL.parent, by: undefined, className: className.parent }) : null}
+      <span className="tasks-row-badges" aria-hidden />
+      {columns.filter((column) => column !== 'parent').map((column) => head({ label: TASKS_COLUMN_LABEL[column], by: COLUMN_SORT[column], className: className[column] }))}
+      <span className="tasks-row-work" aria-hidden />
+    </div>
+  )
+}
+
+/** 「열 ▾」(C14) — 보일 열 체크. 키·제목은 늘 보인다. Esc·바깥 누름에 닫힌다. */
+function ColumnsMenu({ choosable, hidden, onColumns }: { choosable: TasksColumn[]; hidden: TasksColumn[]; onColumns: (hidden: TasksColumn[]) => void }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const anchor = useRef<HTMLSpanElement | null>(null)
+  useEffect(() => {
+    if (!open) return
+    const onDown = (event: MouseEvent): void => { if (!(event.target instanceof Node && anchor.current?.contains(event.target) === true)) setOpen(false) }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      setOpen(false)
+    }
+    window.addEventListener('mousedown', onDown, true)
+    window.addEventListener('keydown', onKey, true)
+    return () => {
+      window.removeEventListener('mousedown', onDown, true)
+      window.removeEventListener('keydown', onKey, true)
+    }
+  }, [open])
+  return (
+    <span className="tasks-filter-anchor" ref={anchor}>
+      <button type="button" className="tasks-filter" data-list-columns="" aria-expanded={open} onClick={() => setOpen(!open)}>열 <span className="tasks-caret" aria-hidden>▾</span></button>
+      {open ? (
+        <div className="tasks-menu tasks-filter-menu tasks-columns-menu" data-tasks-menu="columns" role="menu">
+          <div className="tasks-menu-note">키 · 제목은 늘 보입니다</div>
+          {choosable.map((column) => {
+            const shown = !hidden.includes(column)
+            return (
+              <button key={column} type="button" className={`tasks-menu-row${shown ? ' is-on' : ''}`} role="menuitemcheckbox" aria-checked={shown} data-list-column={column} onClick={() => onColumns(shown ? [...hidden, column] : hidden.filter((entry) => entry !== column))}>
+                <span className="tasks-check" aria-hidden>{shown ? '✓' : ''}</span>
+                <span className="tasks-menu-name">{TASKS_COLUMN_LABEL[column]}</span>
+              </button>
+            )
+          })}
+        </div>
+      ) : null}
+    </span>
   )
 }
 

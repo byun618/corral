@@ -17,7 +17,7 @@
 // - **「전체」 스페이스**: 만들 스페이스를 모달 머리에 보이고 고르게 한다. 기본값 = 이 실행에서 마지막으로 만든 스페이스(아직 보이면) → 보이는 첫 스페이스.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { WorkCall, WorkCapabilities, WorkCapability, WorkItem, WorkKind, WorkPlacement, WorkStatus } from '../../../shared/work.js'
+import type { WorkCall, WorkCapabilities, WorkCapability, WorkCategory, WorkItem, WorkKind, WorkPlacement, WorkPriority, WorkStatus } from '../../../shared/work.js'
 import { spaceCapabilities } from '../../../shared/work.js'
 import {
   RECHECK_HINT,
@@ -40,7 +40,8 @@ import {
   type CreateMetaState,
   type CreateTarget,
 } from '../quick-create-model.js'
-import type { SpaceData, TasksSpace } from '../tasks-model.js'
+import { CATEGORY_LABEL, type SpaceData, type TasksSpace } from '../tasks-model.js'
+import { emptyReason } from '../parent-picker-model.js'
 import type { CreateSettled, TasksPageModel } from './useTasksPage.js'
 
 export const MODAL_LOCK = 'create:modal'
@@ -68,12 +69,28 @@ export type QuickCreateModal = {
    * 그 사이 닫은 뒤 실패가 보낸 값을 초안으로 돌려놨으면 지우지 않는다(보내는 중 닫고 다시 연 빈 모달).
    */
   draftAtOpen: CreateForm | null
+  /** 「전체」 분류 칸·분류 그룹에서 열었다(CORR-30 C9) — 스페이스를 바꾸면 그 스페이스의 이 분류 첫 상태를 다시 고른다. 그 상태로 만들 수 없으면 만들지 않는다. */
+  category: WorkCategory | null
+  /** 고를 수 있는 종류를 좁힘(CORR-30 C8 — 부모 레인에서 연 창 = 그 부모가 받는 자식 종류만). null = 스페이스 종류 전부. 스페이스를 바꾸면(부모가 비면) 풀린다. */
+  kindKeys: string[] | null
 }
+
+/**
+ * 부모로 시드한 만들기 — `childKinds` 가 있으면(레인·그룹 자리: 보드 레인 분류 칸 · 리스트 부모 그룹 끝 · 레인 인라인이 만들기 창으로 넘김 — CORR-30 C8·C10)
+ * 만들기 창의 종류 목록을 그 종류로 좁힌다(규칙은 `openModal` 한 곳). 상세 「이 작업의 자식으로 만들기」(CORR-18 C12)는 null — 좁히지 않고 기존 안내를 쓴다.
+ */
+export type ParentSeed = { target: CreateTarget; parentId: string; kindKey: string; childKinds: string[] | null }
 
 export type InlineAdd = {
   target: CreateTarget
   statusKey: string
   columnId: string
+  /** 고른 종류(CORR-30 C7) — 기본 = 그 칸의 기본 종류. */
+  kindKey: string
+  /** 묶기=부모 레인의 부모(C8) — null = 부모 없이. */
+  parentId: string | null
+  /** 그 레인 부모가 받는 자식 종류 — 만들기 창으로 넘기면 종류 목록을 좁힌다(`ParentSeed`). 부모 없음 = null. */
+  childKinds: string[] | null
   text: string
   phase: ModalPhase
   error: string | null
@@ -81,8 +98,14 @@ export type InlineAdd = {
   closeRequested: boolean
 }
 
-/** 칸 「+ 추가」 의 모양 — 숨김 · 흐림(이유) · 켜짐. */
-export type InlineAddView = { state: 'hidden' } | { state: 'disabled'; reason: string } | { state: 'on'; open: boolean; draft: InlineAdd | null }
+/** 칸 「+ 추가」 의 모양 — 숨김 · 흐림(이유) · 켜짐. 켜짐의 `kinds` = 고를 수 있는 종류(C7·C8), `kindKey` = 지금 종류(열렸으면 고른 것, 아니면 기본). */
+export type InlineAddView = { state: 'hidden' } | { state: 'disabled'; reason: string } | { state: 'on'; open: boolean; draft: InlineAdd | null; kinds: WorkKind[]; kindKey: string }
+
+/**
+ * 묶기=부모 레인(CORR-30 C8) — 레인 부모와 그 부모가 받는 자식 종류. `reason` 이 있으면 추가가 흐림 + 이유(받는 종류 없음·부모 받는 중 등).
+ * 레인이 아니면(묶기 없음) 넘기지 않는다.
+ */
+export type InlineLane = { parentId: string | null; childKinds: string[] | null; reason: string | null }
 
 type Pending = { session: number; target: CreateTarget; form: CreateForm; keepDraft: boolean }
 
@@ -206,6 +229,15 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
   // (LA 생성 메타 = status_list 한 번). 받기 전에는 칸 진입점이 켜져 있고, 받은 뒤 만들 수 없는 칸은 흐림 + 이유가 된다.
   const single: CreateTarget | null = space?.kind === 'space' ? { connectionId: space.connectionId, spaceKey: space.spaceKey } : null
   const singleKind = defaultKind(single === null ? [] : kindsOf(single))
+  /** 칸이 고를 수 있는 종류 — 부모 레인이면 그 부모가 받는 자식 종류만(기본 = 그 첫 종류), 아니면 스페이스 종류 전부(기본 = `defaultKind`). */
+  const laneKinds = useCallback((lane: InlineLane | null): { kinds: WorkKind[]; fallback: WorkKind | null } => {
+    const all = single === null ? [] : kindsOf(single)
+    if (lane === null || lane.childKinds === null) return { kinds: all, fallback: defaultKind(all) }
+    const accepted = lane.childKinds
+    const kinds = all.filter((kind) => accepted.includes(kind.key))
+    // 기본 = 부모 `childKinds` 의 첫 값(만들기 창·상세 「자식으로 만들기」 와 같은 기본) — 목록 표시 순서는 스페이스 순서 그대로(r4 A).
+    return { kinds, fallback: kinds.find((kind) => kind.key === accepted[0]) ?? kinds[0] ?? null }
+  }, [single?.connectionId, single?.spaceKey, kindsOf])
   const prepareInline = useCallback(() => {
     if (single === null || singleKind === null || writeBlockOf(single.connectionId) !== null) return
     fetchMeta({ target: single, kindKey: singleKind.key })
@@ -226,6 +258,12 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     kindKey: defaultKind(kindsOf(target))?.key ?? '', title: '', body: '', parentId: null, statusKey, priority: null, placement: placement ?? 'board', values: {},
   }), [kindsOf])
 
+  /** 그 스페이스에서 그 분류의 첫 상태(워크플로 순서) — 분류가 없으면 null(기본 상태). */
+  const categoryStatus = useCallback(({ target, category }: { target: CreateTarget; category: WorkCategory | null }): string | null => {
+    if (category === null) return null
+    return [...(dataOf(target)?.statuses ?? [])].sort((a, b) => a.order - b.order).find((status) => status.category === category)?.key ?? null
+  }, [dataOf])
+
   /** 쓰기가 막혔으면 이유 — 진입점이 흐림 + 이유를 보이고, 열지 않는다. */
   const blockedReason = useCallback((): string | null => {
     const target = defaultTarget()
@@ -233,12 +271,18 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     return writeBlockOf(target.connectionId)
   }, [defaultTarget, writeBlockOf])
 
-  const openModal = useCallback(({ statusKey = null, placement = null, title = null, parent = null }: {
+  const openModal = useCallback(({ statusKey = null, placement = null, title = null, parent = null, kindKey = null, priority = null, category = null }: {
     statusKey?: string | null
     placement?: WorkPlacement | null
     title?: string | null
+    /** 진입점이 고른 종류(CORR-30 C7 — 인라인 추가에서 필수 필드 때문에 넘어옴). */
+    kindKey?: string | null
+    /** 리스트 우선순위 그룹 끝 추가(C10). */
+    priority?: WorkPriority | null
+    /** 「전체」 분류 칸·분류 그룹 끝 추가(C9·C10) — 고른 스페이스의 그 분류 첫 상태로 만든다(스페이스를 바꾸면 다시 고른다). */
+    category?: WorkCategory | null
     /** 「이 작업의 자식으로 만들기」(CORR-18 C12) — 그 작업의 스페이스에서 부모·종류를 채워 연다. 부모가 받아 둔 목록에 없으면 `checkParent` 가 비우고 알린다. */
-    parent?: { target: CreateTarget; parentId: string; kindKey: string } | null
+    parent?: ParentSeed | null
   } = {}): boolean => {
     if (modalRef.current !== null) return false
     const target = parent?.target ?? defaultTarget()
@@ -246,8 +290,9 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     const key = draftKey(target)
     const draft = drafts.current.get(key) ?? null
     // 진입점이 준 값(칸 상태·섹션 배치·인라인 제목·부모)이 있으면 그것으로 새로 연다 — 초안은 그대로 남는다(닫아도 건드리지 않는다).
-    const entry = statusKey !== null || placement !== null || title !== null || parent !== null
-    const fresh = { ...freshForm({ target, statusKey, placement }), title: title ?? '' }
+    const entry = statusKey !== null || placement !== null || title !== null || parent !== null || kindKey !== null || priority !== null || category !== null
+    const seeded = { ...freshForm({ target, statusKey: statusKey ?? categoryStatus({ target, category }), placement }), title: title ?? '', priority }
+    const fresh = kindKey === null ? seeded : { ...seeded, kindKey }
     const base = draft !== null && !entry ? draft : parent === null ? fresh : { ...fresh, kindKey: parent.kindKey, parentId: parent.parentId }
     // 초안의 부모가 지금 목록에 없으면 비우고 알린다 — 칩과 요청이 늘 같은 부모(R1-D).
     const checked = checkParent({ form: base, items: dataOf(target)?.items ?? [] })
@@ -255,10 +300,12 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     sessionSeq.current += 1
     setModal({
       session: sessionSeq.current, target, form: checked.form, another: anotherPref.current, notice: checked.notice, error: unknown ? UNKNOWN_CREATE : null,
-      phase: page.createBusy.has(MODAL_LOCK) ? 'late' : unknown ? 'unknown' : 'idle', focusSeq: 1, keepDraft: entry && draft !== null, draftAtOpen: draft,
+      phase: page.createBusy.has(MODAL_LOCK) ? 'late' : unknown ? 'unknown' : 'idle', focusSeq: 1, keepDraft: entry && draft !== null, draftAtOpen: draft, category,
+      // 종류 좁힘은 부모 시드에 딸린다 — 열 때 부모가 목록에 없어 비웠으면 좁힘도 푼다(r4 B, `setTarget` 과 같은 규칙).
+      kindKeys: checked.form.parentId === null ? null : (parent?.childKinds ?? null),
     })
     return true
-  }, [defaultTarget, writeBlockOf, draftKey, freshForm, dataOf, page.createBusy])
+  }, [defaultTarget, writeBlockOf, draftKey, freshForm, dataOf, page.createBusy, categoryStatus])
 
   /**
    * 닫기(Esc·scrim·취소·페이지 닫힘) — 보내는 중·확인 중이면 초안으로 남기지 않는다(결과는 토스트로, 실패면 그때 초안으로 돌린다).
@@ -311,16 +358,16 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
         if (draft !== null && hasDraftContent({ form: current.form, fieldKeys })) drafts.current.set(oldKey, current.form)
         else if (drafts.current.get(oldKey) === (current.draftAtOpen ?? undefined)) drafts.current.delete(oldKey)
       }
-      const fresh = freshForm({ target, statusKey: null, placement: current.form.placement })
+      const fresh = freshForm({ target, statusKey: categoryStatus({ target, category: current.category }), placement: current.form.placement })
       if (draft === null) {
         const form = { ...fresh, title: current.form.title, body: current.form.body }
-        return { ...current, target, form, keepDraft: false, draftAtOpen: null, phase, notice: current.form.parentId === null ? null : '스페이스를 바꿔 부모를 비웠습니다.', error: unknown ? UNKNOWN_CREATE : null }
+        return { ...current, target, form, keepDraft: false, draftAtOpen: null, kindKeys: null, phase, notice: current.form.parentId === null ? null : '스페이스를 바꿔 부모를 비웠습니다.', error: unknown ? UNKNOWN_CREATE : null }
       }
       // 그 스페이스 초안 — 부모가 지금 목록에 없으면 비운다(R1-D).
       const checked = checkParent({ form: draft, items: dataOf(target)?.items ?? [] })
-      return { ...current, target, form: checked.form, keepDraft: false, draftAtOpen: draft, phase, notice: checked.notice, error: unknown ? UNKNOWN_CREATE : null }
+      return { ...current, target, form: checked.form, keepDraft: false, draftAtOpen: draft, kindKeys: null, phase, notice: checked.notice, error: unknown ? UNKNOWN_CREATE : null }
     })
-  }, [draftKey, freshForm, dataOf, metaOf])
+  }, [draftKey, freshForm, dataOf, metaOf, categoryStatus])
 
   const toggleAnother = useCallback(() => {
     setModal((current) => {
@@ -377,6 +424,7 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     if (block !== null) { setModal({ ...current, error: block }); return }
     const meta = metaOf({ target: current.target, kindKey: current.form.kindKey })
     if (submitProblem({ form: current.form, meta }) !== null || meta.state !== 'ready') return
+    if (categoryProblem({ modal: current, meta }) !== null) return
     // 부모가 지금 목록에 없거나 규칙 밖이면 보내지 않고 비운다 — 칩과 요청이 어긋나지 않게(R1-D).
     const checked = checkParent({ form: current.form, items: dataOf(current.target)?.items ?? [] })
     if (checked.notice !== null) { setModal({ ...current, form: checked.form, notice: checked.notice }); return }
@@ -431,34 +479,46 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
   }, [modalLocked])
 
   // --- 인라인 추가 (C7) ---
-  const inlineView = useCallback(({ statusKey, columnId, unmapped }: { statusKey: string | null; columnId: string; unmapped: boolean }): InlineAddView => {
+  const inlineView = useCallback(({ statusKey, columnId, unmapped, lane = null }: { statusKey: string | null; columnId: string; unmapped: boolean; lane?: InlineLane | null }): InlineAddView => {
     if (single === null || unmapped || statusKey === null) return { state: 'hidden' }
     const block = writeBlockOf(single.connectionId)
     if (block !== null) return { state: 'disabled', reason: block }
-    if (singleKind === null) return { state: 'disabled', reason: '만들 수 있는 종류가 없습니다.' }
-    const meta = metas.get(metaKey({ target: single, kindKey: singleKind.key })) ?? null
+    if (lane?.reason != null) return { state: 'disabled', reason: lane.reason }
+    const { kinds, fallback } = laneKinds(lane)
+    if (fallback === null) return { state: 'disabled', reason: '만들 수 있는 종류가 없습니다.' }
     const current = inline !== null && inline.columnId === columnId && targetKey(inline.target) === targetKey(single) ? inline : null
+    const kindKey = current?.kindKey ?? fallback.key
+    const meta = metas.get(metaKey({ target: single, kindKey })) ?? null
     if (meta?.state === 'ready' && !meta.meta.statusKeys.includes(statusKey)) {
       // 메타 전에 연 입력이면 조용히 사라지지 않는다(R3-D) — 열린 채 이유를 보이고 친 글을 둔다. 닫으면 흐림 + 이유.
       if (current === null) return { state: 'disabled', reason: INLINE_STATUS_BLOCKED }
-      return { state: 'on', open: true, draft: { ...current, error: current.error ?? INLINE_STATUS_BLOCKED } }
+      return { state: 'on', open: true, draft: { ...current, error: current.error ?? INLINE_STATUS_BLOCKED }, kinds, kindKey }
     }
-    return { state: 'on', open: current !== null, draft: current }
-  }, [single?.connectionId, single?.spaceKey, singleKind?.key, writeBlockOf, metas, metaKey, inline])
+    return { state: 'on', open: current !== null, draft: current, kinds, kindKey }
+  }, [single?.connectionId, single?.spaceKey, writeBlockOf, metas, metaKey, inline, laneKinds])
 
-  const openInline = useCallback(({ statusKey, columnId }: { statusKey: string; columnId: string }) => {
+  const openInline = useCallback(({ statusKey, columnId, lane = null }: { statusKey: string; columnId: string; lane?: InlineLane | null }) => {
     if (single === null) return
     const current = inlineRef.current
     if (current !== null && current.phase !== 'idle' && current.phase !== 'unknown') return
-    prepareInline()
+    const kind = laneKinds(lane).fallback
+    if (kind === null) return
+    fetchMeta({ target: single, kindKey: kind.key })
     const key = targetKey(single)
     const unknown = uncertain.current.has(key)
     setInline({
-      target: single, statusKey, columnId, text: inlineTexts.current.get(`${key}::${columnId}`) ?? '',
+      target: single, statusKey, columnId, kindKey: kind.key, parentId: lane?.parentId ?? null, childKinds: lane?.parentId == null ? null : lane.childKinds, text: inlineTexts.current.get(`${key}::${columnId}`) ?? '',
       phase: page.createBusy.has(`create:inline:${key}`) ? 'late' : unknown ? 'unknown' : 'idle', error: unknown ? UNKNOWN_CREATE : null, closeRequested: false,
     })
-  }, [single?.connectionId, single?.spaceKey, page.createBusy, prepareInline])
+  }, [single?.connectionId, single?.spaceKey, page.createBusy, laneKinds, fetchMeta])
   const setInlineText = useCallback((text: string) => setInline((current) => (current === null || current.phase !== 'idle' ? current : { ...current, text, error: null })), [])
+  /** 인라인 추가의 종류 바꾸기(C7) — 그 종류 메타를 받는다(필수 필드가 있으면 만들 때 만들기 창으로 넘어간다). */
+  const setInlineKind = useCallback((kindKey: string) => {
+    const current = inlineRef.current
+    if (current === null || current.phase !== 'idle') return
+    fetchMeta({ target: current.target, kindKey })
+    setInline({ ...current, kindKey, error: null })
+  }, [fetchMeta])
   /**
    * Esc·blur·페이지 닫힘 — 닫고 친 글은 칸마다 기억한다(R1-O). 보내는 중·확인 중이면 바로 닫지 않고 「닫기 요청」 만 남긴다 —
    * 성공하면 닫고(R3-E — 포커스 없는 빈 입력이 남지 않게), 실패면 결과를 그 자리에 보인다.
@@ -479,11 +539,11 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
   const submitInline = useCallback(async () => {
     const current = inlineRef.current
     if (current === null || current.phase !== 'idle' || current.text.trim().length === 0) return
-    const kind = defaultKind(kindsOf(current.target))
+    const kind = kindsOf(current.target).find((entry) => entry.key === current.kindKey) ?? null
     if (kind === null) return
     const meta = metaOf({ target: current.target, kindKey: kind.key })
     if (meta.state === 'loading') { setInline({ ...current, error: '만들기 정보를 받는 중… 잠시 뒤 다시 Enter' }); return }
-    if (meta.state === 'error') { prepareInline(); setInline({ ...current, error: `만들기 정보를 받지 못했습니다 — ${meta.message} (다시 Enter 로 재시도)` }); return }
+    if (meta.state === 'error') { fetchMeta({ target: current.target, kindKey: kind.key }); setInline({ ...current, error: `만들기 정보를 받지 못했습니다 — ${meta.message} (다시 Enter 로 재시도)` }); return }
     if (meta.meta.unavailable !== undefined) { setInline({ ...current, error: meta.meta.unavailable }); return }
     if (!meta.meta.statusKeys.includes(current.statusKey)) { setInline({ ...current, error: INLINE_STATUS_BLOCKED }); return }
     const long = titleTooLong(current.text)
@@ -491,15 +551,17 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     const block = writeBlockOf(current.target.connectionId)
     if (block !== null) { setInline({ ...current, error: block }); return }
     // 기본 종류에 필수 필드가 있으면 그 값으로 모달을 연다 — 빈 값을 보내지 않는다(C7).
+    // 고른 종류·부모는 그대로 넘긴다(C7·C8).
     if (meta.meta.fields.length > 0) {
-      if (openModal({ statusKey: current.statusKey, placement: 'board', title: current.text.trim() })) {
+      const parent = current.parentId === null ? null : { target: current.target, parentId: current.parentId, kindKey: kind.key, childKinds: current.childKinds }
+      if (openModal({ statusKey: current.statusKey, placement: 'board', title: current.text.trim(), kindKey: kind.key, parent })) {
         inlineTexts.current.delete(`${targetKey(current.target)}::${current.columnId}`)
         setInline(null)
       }
       return
     }
     const caps = capsOfTarget({ settings, target: current.target })
-    const call: Extract<WorkCall, { op: 'createItem' }> = { op: 'createItem', spaceKey: current.target.spaceKey, parentId: null, kindKey: kind.key, title: current.text.trim(), statusKey: current.statusKey }
+    const call: Extract<WorkCall, { op: 'createItem' }> = { op: 'createItem', spaceKey: current.target.spaceKey, parentId: current.parentId, kindKey: kind.key, title: current.text.trim(), statusKey: current.statusKey }
     if (caps?.placement.state === 'on' && meta.meta.placement === 'applies') call.placement = 'board'
     const lockKey = `create:inline:${targetKey(current.target)}`
     if (inlineSending.current.has(lockKey)) return
@@ -538,7 +600,7 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     const settled = await outcome.settled
     inlineSending.current.delete(lockKey)
     settle(settled)
-  }, [kindsOf, metaOf, writeBlockOf, openModal, settings, page, onCreated, notifyFailure, prepareInline, fetchMeta])
+  }, [kindsOf, metaOf, writeBlockOf, openModal, settings, page, onCreated, notifyFailure, fetchMeta])
 
   // --- 모달 그림 자료 ---
   const modalView = useMemo(() => {
@@ -555,7 +617,7 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     const problem = modal.phase === 'sending' ? '만드는 중…'
       : modal.phase === 'late' ? '확인 중 — 출처 답을 기다립니다'
         : modal.phase === 'unknown' ? '만들어졌는지 모릅니다 — 목록을 다시 확인하세요'
-          : block ?? submitProblem({ form: modal.form, meta })
+          : block ?? submitProblem({ form: modal.form, meta }) ?? categoryProblem({ modal, meta })
     const info = targets.find((entry) => entry.connectionId === modal.target.connectionId && entry.spaceKey === modal.target.spaceKey)
     // 이 종류에 배치가 적용되지 않으면(메타) 칩은 흐림 + 이유(R2-H). 능력이 숨김이면 그대로 숨김.
     const ignored = meta.state === 'ready' && meta.meta.placement === 'ignored' && caps !== null && caps.placement.state !== 'hidden'
@@ -566,15 +628,28 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
       const reason = kindUnavailable(metaOf({ target: modal.target, kindKey: kind.key }))
       if (reason !== null) unavailableKinds.set(kind.key, reason)
     }
-    return { kinds, unavailableKinds, statuses, meta, parents, parent, placement, problem, info, chooseTarget: space?.kind === 'all' }
+    // 부모 후보가 빈 이유(CORR-30 C11 · CORR-18 이관) — 상세 피커와 같은 문구 규칙(`emptyReason`): 고른 종류 이름과 그 종류를 받는 종류 이름.
+    const kind = kinds.find((entry) => entry.key === modal.form.kindKey)
+    const parentEmpty = kind === undefined ? '종류를 먼저 고르세요' : emptyReason({ kind, kinds })
+    // 고를 수 있는 종류 — 부모 레인에서 열었으면 그 부모가 받는 자식 종류만(C8, 인라인 `laneKinds` 와 같은 규칙).
+    const { kindKeys } = modal
+    const choosable = kindKeys === null ? kinds : kinds.filter((entry) => kindKeys.includes(entry.key))
+    return { kinds: choosable, unavailableKinds, statuses, meta, parents, parent, placement, problem, info, chooseTarget: space?.kind === 'all', parentEmpty }
   }, [modal, dataOf, metaOf, settings, writeBlockOf, targets, space])
 
   return {
     modal, modalView, targets, openModal, close, update, setKind, setTarget, toggleAnother, submit, retryMeta, blockedReason, recheck,
-    inline, inlineView, openInline, prepareInline, setInlineText, closeInline, submitInline,
+    inline, inlineView, openInline, prepareInline, setInlineText, setInlineKind, closeInline, submitInline,
     /** 시험·진단용 — 지금 초안 키(연결 · 스페이스). */
     draftKeys: () => [...drafts.current.keys()],
   }
 }
 
 export type QuickCreateModel = ReturnType<typeof useQuickCreate>
+
+/** 「전체」 분류에서 연 만들기(C9)가 그 분류 상태로 만들 수 없으면 이유 — 기본 상태로 조용히 바꿔 다른 칸에 만들지 않는다. */
+function categoryProblem({ modal, meta }: { modal: Pick<QuickCreateModal, 'category' | 'form'>; meta: CreateMetaState }): string | null {
+  if (modal.category === null || meta.state !== 'ready') return null
+  if (modal.form.statusKey !== null && meta.meta.statusKeys.includes(modal.form.statusKey)) return null
+  return `이 스페이스에서는 「${CATEGORY_LABEL[modal.category]}」 상태로 바로 만들 수 없습니다`
+}

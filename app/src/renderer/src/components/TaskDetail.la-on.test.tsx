@@ -422,6 +422,8 @@ describe('LIFE-632 C5 — 열린 본문 초안 + 결과 수용(리뷰 r2)', () =
     const issue = await openDraft(la)
     const statusKey = target === 'done' ? FIXTURE_STATUS.done : FIXTURE_STATUS.analysis
     await dragTo({ card: `LIFE-${issue.sequentialId}`, zone: `col:st:${statusKey}` })
+    // CORR-30 C12 — 완료 칸 놓기 뒤 갈래 고르기 한 단계(원 기대값 그대로)
+    if (target === 'done') { click('[data-drop-resolution] [data-menu-action="completed"]'); await settle() }
     expect(issue.statusId).toBe(statusKey)
     if (target === 'done') expect(issue.resolution).toBe('completed')
     click('[data-md-save]')
@@ -438,6 +440,8 @@ describe('LIFE-632 C5 — 열린 본문 초안 + 결과 수용(리뷰 r2)', () =
       external: () => { issue.resolution = 'cancelled'; issue.version += 1 },
     })
     await dragTo({ card: `LIFE-${issue.sequentialId}`, zone: `col:st:${FIXTURE_STATUS.done}` })
+    // CORR-30 C12 — 완료 칸 놓기 뒤 갈래 고르기 한 단계(원 기대값 그대로)
+    click('[data-drop-resolution] [data-menu-action="completed"]'); await settle()
     expect(injected()).toBe(true)
     click('[data-md-save]')
     await settle(30)

@@ -270,6 +270,10 @@ describe('C2 레인 안 빈 칸 얇게', () => {
     expect(target?.querySelector('[data-drop-gap]')).toBeNull()
     expect(columnOf({ lane: P1, column: 'st:doing' })?.hasAttribute('data-column-thin')).toBe(true)
     await release()
+    // CORR-30 C12 — 완료 칸 놓기 뒤 갈래 고르기 한 단계(원 기대값 그대로)
+    expect(writes()).toEqual([])
+    click(document.querySelector('[data-drop-resolution] [data-menu-action="completed"]'))
+    await settle()
     expect(writes()).toEqual([expect.objectContaining({ op: 'changeStatus', itemId: 'a', statusKey: 'done' })])
   })
 

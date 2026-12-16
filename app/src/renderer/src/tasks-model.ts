@@ -40,6 +40,19 @@ export const TASKS_PRESETS = ['all', 'working', 'blocked', 'week'] as const
 export type TasksPreset = (typeof TASKS_PRESETS)[number]
 export const TASKS_PRESET_LABEL: Record<TasksPreset, string> = { all: '전체', working: '작업 중', blocked: '막힘', week: '이번 주 마감' }
 
+/** 리스트 열(CORR-30 C13·C14) — 키·제목은 늘 보인다. 스페이스 열은 「전체」 에서만 그린다. */
+export const TASKS_COLUMNS = ['parent', 'space', 'status', 'priority', 'due'] as const
+export type TasksColumn = (typeof TASKS_COLUMNS)[number]
+export const TASKS_COLUMN_LABEL: Record<TasksColumn, string> = { parent: '부모', space: '스페이스', status: '상태', priority: '우선순위', due: '마감' }
+/** 열 머리로 정렬되는 열 → 정렬 값(키는 머리 「키」). */
+export const COLUMN_SORT: Partial<Record<TasksColumn, TasksSort>> = { priority: 'priority', due: 'due' }
+export type TasksSortDir = 'asc' | 'desc'
+/**
+ * 리스트 보기 설정(C13·C14) — 정렬 방향 · 끈 열. **칸이 없는 옛 설정은 이 칸이 아예 없다**(오름 · 전부 보임으로 읽는다) — 다른 칸의 읽기·왕복 모양을 바꾸지 않는다.
+ */
+export type TasksListPrefs = { sortDir: TasksSortDir; hidden: TasksColumn[] }
+export const DEFAULT_LIST_PREFS: TasksListPrefs = { sortDir: 'asc', hidden: [] }
+
 /** 스페이스 선택 — 「전체」 또는 연결 하나의 스페이스 하나. */
 export type TasksSpace = { kind: 'all' } | { kind: 'space'; connectionId: string; spaceKey: string }
 
@@ -71,6 +84,8 @@ export type TasksPrefs = {
   detailFull: boolean
   /** 열린 상세 — 페이지를 닫았다 다시 열거나 재시작해도 그 작업 상세가 열린다. */
   detail: { connectionId: string; itemId: string } | null
+  /** 리스트 정렬 방향·끈 열(CORR-30) — 없으면 `DEFAULT_LIST_PREFS`. */
+  list?: TasksListPrefs
 }
 
 export const DEFAULT_TASKS_PREFS: TasksPrefs = { space: null, view: 'board', filters: NO_FILTERS, sort: 'rank', group: 'status', swimlane: 'none', density: 'detailed', defaultPreset: 'all', detailFull: false, detail: null }
@@ -96,10 +111,25 @@ function readFilters(value: unknown): TasksFilters {
   return { kinds, priorities, blocked: value.blocked === true, working: value.working === true, dueWeek: value.dueWeek === true, parent }
 }
 
+/** 리스트 설정 칸 — 모양이 아니면 없음(기본값으로 읽힌다). 방향이 모르는 값이면 오름, 열은 아는 것만. */
+function readListPrefs(value: unknown): TasksListPrefs | undefined {
+  if (!isRecord(value)) return undefined
+  const stored: unknown[] = Array.isArray(value.hidden) ? value.hidden : []
+  const hidden = TASKS_COLUMNS.filter((column) => stored.includes(column))
+  return { sortDir: value.sortDir === 'desc' ? 'desc' : 'asc', hidden }
+}
+
+/** 리스트 설정 — 칸이 없으면 기본값. */
+export function listPrefsOf(prefs: Pick<TasksPrefs, 'list'>): TasksListPrefs {
+  return prefs.list ?? DEFAULT_LIST_PREFS
+}
+
 /** 저장된 칸을 모양을 확인하며 읽는다 — 칸마다 따로 기본값으로 떨어진다(손상된 칸 하나가 다른 칸을 버리지 않게, LIFE-470 K9ⓓ 선례). */
 export function readTasksPrefs(value: unknown): TasksPrefs {
   if (!isRecord(value)) return DEFAULT_TASKS_PREFS
+  const list = readListPrefs(value.list)
   return {
+    ...(list === undefined ? {} : { list }),
     space: readSpace(value.space),
     view: pick(TASKS_VIEWS, value.view, DEFAULT_TASKS_PREFS.view),
     filters: readFilters(value.filters),
@@ -577,22 +607,38 @@ const PRIORITY_RANK: Record<WorkPriority, number> = { highest: 0, high: 1, mediu
 export const PRIORITY_LABEL: Record<WorkPriority, string> = { highest: '가장 높음', high: '높음', medium: '보통', low: '낮음', lowest: '가장 낮음' }
 export const PRIORITY_GLYPH: Record<WorkPriority, string | null> = { highest: '⇈', high: '↑', medium: null, low: '↓', lowest: '⇊' }
 
-export function sortRows({ rows, sort }: { rows: TasksRow[]; sort: TasksSort }): TasksRow[] {
+/**
+ * `dir`(CORR-30 C13) — 내림이면 그 열 값의 순서만 뒤집는다. 값이 없는 행(우선순위·마감 없음)은 방향과 무관하게 끝, 같은 값은 순서 값(rank) 그대로.
+ * 기본 순서(`rank`)는 방향이 없다.
+ */
+export function sortRows({ rows, sort, dir = 'asc' }: { rows: TasksRow[]; sort: TasksSort; dir?: TasksSortDir }): TasksRow[] {
   const list = [...rows]
+  const sign = dir === 'desc' ? -1 : 1
+  /** 값 비교 — 둘 다 값이 있으면 방향대로, 한쪽만 없으면 없는 쪽이 뒤. */
+  const byValue = (a: number | null, b: number | null): number => (a === null || b === null ? (a === null ? 1 : 0) - (b === null ? 1 : 0) : sign * (a - b))
   switch (sort) {
     case 'rank':
       return list.sort(byRank)
     case 'priority':
-      return list.sort((a, b) => (a.item.priority === null ? 9 : PRIORITY_RANK[a.item.priority]) - (b.item.priority === null ? 9 : PRIORITY_RANK[b.item.priority]) || byRank(a, b))
+      return list.sort((a, b) => byValue(a.item.priority === null ? null : PRIORITY_RANK[a.item.priority], b.item.priority === null ? null : PRIORITY_RANK[b.item.priority]) || byRank(a, b))
     case 'due':
-      return list.sort((a, b) => (a.item.dueAt === null ? Infinity : Date.parse(a.item.dueAt)) - (b.item.dueAt === null ? Infinity : Date.parse(b.item.dueAt)) || byRank(a, b))
+      return list.sort((a, b) => byValue(a.item.dueAt === null ? null : Date.parse(a.item.dueAt), b.item.dueAt === null ? null : Date.parse(b.item.dueAt)) || byRank(a, b))
     case 'key':
-      return list.sort((a, b) => a.item.key.localeCompare(b.item.key, undefined, { numeric: true }))
+      return list.sort((a, b) => sign * a.item.key.localeCompare(b.item.key, undefined, { numeric: true }))
   }
 }
 
+/** 그룹이 무엇으로 묶였나(CORR-30 C10) — 그룹 끝 「+ 추가」 가 새 작업을 그 그룹 값으로 채운다. `unmapped`(칸 없는 상태)는 채울 값이 없다. */
+export type GroupSeed =
+  | { kind: 'status'; statusKey: string }
+  | { kind: 'category'; category: WorkCategory }
+  | { kind: 'priority'; priority: WorkPriority | null }
+  | { kind: 'parent'; lane: ParentLane }
+  | { kind: 'none' }
+  | { kind: 'unmapped' }
+
 /** `lane` = 그룹 「부모」 의 머리(부모 칩·진행, LIFE-745). 다른 그룹에는 없다. */
-export type ListGroup = { id: string; label: string; rows: TasksRow[]; lane?: ParentLane }
+export type ListGroup = { id: string; label: string; rows: TasksRow[]; lane?: ParentLane; seed: GroupSeed }
 
 /**
  * 그룹 — **받아 둔 행 기준**(C9). 단일 스페이스의 「상태」 는 워크플로 순서대로 상태마다, 「전체」 는 분류마다. 빈 그룹은 그리지 않는다.
@@ -600,23 +646,23 @@ export type ListGroup = { id: string; label: string; rows: TasksRow[]; lane?: Pa
 export function groupRows({ rows, group, statuses, all, parentOf = () => null }: { rows: TasksRow[]; group: TasksGroup; statuses: WorkStatus[]; all: boolean; parentOf?: (row: TasksRow) => ParentInfo | null }): ListGroup[] {
   switch (group) {
     case 'parent':
-      return parentLanes({ rows, parentOf }).map((lane) => ({ id: `parent:${lane.id}`, label: lane.parent === null ? '부모 없음' : parentLabel(lane.parent), rows: lane.rows, lane }))
+      return parentLanes({ rows, parentOf }).map((lane) => ({ id: `parent:${lane.id}`, label: lane.parent === null ? '부모 없음' : parentLabel(lane.parent), rows: lane.rows, lane, seed: { kind: 'parent', lane } }))
     case 'none':
-      return rows.length === 0 ? [] : [{ id: 'all', label: '전체', rows }]
+      return rows.length === 0 ? [] : [{ id: 'all', label: '전체', rows, seed: { kind: 'none' } }]
     case 'priority': {
       const keys: (WorkPriority | null)[] = [...WORK_PRIORITIES, null]
       return keys
-        .map((priority) => ({ id: `prio:${priority ?? 'none'}`, label: priority === null ? '우선순위 없음' : PRIORITY_LABEL[priority], rows: rows.filter((row) => row.item.priority === priority) }))
+        .map((priority): ListGroup => ({ id: `prio:${priority ?? 'none'}`, label: priority === null ? '우선순위 없음' : PRIORITY_LABEL[priority], rows: rows.filter((row) => row.item.priority === priority), seed: { kind: 'priority', priority } }))
         .filter((entry) => entry.rows.length > 0)
     }
     case 'status': {
       if (all) {
-        return CATEGORIES.map((category) => ({ id: `cat:${category}`, label: CATEGORY_LABEL[category], rows: rows.filter((row) => (row.status?.category ?? row.item.category) === category) })).filter((entry) => entry.rows.length > 0)
+        return CATEGORIES.map((category): ListGroup => ({ id: `cat:${category}`, label: CATEGORY_LABEL[category], rows: rows.filter((row) => (row.status?.category ?? row.item.category) === category), seed: { kind: 'category', category } })).filter((entry) => entry.rows.length > 0)
       }
       const ordered = [...statuses].sort((a, b) => a.order - b.order)
       const known = new Set(ordered.map((status) => status.key))
-      const groups = ordered.map((status) => ({ id: `st:${status.key}`, label: status.label, rows: rows.filter((row) => row.item.statusKey === status.key) }))
-      groups.push({ id: 'st:__unmapped', label: '보드에 칸이 없는 상태', rows: rows.filter((row) => !known.has(row.item.statusKey)) })
+      const groups = ordered.map((status): ListGroup => ({ id: `st:${status.key}`, label: status.label, rows: rows.filter((row) => row.item.statusKey === status.key), seed: { kind: 'status', statusKey: status.key } }))
+      groups.push({ id: 'st:__unmapped', label: '보드에 칸이 없는 상태', rows: rows.filter((row) => !known.has(row.item.statusKey)), seed: { kind: 'unmapped' } })
       return groups.filter((entry) => entry.rows.length > 0)
     }
   }

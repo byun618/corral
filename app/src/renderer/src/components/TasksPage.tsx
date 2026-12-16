@@ -302,12 +302,11 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   useEffect(() => {
     if (focus == null) return
     // 사용자 조작이다 — 본문 초안이 바뀐 상세면 먼저 묻는다(C7, r1 D).
-    if (focus.itemId !== null) { const uid = itemUid({ connectionId: focus.connectionId, itemId: focus.itemId }); leaveDetail(() => openDetail(uid)); return }
+    if (focus.itemId !== null) { focusRef.current(itemUid({ connectionId: focus.connectionId, itemId: focus.itemId })); return }
     let live = true
     void window.corral.workRequest({ requestId: `focus-${focus.seq}-${Date.now()}`, connectionId: focus.connectionId, call: { op: 'findByKey', key: focus.key } }).then((response) => {
       if (!live || !response.ok || response.result.op !== 'findByKey' || response.result.item === null) return
-      const uid = itemUid({ connectionId: focus.connectionId, itemId: response.result.item.id })
-      leaveRef.current(() => openDetail(uid))
+      focusRef.current(itemUid({ connectionId: focus.connectionId, itemId: response.result.item.id }))
     })
     return () => { live = false }
   }, [focusSeq])
@@ -421,6 +420,13 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   }), [rows, fetchedParents, load.data, setSelectedId])
   const leaveRef = useRef(leaveDetail)
   leaveRef.current = leaveDetail
+  /** 사이드바 작업 줄 진입 — 지금 보는 작업이면 확인 없이 패널만 보인다(r2 R2-C), 다른 작업이면 초안 확인(C7). */
+  const focusDetail = (uid: string): void => {
+    if (uid === selectedId) openDetail(uid)
+    else leaveDetail(() => openDetail(uid))
+  }
+  const focusRef = useRef(focusDetail)
+  focusRef.current = focusDetail
   const parentChoices = useMemo(() => parentOptions({ rows, fetched: fetchedParents }), [rows, fetchedParents])
 
   // --- 끌기 (C7·C8) ---

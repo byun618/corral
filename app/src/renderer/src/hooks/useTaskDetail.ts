@@ -10,7 +10,7 @@
 //   막힘(`blocked`)도 없으면 base 가 새 판이 된 뒤 줄의 맨 앞을 보낸다(들어온 순서). 보내기 직전 그 값이 base 와 같으면 보내지 않는다(S4).
 //   앞 쓰기가 실패하면(상세 쓰기의 실패·보드 쓰기 실패 `failedWrite`·적용됐을 수 있음 `unsureWrite`) 줄을 비우고 그 칸들에 「보내지 않았습니다」(S2).
 //   상세가 보낸 쓰기는 30초 늦음이어도 늦은 확정까지 앞 쓰기다(S3 — 모든 출처, r1 A). 늦은 확정이 실패면 S2.
-//   회차가 바뀌거나 상세가 닫히면(패널 숨김 포함) 줄은 조용히 버린다(S5 — `left`, r1 B). 연결 쓰기 막힘(끊김·권한)이 켜지면 줄을 비우고 그 칸에 알린다(r1 G). 상세 읽기 중·연결 끊김·미확인(`blocked`)에는 줄 서지 않고 지금처럼 막는다(S7).
+//   회차가 바뀌면 줄은 조용히 버린다(S5 — `left`). 상세가 닫히면(패널 숨김 포함) 사유 있는 `dropped` 로 버린다(r1 B·r2 R2-A — 닫힘은 회차를 안 올린다). 연결 쓰기 막힘(끊김·권한)이 켜지면 줄을 비우고 그 칸에 알린다(r1 G). 상세 읽기 중·연결 끊김·미확인(`blocked`)에는 줄 서지 않고 지금처럼 막는다(S7).
 //   화면은 칸별 상태(`slots` — 저장 중·대기·보내지 않음)를 그 칸에 그린다. 앞 쓰기 중에도 입력·메뉴 열기는 막히지 않는다(S8).
 // - **편집 기준(basis)**: 초안(본문 편집기·제목)은 편집을 시작한 때의 base 를 기준으로 그 판으로 저장한다 — 다른 곳의 변경이 보여도 조용히 오르지 않는다(R3-A, C8).
 //   오르는 것은 셋뿐: 읽기 값과 칸이 하나도 다르지 않을 때(판만 오름) · 내 쓰기가 기준의 판을 실어 보내 성공했을 때(그 결과로) ·
@@ -73,6 +73,8 @@ export type SlotState = { state: 'saving' } | { state: 'waiting' } | { state: 'd
 
 /** 줄에 섰다가 앞 쓰기가 실패해 버린 쓰기의 칸 문구(S2). */
 export const QUEUE_DROPPED = '앞 변경이 실패해 보내지 않았습니다 — 다시 고르세요.'
+/** 줄에 선 채 상세를 닫아 버린 쓰기의 칸 문구(r2 R2-A). */
+export const QUEUE_CLOSED = '상세를 닫아 보내지 않았습니다 — 다시 고르세요.'
 /** 줄에 선 동안 연결 쓰기가 막혀 버린 쓰기의 칸 문구(r1 G). */
 export const QUEUE_OFFLINE = '연결이 막혀 보내지 않았습니다'
 
@@ -616,8 +618,9 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     dropQueue(null)
     setSlots(new Map())
   }, [session])
-  // 상세가 닫히면(패널 숨김 포함 — 선택은 남는다) 줄은 조용히 버린다(S5 「닫힘」, r1 B). 이미 보낸 쓰기는 그대로 확정된다.
-  useEffect(() => { if (!open) dropQueue(null) }, [open])
+  // 상세가 닫히면(패널 숨김 포함 — 선택은 남는다) 줄은 버린다(S5 「닫힘」, r1 B). 이미 보낸 쓰기는 그대로 확정된다.
+  // 닫힘은 회차를 올리지 않으므로 조용한 `left` 가 아니라 사유 있는 `dropped` — 같은 작업을 다시 열면 호출부(본문·코멘트·연결·자식)가 입력을 풀고 사유를 보인다(r2 R2-A).
+  useEffect(() => { if (!open) dropQueue(QUEUE_CLOSED) }, [open])
   // 연결 쓰기 막힘(끊김·권한·인증)이 켜지면 줄은 나갈 수 없다 — 비우고 그 칸에 알린다(r1 G). 읽기 중 막힘은 곧 풀리므로 줄을 둔다.
   const connectionBlock = writeBlock(connection?.status ?? null)?.reason ?? null
   useEffect(() => { if (connectionBlock !== null) dropQueue(`${QUEUE_OFFLINE} — ${connectionBlock}`) }, [connectionBlock])

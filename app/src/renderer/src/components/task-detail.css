@@ -241,7 +241,7 @@
 .issue-parent-value-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .issue-parent-value .issue-row-key { flex: 0 0 auto; }
 .issue-link-btn.is-disabled { opacity: .4; cursor: not-allowed; }
-.work-parent-picker { top: 28px; left: 0; width: 300px; max-width: min(100%, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 4px; }
+.tasks-menu.work-parent-picker { top: 28px; left: 0; width: 300px; min-width: 0; max-width: min(100%, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 4px; }
 .work-parent-search { width: 100%; }
 .work-parent-list { max-height: 260px; overflow: auto; display: flex; flex-direction: column; }
 .work-parent-list .tasks-menu-row { min-width: 0; }

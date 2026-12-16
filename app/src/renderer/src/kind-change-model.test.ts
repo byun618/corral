@@ -27,7 +27,7 @@ describe('kindOptions (C13)', () => {
       children: [{ key: 'DEMO-3', kind: kind('task') }, { key: 'DEMO-4', kind: kind('bug') }],
     })
     expect(options.map((option) => [option.kind.key, option.blocked])).toEqual([
-      ['epic', '부모 DEMO-1(에픽)가 에픽 를 받지 않음'],
+      ['epic', '부모 DEMO-1(에픽) 아래에 둘 수 없음'],
       ['checkpoint', null],
       ['task', '받을 수 없는 자식: DEMO-3, DEMO-4'],
       ['bug', '받을 수 없는 자식: DEMO-4'],

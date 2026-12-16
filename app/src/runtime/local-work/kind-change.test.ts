@@ -128,7 +128,7 @@ describe('종류 바꾸기 — 거절은 저장 0 (C3)', () => {
     const task = create({ store, spaceKey, kindKey: 'task', parentId: checkpoint.id })
     const before = get({ store, itemId: task.id })
     const changes = changeCount({ db })
-    expect(changeKind({ store, itemId: task.id, kindKey: 'epic' })).toMatchObject({ ok: false, error: { kind: 'rejected', message: `부모 ${checkpoint.key}(체크포인트) 아래에는 에픽 를 둘 수 없습니다 — 먼저 부모를 떼거나 바꾼 뒤 종류를 바꾸세요.` } })
+    expect(changeKind({ store, itemId: task.id, kindKey: 'epic' })).toMatchObject({ ok: false, error: { kind: 'rejected', message: `「에픽」 종류는 부모 ${checkpoint.key}(체크포인트) 아래에 둘 수 없습니다 — 먼저 부모를 떼거나 바꾼 뒤 종류를 바꾸세요.` } })
     expectUntouched({ store, db, before, changes })
   })
 
@@ -140,7 +140,7 @@ describe('종류 바꾸기 — 거절은 저장 0 (C3)', () => {
     const bug = create({ store, spaceKey, kindKey: 'bug', parentId: checkpoint.id })
     const before = get({ store, itemId: checkpoint.id })
     const changes = changeCount({ db })
-    expect(changeKind({ store, itemId: checkpoint.id, kindKey: 'task' })).toMatchObject({ ok: false, error: { kind: 'rejected', message: `작업 아래에 둘 수 없는 자식이 있습니다: ${task.key}, ${bug.key} — 먼저 그 자식의 부모를 바꾸세요.` } })
+    expect(changeKind({ store, itemId: checkpoint.id, kindKey: 'task' })).toMatchObject({ ok: false, error: { kind: 'rejected', message: `「작업」 종류 아래에 둘 수 없는 자식이 있습니다: ${task.key}, ${bug.key} — 먼저 그 자식의 부모를 바꾸세요.` } })
     expectUntouched({ store, db, before, changes })
   })
 
@@ -154,7 +154,7 @@ describe('종류 바꾸기 — 거절은 저장 0 (C3)', () => {
     expect(listed.ok && listed.result.op === 'listChildren' ? listed.result.items : null).toEqual([])
     const before = get({ store, itemId: checkpoint.id })
     const changes = changeCount({ db })
-    expect(changeKind({ store, itemId: checkpoint.id, kindKey: 'task' })).toMatchObject({ ok: false, error: { kind: 'rejected', message: `작업 아래에 둘 수 없는 자식이 있습니다: ${task.key} — 먼저 그 자식의 부모를 바꾸세요.` } })
+    expect(changeKind({ store, itemId: checkpoint.id, kindKey: 'task' })).toMatchObject({ ok: false, error: { kind: 'rejected', message: `「작업」 종류 아래에 둘 수 없는 자식이 있습니다: ${task.key} — 먼저 그 자식의 부모를 바꾸세요.` } })
     expectUntouched({ store, db, before, changes })
   })
 

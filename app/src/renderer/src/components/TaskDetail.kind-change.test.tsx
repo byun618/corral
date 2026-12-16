@@ -22,6 +22,7 @@ import { WorkSourceRegistry } from '../../../main/work/source.js'
 import { CredentialVault } from '../../../main/work/vault.js'
 import { FakeCipher, MemoryStore } from '../../../main/work/test-kit.js'
 import { TasksPageInPanel } from './TasksPage.harness.js'
+import type { TasksFocus } from './TasksPage.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -50,7 +51,7 @@ const settle = async (rounds = 8): Promise<void> => {
  * DEMO-1 epic ─ DEMO-2 checkpoint ─ DEMO-3 task
  * DEMO-4 task(부모·자식 없음) · DEMO-5 checkpoint ─ DEMO-6 task(보관됨)
  */
-function seed(file: string): string {
+function seed(file: string): { demo: string; alt: string } {
   const opened = openLocalDb({ file })
   try {
     const store = new LocalWorkStore({ db: opened.db, deviceId: opened.deviceId })
@@ -68,18 +69,23 @@ function seed(file: string): string {
     const lone = create('checkpoint', null)
     const archived = create('task', lone)
     if (!store.answer({ call: { op: 'archiveItem', itemId: archived }, writeId: null }).ok) throw new Error('archive')
-    return inserted.space.key
+    // 목록을 받지 않은 상세(리뷰 r1 D)용 — 화면은 ALT 스페이스를 열고 DEMO 작업을 사이드바 줄로 연다.
+    const alt = store.insertSpace({ prefix: 'ALT', name: 'Alt' })
+    if (!alt.ok) throw new Error(alt.error.message)
+    if (!store.answer({ call: { op: 'createItem', spaceKey: alt.space.key, parentId: null, kindKey: 'task', title: 'alt item' }, writeId: null }).ok) throw new Error('seed alt')
+    return { demo: inserted.space.key, alt: alt.space.key }
   } finally {
     opened.db.close()
   }
 }
 
-type LocalRig = { calls: WorkCall[]; send: (call: WorkCall) => Promise<WorkResponse>; hold: (match: (call: WorkCall) => boolean) => { release: () => Promise<void> } }
+type LocalRig = { calls: WorkCall[]; connectionId: string; focus: (value: TasksFocus) => void; send: (call: WorkCall) => Promise<WorkResponse>; hold: (match: (call: WorkCall) => boolean) => { release: () => Promise<void> } }
 
-async function localRig(): Promise<LocalRig> {
+async function localRig({ openSpace = 'demo' }: { openSpace?: 'demo' | 'alt' } = {}): Promise<LocalRig> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kcd-'))
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
-  const spaceKey = seed(path.join(dir, LOCAL_DB_FILE))
+  const seeded = seed(path.join(dir, LOCAL_DB_FILE))
+  const spaceKey = seeded[openSpace]
   const env = { socket: process.env.CORRAL_RUNTIME_SOCKET, session: process.env.CORRAL_SESSION, backend: process.env.CORRAL_BACKEND_SOCKET, registry: process.env.CORRAL_REGISTRY }
   delete process.env.CORRAL_RUNTIME_SOCKET
   delete process.env.CORRAL_SESSION
@@ -114,10 +120,13 @@ async function localRig(): Promise<LocalRig> {
     },
     workActivity: async (query: unknown) => harness.service.activity(query),
   })
-  act(() => root.render(createElement('div', null, createElement(TasksPageInPanel, { open: true, repos: [], activeRepoRoot: null, shortcut: '⌘I', yieldKeys: false, onClose: () => {}, onOpenSettings: () => {}, onOpenWorktree: () => {} }), createElement(Toaster))))
+  const page = (focus: TasksFocus | null): React.ReactElement => createElement('div', null, createElement(TasksPageInPanel, { open: true, repos: [], activeRepoRoot: null, shortcut: '⌘I', yieldKeys: false, onClose: () => {}, onOpenSettings: () => {}, onOpenWorktree: () => {}, focus }), createElement(Toaster))
+  act(() => root.render(page(null)))
   await settle(24)
   return {
     calls,
+    connectionId,
+    focus: (value) => { act(() => root.render(page(value))) },
     send: (call) => harness.service.request({ requestId: `outside-${++seq}`, connectionId, call }),
     hold: (match) => {
       let release: () => void = () => {}
@@ -196,7 +205,7 @@ describe('종류 칸 — 바꾸기 (C10)', () => {
     await openCard('DEMO-2')
     click('[data-kind-change]')
     expect(options()).toEqual([
-      { key: 'epic', blocked: '부모 DEMO-1(에픽)가 에픽 를 받지 않음', current: false },
+      { key: 'epic', blocked: '부모 DEMO-1(에픽) 아래에 둘 수 없음', current: false },
       { key: 'checkpoint', blocked: null, current: true },
       { key: 'task', blocked: '받을 수 없는 자식: DEMO-3', current: false },
       { key: 'bug', blocked: null, current: false },
@@ -252,6 +261,30 @@ describe('종류 칸 — 바꾸기 (C10)', () => {
     expect(kindWrites(r.calls)).toHaveLength(1)
     expect(sideKind()).toBe('bug')
     expect(q('[data-issue-conflict]')).toBeNull()
+  }, 60_000)
+})
+
+describe('목록을 받지 않은 상세 — 부모 종류는 부모 경로에서 (리뷰 r1 D)', () => {
+  it('다른 스페이스를 연 채 사이드바 줄로 DEMO-2 를 열어도 부모(에픽)가 받지 않는 후보를 흐린다 · 부모 칸은 그대로', async () => {
+    const r = await localRig({ openSpace: 'alt' })
+    const found = await r.send({ op: 'findByKey', key: 'DEMO-2' })
+    const itemId = found.ok && found.result.op === 'findByKey' ? found.result.item?.id ?? null : null
+    if (itemId === null) throw new Error('DEMO-2')
+    expect(q('[data-tasks-board] [data-issue-card="DEMO-2"]')).toBeNull()
+    r.focus({ seq: 1, connectionId: r.connectionId, itemId, key: 'DEMO-2' })
+    await settle(24)
+    expect(q('[data-issue-detail="DEMO-2"]')).not.toBeNull()
+    expect(el('[data-side-row="parent"] [data-parent-value]').getAttribute('data-parent-value')).toBe('DEMO-1')
+    click('[data-kind-change]')
+    expect(options()).toEqual([
+      { key: 'epic', blocked: '부모 DEMO-1(에픽) 아래에 둘 수 없음', current: false },
+      { key: 'checkpoint', blocked: null, current: true },
+      { key: 'task', blocked: '받을 수 없는 자식: DEMO-3', current: false },
+      { key: 'bug', blocked: null, current: false },
+    ])
+    click('[data-kind-option="epic"]')
+    await settle()
+    expect(kindWrites(r.calls)).toEqual([])
   }, 60_000)
 })
 

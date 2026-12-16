@@ -419,7 +419,7 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       const start = await getItem(child.id)
       // 같은 종류 — 성공, 판 그대로.
       const same = await okResult({ op: 'changeKind', itemId: child.id, kindKey: start.kind.key, ifVersion: null })
-      if (same.op === 'changeKind') expect(same.item).toMatchObject({ kind: { key: start.kind.key }, version: start.version })
+      if (same.op === 'changeKind') expect(same).toMatchObject({ changed: false, item: { kind: { key: start.kind.key }, version: start.version } })
       // 부모가 받지 않는 종류 — 거절, 판 그대로.
       const refusedKind = listed.kinds.find((kind) => !parentKind.childKinds.includes(kind.key))
       if (refusedKind !== undefined) {
@@ -432,7 +432,7 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       const other = listed.kinds.find((kind) => kind.key !== start.kind.key && parentKind.childKinds.includes(kind.key) && kids.every((kid) => kind.childKinds.includes(kid.kind.key)))
       if (other === undefined) throw new Error('바꿀 수 있는 다른 종류가 없다 — 픽스처를 확인')
       const changed = await okResult({ op: 'changeKind', itemId: child.id, kindKey: other.key, ifVersion: start.version })
-      if (changed.op === 'changeKind') expect(changed.item).toMatchObject({ id: child.id, key: start.key, parentId: start.parentId, kind: { key: other.key } })
+      if (changed.op === 'changeKind') expect(changed).toMatchObject({ changed: true, item: { id: child.id, key: start.key, parentId: start.parentId, kind: { key: other.key } } })
       expect((await getItem(child.id)).kind.key).toBe(other.key)
       await okResult({ op: 'changeKind', itemId: child.id, kindKey: start.kind.key, ifVersion: null })
       expect((await getItem(child.id)).kind.key).toBe(start.kind.key)
@@ -498,6 +498,7 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       if (capabilities.conflictCheck.state !== 'on') {
         await expectClosed({ capability: capabilities.conflictCheck, call: { op: 'changeStatus', itemId: item.id, statusKey: item.statusKey, ifVersion: 'stale' } })
         if (capabilities.parentChange.state === 'on' && child !== undefined) await expectClosed({ capability: capabilities.conflictCheck, call: { op: 'setParent', itemId: child.id, spaceKey: space.key, parentId: null, ifVersion: 'stale' } })
+        if (capabilities.kindChange.state === 'on' && child !== undefined) await expectClosed({ capability: capabilities.conflictCheck, call: { op: 'changeKind', itemId: child.id, kindKey: child.kind.key, ifVersion: 'stale' } })
         return
       }
       // F7 — 쓰기가 없는 같은 상태 요청도 낡은 판이면 성공으로 지나가지 않는다. 맞는 판이면 그대로 성공.
@@ -514,6 +515,14 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
         expect(stale).toMatchObject({ ok: false, error: { kind: 'conflict' } })
         if (!stale.ok) expect(stale.error.conflict?.current).toMatchObject({ id: child.id, parentId: fresh.parentId, version: fresh.version })
         expect((await getItem(child.id)).parentId).toBe(fresh.parentId)
+      }
+      // 종류 바꾸기(CORR-19 · 리뷰 r1 E) — 같은 종류 요청도 낡은 판이면 conflict(저장 0).
+      if (capabilities.kindChange.state === 'on' && child !== undefined) {
+        const fresh = await getItem(child.id)
+        const stale = await send({ op: 'changeKind', itemId: child.id, kindKey: fresh.kind.key, ifVersion: `${fresh.version}-old` })
+        expect(stale).toMatchObject({ ok: false, error: { kind: 'conflict' } })
+        if (!stale.ok) expect(stale.error.conflict?.current).toMatchObject({ id: child.id, kind: { key: fresh.kind.key }, version: fresh.version })
+        expect((await getItem(child.id)).version).toBe(fresh.version)
       }
     })
 
@@ -589,6 +598,7 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
           if (other !== undefined) writes.push({ call: { op: 'reorder', itemId: item.id, afterId: other.id }, itemId: item.id })
         }
         if (capabilities.parentChange.state === 'on' && child !== undefined) writes.push({ call: { op: 'setParent', itemId: child.id, spaceKey: space.key, parentId: child.parentId, ifVersion: null }, itemId: child.id })
+        if (capabilities.kindChange.state === 'on' && child !== undefined) writes.push({ call: { op: 'changeKind', itemId: child.id, kindKey: child.kind.key, ifVersion: null }, itemId: child.id })
         for (const write of writes) await expectCanonical(write)
         // 완료 갈래 전이(R1-B) — 완료 바로 앞까지 간 뒤 완료로(갈래 능력이 켜졌으면 「취소함」 을 실어). 결과 본문·연결 = 직후 단건.
         const done = statuses.find((status) => status.category === 'done')

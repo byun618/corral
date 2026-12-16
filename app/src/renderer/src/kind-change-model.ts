@@ -26,7 +26,7 @@ export function kindOptions({ item, kinds, parent, children }: {
 }
 
 function blockedReason({ kind, parent, parentKind, children }: { kind: WorkKind; parent: KindParent | null; parentKind: WorkKind | null; children: Pick<WorkItem, 'key' | 'kind'>[] | null }): string | null {
-  if (parent !== null && parentKind !== null && !parentKind.childKinds.includes(kind.key)) return `부모 ${parent.key}(${parentKind.label})가 ${kind.label} 를 받지 않음`
+  if (parent !== null && parentKind !== null && !parentKind.childKinds.includes(kind.key)) return `부모 ${parent.key}(${parentKind.label}) 아래에 둘 수 없음`
   const refused = (children ?? []).filter((child) => !kind.childKinds.includes(child.kind.key)).map((child) => child.key)
   return refused.length === 0 ? null : `받을 수 없는 자식: ${refused.join(', ')}`
 }

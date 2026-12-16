@@ -1024,10 +1024,14 @@ function checkWriteShape(outcome: WorkOutcome): WorkOutcome {
   if (!outcome.ok) return outcome
   const { result } = outcome
   switch (result.op) {
+    case 'changeKind':
+      // 저장 여부 칸(리뷰 r1 A)이 없거나 글이 아니면 활동을 정할 수 없다 — 단건 모양 어긋남과 같이 다룬다.
+      if (typeof Reflect.get(result, 'changed') !== 'boolean') return { ok: false, error: { ...workError({ kind: 'invalid_response', message: '적용됐는지 모릅니다 — 출처의 종류 바꾸기 결과에 저장 여부(changed)가 없습니다. 다시 보내지 말고 새로 읽으세요.' }), maybeApplied: true } }
+      if (result.item.relations !== null) return outcome
+      return { ok: false, error: { ...workError({ kind: 'invalid_response', message: '적용됐는지 모릅니다 — 출처의 결과가 단건 모양이 아닙니다(본문·연결을 싣지 않음). 다시 보내지 말고 새로 읽으세요.' }), maybeApplied: true } }
     case 'changeStatus':
     case 'setPlacement':
     case 'setParent':
-    case 'changeKind':
     case 'reorder':
     case 'updateItem':
     case 'createItem':
@@ -1071,11 +1075,9 @@ export function changesOf({ call, result, statusLabel, seen }: {
       return [{ itemId: call.itemId, change: { field: 'placement', to: call.placement } }]
     case 'setParent':
       return [{ itemId: call.itemId, change: { field: 'parent', parentId: call.parentId } }]
-    case 'changeKind': {
-      // 같은 종류(저장 0)는 남기지 않는다 — 쓰기 전에 본 종류가 이미 그 종류면(CORR-19 C4).
-      if (result.op !== 'changeKind' || seen(call.itemId)?.kind.key === call.kindKey) return []
-      return [{ itemId: call.itemId, change: { field: 'kind', kindKey: result.item.kind.key, kindLabel: result.item.kind.label } }]
-    }
+    case 'changeKind':
+      // 출처가 실제로 바꿨을 때만(CORR-19 C4·C5 · 리뷰 r1 A) — 같은 종류(저장 0)는 화면이 본 값이 없거나 낡아도 남기지 않는다.
+      return result.op === 'changeKind' && result.changed ? [{ itemId: call.itemId, change: { field: 'kind', kindKey: result.item.kind.key, kindLabel: result.item.kind.label } }] : []
     case 'addRelation':
       return result.op === 'addRelation' ? [{ itemId: call.itemId, change: { field: 'relation', action: 'add', kind: result.relation.kind, otherKey: result.relation.other.key } }] : []
     case 'removeRelation': {

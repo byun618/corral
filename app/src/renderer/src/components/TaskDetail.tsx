@@ -882,11 +882,14 @@ function KindField({ detail, item, menu, setMenu, writable }: { detail: TaskDeta
   useEffect(() => { setError(null) }, [detail.uid])
   const reason = capability.state === 'disabled' ? capability.reason : null
   const kinds = detail.kinds ?? detail.spaceData?.kinds ?? []
-  const parentRow = item.parentId === null ? null : (detail.spaceData?.items ?? []).find((entry) => entry.id === item.parentId) ?? null
+  // 부모 종류 — 받아 둔 목록에 있으면 그것, 없으면 부모 경로(단건으로 읽은 사슬)에서. 목록 없이 연 상세도 흐린다(리뷰 r1 D).
+  const listedParent = item.parentId === null ? null : (detail.spaceData?.items ?? []).find((entry) => entry.id === item.parentId) ?? null
+  const chainParent = item.parentId === null ? null : detail.parents.find((entry) => entry.id === item.parentId) ?? null
+  const parentRow = listedParent !== null ? { key: listedParent.key, kindKey: listedParent.kind.key } : chainParent === null ? null : { key: chainParent.key, kindKey: chainParent.kindKey }
   const options = kindOptions({
     item,
     kinds,
-    parent: parentRow === null ? null : { key: parentRow.key, kindKey: parentRow.kind.key },
+    parent: parentRow,
     children: detail.children.state === 'ready' ? detail.children.value : null,
   })
 

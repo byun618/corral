@@ -56,7 +56,8 @@ export type Loaded<T> = { state: 'loading' } | { state: 'ready'; value: T } | { 
 
 export type DetailConflict = { call: WorkCall; current: WorkItem; by: string | null; fields: ConflictField[]; at: number }
 
-export type ParentRef = { id: string; key: string; title: string }
+/** 부모 경로 한 칸 — `kindKey` 는 종류 칸의 「부모가 받지 않음」 흐림이 목록 없이도 부모 종류를 알게 한다(CORR-19). */
+export type ParentRef = { id: string; key: string; title: string; kindKey: string }
 
 /**
  * 확정된 쓰기 결과 — 즉시든 늦게든 같은 모양. `left` = 요청을 시작한 열기 회차를 떠났거나 줄에서 같은 칸의 나중 값에 밀렸다(부르는 쪽은 아무것도 하지 않는다).
@@ -606,7 +607,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
         parent = response !== null && response.ok && response.result.op === 'getItem' ? response.result.item : null
       }
       if (parent === null) break
-      chain.push({ id: parent.id, key: parent.key, title: parent.title })
+      chain.push({ id: parent.id, key: parent.key, title: parent.title, kindKey: parent.kind.key })
       parentId = parent.parentId
     }
     if (alive(origin.session)) setParents(chain)
@@ -969,9 +970,12 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       if (current !== null && sameAsBase({ call: entry.spec.call, base: current })) {
         putSlot({ slot: entry.slot, value: null })
         setQueueSeen((value) => value + 1)
-        entry.resolve(entry.spec.call.op === 'updateItem' || entry.spec.call.op === 'changeStatus' || entry.spec.call.op === 'setPlacement' || entry.spec.call.op === 'setParent' || entry.spec.call.op === 'changeKind'
-          ? { kind: 'ok', result: { op: entry.spec.call.op, item: current } }
-          : { kind: 'left' })
+        const op = entry.spec.call.op
+        entry.resolve(op === 'changeKind'
+          ? { kind: 'ok', result: { op, item: current, changed: false } }
+          : op === 'updateItem' || op === 'changeStatus' || op === 'setPlacement' || op === 'setParent'
+            ? { kind: 'ok', result: { op, item: current } }
+            : { kind: 'left' })
         continue
       }
       void send({ spec: entry.spec, slot: entry.slot }).then(entry.resolve)

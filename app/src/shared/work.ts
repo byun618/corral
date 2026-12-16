@@ -413,7 +413,9 @@ export type WorkResult =
    * 쓰기 결과는 **단건 모양**이다(LIFE-623) — `body`·`relations` 가 직후 `getItem` 과 같은 정본(본문 null = 빈 본문). 화면은 이 값을 그대로 기준으로 쓰고
    * 옛 값으로 보충하지 않는다. 출처는 쓰기 뒤 단건을 다시 읽어 싣는다(계약 묶음 「쓰기 결과는 단건 모양」 이 세 출처를 검사한다).
    */
-  | { op: 'changeStatus' | 'setPlacement' | 'setParent' | 'changeKind' | 'reorder' | 'updateItem' | 'createItem'; item: WorkItem }
+  | { op: 'changeStatus' | 'setPlacement' | 'setParent' | 'reorder' | 'updateItem' | 'createItem'; item: WorkItem }
+  /** 종류 바꾸기(CORR-19) — `changed` = 출처가 실제로 종류를 바꿨나(같은 종류면 false, 저장 0). main 은 이 값으로만 활동 줄을 남긴다(리뷰 r1 A). */
+  | { op: 'changeKind'; item: WorkItem; changed: boolean }
   | { op: 'listChildren'; items: WorkItem[] }
   | { op: 'getCreateMeta'; meta: WorkCreateMeta }
   | { op: 'listHistory'; entries: WorkHistoryEntry[] }

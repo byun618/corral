@@ -610,8 +610,12 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
 
   /** 부모 경로를 지은 회차·부모 — base 의 부모가 바뀌면(상세·다른 곳의 부모 바꾸기 — CORR-18 C1) 경로를 다시 짓는다. */
   const parentsOfRef = useRef<{ session: number; parentId: string | null } | null>(null)
-  /** 부모 경로 — 가장 가까운 조상부터. 보드 자료에 있으면 그것, 없으면 단건으로(최대 5). 단계마다 출발 회차를 다시 본다. */
-  /** `fresh` — 보드 자료를 믿지 않고 단건으로(바깥에서 조상이 바뀐 신호 — 보드가 아직 옛 값일 수 있다, CORR-32 r1 A). */
+  /**
+   * 부모 경로 — 가장 가까운 조상부터. 보드 자료에 있으면 그것, 없으면 단건으로(최대 5). 단계마다 출발 회차를 다시 본다.
+   * `fresh` — 보드 자료를 믿지 않고 단건으로(바깥에서 조상이 바뀐 신호 — 보드가 아직 옛 값일 수 있다, CORR-32 r1 A).
+   * 게이트가 버린 읽기(`null` — 같은 단계의 더 뒤 읽기가 있다)는 「부모 없음」 이 아니다 — 이 회차를 버리고 지금 경로를 둔다(뒤 읽기가 짓는다, r2 L).
+   * `fresh` 회차는 실패한 읽기도 같다 — 바깥 신호 하나 때문에 그려 둔 경로를 줄이지 않는다.
+   */
   const loadParents = useCallback(async ({ start, origin, fresh = false }: { start: WorkItem; origin: Origin; fresh?: boolean }): Promise<void> => {
     parentsOfRef.current = { session: origin.session, parentId: start.parentId }
     const chain: ParentRef[] = []
@@ -622,7 +626,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       let parent = known
       if (parent === null) {
         const response = await read({ key: `parent${depth}`, call: { op: 'getItem', itemId: parentId }, origin })
-        parent = response !== null && response.ok && response.result.op === 'getItem' ? response.result.item : null
+        if (response === null || (fresh && !(response.ok && response.result.op === 'getItem'))) return
+        parent = response.ok && response.result.op === 'getItem' ? response.result.item : null
       }
       if (parent === null) break
       chain.push({ id: parent.id, key: parent.key, title: parent.title, kindKey: parent.kind.key })
@@ -1019,8 +1024,9 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     const fresh = page.live.entries.filter((entry) => entry.seq > liveSeenRef.current)
     liveSeenRef.current = page.live.seq
     if (!open || target === null) return
-    const ancestors = new Set(parents.map((parent) => parent.id))
     const start = baseRef.current
+    // 조상 = 그려 둔 경로 + 지금 base 의 부모 — 경로가 (실패 등으로) 비어 있어도 부모 신호면 다시 짓는다(r2 L).
+    const ancestors = new Set([...parents.map((parent) => parent.id), ...(start?.parentId === null || start === null ? [] : [start.parentId])])
     if (here !== null && start !== null && fresh.some((entry) => entry.connectionId === target.connectionId && entry.change.item !== null && ancestors.has(entry.change.item.id))) void loadParents({ start, origin: here, fresh: true })
     const hits = fresh.filter((entry) => entry.connectionId === target.connectionId && (entry.change.item?.id === target.itemId || entry.change.related.includes(target.itemId)))
     if (hits.length === 0) return
@@ -1046,7 +1052,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     if (holdingRef.current || inflightOf(session) > 0 || queueRef.current.length > 0 || (readsRef.current.get(session) ?? 0) + liveReadsRef.current > 0) return
     due.asked = tick()
     liveReadsRef.current += 1
-    void readItem(here).finally(() => { liveReadsRef.current -= 1; setLiveRound((value) => value + 1) })
+    void readItem(here).then((taken) => {
+      // 받아지지 않았고(실패·버림) 그 사이 base 시각이 올랐다(쓰기 시작 — 읽기 시각 가드가 이 읽기를 버렸다) → 표지를 다시 「낼 수 있음」 으로:
+      // 그 쓰기가 풀린 렌더에서 한 번 더 읽는다(r2 M). base 시각이 오르는 일(새 쓰기) 없이는 다시 서지 않으니 돌지 않는다 — 실패만이면 그대로 둔다(G).
+      if (taken === null && liveDueRef.current === due && baseStampRef.current > due.asked) due.asked = 0
+    }).finally(() => { liveReadsRef.current -= 1; setLiveRound((value) => value + 1) })
     void refreshActivity(here)
     if (due.comments) void refreshComments(here)
     if (due.children) void refreshChildren(here)

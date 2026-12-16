@@ -178,6 +178,33 @@ describe('C1 연산 전부 — 성공 1번 = 신호 1, 실패 = 0', () => {
     await kit.send({ op: 'updateItem', itemId: demo5.id, fields: { title: 'different' }, ifVersion: null })
     expect(kit.changes.map((change) => [change.op, change.changed])).toEqual([['updateItem', false], ['changeStatus', false], ['removeWorkLink', false], ['updateItem', true]])
   })
+
+  it('r2 S 같은 본문 코멘트 수정·같은 링크 재저장·같은 이름(설명) 스페이스 수정 = changed: false · 양성 대조: 다른 값이면 true · 저장 값 그대로', async () => {
+    const kit = await seeded()
+    const demo5 = await kit.byKey('DEMO-5')
+    const made = await kit.send({ op: 'addComment', itemId: demo5.id, body: 'same' })
+    if (!made.ok || made.result.op !== 'addComment') throw new Error('addComment')
+    const commentId = made.result.comment.id
+    await kit.send({ op: 'saveWorkLink', itemId: demo5.id, link, machine: 'mac', repo: null })
+    await kit.send({ op: 'updateSpace', spaceKey: kit.spaceKey, name: 'Renamed once', description: 'about' })
+    const from = kit.changes.length
+    await kit.send({ op: 'updateComment', itemId: demo5.id, commentId, body: 'same' })
+    await kit.send({ op: 'saveWorkLink', itemId: demo5.id, link, machine: 'mac', repo: null })
+    await kit.send({ op: 'updateSpace', spaceKey: kit.spaceKey, name: 'Renamed once', description: 'about' })
+    await kit.send({ op: 'updateSpace', spaceKey: kit.spaceKey, name: 'Renamed once' })
+    // 양성 대조 — 다른 값은 바뀐다(본문·repo·이름·설명 각각).
+    await kit.send({ op: 'updateComment', itemId: demo5.id, commentId, body: 'other' })
+    const relinked = await kit.send({ op: 'saveWorkLink', itemId: demo5.id, link, machine: 'mac', repo: 'repo-x' })
+    await kit.send({ op: 'updateSpace', spaceKey: kit.spaceKey, name: 'Renamed twice' })
+    await kit.send({ op: 'updateSpace', spaceKey: kit.spaceKey, description: 'about more' })
+    const saved = await kit.send({ op: 'updateSpace', spaceKey: kit.spaceKey, description: null })
+    expect(kit.changes.slice(from).map((change) => [change.op, change.changed])).toEqual([
+      ['updateComment', false], ['saveWorkLink', false], ['updateSpace', false], ['updateSpace', false],
+      ['updateComment', true], ['saveWorkLink', true], ['updateSpace', true], ['updateSpace', true], ['updateSpace', true],
+    ])
+    expect(saved.ok && saved.result.op === 'updateSpace' ? [saved.result.space.name, saved.result.space.description] : null).toEqual(['Renamed twice', null])
+    expect(relinked.ok && relinked.result.op === 'saveWorkLink' ? relinked.result.workLinks.map((entry) => entry.repo) : null).toEqual(['repo-x'])
+  })
 })
 
 describe('R1 듣는 쪽이 던져도 쓰기 결과는 그대로', () => {

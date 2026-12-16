@@ -846,7 +846,8 @@ export class LocalWorkStore {
     if (this.item(itemId) === null) return rejected('없는 작업입니다.')
     transaction({ db: this.db, run: () => {
       if (this.commentOf({ itemId, commentId }) === null) throw new Refusal(fail({ kind: 'rejected', message: COMMENT_MISSING }))
-      this.db.prepare('UPDATE comments SET body = ? WHERE id = ? AND item_id = ?').run(body, commentId, itemId)
+      // 같은 본문이면 행을 건드리지 않는다 — 값은 같고 `total_changes()` 가 세지 않아 변경 신호가 `changed: false`(CORR-32 r2 S).
+      this.db.prepare('UPDATE comments SET body = ? WHERE id = ? AND item_id = ? AND body IS NOT ?').run(body, commentId, itemId, body)
     } })
     const updated = this.commentOf({ itemId, commentId })
     return updated === null ? rejected(COMMENT_MISSING) : { ok: true, result: { op: 'updateComment', comment: updated } }
@@ -871,9 +872,10 @@ export class LocalWorkStore {
         this.db.prepare('DELETE FROM work_links WHERE item_id = ? AND identity = ?').run(item.id, identity)
         return
       }
-      // 같은 링크 재저장 = 한 행(링크·repo 를 덮고 처음 저장 시각은 둔다).
+      // 같은 링크 재저장 = 한 행(링크·repo 를 덮고 처음 저장 시각은 둔다). 링크·repo 가 같으면 행을 건드리지 않는다(CORR-32 r2 S).
       this.db.prepare(`INSERT INTO work_links (id, item_id, identity, link, machine, repo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (item_id, identity) DO UPDATE SET link = excluded.link, repo = excluded.repo`)
+        ON CONFLICT (item_id, identity) DO UPDATE SET link = excluded.link, repo = excluded.repo
+        WHERE work_links.link IS NOT excluded.link OR work_links.repo IS NOT excluded.repo`)
         .run(randomUUID(), item.id, identity, JSON.stringify(call.link), call.machine.trim(), call.repo, this.now())
     } })
     return { ok: true, result: { op: call.op, workLinks: this.workLinksOf(item.id) } }
@@ -940,8 +942,10 @@ export class LocalWorkStore {
     transaction({ db: this.db, run: () => {
       const space = this.spaceOf(call.spaceKey)
       if (space === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 스페이스입니다.' }))
-      if (name !== undefined) this.db.prepare('UPDATE spaces SET name = ? WHERE id = ?').run(name, space.id)
-      if (description !== undefined) this.db.prepare('UPDATE spaces SET description = ? WHERE id = ?').run(description === '' ? null : description, space.id)
+      // 같은 값이면 행을 건드리지 않는다(CORR-32 r2 S — 위 `updateComment` 와 같은 까닭).
+      if (name !== undefined) this.db.prepare('UPDATE spaces SET name = ? WHERE id = ? AND name IS NOT ?').run(name, space.id, name)
+      const stored = description === '' ? null : description
+      if (stored !== undefined) this.db.prepare('UPDATE spaces SET description = ? WHERE id = ? AND description IS NOT ?').run(stored, space.id, stored)
     } })
     const after = this.spaceOf(call.spaceKey)
     return after === null ? rejected('없는 스페이스입니다.') : { ok: true, result: { op: 'updateSpace', space: this.workSpace(after) } }

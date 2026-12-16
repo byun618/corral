@@ -18,10 +18,12 @@ import { LOCAL_DB_FILE, openLocalDb } from '../../../runtime/local-work/db.js'
 import { LocalWorkStore } from '../../../runtime/local-work/store.js'
 import { localSourceEntry } from '../../../main/work/local-source.js'
 import { mockSourceEntry, seedMockState } from '../../../main/work/mock-source.js'
+import type { WorkSourceEntry } from '../../../main/work/source.js'
 import { relayWorkChange } from '../../../main/work/live.js'
 import { workHarness } from '../../../main/work/test-kit.js'
 import { NOTICE_WINDOW_MS } from '../hooks/useWorkLive.js'
 import { TasksPageInPanel } from './TasksPage.harness.js'
+import { newerShown } from '../hooks/useTasksPage.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -113,7 +115,14 @@ async function rig({ open = true, mock = false, all = false }: { open?: boolean;
     if (refreshing !== null) refreshes.push(refreshing.then(pushSettings))
   } })
   cleanups.push(() => runtime.close())
-  const harness = workHarness({ entries: [localSourceEntry({ invoke: () => runtime.invoke }), ...(mock ? [mockSourceEntry({ state: mockState })] : [])] })
+  /** 모의 출처가 받은 연산(서비스 → 출처, 렌더러를 거치지 않는 `refreshSpaces` 포함). */
+  const mockCalls: WorkCall['op'][] = []
+  const mockEntry = mockSourceEntry({ state: mockState })
+  const countedMock: WorkSourceEntry = { ...mockEntry, create: (credentials) => {
+    const client = mockEntry.create(credentials)
+    return { capabilities: () => client.capabilities(), close: () => client.close(), call: (call, meta) => { mockCalls.push(call.op); return client.call(call, meta) } }
+  } }
+  const harness = workHarness({ entries: [localSourceEntry({ invoke: () => runtime.invoke }), ...(mock ? [countedMock] : [])] })
   const connectionId = harness.store.data.connections.find((row) => row.sourceId === 'local')?.id
   if (connectionId === undefined) throw new Error('기본 로컬 연결이 없다')
   if (mock) {
@@ -185,7 +194,7 @@ async function rig({ open = true, mock = false, all = false }: { open?: boolean;
   /** 바깥 스페이스 연산 뒤 스페이스 목록 다시 받기·설정 push 가 끝날 때까지. */
   const refreshed = async (): Promise<void> => { await act(async () => { await Promise.all(refreshes) }); await settle() }
   return {
-    dir, demo, other, connectionId, harness, runtime, calls, pushed, listeners, outside, find, hold, render, refreshed, mockState,
+    dir, demo, other, connectionId, harness, runtime, calls, pushed, listeners, outside, find, hold, render, refreshed, mockState, mockCalls,
     count: (op: WorkCall['op'], spaceKey?: string) => calls.filter((entry) => entry.call.op === op && (spaceKey === undefined || ('spaceKey' in entry.call && entry.call.spaceKey === spaceKey))).length,
     reads: (itemId: string) => calls.filter((entry) => entry.call.op === 'getItem' && entry.call.itemId === itemId).length,
     maxInflightLists: () => maxInflightLists,
@@ -635,6 +644,20 @@ describe('r1 B · C5b 바깥 스페이스 연산', () => {
     expect(cardTitle('OTHER-1')).toContain('Other one')
   })
 
+  it('r2 Q 다른 출처가 있는 구성(전체 보기)에서 바깥 스페이스 만들기 → 로컬만 스페이스 목록 다시 받음, 모의 출처 listSpaces 0', async () => {
+    const r = await rig({ mock: true, all: true })
+    expect(r.harness.store.data.connections).toHaveLength(2)
+    const before = r.mockCalls.filter((op) => op === 'listSpaces').length
+    // 양성 대조 — 세는 자리는 모의 출처의 listSpaces 를 본다(연결 추가·첫 화면에서 받았다).
+    expect(before).toBeGreaterThan(0)
+    await r.outside({ op: 'createSpace', name: 'Fresh space', prefix: 'FRESH' })
+    await r.refreshed()
+    expect(r.mockCalls.filter((op) => op === 'listSpaces').length).toBe(before)
+    // 양성 대조 — 로컬 설정에는 새 스페이스가 왔다.
+    const local = r.harness.service.settings().connections.find((connection) => connection.id === r.connectionId)
+    expect(local?.spaces?.some((space) => space.name === 'Fresh space')).toBe(true)
+  })
+
   it('바깥 만들기·이름 바꾸기 → 전환 목록·머리 이름이 새 값', async () => {
     const r = await rig()
     await r.outside({ op: 'createSpace', name: 'Fresh space', prefix: 'FRESH' })
@@ -909,3 +932,123 @@ async function dragTo({ card, zone }: { card: string; zone: string }): Promise<v
   await settle()
   spy.mockRestore()
 }
+
+// --- 수정 라운드 2 (reviews.md r2 L·M·O·P·T) ---
+
+describe('r2 L·O 부모 경로', () => {
+  it('L 부모 단건 첫 답을 붙든 채 부모 제목 두 번 → 놓은 뒤 경로 = 마지막 제목(버려진 답이 경로를 비우지 않는다) · 이어 세 번째 제목 → 경로 갱신', async () => {
+    const r = await rig()
+    await openCard('DEMO-2')
+    expect(el('[data-detail-path]').textContent).toContain('Alpha')
+    const alpha = await r.find('DEMO-1')
+    let first = true
+    const held = r.hold((call) => { if (call.op !== 'getItem' || call.itemId !== alpha.id || !first) return false; first = false; return true }, { answered: true })
+    await r.outside({ op: 'updateItem', itemId: alpha.id, fields: { title: 'Alpha one' }, ifVersion: null })
+    await settle()
+    await r.outside({ op: 'updateItem', itemId: alpha.id, fields: { title: 'Alpha two' }, ifVersion: null })
+    await settle()
+    expect(el('[data-detail-path]').textContent).toContain('Alpha two')
+    await held.release()
+    expect(el('[data-detail-path]').textContent).toContain('Alpha two')
+    await r.outside({ op: 'updateItem', itemId: alpha.id, fields: { title: 'Alpha three' }, ifVersion: null })
+    await settle()
+    expect(el('[data-detail-path]').textContent).toContain('Alpha three')
+  })
+
+  it('O 목록 읽기 답이 늦어도(보드 자료가 옛 값) 조상 바깥 제목 → 부모 경로는 단건으로 새 값', async () => {
+    const r = await rig()
+    await openCard('DEMO-2')
+    const alpha = await r.find('DEMO-1')
+    const held = r.hold((call) => call.op === 'listItems', { answered: true })
+    await r.outside({ op: 'updateItem', itemId: alpha.id, fields: { title: 'Alpha outside' }, ifVersion: null })
+    await settle(24)
+    // 목록 답 전 — 보드 카드는 아직 옛 제목이다(양성 대조), 경로는 새 값.
+    expect(cardTitle('DEMO-1')).not.toContain('Alpha outside')
+    expect(el('[data-detail-path]').textContent).toContain('Alpha outside')
+    await held.release()
+    expect(el('[data-detail-path]').textContent).toContain('Alpha outside')
+  })
+})
+
+describe('r2 M·T 상세 바깥 읽기와 겹친 쓰기', () => {
+  it('M 바깥 읽기를 붙든 채 상세 쓰기가 거절(적용 안 됨) → 쓰기가 끝난 뒤 요청 없이 한 번 더 읽어 바깥 값', async () => {
+    const r = await rig()
+    await openCard('DEMO-3')
+    const gamma = await r.find('DEMO-3')
+    const reads = r.reads(gamma.id)
+    const held = r.hold((call) => call.op === 'getItem' && call.itemId === gamma.id, { answered: true })
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'outside title' }, ifVersion: null })
+    await settle(8)
+    r.hold((call) => call.op === 'changeStatus', { refuse: true })
+    click('[data-issue-status]')
+    click('[data-status-row="in_progress"]')
+    await settle(24)
+    const pushed = r.pushed.length
+    await held.release()
+    await settle(24)
+    expect(r.pushed.slice(pushed)).toEqual([])
+    expect(inputOf('[data-issue-title]').value).toBe('outside title')
+    // 첫 바깥 읽기(버려짐) + 쓰기 뒤 한 번 — 더 돌지 않는다.
+    expect(r.reads(gamma.id)).toBe(reads + 2)
+    await wait(50)
+    expect(r.reads(gamma.id)).toBe(reads + 2)
+  })
+
+  it('T 바깥 읽기를 붙든 채 시작한 상세 쓰기 → 놓은 읽기(쓰기 전 값)가 base 로 올라가 옛 상태가 그려지는 순간 0', async () => {
+    const r = await rig()
+    await openCard('DEMO-3')
+    const gamma = await r.find('DEMO-3')
+    expect(el('[data-issue-status]').getAttribute('data-issue-status')).toBe('todo')
+    let first = true
+    const held = r.hold((call) => { if (call.op !== 'getItem' || call.itemId !== gamma.id || !first) return false; first = false; return true }, { answered: true })
+    // 판을 올리지 않는 바깥 쓰기(코멘트)로 단건 읽기를 일으킨다 — 내 상태 쓰기는 충돌 없이 성공하고, 붙든 읽기는 그 쓰기 전 값(todo)을 들고 있다.
+    await r.outside({ op: 'addComment', itemId: gamma.id, body: 'outside comment' })
+    await settle(8)
+    expect(r.reads(gamma.id)).toBeGreaterThan(0)
+    click('[data-issue-status]')
+    click('[data-status-row="in_progress"]')
+    await settle(24)
+    expect(el('[data-issue-status]').getAttribute('data-issue-status')).toBe('in_progress')
+    const seen: string[] = []
+    const detail = el('[data-issue-detail="DEMO-3"]')
+    const observer = new MutationObserver(() => { seen.push(q('[data-issue-status]')?.getAttribute('data-issue-status') ?? '(없음)') })
+    observer.observe(detail, { subtree: true, childList: true, characterData: true, attributes: true })
+    await held.release()
+    observer.disconnect()
+    expect(seen.length).toBeGreaterThan(0)
+    expect(seen.filter((status) => status !== 'in_progress')).toEqual([])
+    expect(r.calls.filter((entry) => entry.call.op === 'changeStatus')).toHaveLength(1)
+    expect(q('[data-issue-conflict]')).toBeNull()
+  })
+})
+
+describe('r2 P 늦은 답 — 보드 끌기(setFields)·같은 판', () => {
+  it('보드 끌기 답을 붙든 사이 바깥에서 백로그로 → 답을 놓은 뒤 카드가 보드에 다시 그려지는 순간 0', async () => {
+    const r = await rig()
+    const gamma = await r.find('DEMO-3')
+    const held = r.hold((call) => call.op === 'changeStatus', { answered: true })
+    await dragTo({ card: 'DEMO-3', zone: 'col:st:in_progress' })
+    expect(r.count('changeStatus')).toBe(1)
+    // 상태는 내 끌기 의도가 다시 덮어 그려지므로(C6a), 끌기와 다른 칸(배치)을 바깥에서 바꾼다 — 답(옛 판)의 배치는 board.
+    await r.outside({ op: 'setPlacement', itemId: gamma.id, placement: 'backlog', ifVersion: null })
+    await settle(24)
+    expect(columnOf('DEMO-3')).toBeNull()
+    const seen: string[] = []
+    const board = el('[data-tasks-board]')
+    const observer = new MutationObserver(() => { seen.push(columnOf('DEMO-3') ?? '(없음)') })
+    observer.observe(board, { subtree: true, childList: true, characterData: true, attributes: true })
+    await held.release()
+    observer.disconnect()
+    // 놓은 뒤 카드는 보드에 한 번도 나타나지 않는다(답 뒤 다시 읽기도 백로그).
+    expect(seen.filter((column) => column !== '(없음)')).toEqual([])
+    expect(columnOf('DEMO-3')).toBeNull()
+  })
+
+  it('판 견주기 경계 — 목록 판이 더 클 때만 답을 건너뛴다(같은 판·작은 판·정수 아닌 판·없는 판은 답을 쓴다)', () => {
+    expect(newerShown({ shown: '5', answer: '4' })).toBe(true)
+    expect(newerShown({ shown: '4', answer: '4' })).toBe(false)
+    expect(newerShown({ shown: '3', answer: '4' })).toBe(false)
+    expect(newerShown({ shown: '2026-12-01T00:00:00Z', answer: '4' })).toBe(false)
+    expect(newerShown({ shown: null, answer: '4' })).toBe(false)
+  })
+})

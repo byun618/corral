@@ -256,6 +256,9 @@ describe('독립 재현 - 응답 귀속과 지연',()=>{
   act(() => area.focus()); key(area, { key: 'Escape' }); await settle()
   expect(q('[data-tasks-menu="priority-field"]')).toBeNull()
   expect(q('[data-md-editor]')).not.toBeNull(); expect(input('[data-md-editor] textarea').value).toBe('KEEP')
+  // CORR-18 C6 — 바뀐 초안은 Esc 두 번에 버린다(원 기대: 한 번). 첫 Esc = 경고만, 두 번째 = 버림.
+  key(area, { key: 'Escape' }); await settle()
+  expect(q('[data-md-discard-warn]')).not.toBeNull(); expect(q('[data-md-editor]')).not.toBeNull()
   key(area, { key: 'Escape' }); await settle()
   expect(q('[data-md-editor]')).toBeNull(); expect(writes(r.calls)).toHaveLength(0)
  })

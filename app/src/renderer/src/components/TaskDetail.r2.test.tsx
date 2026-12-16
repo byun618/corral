@@ -278,11 +278,11 @@ describe('표 경로 — 같은 규칙의 다른 시작점', () => {
     const release = hold('updateItem')
     act(() => title.focus()); setValue(title, 'T1'); act(() => title.blur()); await settle()
     act(() => title.focus()); setValue(title, 'T2 TYPING')
-    // 수정 5(기준 변경 — 직렬화): 앞 저장 확인 중에는 제목 입력이 잠긴다(readOnly + 입력 무시). 원 기대(T2 TYPING 이 남음)는 test-audit.md.
+    // CORR-18 C5 S8 — 앞 저장 확인 중에도 제목 입력은 막히지 않는다(원 기대 수정 5: readOnly + 'T1'). 앞 저장 성공이 고치는 중인 초안을 덮지 않는다(R2-B 원 기대로 돌아감).
     const during = { readOnly: input('[data-issue-title]').readOnly, shown: input('[data-issue-title]').value }
     await release()
-    expect(during).toEqual({ readOnly: true, shown: 'T1' })
-    expect(input('[data-issue-title]').value).toBe('T1')
+    expect(during).toEqual({ readOnly: false, shown: 'T2 TYPING' })
+    expect(input('[data-issue-title]').value).toBe('T2 TYPING')
     expect(r.state.items.find((entry) => entry.id === 'm-2')?.title).toBe('T1')
   })
   it('T-comment-typing: 코멘트 보내는 중 더 쓴 초안은 성공이 지우지 않는다', async () => {

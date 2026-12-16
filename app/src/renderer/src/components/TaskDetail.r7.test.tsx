@@ -352,8 +352,8 @@ it.each([null, ''])('R2-A 먼저 보낸 쓰기 A 의 늦은 결과(외부 비우
   expect(captured).toBe(true)
   issue.description = empty
   issue.updatedAt = '2026-10-14T14:05:00Z'
-  click('[data-field="priority"]')
-  click('[data-priority-row="low"]')
+  // CORR-18 r1 A — 상세 쓰기는 늦은 확정까지 줄에 서므로 더 새 B 는 같은 카드의 보드 끌기로 만든다(순서 가드 장면 그대로).
+  await dragTo({ card: `LIFE-${issue.sequentialId}`, zone: `col:st:${FIXTURE_STATUS.analysis}` })
   await settle(30)
   expect(el('[data-issue-body]').textContent).not.toContain('OLD CAPTURED BODY')
   await act(async () => { release() })
@@ -365,8 +365,8 @@ it.each([null, ''])('R2-A 먼저 보낸 쓰기 A 의 늦은 결과(외부 비우
   await settle(30)
   expect(issue.description ?? '').toBe('')
   // 서버는 B 의 값 — 늦은 A 는 화면을 되감지 않았다(서버에서는 A 다음에 B 가 실행됐다).
-  expect(issue.priority).toBe('low')
-  expect(el('[data-field="priority"]').textContent).toContain('낮음')
+  expect(issue.statusId).toBe(FIXTURE_STATUS.analysis)
+  expect(el('[data-issue-status]').getAttribute('data-issue-status')).toBe(FIXTURE_STATUS.analysis)
 })
 
 // R2-A 유지 대조(R1-C) — 늦은 성공이 **가장 최신**이면(그 사이 다른 확정·읽기 없음) 상세는 그 결과를 그대로 받는다: 화면 = 결과, 받은 뒤 단건 재조회 0,
@@ -436,12 +436,13 @@ it.each([false, true])('R3-A B 실패 — 늦은 A(외부 비우기 반영)를 �
   const release = await captureLateA()
   let reread = false
   const restore = wrapTool(la.fixture, (inner) => (value) => {
-    if (value.tool === 'issue_update' && value.args.priority === 'low') return refused('fixture newer write refused')
+    // A 는 이미 실행됐다(배달만 붙듦) — 그 뒤의 상태 쓰기(전이·statusId 갱신) B 를 거절한다.
+    if (value.tool === 'issue_transition' || value.tool === 'issue_update') return refused('fixture newer write refused')
     if (reread && failRead && value.tool === 'issue_get' && value.args.id === issue.id) return refused('fixture reread refused')
     return inner(value)
   })
-  click('[data-field="priority"]')
-  click('[data-priority-row="low"]')
+  // CORR-18 r1 A — 상세 쓰기는 늦은 확정까지 줄에 서므로 더 새 B 는 같은 카드의 보드 끌기로 만든다(순서 가드 장면 그대로).
+  await dragTo({ card: `LIFE-${issue.sequentialId}`, zone: `col:st:${FIXTURE_STATUS.analysis}` })
   await settle(25)
   expect(la.responses.some((response) => !response.ok && response.error.kind === 'rejected')).toBe(true)
   reread = true
@@ -468,10 +469,10 @@ it('R3-A B 성공 역전 + 재조회 실패 — 상세 미확인(쓰기 막힘·
   await settle(20)
   const release = await captureLateA()
   issue.description = null
-  click('[data-field="priority"]')
-  click('[data-priority-row="low"]')
+  // CORR-18 r1 A — 상세 쓰기는 늦은 확정까지 줄에 서므로 더 새 B 는 같은 카드의 보드 끌기로 만든다(순서 가드 장면 그대로).
+  await dragTo({ card: `LIFE-${issue.sequentialId}`, zone: `col:st:${FIXTURE_STATUS.analysis}` })
   await settle(30)
-  expect(issue.priority).toBe('low')
+  expect(issue.statusId).toBe(FIXTURE_STATUS.analysis)
   let failReads = true
   const restore = wrapTool(la.fixture, (inner) => (value) => (failReads && value.tool === 'issue_get' && value.args.id === issue.id ? refused('fixture reread refused') : inner(value)))
   await act(async () => { release() })
@@ -493,7 +494,7 @@ it('R3-A B 성공 역전 + 재조회 실패 — 상세 미확인(쓰기 막힘·
   click('[data-md-save]')
   await settle(30)
   expect(issue.description ?? '').toBe('')
-  expect(issue.priority).toBe('low')
+  expect(issue.statusId).toBe(FIXTURE_STATUS.analysis)
 })
 
 // B 성공 역전 + 재조회 지연 — 재조회가 끝날 때까지 상세 쓰기는 막혀 있고, 끝나면 정본(빈 본문)으로 풀린다.
@@ -506,8 +507,8 @@ it('R3-A B 성공 역전 + 재조회 지연 — 받는 동안 막힘, 받은 뒤
   await settle(20)
   const releaseA = await captureLateA()
   issue.description = null
-  click('[data-field="priority"]')
-  click('[data-priority-row="low"]')
+  // CORR-18 r1 A — 상세 쓰기는 늦은 확정까지 줄에 서므로 더 새 B 는 같은 카드의 보드 끌기로 만든다(순서 가드 장면 그대로).
+  await dragTo({ card: `LIFE-${issue.sequentialId}`, zone: `col:st:${FIXTURE_STATUS.analysis}` })
   await settle(30)
   const releaseRead = hold('getItem')
   await act(async () => { releaseA() })

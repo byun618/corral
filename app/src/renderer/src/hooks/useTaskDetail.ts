@@ -390,6 +390,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     const dropped = queueRef.current
     if (dropped.length === 0) return
     queueRef.current = []
+    // 줄에 서며 그린 낙관 값을 걷는다(S2) — 조용한 버림(회차 변경)은 새 회차가 다시 그린다.
+    if (message !== null && baseRef.current !== null) setItem(baseRef.current)
     for (const entry of dropped) {
       entry.resolve(message === null ? { kind: 'left' } : { kind: 'dropped', message })
       putSlot({ slot: entry.slot, value: message === null ? null : { state: 'dropped', message } })
@@ -887,6 +889,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
         queue[same]?.resolve({ kind: 'left' })
         queue.splice(same, 1, { slot, spec, resolve })
       } else queue.push({ slot, spec, resolve })
+      // 고른 값은 줄에 선 동안에도 그 칸에 보인다(같은 칸을 다시 고를 때 견줄 값 — S4). 버려지면 `dropQueue` 가 base 로 되돌린다.
+      if (spec.optimistic !== null) {
+        const apply = spec.optimistic
+        setItem((value) => (value === null ? value : apply(value)))
+      }
       putSlot({ slot, value: { state: 'waiting' } })
       setQueueSeen((value) => value + 1)
     })

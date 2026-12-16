@@ -845,7 +845,7 @@ function ParentField({ detail, item, menu, setMenu, writable, onOpen }: { detail
           <WorkParentPicker
             item={item}
             candidates={candidates}
-            emptyReason={emptyReason({ kind: item.kind, kinds: detail.spaceData?.kinds ?? [] })}
+            emptyReason={detail.spaceData === null ? `이 스페이스(${item.spaceKey})의 작업을 받아 두지 않아 후보가 없습니다 — 작업 페이지에서 그 스페이스를 열면 후보가 생깁니다` : emptyReason({ kind: item.kind, kinds: detail.spaceData.kinds })}
             onPick={pick}
             onClose={() => setMenu(null)}
           />

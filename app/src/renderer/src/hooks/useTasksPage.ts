@@ -88,19 +88,20 @@ export type MoveNotice = { kind: 'moved'; label: string; undo: () => boolean; bi
   | { kind: 'final'; label: string }
   /** 바깥(CLI·MCP)에서 바뀐 것 한 줄(CORR-32) — 연발은 한 줄로 묶어 온다. 떠 있는 되돌리기 토스트를 지우지 않는다. */
   | { kind: 'outside'; label: string }
+/** 쓰기 결과 알림 — 페이지 알림에서 바깥 변경 한 줄(`outside`, CORR-32)을 뺀 것. 쓰기의 `sink` 는 이것만 받는다(바깥 알림은 페이지 `notify` 로만 간다). */
+export type ResultNotice = Exclude<MoveNotice, { kind: 'outside' }>
 /**
  * `sink` 로만 가는 알림(CORR-31 r2 M) — 확인 지연 뒤 늦은 답이 알림 없이 끝났다(세대 바뀜·마지막 쓰기 아님·응답 모양 다름).
  * 페이지 토스트에는 나가지 않는다 — 일괄 쪽이 그 대상을 「결과 모름」 으로 정한다.
- * 바깥 변경 한 줄(`outside`, CORR-32)은 페이지 알림으로만 가고 쓰기의 `sink` 로는 가지 않는다 — 결과 알림에서 뺀다.
  */
-export type SinkNotice = Exclude<MoveNotice, { kind: 'outside' }> | { kind: 'unsettled' }
+export type SinkNotice = ResultNotice | { kind: 'unsettled' }
 
 /**
  * 상세의 쓰기 하나(LIFE-602) — 잠금 열쇠는 `(연결, itemId)`. `optimistic` 이 있으면 보드 자료에 먼저 쓰고, 실패하면 그 작업만 쓰기 전 값으로 돌린다.
  * 자식 만들기는 부모의 잠금을 쓴다(`itemId` = 부모).
  */
 /** `sink` — 이 쓰기의 알림(확인 지연·늦은 실패)을 페이지 토스트 대신 받는다(CORR-31 일괄 — 결과를 모아 토스트 1개). */
-export type ItemWrite = { connectionId: string; spaceKey: string; itemId: string; call: WorkCall; optimistic: ((item: WorkItem) => WorkItem) | null; sink?: (notice: SinkNotice) => void }
+export type ItemWrite = { connectionId: string; spaceKey: string; itemId: string; call: WorkCall; optimistic: ((item: WorkItem) => WorkItem) | null; sink?: (notice: ResultNotice) => void }
 /** 결과 — 성공 · 출처 실패(충돌 포함) · 잠김(앞 쓰기 확인 중 — 보내지 않았다) · 늦음(확인 지연, 실패 아님) · 버림(세대가 바뀜·더 새 요청). */
 export type ItemWriteOutcome = { kind: 'ok'; result: WorkResult } | { kind: 'failed'; error: WorkError } | { kind: 'busy' } | { kind: 'late'; settled: Promise<LateSettled> } | { kind: 'stale' }
 /** 확인 지연 뒤 끝난 결과(LIFE-602 수정 1 R1-C) — 상세가 서버 정본으로 돌아가거나 초안을 남기는 데 쓴다. 세대가 바뀌었으면 stale. */

@@ -1109,6 +1109,11 @@ describe('합치기 — 바깥 변경과 다중 선택·포커스', () => {
     // 조용히 — 실패·되돌리기 토스트 없음.
     expect(toasts('failed')).toEqual([])
     expect(toasts('moved')).toEqual([])
+    // 사라진 uid 는 선택 상태에서도 빠졌다 — 바깥에서 되돌려도 다시 선택되지 않는다(r4 Z).
+    await r.outside({ op: 'unarchiveItem', itemId: delta.id })
+    await settle(24)
+    expect(cardTitle('DEMO-4')).toContain('Delta')
+    expect(multiKeys()).toEqual(['DEMO-3'])
   })
 
   it('② 선택한 작업이 바깥에서 바뀜(제목·상태) → 선택 유지 · 새 값', async () => {
@@ -1143,31 +1148,63 @@ describe('합치기 — 바깥 변경과 다중 선택·포커스', () => {
     expect(q('[data-issue-detail]')).toBeNull()
   })
 
-  it('④ 완료 갈래(취소함) 메뉴 쓰기 답을 붙든 사이 바깥 제목 → 놓은 뒤 옛 제목 그려짐 0 · 완료 칸 · 갈래 = 취소함', async () => {
-    const r = await rig()
-    const held = r.hold((call) => call.op === 'changeStatus', { answered: true })
+  /** 카드 우클릭 → 상태 갈래 펼침 → 그 행 누름(라벨). 누르지 않으면 열어 둔 채로 둔다. */
+  const statusMenu = (pick: string | null): string[] => {
     act(() => { el('[data-tasks-board] [data-issue-card="DEMO-3"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 60 })) })
     click('[data-context-menu] [data-menu-action="menu:status"]')
-    const cancel = [...document.querySelectorAll('[data-context-submenu] [data-menu-action]')].find((entry) => entry.textContent === '취소함')
-    if (!(cancel instanceof HTMLElement)) throw new Error('취소함 행 없음')
-    act(() => { cancel.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    const rows = [...document.querySelectorAll('[data-context-submenu] [data-menu-action]')]
+    const labels = rows.map((entry) => entry.textContent ?? '')
+    if (pick === null) { act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) }); return labels }
+    const row = rows.find((entry) => entry.textContent === pick)
+    if (!(row instanceof HTMLElement)) throw new Error(`${pick} 행 없음 — ${labels.join(',')}`)
+    act(() => { row.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    return labels
+  }
+
+  it('④a 완료 갈래(취소함) 쓰기 답이 목록 다시 읽기보다 먼저 그려지는 프레임 — 갈래가 목록에 반영(setFields resolution) · 그 뒤 바깥 제목', async () => {
+    const r = await rig()
+    const held = r.hold((call) => call.op === 'changeStatus', { answered: true })
+    statusMenu('취소함')
     await settle()
     expect(r.calls.filter((entry) => entry.call.op === 'changeStatus').map((entry) => entry.call)).toMatchObject([{ op: 'changeStatus', statusKey: 'done', resolution: 'cancelled' }])
     expect(columnOf('DEMO-3')).toBe('st:done')
+    // 낙관 이동은 갈래를 쓰지 않는다 — 답 전에는 어느 갈래 행도 지금 표시가 아니다(양성 대조).
+    expect(statusMenu(null).filter((label) => label.startsWith('✓'))).toEqual([])
+    // 바깥 제목 신호의 목록 읽기를 붙든다 — 답이 먼저 그려진다.
+    const lists = r.hold((call) => call.op === 'listItems')
     const gamma = await r.find('DEMO-3')
     await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'Gamma outside' }, ifVersion: null })
-    await settle(24)
-    expect(cardTitle('DEMO-3')).toContain('Gamma outside')
-    const seen: string[] = []
-    const board = el('[data-tasks-board]')
-    const observer = new MutationObserver(() => { seen.push(`${columnOf('DEMO-3') ?? '(없음)'}|${cardTitle('DEMO-3') ?? '(없음)'}`) })
-    observer.observe(board, { subtree: true, childList: true, characterData: true, attributes: true })
+    await settle()
     await held.release()
-    observer.disconnect()
-    expect(seen.filter((frame) => !frame.startsWith('st:done|') || !frame.includes('Gamma outside'))).toEqual([])
-    // 갈래 — 메뉴의 지금 행이 취소함(목록 자료의 resolution).
+    expect(cardTitle('DEMO-3')).toContain('Gamma')
+    expect(cardTitle('DEMO-3')).not.toContain('Gamma outside')
+    expect(columnOf('DEMO-3')).toBe('st:done')
+    expect(statusMenu(null)).toContain('✓ 취소함')
+    await lists.release()
+    expect(cardTitle('DEMO-3')).toContain('Gamma outside')
+    expect(columnOf('DEMO-3')).toBe('st:done')
+    expect(statusMenu(null)).toContain('✓ 취소함')
+  })
+
+  it('④b 완료 갈래 쓰기 답을 붙든 사이 바깥에서 갈래를 바꿈(완료함) → 놓은 뒤 옛 갈래(취소함)가 그려지는 순간 0 — setFields newerShown 가드', async () => {
+    const r = await rig()
+    const held = r.hold((call) => call.op === 'changeStatus', { answered: true })
+    statusMenu('취소함')
+    await settle()
+    const gamma = await r.find('DEMO-3')
+    await r.outside({ op: 'changeStatus', itemId: gamma.id, statusKey: 'done', ifVersion: null, resolution: 'completed' })
+    await settle(24)
+    expect(statusMenu(null)).toContain('✓ 완료함')
+    // 상태 갈래 메뉴를 열어 둔 채 놓는다 — 놓은 뒤 커밋되는 모든 DOM 에서 지금 표시 행을 적는다.
     act(() => { el('[data-tasks-board] [data-issue-card="DEMO-3"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 60 })) })
     click('[data-context-menu] [data-menu-action="menu:status"]')
-    expect([...document.querySelectorAll('[data-context-submenu] [data-menu-action]')].map((entry) => entry.textContent)).toContain('✓ 취소함')
+    const current = (): string => [...document.querySelectorAll('[data-context-submenu] [data-menu-action]')].map((entry) => entry.textContent ?? '').filter((label) => label.startsWith('✓')).join('|')
+    expect(current()).toBe('✓ 완료함')
+    const seen: string[] = []
+    const observer = new MutationObserver(() => { seen.push(current()) })
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true })
+    await held.release()
+    observer.disconnect()
+    expect(seen.filter((label) => label.includes('취소함'))).toEqual([])
   })
 })

@@ -65,7 +65,7 @@ import {
   type TasksSpace,
 } from '../tasks-model.js'
 import { linkedTrees, workingFromLinks } from '../work-links-model.js'
-import { serverBlocks, serverFilterOf, shownData, spaceUid, type ServerResult, type ServerSpec } from '../server-filter-model.js'
+import { looksLikeQuery, serverBlocks, serverFilterOf, shownData, spaceUid, type ServerResult, type ServerSpec } from '../server-filter-model.js'
 import { nextWorkStamp } from '../work-clock.js'
 import { useWorkLive } from './useWorkLive.js'
 
@@ -283,15 +283,8 @@ export function splitSearchCalls(calls: { connectionId: string; call: WorkCall }
   })
 }
 
-/** 검색어가 출처 질의 모양인가 — 모양 글이 잘못된 정규식이면 질의로 보지 않는다(글로 거른다). */
-export function looksLikeQuery({ query, pattern }: { query: string; pattern: string | null }): boolean {
-  if (pattern === null || query.trim().length === 0) return false
-  try {
-    return new RegExp(pattern, 'i').test(query)
-  } catch {
-    return false
-  }
-}
+// 검색어가 출처 질의 모양인가 — 순수 판정은 서버 필터 모델에 둔다(순환 import 없앰, 리뷰 r1 SC6). 기존 import 자리는 여기서 그대로 받는다.
+export { looksLikeQuery }
 
 const NO_UNREAD: ReadonlySet<string> = new Set()
 
@@ -691,7 +684,10 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     let cursor: string | null = null
     let truncated = false
     let error: WorkError | null = null
+    // 이 읽기가 아직 지금 필터의 읽기인가 — 아니면 쪽을 더 묻지 않고 버린다(R4 · 리뷰 r1 GK3).
+    const current = (): boolean => gate.accepts({ key: `filter:${spec.uid}`, requestId: token }) && specsRef.current.some((entry) => entry.key === spec.key)
     for (let page = 0; page < 100; page += 1) {
+      if (page > 0 && !current()) return
       const response = await request({ requestId: `${token}/${page}`, connectionId: spec.connectionId, call: { op: 'listItems', spaceKey: spec.spaceKey, cursor, filter: spec.filter } })
       if (!response.ok) { error = response.error; break }
       if (response.result.op !== 'listItems') { error = { kind: 'invalid_response', message: '출처 응답 모양이 다릅니다.', status: null }; break }
@@ -701,21 +697,22 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       cursor = response.result.nextCursor
       if (cursor === null || items.length >= WORK_FILTER_RESULT_MAX) break
     }
-    if (!gate.accepts({ key: `filter:${spec.uid}`, requestId: token })) return
-    // 적용 시점 확인(R4) — 그 스페이스의 지금 필터(검색어·루트·세대)가 이 읽기의 필터인가. 아니면 버린다(지금 필터의 읽기가 표지를 지운다).
-    if (!specsRef.current.some((entry) => entry.key === spec.key)) return
+    // 적용 시점 확인(R4) — gate 수락 + 그 스페이스의 지금 필터(검색어·루트·세대)가 이 읽기의 필터인가. 아니면 버린다(지금 필터의 읽기가 표지를 지운다).
+    if (!current()) return
     if (error !== null) {
       const failed = error
       setServer((current) => (quiet && current.get(spec.uid)?.phase === 'ready' ? current : new Map(current).set(spec.uid, { key: spec.key, phase: 'error', error: failed })))
       return
     }
+    // 다시 적용할 변경 = 읽기 뒤 화면에 쓴 변경 + 아직 확인 안 된 쓰기 전부(시작 순번과 무관 — 그 사이 다른 스페이스의 일부 읽기가
+    // `overrides` 를 가지치기해도 미확인 쓰기의 낙관 값이 이 결과에서 빠지지 않는다, 리뷰 r1 SC7). 같은 변경은 한 번만.
     const later = overrides.current.filter((entry) => entry.seq > startSeq)
-    const unsettled = [...pendingWrites.current.values(), ...lagging.current].filter((entry) => entry.seq <= startSeq && isLatest(entry))
-    const replayed = [...unsettled, ...later]
+    const unsettled = [...pendingWrites.current.values(), ...lagging.current].filter((entry) => isLatest(entry))
+    const replayed = [...new Set([...unsettled, ...later])]
       .filter((entry) => entry.connectionId === spec.connectionId && entry.spaceKey === spec.spaceKey && entry.generation === currentGeneration(entry.connectionId))
       .sort((a, b) => a.seq - b.seq)
       .reduce((current, entry) => entry.apply(current), items.slice(0, WORK_FILTER_RESULT_MAX))
-    setServer((current) => new Map(current).set(spec.uid, { key: spec.key, phase: 'ready', items: replayed, partial: cursor !== null || truncated }))
+    setServer((current) => new Map(current).set(spec.uid, { key: spec.key, phase: 'ready', items: replayed, partial: cursor !== null || truncated || items.length > WORK_FILTER_RESULT_MAX }))
   }, [gate, currentGeneration])
   const readServerRef = useRef(readServer)
   readServerRef.current = readServer

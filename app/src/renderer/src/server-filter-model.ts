@@ -7,8 +7,17 @@
 // - 끝까지 받은 결과(커서 끝 · 상한 안 · 출처가 자르지 않음)만 정확한 수다. 아니면 그 스페이스는 부분 결과(`truncated`)로 그려 수 자리마다 「받은 것」.
 
 import type { WorkCapability, WorkError, WorkItem, WorkListFilter, WorkSettingsState } from '../../shared/work.js'
-import { looksLikeQuery } from './hooks/useTasksPage.js'
 import { parentScopeOf, parseUid, searchKey, type SpaceData, type TasksFilters } from './tasks-model.js'
+
+/** 검색어가 출처 질의 모양인가 — 모양 글이 잘못된 정규식이면 질의로 보지 않는다(글로 거른다). */
+export function looksLikeQuery({ query, pattern }: { query: string; pattern: string | null }): boolean {
+  if (pattern === null || query.trim().length === 0) return false
+  try {
+    return new RegExp(pattern, 'i').test(query)
+  } catch {
+    return false
+  }
+}
 
 /** 서버 필터 결과 하나 — `key` = 그 결과를 낸 필터(세대·검색어·루트). 찾는 중 · 받음 · 실패. */
 export type ServerResult =

@@ -857,3 +857,163 @@ describe('C14 선택·키보드·후보 보존', () => {
     expect(back).toEqual([...order].reverse())
   })
 })
+
+describe('리뷰 r1 수정 — 화면', () => {
+  /** 필터 답을 n 건으로 늘린다(받은 첫 항목을 본뜬 가짜 작업) — 커서 끝 · 출처는 자르지 않음. */
+  const inflate = (n: number) => (call: WorkCall, response: WorkResponse): WorkResponse => {
+    if (call.op !== 'listItems' || call.filter === undefined || !response.ok || response.result.op !== 'listItems') return response
+    const model = response.result.items[0]
+    if (model === undefined) return response
+    const items = Array.from({ length: n }, (_, index) => ({ ...model, id: `gk1-${index}`, key: `DEMO-${1000 + index}`, title: `넘침 ${index}`, rank: `r${String(index).padStart(4, '0')}` }))
+    return { ...response, result: { ...response.result, items, nextCursor: null, truncated: false } }
+  }
+
+  it('GK1 — 한 답이 상한(500)을 넘긴 끝 쪽(501·커서 끝·truncated false) → 수 자리 전부 부분 표기 + 「앞 500건만」', async () => {
+    const r = await rig()
+    r.setAlter(inflate(501))
+    search('zebra')
+    await searched()
+    expect(qa('[data-tasks-board] [data-issue-card]')).toHaveLength(500)
+    expect(el('[data-server-partial]').textContent).toContain('앞 500건만')
+    expect(counts().length).toBeGreaterThan(0)
+    expect(counts().every((entry) => entry.partial)).toBe(true)
+  })
+
+  it('GK1 — 정확히 500건·커서 끝은 완전한 결과(표기 0 · 안내 0)', async () => {
+    const r = await rig()
+    r.setAlter(inflate(500))
+    search('zebra')
+    await searched()
+    expect(qa('[data-tasks-board] [data-issue-card]')).toHaveLength(500)
+    expect(q('[data-server-partial]')).toBeNull()
+    expect(counts().some((entry) => entry.partial)).toBe(false)
+  })
+
+  it('GK3 — 검색어를 바꾸면 옛 읽기의 다음 쪽 요청이 나가지 않는다', async () => {
+    const r = await rig()
+    // 「a」 = 7건(쪽 3) — 쪽 3개. 둘째 쪽을 붙든 채 검색어를 바꾼다.
+    const second = r.hold((call) => isFilter({ text: 'a' })(call) && call.op === 'listItems' && call.cursor !== null)
+    search('a')
+    await searched()
+    const pagesOfA = (): number => r.calls.filter((entry) => entry.call.op === 'listItems' && entry.call.filter?.text === 'a' && entry.call.cursor !== null).length
+    expect(pagesOfA()).toBe(1)
+    search('zebra')
+    await searched()
+    await second.release()
+    await settle(24)
+    expect(pagesOfA()).toBe(1)
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6'])
+  })
+
+  it('SC4 M14 — 바깥 신호로 조용히 다시 읽다 실패하면 보이던 결과 그대로(오류 안내 0 · 받아 둔 목록으로 돌아가지 않음)', async () => {
+    const r = await rig()
+    search('zebra')
+    await searched()
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6'])
+    const reads = r.filterCalls().length
+    r.hold(isFilter({ text: 'zebra' }), { refuse: 'network' })
+    const theta = await r.find('DEMO-8')
+    await r.outside({ op: 'updateItem', itemId: theta.id, fields: { title: 'Theta m14' }, ifVersion: null })
+    await settle(24)
+    expect(r.filterCalls().length).toBe(reads + 1)
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6'])
+    expect(q('[data-server-error]')).toBeNull()
+  })
+
+  it('SC4 M7 — 「전체」 보기: 서버 결과 스페이스(받아 둔 쪽이 남음) 옆 막힌 출처 스페이스의 「더 불러오기」 는 그 막힌 스페이스 쪽을 받는다', async () => {
+    const r = await rig({ mock: true, all: true })
+    const mockId = r.mockId
+    if (mockId === null) throw new Error('모의 연결')
+    search('zebra')
+    await searched()
+    expect(r.filterCalls().length).toBeGreaterThan(0)
+    const before = r.calls.length
+    click('[data-tasks-more-button]')
+    await settle(24)
+    const more = r.calls.slice(before).filter((entry) => entry.call.op === 'listItems' && entry.call.filter === undefined && entry.call.cursor !== null)
+    expect(more.map((entry) => entry.connectionId)).toEqual([mockId])
+  })
+
+  it('SC7 — 다른 스페이스 일부 읽기가 끝나도, 그 전에 시작한 서버 필터 읽기의 답이 미확인 쓰기의 낙관 값을 지우지 않는다', async () => {
+    const r = await rig({ all: true })
+    search('zebra')
+    await searched()
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6', 'OTHER-1'])
+    // A — DEMO 서버 필터 다시 읽기(바깥 신호)를 붙든다.
+    const a = r.hold((call) => isFilter({ text: 'zebra' })(call) && call.op === 'listItems' && call.spaceKey === r.demo)
+    const theta = await r.find('DEMO-8')
+    await r.outside({ op: 'updateItem', itemId: theta.id, fields: { title: 'Theta sc7' }, ifVersion: null })
+    await settle(24)
+    // 쓰기 — DEMO-4 우선순위(답 붙듦).
+    const write = r.hold((call) => call.op === 'updateItem')
+    rightClick('DEMO-4')
+    click('[data-context-menu] [data-menu-action="menu:priority"]')
+    click(subItem('높음'))
+    await settle()
+    expect(prioOf('DEMO-4')).toBe('prio-high')
+    // OTHER 만 다시 읽기(바깥 신호) — 끝나면 overrides 가지치기.
+    const other = await r.find('OTHER-1')
+    const lists = r.lists()
+    await r.outside({ op: 'updateItem', itemId: other.id, fields: { title: 'Other sc7' }, ifVersion: null })
+    await settle(24)
+    expect(r.lists()).toBeGreaterThan(lists)
+    expect(prioOf('DEMO-4')).toBe('prio-high')
+    await a.release()
+    expect(prioOf('DEMO-4')).toBe('prio-high')
+    await write.release()
+    expect(prioOf('DEMO-4')).toBe('prio-high')
+  })
+})
+
+describe('리뷰 r1 SC3 — 부모 후보는 받아 둔 목록(화면 행으로 계산하면 달라지는 장면)', () => {
+  it('부모 필터 선택지·상세 부모 피커 — 아래 전체(DEMO-2: 결과 DEMO-3·6) 중 다시 읽기가 와도 받아 둔 목록 기준 그대로', async () => {
+    const r = await rig()
+    const options = parentOptions()
+    // 받아 둔 첫 쪽(DEMO-1·2·3)의 부모 = DEMO-1·DEMO-2. 결과(DEMO-3·6)로 계산하면 DEMO-2 하나뿐이거나 없다.
+    expect(options.some((label) => label.includes('DEMO-1'))).toBe(true)
+    expect(options.some((label) => label.includes('DEMO-2'))).toBe(true)
+    click(card('DEMO-3'))
+    await settle()
+    click('[data-parent-change]')
+    const picker = qa('[data-parent-picker="DEMO-3"] [data-parent-pick]').map((entry) => entry.getAttribute('data-parent-pick'))
+    click('[data-parent-change]')
+    expect(picker).toContain('DEMO-1')
+    expect(picker).toContain('DEMO-2')
+    await pickParent('DEMO-2')
+    click('[data-scope="subtree"]')
+    await searched()
+    expect(cards()).toEqual(['DEMO-3', 'DEMO-6'])
+    // 받아 둔 목록이 새 배열이 되게(메모 다시 계산) 바깥 신호로 다시 읽는다.
+    const gamma = await r.find('DEMO-3')
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'Gamma sc3' }, ifVersion: null })
+    await settle(24)
+    expect(cards()).toEqual(['DEMO-3', 'DEMO-6'])
+    expect(parentOptions()).toEqual(options)
+    if (q('[data-issue-detail="DEMO-3"]') === null) { click(card('DEMO-3')); await settle() }
+    click('[data-parent-change]')
+    expect(qa('[data-parent-picker="DEMO-3"] [data-parent-pick]').map((entry) => entry.getAttribute('data-parent-pick'))).toEqual(picker)
+  })
+
+  it('일괄 부모 후보 — 같은 선택(DEMO-3)에서 아래 전체(결과에 에픽·체크포인트 없음) + 다시 읽기 뒤에도 같은 목록', async () => {
+    const r = await rig()
+    click(card('DEMO-3'), { metaKey: true })
+    await settle()
+    click('[data-bulk-action="parent"]')
+    const before = bulkLabels()
+    click('[data-bulk-action="parent"]')
+    await settle()
+    expect(before.some((label) => label.includes('DEMO-1'))).toBe(true)
+    expect(before.some((label) => label.includes('DEMO-2'))).toBe(true)
+    await pickParent('DEMO-2')
+    click('[data-scope="subtree"]')
+    await searched()
+    const gamma = await r.find('DEMO-3')
+    await r.outside({ op: 'updateItem', itemId: gamma.id, fields: { title: 'Gamma sc3b' }, ifVersion: null })
+    await settle(24)
+    expect(cards()).toEqual(['DEMO-3', 'DEMO-6'])
+    expect(qa('[data-multi-selected]').map((entry) => entry.getAttribute('data-issue-card'))).toEqual(['DEMO-3'])
+    if (q('[data-tasks-menu="parent"]') !== null) click('[data-filter="parent"]')
+    click('[data-bulk-action="parent"]')
+    expect(bulkLabels()).toEqual(before)
+  })
+})

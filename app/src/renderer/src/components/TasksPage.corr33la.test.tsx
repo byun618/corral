@@ -37,7 +37,7 @@ const searched = async (): Promise<void> => {
   await settle(30)
 }
 
-async function laRig() {
+async function laRig({ pageSize = 2, all = false }: { pageSize?: number; all?: boolean } = {}) {
   const fixture = new LaMcpFixture()
   const task600 = fixture.issues.find((issue) => issue.id === FIXTURE_IDS.task600)
   if (task600 === undefined) throw new Error('LIFE-600 없음')
@@ -52,13 +52,13 @@ async function laRig() {
     const result = reply === null ? { protocolVersion: '2025-06-18' } : { content: [{ type: 'text', text: reply.text }], ...(reply.isError ? { isError: true } : {}) }
     return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }), { headers: { 'content-type': 'application/json' } })
   }
-  const harness = workHarness({ entries: [laSourceEntry({ url: 'http://127.0.0.1:9/not-networked', clientVersion: 'test', fetchImpl, pageSize: 2 })] })
+  const harness = workHarness({ entries: [laSourceEntry({ url: 'http://127.0.0.1:9/not-networked', clientVersion: 'test', fetchImpl, pageSize })] })
   const added = await harness.service.addConnection({ sourceId: 'la', token: FAKE_LA_TOKEN, replaceId: null })
   if (!added.ok) throw new Error('LA 모의 연결 실패')
   const connectionId = added.connection.id
   const requests: WorkRequest[] = []
   Reflect.set(window, 'corral', {
-    getUiPrefs: async () => ({ tasksPage: { space: { kind: 'space', connectionId, spaceKey: FIXTURE_IDS.corral }, view: 'board' } }),
+    getUiPrefs: async () => ({ tasksPage: { space: all ? { kind: 'all' } : { kind: 'space', connectionId, spaceKey: FIXTURE_IDS.corral }, view: 'board' } }),
     setUiPrefs: () => {}, getWorkSettings: async () => harness.service.settings(),
     onWorkSettings: () => () => {},
     workRequest: (request: WorkRequest) => { requests.push(request); return harness.service.request(request) },
@@ -96,4 +96,29 @@ it('LA — 받아 둔 쪽 밖의 본문 일치(LIFE-600)가 검색 뒤 나온다
   expect(requests.length).toBe(sent)
   expect(cards()).toEqual(received)
   expect(document.querySelector('[data-tasks-more]')).not.toBeNull()
+})
+
+it('리뷰 r1 SC1 — 「전체」 보기 + LA 스페이스 둘 + 「LIFE-372 아래 전체」 → 각 작업 한 번 · 제 스페이스 소속 · 다른 스페이스로는 쪽 요청 0', async () => {
+  const { lists } = await laRig({ pageSize: 200, all: true })
+  const parentButton = document.querySelector('[data-filter="parent"]')
+  if (!(parentButton instanceof HTMLElement)) throw new Error('부모 필터')
+  act(() => { parentButton.click() })
+  const row = [...document.querySelectorAll('[data-tasks-menu="parent"] [role="menuitemcheckbox"]')].find((entry) => entry.textContent?.includes('LIFE-372') === true)
+  if (!(row instanceof HTMLElement)) throw new Error('LIFE-372 선택지')
+  act(() => { row.click() })
+  await settle()
+  const subtree = document.querySelector('[data-scope="subtree"]')
+  if (!(subtree instanceof HTMLElement)) throw new Error('갈래 칩')
+  act(() => { subtree.click() })
+  await searched()
+  const shown = [...document.querySelectorAll('[data-tasks-board] [data-issue-card]')].map((entry) => entry.getAttribute('data-issue-card') ?? '')
+  expect(shown.length).toBeGreaterThan(0)
+  // 같은 작업이 두 스페이스 결과에 겹쳐 나오지 않는다.
+  expect(new Set(shown).size).toBe(shown.length)
+  // LIFE-372 의 미보관 자손만(보드에 오르는 것) — 다른 스페이스(life-assistant) 소속으로 붙은 것 없음.
+  for (const key of shown) expect(['LIFE-600', 'LIFE-601', 'LIFE-387', 'LIFE-603']).toContain(key)
+  expect(shown).toContain('LIFE-600')
+  // 루트가 corral 소속 — 그 스페이스만 쪽을 묻는다(life-assistant 는 구조만 보고 빈 결과).
+  const rooted = lists.filter((args) => args.rootId === FIXTURE_IDS.checkpoint)
+  expect(rooted).toHaveLength(1)
 })

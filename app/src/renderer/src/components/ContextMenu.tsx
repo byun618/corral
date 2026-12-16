@@ -27,6 +27,14 @@ export type MenuEntry<A extends string> =
 
 const MARGIN = 4
 
+/** 띄울 자리를 창 안으로 민다 — 오른쪽·아래가 넘치면 창 끝에 붙이고(여백 `MARGIN`), 왼쪽·위는 여백 밑으로 내려가지 않는다. `above` 면 앵커 위로. 떠 있는 표면(메뉴·마감 날짜 칸)이 같이 쓴다. */
+export function clampToView({ x, y, above = false, size, view }: { x: number; y: number; above?: boolean; size: { width: number; height: number }; view: { width: number; height: number } }): { left: number; top: number } {
+  return {
+    left: Math.max(MARGIN, Math.min(x, view.width - size.width - MARGIN)),
+    top: Math.max(MARGIN, Math.min(above ? y - size.height : y, view.height - size.height - MARGIN)),
+  }
+}
+
 type Selectable<A extends string> = Extract<MenuEntry<A>, { kind: 'item' }>
 const isSelectable = <A extends string>(entry: MenuEntry<A>): entry is Selectable<A> => entry.kind === 'item' && entry.disabled !== true
 
@@ -69,10 +77,7 @@ export function ContextMenu<A extends string>({
     const element = rootRef.current
     if (element === null) return
     const rect = element.getBoundingClientRect()
-    setPosition({
-      left: Math.max(MARGIN, Math.min(x, window.innerWidth - rect.width - MARGIN)),
-      top: Math.max(MARGIN, Math.min(above ? y - rect.height : y, window.innerHeight - rect.height - MARGIN)),
-    })
+    setPosition(clampToView({ x, y, above, size: rect, view: { width: window.innerWidth, height: window.innerHeight } }))
   }, [x, y, above])
 
   // 서브메뉴 — 부모 항목 오른쪽, 자리가 없으면 왼쪽으로 뒤집고 위아래는 화면 안으로.

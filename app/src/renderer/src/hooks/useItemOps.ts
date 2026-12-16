@@ -224,6 +224,7 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
   const run = useCallback(({ target, op, anchor }: { target: OpTarget; op: ItemOp; anchor: OpAnchor }) => {
     const { notify: say } = latest.current
     const now = findNow(target.uid)
+    // 렌더 commit 과 빠짐 effect 사이에 온 클릭 방어 — 보통은 effect 가 먼저 표면을 닫아 여기 오지 않는다(시험으로 결정적 재현 불가, r2 E).
     if (now === null) { say({ kind: 'failed', message: `${target.item.key} — ${GONE}` }); return }
     switch (op.kind) {
       case 'start':

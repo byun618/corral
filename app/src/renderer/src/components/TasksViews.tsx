@@ -611,7 +611,7 @@ function EditCell({ field, target, className, children }: { field: 'status' | 'p
       className={`${className} tasks-cell-edit${block === null ? '' : ' is-disabled'}`}
       data-cell-edit={field}
       aria-disabled={block === null ? undefined : true}
-      title={block ?? `${TASKS_COLUMN_LABEL[field === 'priority' ? 'priority' : field]} 바꾸기`}
+      title={block ?? `${TASKS_COLUMN_LABEL[field]} 바꾸기`}
       onClick={(event) => {
         event.stopPropagation()
         if (block === null) actions.cell({ event, target, field })

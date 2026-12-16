@@ -114,7 +114,8 @@ function readFilters(value: unknown): TasksFilters {
 /** 리스트 설정 칸 — 모양이 아니면 없음(기본값으로 읽힌다). 방향이 모르는 값이면 오름, 열은 아는 것만. */
 function readListPrefs(value: unknown): TasksListPrefs | undefined {
   if (!isRecord(value)) return undefined
-  const hidden = Array.isArray(value.hidden) ? TASKS_COLUMNS.filter((column) => Array.isArray(value.hidden) && value.hidden.includes(column)) : []
+  const stored: unknown[] = Array.isArray(value.hidden) ? value.hidden : []
+  const hidden = TASKS_COLUMNS.filter((column) => stored.includes(column))
   return { sortDir: value.sortDir === 'desc' ? 'desc' : 'asc', hidden }
 }
 

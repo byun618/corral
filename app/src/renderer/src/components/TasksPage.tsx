@@ -70,6 +70,7 @@ import {
   type GroupSeed,
   type ParentInfo,
   type TasksColumn,
+  type TasksPrefs,
   type TasksSort,
   type TasksFilters,
   type TasksGroup,
@@ -704,6 +705,11 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const listGroups = useMemo(() => groupRows({ rows: sortRows({ rows: filtered, sort: prefs.sort, dir: listPrefs.sortDir }), group: prefs.group, statuses, all, parentOf: parentOfRow }), [filtered, prefs.sort, listPrefs.sortDir, prefs.group, statuses, all, rows, fetchedParents])
   // 리스트 열(C14) — 고를 수 있는 열(스페이스는 「전체」 에서만) 중 끄지 않은 것, 정한 순서대로.
   const listColumns: TasksColumn[] = TASKS_COLUMNS.filter((column) => (column !== 'space' || all) && !listPrefs.hidden.includes(column))
+  /**
+   * 열 머리가 아닌 경로(정렬 select·프리셋·리스트 들어가기·앱 시작)가 정렬을 바꾸면 방향은 오름(C13 — r2 F 코디 결정) — 앞 열의 내림이 새 열에 따라가지 않는다.
+   * 정렬이 그대로면 방향도 그대로.
+   */
+  const sortReset = (sort: TasksSort): Partial<TasksPrefs> => (sort !== prefs.sort && listPrefs.sortDir === 'desc' ? { list: { ...listPrefs, sortDir: 'asc' } } : {})
   /** 열 머리 정렬(C13) — 같은 열이면 방향만 뒤집고, 다른 열이면 그 열 + 오름. */
   const headSort = (sort: TasksSort): void => {
     page.invalidateMore()
@@ -755,7 +761,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     const found = parentSeed(parent)
     if (!found.ok) return addButton({ attrs, reason: found.reason, onOpen: () => {} })
     const kindKey = found.childKinds[0] ?? ''
-    return addButton({ attrs, reason: writeBlockOf(found.target.connectionId), onOpen: () => creator.openModal({ category, parent: { target: found.target, parentId: found.parentId, kindKey } }) })
+    return addButton({ attrs, reason: writeBlockOf(found.target.connectionId), onOpen: () => creator.openModal({ category, kindKeys: found.childKinds, parent: { target: found.target, parentId: found.parentId, kindKey } }) })
   }
   /** 리스트 그룹 끝 추가(C10) — 그룹 값(상태·분류·우선순위·부모)으로 채운 만들기 창. 칸 없는 상태 그룹은 채울 값이 없어 없다. */
   const groupAdd = ({ seed, id }: { seed: GroupSeed; id: string }): React.ReactNode => {
@@ -810,7 +816,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     const preset = next === 'list' && view !== 'list' ? listEntryPreset({ filters: prefs.filters, sort: prefs.sort, defaultPreset: prefs.defaultPreset }) : null
     if (preset === null) { setPrefs({ view: next }); return }
     page.invalidateMore()
-    setPrefs({ view: next, ...preset })
+    setPrefs({ view: next, ...preset, ...sortReset(preset.sort) })
   }
   // 앱 시작 뒤 처음 그리는 보기가 리스트면(저장된 보기 복원) 한 번 적용한다(C1ⓑ). 그 뒤 페이지 닫았다 열기·스페이스 바꾸기에는 다시 적용하지 않는다(C1ⓒ).
   const startupPreset = useRef(false)
@@ -819,7 +825,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     startupPreset.current = true
     if (prefs.view !== 'list') return
     const preset = listEntryPreset({ filters: prefs.filters, sort: prefs.sort, defaultPreset: prefs.defaultPreset })
-    if (preset !== null) setPrefs(preset)
+    if (preset !== null) setPrefs({ ...preset, ...sortReset(preset.sort) })
   }, [page.prefsReady])
   const leaveFull = (): void => {
     setPrefs({ detailFull: false })
@@ -1098,9 +1104,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
             groupLabel={(group: TasksGroup) => (group === 'status' ? (all ? '분류' : '상태') : group === 'priority' ? '우선순위' : group === 'parent' ? '부모' : '없음')}
             hits={hits}
             more={more}
-            onSort={(sort) => { page.invalidateMore(); setPrefs({ sort, ...(listPrefs.sortDir === 'desc' ? { list: { ...listPrefs, sortDir: 'asc' } } : {}) }) }}
+            onSort={(sort) => { page.invalidateMore(); setPrefs({ sort, ...sortReset(sort) }) }}
             onGroup={(group) => setPrefs({ group })}
-            onPreset={(preset) => { page.invalidateMore(); setPrefs(applyPreset({ preset, sort: prefs.sort })) }}
+            onPreset={(preset) => { page.invalidateMore(); const next = applyPreset({ preset, sort: prefs.sort }); setPrefs({ ...next, ...sortReset(next.sort) }) }}
             onDefaultPreset={(preset) => { setPrefs({ defaultPreset: preset }); toast(<div className="tasks-toast" data-toast="preset">리스트 기본 프리셋을 정했습니다</div>, { duration: 3000 }) }}
             onSelect={toggleSelect}
             onLoadMore={() => void page.loadMore()}

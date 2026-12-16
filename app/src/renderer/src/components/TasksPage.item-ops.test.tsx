@@ -2,16 +2,36 @@
 // CORR-30 — 목록·보드 조작(C1~C15, C18 방식). 실제 이벤트(contextmenu · keydown Shift+F10/메뉴 키 · mousedown/mousemove/mouseup 끌기 · click)로 넣고
 // `window.corral.workRequest` 호출 기록(op·인자·횟수)과 DOM 을 단언한다. 능력 표는 가짜 출처가 정한다(mock 토큰은 itemArchive·resolution 을 덮지 못한다 —
 // main 을 고치지 않고 이 가짜 `getWorkSettings` 로 on/disabled/hidden 을 만든다). 시험마다 양성 대조(켜짐이면 쓰기 1, 막힘이면 0)를 둔다.
-import { act, createElement } from 'react'
+import { act, createElement, isValidElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { RepoRow, WorktreeRow } from '../../../shared/types.js'
 import type { WorkCall, WorkCapabilities, WorkCreateMeta, WorkItem, WorkKind, WorkRequest, WorkResponse, WorkSettingsState, WorkStatus } from '../../../shared/work.js'
 import { dueFromInput, dueInputValue } from '../task-detail-model.js'
+import { clampToView } from './ContextMenu.js'
 import { TasksPageInPanel } from './TasksPage.harness.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+
+/**
+ * `toast()` 호출 기록(r2 A) — 이유 알림은 DOM 이 아니라 호출로 단언한다(sonner 가 DOM 에 붙이는 시점은 부하에서 흔들린다). 호출은 sonner 로 그대로 넘긴다.
+ */
+const toastCalls: string[] = []
+function textOf(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(textOf).join('')
+  if (isValidElement<{ children?: ReactNode }>(node)) return textOf(node.props.children)
+  return ''
+}
+vi.mock('sonner', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('sonner')>()
+  const wrapped = Object.assign((message: Parameters<typeof mod.toast>[0], data?: Parameters<typeof mod.toast>[1]) => {
+    toastCalls.push(typeof message === 'function' ? '' : textOf(message))
+    return mod.toast(message, data)
+  }, mod.toast)
+  return { ...mod, toast: wrapped }
+})
 
 /** 로컬 모양 — 전부 켜짐(상태 any · 갈래 on · 보관 on). 시험이 칸을 덮어 쓴다. */
 const LOCAL: WorkCapabilities = {
@@ -134,6 +154,7 @@ function settingsOf(): WorkSettingsState {
 }
 
 beforeEach(() => {
+  toastCalls.length = 0
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -866,6 +887,8 @@ describe('r1 A — 「전체」 + 묶기=부모 레인 안 분류 칸 추가', (
     await settle()
     expect(q('[data-quick-create]')).not.toBeNull()
     expect(q('[data-quick-create-kind="task"]')?.getAttribute('aria-checked')).toBe('true')
+    // 종류 목록 = 레인 부모(Epic)가 받는 자식 종류만(r2 C) — 다른 종류를 골라 부모가 빠지는 길이 없다.
+    expect(qa('[data-quick-create-kind]').map((entry) => entry.getAttribute('data-quick-create-kind'))).toEqual(['task'])
     setValue(el('[data-quick-create-title]'), '레인 분류 칸')
     await settle()
     click('[data-quick-create-submit]')
@@ -876,6 +899,8 @@ describe('r1 A — 「전체」 + 묶기=부모 레인 안 분류 칸 추가', (
     expect(card?.closest('[data-board-column]')?.getAttribute('data-board-column')).toContain('in_progress')
     click('[data-board-lane="none"] [data-category-add="todo"]')
     await settle()
+    // 「부모 없음」 레인은 종류를 좁히지 않는다(양성 대조).
+    expect(qa('[data-quick-create-kind]').map((entry) => entry.getAttribute('data-quick-create-kind'))).toEqual(['epic', 'task', 'bug'])
     setValue(el('[data-quick-create-title]'), '부모 없이')
     await settle()
     click('[data-quick-create-submit]')
@@ -927,7 +952,7 @@ describe('r1 B① — 열린 사이 대상이 목록에서 빠지면 닫힘·쓰
     expect(menu()?.getAttribute('data-item-menu-key')).toBe('K-1')
     await reload({ drop: true })
     expect(menu()).toBeNull()
-    expect(toastText()).toContain(gone)
+    expect(toastCalls).toContain(gone)
     expect(done()).toHaveLength(1)
   })
 
@@ -949,7 +974,7 @@ describe('r1 B① — 열린 사이 대상이 목록에서 빠지면 닫힘·쓰
     await dragTo({ card: 'K-1', zone: 'col:st:done' })
     await reload({ drop: true })
     expect(q('[data-drop-resolution]')).toBeNull()
-    expect(toastText()).toContain(gone)
+    expect(toastCalls).toContain(gone)
     expect(done()).toEqual([])
   })
 
@@ -974,7 +999,7 @@ describe('r1 B① — 열린 사이 대상이 목록에서 빠지면 닫힘·쓰
     expect(menu()?.getAttribute('data-item-menu')).toBe('cell:priority')
     await reload({ drop: true })
     expect(menu()).toBeNull()
-    expect(toastText()).toContain(gone)
+    expect(toastCalls).toContain(gone)
     expect(done()).toHaveLength(1)
   })
 
@@ -987,7 +1012,7 @@ describe('r1 B① — 열린 사이 대상이 목록에서 빠지면 닫힘·쓰
     setValue(el('[data-due-input]'), '2027-03-15')
     await reload({ drop: true })
     expect(q('[data-due-picker]')).toBeNull()
-    expect(toastText()).toContain(gone)
+    expect(toastCalls).toContain(gone)
     expect(done()).toEqual([])
   })
 })
@@ -1140,5 +1165,55 @@ describe('r1 I — 갈래 꺼짐 + 허용 전이만(Jira 모양) 완료 칸 놓�
     await dragTo({ card: 'K-1', zone: 'col:st:done' })
     expect(q('[data-drop-resolution]')).toBeNull()
     expect(writes()).toEqual([{ op: 'changeStatus', itemId: 'i1', statusKey: 'done', ifVersion: null }])
+  })
+})
+
+describe('r2 H — 늦은 전이 응답이 새 메뉴가 받은 응답을 덮지 않는다', () => {
+  it('열기 → Esc → 다시 열기 → 새 응답 → 옛 응답(늦게) 뒤에도 상태 행이 남는다', async () => {
+    caps = JIRA
+    held.add('listTransitions')
+    await render()
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    key(document, { key: 'Escape' })
+    rightClick('[data-tasks-board] [data-issue-card="K-1"]')
+    expect(reads('listTransitions')).toHaveLength(2)
+    const [first, second] = holds.get('listTransitions') ?? []
+    await act(async () => { second?.() })
+    await settle()
+    openSub('menu:status')
+    expect(subLabels()).toContain('개발 중')
+    await act(async () => { first?.() })
+    await settle()
+    expect(subLabels()).toContain('개발 중')
+    expect(q('[data-context-submenu]')?.textContent).not.toContain('허용 전이를 받는 중…')
+  })
+})
+
+describe('r2 F — 열 머리가 아닌 경로가 정렬을 바꾸면 방향은 오름', () => {
+  it('내림 정렬에서 프리셋 「이번 주 마감」 = 마감 오름 · 정렬이 그대로인 프리셋은 방향 그대로(양성 대조)', async () => {
+    stored = { space: { kind: 'space', connectionId: 'c1', spaceKey: 's1' }, view: 'list', group: 'none', sort: 'priority', list: { sortDir: 'desc', hidden: [] } }
+    // 이번 주 마감이 둘 — 마감 오름이면 K-2(내일) 가 K-1(모레) 보다 먼저.
+    const day = (offset: number): string => { const date = new Date(); date.setDate(date.getDate() + offset); return dueFromInput(dueInputValue(date.toISOString())) ?? '' }
+    items = items.map((entry) => (entry.id === 'i1' ? { ...entry, dueAt: day(2) } : entry.id === 'i2' ? { ...entry, dueAt: day(1) } : entry))
+    await render()
+    click('[data-tasks-preset="all"]')
+    await settle()
+    expect(stored).toMatchObject({ sort: 'priority', list: { sortDir: 'desc' } })
+    click('[data-tasks-preset="week"]')
+    await settle()
+    expect(stored).toMatchObject({ sort: 'due', list: { sortDir: 'asc' } })
+    expect(q('[data-list-head-dir]')?.getAttribute('data-list-head-dir')).toBe('asc')
+    expect(qa('[data-tasks-list] [data-issue-row]:not(.is-key-hit)').map((entry) => entry.getAttribute('data-issue-row'))).toEqual(['K-2', 'K-1'])
+  })
+})
+
+describe('r2 B — 마감 날짜 칸·메뉴는 창 안으로 민다(같은 계산)', () => {
+  const view = { width: 800, height: 600 }
+  const size = { width: 200, height: 120 }
+  it('오른쪽·아래가 넘치면 창 끝(여백 4)에 붙이고, 안이면 그대로', () => {
+    expect(clampToView({ x: 100, y: 100, size, view })).toEqual({ left: 100, top: 100 })
+    expect(clampToView({ x: 750, y: 560, size, view })).toEqual({ left: 596, top: 476 })
+    expect(clampToView({ x: -10, y: -10, size, view })).toEqual({ left: 4, top: 4 })
+    expect(clampToView({ x: 100, y: 300, above: true, size, view })).toEqual({ left: 100, top: 180 })
   })
 })

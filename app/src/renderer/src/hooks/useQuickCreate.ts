@@ -71,6 +71,8 @@ export type QuickCreateModal = {
   draftAtOpen: CreateForm | null
   /** 「전체」 분류 칸·분류 그룹에서 열었다(CORR-30 C9) — 스페이스를 바꾸면 그 스페이스의 이 분류 첫 상태를 다시 고른다. 그 상태로 만들 수 없으면 만들지 않는다. */
   category: WorkCategory | null
+  /** 고를 수 있는 종류를 좁힘(CORR-30 C8 — 부모 레인에서 연 창 = 그 부모가 받는 자식 종류만). null = 스페이스 종류 전부. 스페이스를 바꾸면(부모가 비면) 풀린다. */
+  kindKeys: string[] | null
 }
 
 export type InlineAdd = {
@@ -260,7 +262,7 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     return writeBlockOf(target.connectionId)
   }, [defaultTarget, writeBlockOf])
 
-  const openModal = useCallback(({ statusKey = null, placement = null, title = null, parent = null, kindKey = null, priority = null, category = null }: {
+  const openModal = useCallback(({ statusKey = null, placement = null, title = null, parent = null, kindKey = null, priority = null, category = null, kindKeys = null }: {
     statusKey?: string | null
     placement?: WorkPlacement | null
     title?: string | null
@@ -270,6 +272,8 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     priority?: WorkPriority | null
     /** 「전체」 분류 칸·분류 그룹 끝 추가(C9·C10) — 고른 스페이스의 그 분류 첫 상태로 만든다(스페이스를 바꾸면 다시 고른다). */
     category?: WorkCategory | null
+    /** 고를 수 있는 종류(C8 부모 레인 — 그 부모의 `childKinds`). */
+    kindKeys?: string[] | null
     /** 「이 작업의 자식으로 만들기」(CORR-18 C12) — 그 작업의 스페이스에서 부모·종류를 채워 연다. 부모가 받아 둔 목록에 없으면 `checkParent` 가 비우고 알린다. */
     parent?: { target: CreateTarget; parentId: string; kindKey: string } | null
   } = {}): boolean => {
@@ -289,7 +293,7 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     sessionSeq.current += 1
     setModal({
       session: sessionSeq.current, target, form: checked.form, another: anotherPref.current, notice: checked.notice, error: unknown ? UNKNOWN_CREATE : null,
-      phase: page.createBusy.has(MODAL_LOCK) ? 'late' : unknown ? 'unknown' : 'idle', focusSeq: 1, keepDraft: entry && draft !== null, draftAtOpen: draft, category,
+      phase: page.createBusy.has(MODAL_LOCK) ? 'late' : unknown ? 'unknown' : 'idle', focusSeq: 1, keepDraft: entry && draft !== null, draftAtOpen: draft, category, kindKeys,
     })
     return true
   }, [defaultTarget, writeBlockOf, draftKey, freshForm, dataOf, page.createBusy, categoryStatus])
@@ -348,11 +352,11 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
       const fresh = freshForm({ target, statusKey: categoryStatus({ target, category: current.category }), placement: current.form.placement })
       if (draft === null) {
         const form = { ...fresh, title: current.form.title, body: current.form.body }
-        return { ...current, target, form, keepDraft: false, draftAtOpen: null, phase, notice: current.form.parentId === null ? null : '스페이스를 바꿔 부모를 비웠습니다.', error: unknown ? UNKNOWN_CREATE : null }
+        return { ...current, target, form, keepDraft: false, draftAtOpen: null, kindKeys: null, phase, notice: current.form.parentId === null ? null : '스페이스를 바꿔 부모를 비웠습니다.', error: unknown ? UNKNOWN_CREATE : null }
       }
       // 그 스페이스 초안 — 부모가 지금 목록에 없으면 비운다(R1-D).
       const checked = checkParent({ form: draft, items: dataOf(target)?.items ?? [] })
-      return { ...current, target, form: checked.form, keepDraft: false, draftAtOpen: draft, phase, notice: checked.notice, error: unknown ? UNKNOWN_CREATE : null }
+      return { ...current, target, form: checked.form, keepDraft: false, draftAtOpen: draft, kindKeys: null, phase, notice: checked.notice, error: unknown ? UNKNOWN_CREATE : null }
     })
   }, [draftKey, freshForm, dataOf, metaOf, categoryStatus])
 
@@ -618,7 +622,10 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     // 부모 후보가 빈 이유(CORR-30 C11 · CORR-18 이관) — 상세 피커와 같은 문구 규칙(`emptyReason`): 고른 종류 이름과 그 종류를 받는 종류 이름.
     const kind = kinds.find((entry) => entry.key === modal.form.kindKey)
     const parentEmpty = kind === undefined ? '종류를 먼저 고르세요' : emptyReason({ kind, kinds })
-    return { kinds, unavailableKinds, statuses, meta, parents, parent, placement, problem, info, chooseTarget: space?.kind === 'all', parentEmpty }
+    // 고를 수 있는 종류 — 부모 레인에서 열었으면 그 부모가 받는 자식 종류만(C8, 인라인 `laneKinds` 와 같은 규칙).
+    const { kindKeys } = modal
+    const choosable = kindKeys === null ? kinds : kinds.filter((entry) => kindKeys.includes(entry.key))
+    return { kinds: choosable, unavailableKinds, statuses, meta, parents, parent, placement, problem, info, chooseTarget: space?.kind === 'all', parentEmpty }
   }, [modal, dataOf, metaOf, settings, writeBlockOf, targets, space])
 
   return {

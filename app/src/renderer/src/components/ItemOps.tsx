@@ -1,11 +1,11 @@
 // 카드·행 조작 표면 (CORR-30) — 우클릭(키) 메뉴 · 리스트 칸 편집기 · 「열기 ▾」 · 완료 칸 놓기 갈래 고르기(모두 `ContextMenu`) · 마감 날짜 칸.
 // 상태는 `useItemOps`, 이 파일은 그리기·키만. 메뉴 모양은 기존 `ContextMenu`(포인터 자리·창 안 밀기·↑↓ Enter → ← Esc·바깥 누름 닫힘) 그대로다.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ItemOpsModel } from '../hooks/useItemOps.js'
 import { resolutionMenu } from '../item-ops-model.js'
 import { dueFromInput, dueInputValue } from '../task-detail-model.js'
-import { ContextMenu } from './ContextMenu.js'
+import { ContextMenu, clampToView } from './ContextMenu.js'
 
 export function ItemOpsLayer({ ops }: { ops: ItemOpsModel }): React.JSX.Element | null {
   const { surface } = ops
@@ -54,11 +54,18 @@ export function ItemOpsLayer({ ops }: { ops: ItemOpsModel }): React.JSX.Element 
  */
 function DuePicker({ x, y, value, onCommit, onCancel }: { x: number; y: number; value: string; onCommit: (dueAt: string | null) => void; onCancel: () => void }): React.JSX.Element {
   const [draft, setDraft] = useState(value)
+  const [position, setPosition] = useState({ left: x, top: y })
   const rootRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const latest = useRef({ onCancel })
   latest.current = { onCancel }
   useEffect(() => { inputRef.current?.focus() }, [])
+  // 창 안으로 — 메뉴와 같은 밀기(`clampToView`).
+  useLayoutEffect(() => {
+    const element = rootRef.current
+    if (element === null) return
+    setPosition(clampToView({ x, y, size: element.getBoundingClientRect(), view: { width: window.innerWidth, height: window.innerHeight } }))
+  }, [x, y])
   useEffect(() => {
     const onDown = (event: MouseEvent): void => {
       if (!(event.target instanceof Node && rootRef.current?.contains(event.target) === true)) latest.current.onCancel()
@@ -79,7 +86,7 @@ function DuePicker({ x, y, value, onCommit, onCancel }: { x: number; y: number; 
   const parsed = dueFromInput(draft)
   const commit = (): void => { if (parsed !== undefined) onCommit(parsed) }
   return (
-    <div ref={rootRef} className="ctx-menu tasks-due-picker" role="dialog" aria-label="마감 고르기" data-due-picker="" style={{ left: x, top: y }} onMouseDown={(event) => event.stopPropagation()}>
+    <div ref={rootRef} className="ctx-menu tasks-due-picker" role="dialog" aria-label="마감 고르기" data-due-picker="" style={{ left: position.left, top: position.top }} onMouseDown={(event) => event.stopPropagation()}>
       <input
         ref={inputRef}
         type="date"

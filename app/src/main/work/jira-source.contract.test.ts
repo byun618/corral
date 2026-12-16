@@ -31,7 +31,7 @@ workContractSuite({
       // LIFE-635 — Jira 는 작업 링크를 남기지 않는다(능력 꺼짐 유지 · 요청 0).
       workLinkStore: 'off',
       spaceCreate: 'off',
-      archiveDelete: 'off',
+      archiveDelete: 'off', kindChange: 'off',
       // CORR-20 — 코멘트 수정·삭제는 로컬만.
       commentEdit: 'off',
       declared: { cursorPaging: 'on', comments: 'on', history: 'on' },

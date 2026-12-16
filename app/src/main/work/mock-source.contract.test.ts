@@ -28,7 +28,7 @@ workContractSuite({
       },
       workLinkStore: 'on',
       spaceCreate: 'off',
-      archiveDelete: 'off',
+      archiveDelete: 'off', kindChange: 'off',
       // CORR-20 — 코멘트 수정·삭제는 로컬만.
       commentEdit: 'off',
       sourceRequests: () => calls,

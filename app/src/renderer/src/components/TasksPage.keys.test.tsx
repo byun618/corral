@@ -1286,6 +1286,10 @@ describe('r1 E — 상태 표 판별 장면', () => {
     await republish()
     expect(barCount()).toBeNull()
     expect(q('[data-bulk-menu]')).toBeNull()
+    // 고르기 상태도 닫혔다 — 남아 있으면 페이지 새 키가 양보해 J 가 듣지 않는다(M19).
+    focus(el('[data-tasks-page]'))
+    expect(press({ key: 'j', code: 'KeyJ' })).toBe(true)
+    expect(focusedKey()).toBe('K-4')
     expect(writes()).toEqual([])
   })
 

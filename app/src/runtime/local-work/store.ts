@@ -323,6 +323,8 @@ export class LocalWorkStore {
       }
       case 'setParent':
         return this.setParent({ call, writeId })
+      case 'changeKind':
+        return this.changeKind({ call, writeId })
       case 'reorder':
         return this.reorder({ itemId: call.itemId, afterId: call.afterId })
       case 'addRelation':
@@ -543,6 +545,12 @@ export class LocalWorkStore {
 
   /** 낡은 판이면 충돌(지금 값을 싣는다, 저장 0). 맞으면 `apply` 를 한 트랜잭션에서 하고 단건을 다시 읽어 답한다. */
   private write({ itemId, ifVersion, op, apply }: { itemId: string; ifVersion: string | null; op: 'changeStatus' | 'setPlacement' | 'setParent' | 'updateItem'; apply: (item: ItemRow) => void }): LocalOutcome {
+    const item = this.writeItem({ itemId, ifVersion, apply })
+    return item === null ? rejected('없는 작업입니다.') : { ok: true, result: { op, item } }
+  }
+
+  /** `write` 의 몸 — 적용 뒤 단건(다시 못 읽으면 null). 거절·충돌은 `Refusal` 로 던진다. */
+  private writeItem({ itemId, ifVersion, apply }: { itemId: string; ifVersion: string | null; apply: (item: ItemRow) => void }): WorkItem | null {
     transaction({ db: this.db, run: () => {
       const item = this.item(itemId)
       if (item === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 작업입니다.' }))
@@ -552,8 +560,7 @@ export class LocalWorkStore {
       apply(item)
     } })
     const after = this.item(itemId)
-    if (after === null) return rejected('없는 작업입니다.')
-    return { ok: true, result: { op, item: this.view({ item: after, withRelations: true }) } }
+    return after === null ? null : this.view({ item: after, withRelations: true })
   }
 
   /** 판을 올리고 시각을 새로 하고 변경 기록을 남긴다 — 부르는 쪽 트랜잭션 안에서. */
@@ -665,6 +672,34 @@ export class LocalWorkStore {
       this.db.prepare('UPDATE items SET parent_id = ? WHERE id = ?').run(call.parentId, item.id)
       this.touch({ item, writeId, changes: [{ itemId: item.id, field: 'parent', from: previous === null ? null : this.keyOf(previous), to: parent === null ? null : this.keyOf(parent) }] })
     } })
+  }
+
+  /**
+   * 종류 바꾸기(CORR-19) — 번호·부모·자식은 그대로, 종류만. 규칙은 이 저장소가 권위다(화면의 후보 흐림은 편의):
+   * 스페이스에 있는 종류 · 부모 종류의 `childKinds` 안 · 자식(보관 포함 — 꺼내면 규칙이 깨지므로)마다 새 종류의 `childKinds` 안.
+   * 자식 위반은 자동 재배치 없이 위반 자식 키 목록과 함께 거절한다. 같은 종류면 저장 0(판·변경 기록 그대로).
+   */
+  private changeKind({ call, writeId }: { call: Extract<WorkCall, { op: 'changeKind' }>; writeId: string | null }): LocalOutcome {
+    let changed = false
+    const item = this.writeItem({ itemId: call.itemId, ifVersion: call.ifVersion, apply: (item) => {
+      const kinds = this.kinds(item.spaceId)
+      const target = kinds.find((kind) => kind.key === call.kindKey)
+      if (target === undefined) throw new Refusal(fail({ kind: 'rejected', message: '이 스페이스에 없는 종류입니다.' }))
+      if (call.kindKey === item.kindKey) return
+      const label = (key: string): string => kinds.find((kind) => kind.key === key)?.label ?? key
+      const parent = item.parentId === null ? null : this.item(item.parentId)
+      if (parent !== null && !(kinds.find((kind) => kind.key === parent.kindKey)?.childKinds ?? []).includes(target.key)) {
+        throw new Refusal(fail({ kind: 'rejected', message: `「${target.label}」 종류는 부모 ${this.keyOf(parent)}(${label(parent.kindKey)}) 아래에 둘 수 없습니다 — 먼저 부모를 떼거나 바꾼 뒤 종류를 바꾸세요.` }))
+      }
+      const blocked = this.items({ where: 'items.parent_id = ?', params: [item.id] }).filter((child) => !target.childKinds.includes(child.kindKey))
+      if (blocked.length > 0) {
+        throw new Refusal(fail({ kind: 'rejected', message: `「${target.label}」 종류 아래에 둘 수 없는 자식이 있습니다: ${blocked.map((child) => this.keyOf(child)).join(', ')} — 먼저 그 자식의 부모를 바꾸세요.` }))
+      }
+      this.db.prepare('UPDATE items SET kind_key = ? WHERE id = ?').run(target.key, item.id)
+      this.touch({ item, writeId, changes: [{ itemId: item.id, field: 'kind', from: label(item.kindKey), to: target.label }] })
+      changed = true
+    } })
+    return item === null ? rejected('없는 작업입니다.') : { ok: true, result: { op: 'changeKind', item, changed } }
   }
 
   /** `itemId` 가 `ancestorId` 의 자손인가 — 부모 사슬을 거슬러 올라간다(사슬이 깨져 돌아도 멈춘다). */

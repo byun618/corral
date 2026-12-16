@@ -35,6 +35,7 @@ import type {
   WorkError,
   WorkHistoryEntry,
   WorkItem,
+  WorkKind,
   WorkResolutionChoice,
   WorkResponse,
   WorkResult,
@@ -58,7 +59,8 @@ export type Loaded<T> = { state: 'loading' } | { state: 'ready'; value: T } | { 
 
 export type DetailConflict = { call: WorkCall; current: WorkItem; by: string | null; fields: ConflictField[]; at: number }
 
-export type ParentRef = { id: string; key: string; title: string }
+/** 부모 경로 한 칸 — `kindKey` 는 종류 칸의 「부모가 받지 않음」 흐림이 목록 없이도 부모 종류를 알게 한다(CORR-19). */
+export type ParentRef = { id: string; key: string; title: string; kindKey: string }
 
 /**
  * 확정된 쓰기 결과 — 즉시든 늦게든 같은 모양. `left` = 요청을 시작한 열기 회차를 떠났거나 줄에서 같은 칸의 나중 값에 밀렸다(부르는 쪽은 아무것도 하지 않는다).
@@ -69,7 +71,7 @@ export type DetailFinal = { kind: 'ok'; result: WorkResult } | { kind: 'failed';
 export type DetailOutcome = DetailFinal | { kind: 'late'; settled: Promise<DetailFinal> }
 
 /** 쓰기의 칸 — 줄 서기·칸별 「저장 중」 의 단위(CORR-18 C5). */
-export type WriteSlot = 'title' | 'body' | 'status' | 'priority' | 'due' | 'placement' | 'parent' | 'relation' | 'child' | 'comment' | `comment:${string}` | 'override'
+export type WriteSlot = 'title' | 'body' | 'status' | 'priority' | 'due' | 'placement' | 'parent' | 'kind' | 'relation' | 'child' | 'comment' | `comment:${string}` | 'override'
 
 /** 코멘트 하나의 수정·삭제 칸(CORR-20 D4) — 코멘트마다 다르다. 새 코멘트 칸 `comment` 와도 다르다. */
 export function commentSlot(commentId: string): WriteSlot {
@@ -131,6 +133,7 @@ function withVersion({ call, version }: { call: WorkCall; version: string | null
     case 'changeStatus':
     case 'setPlacement':
     case 'setParent':
+    case 'changeKind':
       return { ...call, ifVersion: version }
     default:
       return call
@@ -153,6 +156,7 @@ function sentVersion(call: WorkCall): string | null {
     case 'changeStatus':
     case 'setPlacement':
     case 'setParent':
+    case 'changeKind':
       return call.ifVersion
     default:
       return null
@@ -176,6 +180,8 @@ function fieldsOf(call: WorkCall): ConflictField[] {
       return ['placement']
     case 'setParent':
       return ['parent']
+    case 'changeKind':
+      return ['kind']
     default:
       return []
   }
@@ -195,6 +201,8 @@ function slotOfCall(call: WorkCall): WriteSlot {
       return 'placement'
     case 'setParent':
       return 'parent'
+    case 'changeKind':
+      return 'kind'
     case 'addRelation':
     case 'removeRelation':
       return 'relation'
@@ -230,6 +238,8 @@ export function sameAsBase({ call, base }: { call: WorkCall; base: WorkItem }): 
       return call.placement === (base.placement ?? 'board')
     case 'setParent':
       return call.parentId === base.parentId
+    case 'changeKind':
+      return call.kindKey === base.kind.key
     default:
       return false
   }
@@ -269,6 +279,8 @@ function proves({ call, field, current, statuses }: { call: WorkCall; field: Con
     }
     case 'setPlacement':
       return field === 'placement' && call.placement === current.placement
+    case 'changeKind':
+      return field === 'kind' && call.kindKey === current.kind.key
     default:
       return false
   }
@@ -345,6 +357,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   /** 단건 읽기를 출처가 거절했다(LIFE-862 C11ⓖ — 다른 곳에서 지운 작업 등). 상세는 「없는 작업」 안내로 그린다. 단건을 다시 받으면 풀린다. */
   const [gone, setGone] = useState<string | null>(null)
   const [statuses, setStatuses] = useState<WorkStatus[] | null>(null)
+  /** 스페이스 종류 정의 — 종류 칸 후보(CORR-19). 상태 목록과 같은 읽기에서 받는다. */
+  const [kinds, setKinds] = useState<WorkKind[] | null>(null)
   const statusesRef = useRef(statuses)
   statusesRef.current = statuses
   const [parents, setParents] = useState<ParentRef[]>([])
@@ -604,7 +618,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
         parent = response !== null && response.ok && response.result.op === 'getItem' ? response.result.item : null
       }
       if (parent === null) break
-      chain.push({ id: parent.id, key: parent.key, title: parent.title })
+      chain.push({ id: parent.id, key: parent.key, title: parent.title, kindKey: parent.kind.key })
       parentId = parent.parentId
     }
     if (alive(origin.session)) setParents(chain)
@@ -629,6 +643,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     setBase(null)
     setItem(listed)
     setStatuses(null)
+    setKinds(null)
     setChildren({ state: 'loading' })
     setComments({ state: 'loading' })
     setHistory({ state: 'loading' })
@@ -650,12 +665,17 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
 
   /** 단건 뒤의 부가 읽기 — 상태 목록 · 부모 경로 · 자식 · 코멘트 · 활동. 출발점(origin)을 끝까지 든다. */
   const loadExtras = useCallback(async ({ loaded, origin }: { loaded: WorkItem; origin: Origin }): Promise<void> => {
-    const known = loadDataRef.current.find((entry) => entry.connectionId === origin.target.connectionId && entry.spaceKey === loaded.spaceKey)?.statuses ?? null
-    if (known !== null) setStatuses(known)
-    else {
+    const known = loadDataRef.current.find((entry) => entry.connectionId === origin.target.connectionId && entry.spaceKey === loaded.spaceKey) ?? null
+    if (known !== null) {
+      setStatuses(known.statuses)
+      setKinds(known.kinds)
+    } else {
       const listed = await read({ key: 'statuses', call: { op: 'listStatuses', spaceKey: loaded.spaceKey }, origin })
       if (!alive(origin.session)) return
-      if (listed !== null && listed.ok && listed.result.op === 'listStatuses') setStatuses(listed.result.statuses)
+      if (listed !== null && listed.ok && listed.result.op === 'listStatuses') {
+        setStatuses(listed.result.statuses)
+        setKinds(listed.result.kinds)
+      }
     }
     void loadParents({ start: loaded, origin })
     void refreshChildren(origin)
@@ -968,9 +988,12 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       if (current !== null && sameAsBase({ call: entry.spec.call, base: current })) {
         putSlot({ slot: entry.slot, value: null })
         setQueueSeen((value) => value + 1)
-        entry.resolve(entry.spec.call.op === 'updateItem' || entry.spec.call.op === 'changeStatus' || entry.spec.call.op === 'setPlacement' || entry.spec.call.op === 'setParent'
-          ? { kind: 'ok', result: { op: entry.spec.call.op, item: current } }
-          : { kind: 'left' })
+        const op = entry.spec.call.op
+        entry.resolve(op === 'changeKind'
+          ? { kind: 'ok', result: { op, item: current, changed: false } }
+          : op === 'updateItem' || op === 'changeStatus' || op === 'setPlacement' || op === 'setParent'
+            ? { kind: 'ok', result: { op, item: current } }
+            : { kind: 'left' })
         continue
       }
       void send({ spec: entry.spec, slot: entry.slot }).then(entry.resolve)
@@ -1056,7 +1079,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   const spaceData = useMemo(() => (target === null || spaceKey === null ? null : page.load.data.find((entry) => entry.connectionId === target.connectionId && entry.spaceKey === spaceKey) ?? null), [page.load.data, target, spaceKey])
 
   return {
-    target, uid, session, item, base, phase, gone, statuses, parents, children, comments, history, records, conflict, transitions, transitionBlocks,
+    target, uid, session, item, base, phase, gone, statuses, kinds, parents, children, comments, history, records, conflict, transitions, transitionBlocks,
     caps, descriptor, connection, blocked, busy, holding, slots, commentsGate, commentEditGate, canReload, spaceData,
     write, finalOf, versionOf, reloadFromServer, refreshLinks, reloadActivity, reloadChildren, overrideConflict, loadTransitions, openKey, openItem, lookupKey, holdBasis, dropBasis,
   }

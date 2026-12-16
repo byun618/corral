@@ -122,6 +122,8 @@ export const JIRA_CAPABILITIES: WorkCapabilities = {
   spaceUpdate: { state: 'hidden' },
   spaceArchive: { state: 'hidden' },
   spaceDelete: { state: 'hidden' },
+  // CORR-19 — Jira 의 이슈 유형 바꾸기는 「이동」 절차(필드·워크플로 대응)라 corral 이 하지 않는다.
+  kindChange: { state: 'disabled', reason: 'Jira 의 이슈 유형 바꾸기는 「이동」 절차(필드·워크플로 대응)입니다 — corral 은 바꾸지 않습니다. Jira 에서 바꾸세요.' },
 }
 
 /**
@@ -320,6 +322,7 @@ export class JiraSource implements WorkSourceClient {
       case 'archiveSpace':
       case 'unarchiveSpace': return closed('spaceArchive')
       case 'deleteSpace': return closed('spaceDelete')
+      case 'changeKind': return closed('kindChange')
     }
   }
 
@@ -995,7 +998,7 @@ export class JiraSource implements WorkSourceClient {
 
 // --- 도움 ---
 
-function closed(name: 'conflictCheck' | 'placement' | 'commentEdit' | 'resolution' | 'workLinkStore' | 'spaceCreate' | 'itemArchive' | 'itemDelete' | 'spaceUpdate' | 'spaceArchive' | 'spaceDelete'): WorkOutcome {
+function closed(name: 'conflictCheck' | 'placement' | 'commentEdit' | 'resolution' | 'workLinkStore' | 'spaceCreate' | 'itemArchive' | 'itemDelete' | 'spaceUpdate' | 'spaceArchive' | 'spaceDelete' | 'kindChange'): WorkOutcome {
   const capability = JIRA_CAPABILITIES[name]
   return { ok: false, error: workError({ kind: 'unsupported', message: capability.state === 'disabled' ? capability.reason : `Jira 에는 ${name} 능력이 없습니다.` }) }
 }

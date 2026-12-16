@@ -35,7 +35,7 @@ workContractSuite({
       // LIFE-635 — LA 웹·폰·다른 Mac 이 남긴 링크(같은 판별 규칙으로 fixture 에 직접).
       workLinkStore: 'on',
       spaceCreate: 'off',
-      archiveDelete: 'off',
+      archiveDelete: 'off', kindChange: 'off',
       // CORR-20 — 코멘트 수정·삭제는 로컬만.
       commentEdit: 'off',
       declared: { cursorPaging: 'on', comments: 'on', history: 'on' },

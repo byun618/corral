@@ -68,6 +68,8 @@ export type WorkCapabilities = {
   spaceUpdate: WorkCapability
   spaceArchive: WorkCapability
   spaceDelete: WorkCapability
+  /** 종류 바꾸기(CORR-19) — 연산 `changeKind`. 로컬만 켜짐, Jira·LA·모의는 흐림(이유 — 그 서비스에서 바꾼다). */
+  kindChange: WorkCapability
 }
 
 /**
@@ -228,7 +230,7 @@ export type WorkComment = { id: string; author: string | null; body: string; cre
 export type WorkFieldPatch = { title?: string; body?: string; priority?: WorkPriority | null; dueAt?: string | null }
 
 /** 이력에 나오는 칸 — 출처 이력(E8)과 corral 활동 기록이 같이 쓴다. */
-export const WORK_HISTORY_FIELDS = ['status', 'title', 'body', 'priority', 'dueAt', 'placement', 'parent', 'relation', 'child', 'archive'] as const
+export const WORK_HISTORY_FIELDS = ['status', 'title', 'body', 'priority', 'dueAt', 'placement', 'parent', 'relation', 'child', 'archive', 'kind'] as const
 export type WorkHistoryField = (typeof WORK_HISTORY_FIELDS)[number]
 
 /**
@@ -250,6 +252,8 @@ export type WorkActivityChange =
   | { field: 'dueAt'; to: string | null }
   | { field: 'placement'; to: WorkPlacement }
   | { field: 'parent'; parentId: string | null }
+  /** 종류 바꾸기(CORR-19) — 바뀐 뒤 종류. */
+  | { field: 'kind'; kindKey: string; kindLabel: string }
   | { field: 'relation'; action: 'add' | 'remove'; kind: WorkRelationKind | null; otherKey: string | null }
   | { field: 'child'; childKey: string; childTitle: string }
   /** 만들었음(LIFE-604 C10) — 새 작업 자신에 한 줄. 부모의 `child` 줄과 별개다. */
@@ -354,6 +358,11 @@ export type WorkCall =
   | { op: 'searchItems'; spaceKeys: string[]; query: string }
   | { op: 'setPlacement'; itemId: string; placement: WorkPlacement; ifVersion: string | null }
   | { op: 'setParent'; itemId: string; spaceKey: string; parentId: string | null; ifVersion: string | null }
+  /**
+   * 종류 바꾸기(CORR-19) — 능력 `kindChange`. 번호·부모·자식은 그대로, 종류만. 같은 스페이스의 종류만 · 부모 종류의 `childKinds` 안 ·
+   * 자식(보관 포함)마다 새 종류의 `childKinds` 안이어야 한다 — 아니면 출처가 거절(위반 자식 키 목록을 사유에). 같은 종류면 저장 0.
+   */
+  | { op: 'changeKind'; itemId: string; kindKey: string; ifVersion: string | null }
   | { op: 'reorder'; itemId: string; afterId: string | null }
   | { op: 'addRelation'; itemId: string; kind: WorkRelationKind; otherKey: string }
   | { op: 'removeRelation'; itemId: string; relationId: string }
@@ -414,6 +423,8 @@ export type WorkResult =
    * 옛 값으로 보충하지 않는다. 출처는 쓰기 뒤 단건을 다시 읽어 싣는다(계약 묶음 「쓰기 결과는 단건 모양」 이 세 출처를 검사한다).
    */
   | { op: 'changeStatus' | 'setPlacement' | 'setParent' | 'reorder' | 'updateItem' | 'createItem'; item: WorkItem }
+  /** 종류 바꾸기(CORR-19) — `changed` = 출처가 실제로 종류를 바꿨나(같은 종류면 false, 저장 0). main 은 이 값으로만 활동 줄을 남긴다(리뷰 r1 A). */
+  | { op: 'changeKind'; item: WorkItem; changed: boolean }
   | { op: 'listChildren'; items: WorkItem[] }
   | { op: 'getCreateMeta'; meta: WorkCreateMeta }
   | { op: 'listHistory'; entries: WorkHistoryEntry[] }
@@ -619,6 +630,8 @@ export function capabilityOf(call: WorkCall): WorkCapabilityName | null {
       return 'placement'
     case 'setParent':
       return 'parentChange'
+    case 'changeKind':
+      return 'kindChange'
     case 'reorder':
       return 'order'
     case 'addRelation':
@@ -650,11 +663,11 @@ export function capabilityOf(call: WorkCall): WorkCapabilityName | null {
   }
 }
 
-/** `setPlacement`·`setParent` 는 자기 능력 + (판이 있으면) 충돌 검사 둘을 본다. */
+/** `setPlacement`·`setParent`·`changeKind` 는 자기 능력 + (판이 있으면) 충돌 검사 둘을 본다. */
 export function capabilitiesOf(call: WorkCall): WorkCapabilityName[] {
   const own = capabilityOf(call)
   const list: WorkCapabilityName[] = own === null ? [] : [own]
-  if ((call.op === 'setPlacement' || call.op === 'setParent') && call.ifVersion !== null) list.push('conflictCheck')
+  if ((call.op === 'setPlacement' || call.op === 'setParent' || call.op === 'changeKind') && call.ifVersion !== null) list.push('conflictCheck')
   // 배치를 실은 만들기 — 배치 능력이 꺼진 출처에 「받는 척」 보내지 않는다(LIFE-604 E10).
   if (call.op === 'createItem' && call.placement !== undefined) list.push('placement')
   // 갈래를 실은 상태 변경 — 갈래 고르기 능력이 꺼진 출처에 보내지 않는다(LIFE-605 C4⑥).
@@ -936,6 +949,10 @@ export function readWorkCall(value: unknown): WorkCall | null {
         ? { op, itemId, spaceKey: value.spaceKey, parentId, ifVersion }
         : null
     }
+    case 'changeKind':
+      return onlyKeys({ value, allowed: ['itemId', 'kindKey', 'ifVersion'] }) && isNonEmpty(itemId) && isNonEmpty(value.kindKey) && value.kindKey.length <= 64 && isNullableString(ifVersion)
+        ? { op, itemId, kindKey: value.kindKey, ifVersion }
+        : null
     case 'reorder': {
       const afterId = value.afterId ?? null
       return isNonEmpty(itemId) && (afterId === null || isNonEmpty(afterId)) ? { op, itemId, afterId } : null

@@ -607,7 +607,8 @@ describe('C9·C10 두 열 · 좁을 때', () => {
     expect(q('[data-detail-side] [data-issue-title]')).toBeNull()
     expect(q('[data-detail-main] [data-issue-status]')).toBeNull()
     expect(el('[data-side-row="kind"]').textContent).toContain('Epic')
-    expect(q('[data-side-row="kind"] button')).toBeNull() // 종류는 값만(바꾸기는 CORR-19)
+    // 종류 바꾸기(CORR-19) — 모의 출처는 능력이 흐림이라 흐린 「바꾸기」 + 이유.
+    expect(el('[data-side-row="kind"] [data-kind-change]').getAttribute('aria-disabled')).toBe('true')
   })
   it('C10 좁은 패널 모드 — 같은 칸이 빠짐없이 그려진다', async () => {
     await rig(); await openCard('CORE-1')

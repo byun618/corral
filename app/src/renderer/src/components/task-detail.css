@@ -58,8 +58,17 @@
 .issue-link-btn:disabled { opacity: .4; cursor: default; }
 
 /* --- 머리: 부모 경로 · 제목 · 상태 --- */
-.issue-parents { display: flex; flex-wrap: wrap; gap: 4px; font-size: 11.5px; color: var(--fg-dim); margin-bottom: -10px; }
-.issue-parent-link { border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; padding: 0; font-size: 11.5px; max-width: 260px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* CORR-18 C8 경로 막대 — ← → · 조상 경로(뿌리부터) · 지금 키. 키는 줄지 않는 꼬리, 제목만 말줄임(learnings ui.md). */
+.issue-detail-path { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; min-width: 0; padding: 4px 8px 4px 10px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--fg-dim); }
+.issue-path-nav { width: 22px; height: 22px; font-size: 12px; }
+.issue-path-nav:disabled { opacity: .35; cursor: default; }
+.issue-path-nav:disabled:hover { background: transparent; color: var(--fg-muted); }
+.issue-path-current { flex: 0 0 auto; font-family: var(--font-mono); font-size: 10.5px; color: var(--fg); }
+.issue-parents { display: flex; flex-wrap: nowrap; gap: 0; min-width: 0; overflow: hidden; font-size: 11.5px; color: var(--fg-dim); }
+.issue-parent { display: inline-flex; align-items: center; min-width: 0; }
+.issue-parent-title { overflow: hidden; text-overflow: ellipsis; }
+.issue-parent-link { border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; padding: 0; font-size: 11.5px; max-width: 220px; min-width: 0; display: inline-flex; gap: 4px; overflow: hidden; white-space: nowrap; }
+.issue-parent-link .issue-parent-key { flex: 0 0 auto; }
 .issue-parent-link:hover { color: var(--fg); text-decoration: underline; }
 .issue-parent-key { font-family: var(--font-mono); font-size: 10.5px; }
 .issue-parent-sep { margin: 0 4px; color: var(--fg-faint); }
@@ -204,3 +213,41 @@
 .issue-gone-title { font-weight: 600; margin-bottom: 6px; }
 .issue-gone-body { color: var(--fg-muted); }
 .issue-gone-note { margin-top: 6px; font-size: 12px; color: var(--fg-faint); }
+
+/* --- CORR-18 C9·C10 두 열 — 넓은 모드(is-full)는 가운데 + 오른쪽 사이드바, 좁은 패널은 한 열(제목 → 사이드바 → 본문·자식·활동). --- */
+.issue-detail-cols { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.issue-detail-main { display: contents; }
+.issue-detail-main > .issue-title-box { order: 0; }
+.issue-detail-side { order: 1; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.issue-detail-main > :not(.issue-title-box) { order: 2; }
+.issue-detail.is-full .issue-detail-inner { max-width: calc(var(--w-issue-detail-full) + 320px); }
+.issue-detail.is-full .issue-detail-cols { display: grid; grid-template-columns: minmax(0, 1fr) 280px; column-gap: 32px; align-items: start; }
+.issue-detail.is-full .issue-detail-main { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.issue-detail.is-full .issue-detail-side { position: sticky; top: 0; max-height: calc(100vh - 140px); overflow-y: auto; padding-left: 20px; border-left: 1px solid var(--line); }
+.issue-detail.is-full .issue-fields { grid-template-columns: 72px minmax(0, 1fr); }
+.issue-title-box { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.issue-side-value { gap: 6px; flex-wrap: wrap; min-width: 0; }
+.issue-side-work .issue-section-head { flex-wrap: wrap; }
+.issue-kind-value { display: inline-flex; align-items: center; gap: 4px; }
+
+/* 칸별 쓰기 상태(C5) — 저장 중 · 대기 · 보내지 않음. */
+.issue-slot-note { font-size: 10.5px; color: var(--fg-dim); white-space: nowrap; }
+.issue-slot-note.is-waiting { color: var(--st-dirty); }
+.issue-slot-note.is-dropped { color: var(--st-error); white-space: normal; }
+
+/* 부모 칸·피커(C1·C2·C13) — 키는 줄지 않는 꼬리, 제목만 말줄임. */
+.issue-parent-field { align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.issue-parent-value { min-width: 0; max-width: 100%; }
+.issue-parent-value-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.issue-parent-value .issue-row-key { flex: 0 0 auto; }
+.issue-link-btn.is-disabled { opacity: .4; cursor: not-allowed; }
+.tasks-menu.work-parent-picker { top: 28px; left: 0; width: 300px; min-width: 0; max-width: min(100%, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 4px; }
+.work-parent-search { width: 100%; }
+.work-parent-list { max-height: 260px; overflow: auto; display: flex; flex-direction: column; }
+.work-parent-list .tasks-menu-row { min-width: 0; }
+.work-parent-list .tasks-menu-row.is-active { background: color-mix(in srgb, var(--fg) 8%, transparent); }
+.work-parent-list .issue-row-key { flex: 0 0 auto; }
+.work-parent-list .issue-row-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.issue-blocked-value { display: inline-flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+.issue-blocked-count { color: var(--st-error); margin-right: 4px; }
+.md-editor-hint.is-warn { color: var(--st-dirty); }

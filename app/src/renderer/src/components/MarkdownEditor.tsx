@@ -5,6 +5,8 @@
 // - 한국어 IME: 조합 중(isComposing · keyCode 229 · compositionstart~end)의 Enter·⌘↵·Esc 는 아무것도 하지 않는다. 조합을 끝내는 Enter 가
 //   compositionend **뒤에** 오는 브라우저(Safari)가 있어, compositionend 직후 같은 틱의 Enter 도 한 번 건너뛴다(G6).
 // - Esc = 버림(요청 0) · ⌘↵·저장 = 편집기 내용 **그대로**를 보낸다(다듬지 않는다). 저장이 실패하면 내용은 남는다(부르는 쪽이 닫지 않는다).
+// - CORR-18 C6 — 초안이 연 때 값과 다르면 Esc 한 번은 버리지 않고 「한 번 더 Esc 면 버립니다」 를 보인다. 사이에 입력이 없는 두 번째 Esc 가 버린다.
+//   경고 뒤 입력하면 경고가 풀리고 다시 첫 Esc 부터. 연 때 값 그대로면 Esc 한 번에 닫는다. 「취소」 단추도 같은 규칙. 조합 중 Esc 는 세지 않는다.
 import { useLayoutEffect, useRef, useState } from 'react'
 import { MD_TOOLS, MD_TOOL_LABEL, applyEdit, applyTool, continueList, type MdTool, type TextEdit } from '../markdown.js'
 import { imeComposing } from '../tasks-model.js'
@@ -26,6 +28,17 @@ export function MarkdownEditor({ initial, keyPattern, saving, error, onSave, onC
 }): React.JSX.Element {
   const [value, setValue] = useState(initial)
   if (draftRef !== undefined) draftRef.current = value
+  /** 버리기 경고를 보였다 — 다음 Esc·취소가 버린다. 입력하면 풀린다. */
+  const [armed, setArmed] = useState(false)
+  const change = (next: string): void => {
+    setValue(next)
+    setArmed(false)
+  }
+  /** Esc·취소 — 바뀐 초안이면 첫 번은 경고만. */
+  const cancel = (): void => {
+    if (value === initial || armed) { onCancel(); return }
+    setArmed(true)
+  }
   const [tab, setTab] = useState<'write' | 'preview'>('write')
   const ref = useRef<HTMLTextAreaElement | null>(null)
   const composing = useRef(false)
@@ -52,11 +65,12 @@ export function MarkdownEditor({ initial, keyPattern, saving, error, onSave, onC
     const exec = Reflect.get(document, 'execCommand')
     const inserted = typeof exec === 'function' && (edit.text.length === 0 ? document.execCommand('delete') : document.execCommand('insertText', false, edit.text))
     if (inserted) {
-      setValue(element.value)
+      change(element.value)
       element.setSelectionRange(edit.selectFrom, edit.selectTo)
       return
     }
     setValue((current) => applyEdit({ value: current, edit }))
+    setArmed(false)
     pendingSelection.current = { from: edit.selectFrom, to: edit.selectTo }
   }
   const tool = (name: MdTool): void => {
@@ -71,7 +85,7 @@ export function MarkdownEditor({ initial, keyPattern, saving, error, onSave, onC
     const mod = event.metaKey || event.ctrlKey
     if (event.key === 'Escape') {
       event.preventDefault()
-      onCancel()
+      cancel()
       return
     }
     if (event.key === 'Enter' && justEnded.current) {
@@ -137,7 +151,7 @@ export function MarkdownEditor({ initial, keyPattern, saving, error, onSave, onC
           aria-label={`${label} 편집`}
           value={value}
           spellCheck={false}
-          onChange={(event) => setValue(event.target.value)}
+          onChange={(event) => change(event.target.value)}
           onKeyDown={onKeyDown}
           onCompositionStart={() => { composing.current = true }}
           onCompositionEnd={() => {
@@ -152,9 +166,11 @@ export function MarkdownEditor({ initial, keyPattern, saving, error, onSave, onC
         </div>
       )}
       <div className="md-editor-foot">
-        <span className="md-editor-hint">{error ?? '⌘B 굵게 · ⌘⇧I 기울임 · ⌘E 코드 · ⌘K 링크'}</span>
+        {armed
+          ? <span className="md-editor-hint is-warn" data-md-discard-warn="" role="status">{error === null ? '' : `${error} · `}바뀐 내용이 있습니다 — 한 번 더 Esc(또는 취소)면 버립니다</span>
+          : <span className="md-editor-hint">{error ?? '⌘B 굵게 · ⌘⇧I 기울임 · ⌘E 코드 · ⌘K 링크'}</span>}
         <span className="md-editor-spacer" />
-        <button type="button" className="md-editor-cancel" onClick={onCancel}>취소 Esc</button>
+        <button type="button" className="md-editor-cancel" data-md-cancel="" onClick={cancel}>{armed ? '버리기 Esc' : '취소 Esc'}</button>
         <button type="button" className="md-editor-save" data-md-save="" disabled={saving} onClick={() => onSave(value)}>{saving ? '저장 중…' : '저장 ⌘↵'}</button>
       </div>
     </div>

@@ -269,7 +269,8 @@ describe('r5 같은 작업 쓰기 직렬화', () => {
     expect(during.disabled).toBe(true); expect(during.writes).toBe(0); expect(during.shown).not.toContain('높음')
     expect(server.priority).toBe('high'); expect(banner()).toBeNull()
   })
-  it('Q-write 쓰기 확인 중에는 본문 저장이 보내지지 않고 초안·편집기가 남는다(화면에만 남는 저장 없음)', async () => {
+  // CORR-18 C5 — 확인 중 저장은 버리지 않고 줄에 선다: 확인 중에는 보내지 않고(그대로) 끝난 뒤 새 판으로 보낸다(원 기대: 끝난 뒤에도 서버 본문 그대로·초안 남음).
+  it('Q-write 쓰기 확인 중에는 본문 저장이 보내지지 않고 초안·편집기가 남는다 — 끝난 뒤 줄에서 저장된다(CORR-18 C5)', async () => {
     const r = await rig(); await openCard('CORE-2'); const server = serverItem(r, 'm-2'); const before = server.body
     click('[data-issue-body-edit]'); setValue(input('[data-md-editor] textarea'), 'DRAFT WHILE LOCKED')
     const held = holdWhere((call) => call.op === 'updateItem' && call.fields.priority !== undefined)
@@ -277,9 +278,11 @@ describe('r5 같은 작업 쓰기 직렬화', () => {
     click('[data-md-save]'); await settle()
     const during = { bodyWrites: writes(r.calls).filter((call) => call.op === 'updateItem' && call.fields.body !== undefined).length, editor: q('[data-md-editor]') !== null }
     await held.release()
-    console.log('R5-Q-write', { during, body: server.body, priority: server.priority, draft: input('[data-md-editor] textarea').value })
+    console.log('R5-Q-write', { during, body: server.body, priority: server.priority })
+    await settle(16)
     expect(during.bodyWrites).toBe(0); expect(during.editor).toBe(true)
-    expect(server.body).toBe(before); expect(server.priority).toBe('high'); expect(input('[data-md-editor] textarea').value).toBe('DRAFT WHILE LOCKED')
+    expect(before).not.toBe('DRAFT WHILE LOCKED')
+    expect(server.body).toBe('DRAFT WHILE LOCKED'); expect(server.priority).toBe('high'); expect(q('[data-md-editor]')).toBeNull(); expect(banner()).toBeNull()
   })
 })
 

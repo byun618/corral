@@ -114,28 +114,38 @@ async function lateA({ refuse = false }: { refuse?: boolean } = {}): Promise<() 
   return async () => { await act(async () => { release() }); await settle(30) }
 }
 
+// CORR-18 C5 S3 — 늦은 앞 쓰기를 기다리는 동안 칸은 막히지 않고 고른 값은 줄에 선다(원 기대: 칸 막힘 · 답 뒤 다시 골라 저장).
 it('622 r2 원장면(모의) — 같은 칸 연속 저장: 기다렸다가 저장, 배너 없음, 서버 = lowest', async () => {
   const r = await rig()
   click('[data-tasks-board] [data-issue-card="CORE-2"]'); await settle()
   const releaseA = await lateA()
   expect(serverItem(r, 'm-2').priority).toBe('highest')
-  expect(disabled('[data-field="priority"]')).toBe(true)
+  expect(disabled('[data-field="priority"]')).toBe(false)
   expect(banner()).toBeNull()
-  await releaseA()
+  const before = r.calls.length
   click('[data-field="priority"]'); click('[data-priority-row="lowest"]')
+  await settle(10)
+  expect(r.calls.slice(before).filter((call) => call.op === 'updateItem')).toHaveLength(0)
+  expect(q('[data-side-row="priority"] [data-slot-state="waiting"]')).not.toBeNull()
+  await releaseA()
   await settle(30)
   expect(banner()).toBeNull()
   expect(serverItem(r, 'm-2').priority).toBe('lowest')
 })
 
+// CORR-18 C5 S3·S8 — 기다리는 동안 본문 편집·저장은 막히지 않고 저장은 줄에 선다(원 기대: 편집 막힘 · 답 뒤 저장).
 it('다른 칸(모의) — 우선순위 늦음 → 본문: 기다렸다가 저장, 배너 없음', async () => {
   const r = await rig()
   serverItem(r, 'm-2').body = 'BEFORE'
   click('[data-tasks-board] [data-issue-card="CORE-2"]'); await settle()
   const releaseA = await lateA()
-  expect(disabled('[data-issue-body-edit]')).toBe(true)
+  expect(disabled('[data-issue-body-edit]')).toBe(false)
+  const before = r.calls.length
+  saveBody('B 본문'); await settle(10)
+  expect(r.calls.slice(before).filter((call) => call.op === 'updateItem')).toHaveLength(0)
+  expect(serverItem(r, 'm-2').body).toBe('BEFORE')
   await releaseA()
-  saveBody('B 본문'); await settle(30)
+  await settle(30)
   expect(banner()).toBeNull()
   expect(serverItem(r, 'm-2').body).toBe('B 본문')
   expect(serverItem(r, 'm-2').priority).toBe('highest')
@@ -164,8 +174,12 @@ it('앞 쓰기 거절 + 외부가 같은 값(모의, 리뷰 r1 m15) — 기다�
   const releaseA = await lateA({ refuse: true })
   server.priority = 'highest'; server.version += 1
   const before = r.calls.length
-  expect(disabled('[data-field="priority"]')).toBe(true)
+  // CORR-18 C5 S2 — 기다리는 동안 고른 B 는 줄에 서고(원 기대: 칸 막힘), 앞 쓰기가 실패하면 보내지 않고 그 칸에 알린다.
+  expect(disabled('[data-field="priority"]')).toBe(false)
+  click('[data-field="priority"]'); click('[data-priority-row="lowest"]'); await settle(10)
   await releaseA()
+  expect(r.calls.slice(before).filter((call) => call.op === 'updateItem')).toHaveLength(0)
+  expect(q('[data-side-row="priority"] [data-slot-state="dropped"]')).not.toBeNull()
   expect(r.calls.slice(before).filter((call) => call.op === 'getItem').length).toBeGreaterThanOrEqual(1)
   saveBody('B 본문'); await settle(30)
   expect(banner()).toBeNull()

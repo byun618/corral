@@ -378,9 +378,9 @@ describe('C6 묶기 상태의 끌기', () => {
     choose('[data-tasks-swimlane]', 'parent')
     await settle()
     const reason = await dragTo({ handle: q('[data-issue-card="K-11"]'), zone: 'col:st:doing@none' })
-    expect(reason).toBe('부모 바꾸기는 상세에서 — 다른 부모 줄로는 옮길 수 없습니다')
+    expect(reason).toBe('부모 바꾸기는 상세 「부모」 칸에서 — 다른 부모 줄로는 옮길 수 없습니다')
     const same = await dragTo({ handle: q('[data-issue-card="K-30"]'), zone: `col:st:todo@${PEXT}` })
-    expect(same).toBe('부모 바꾸기는 상세에서 — 다른 부모 줄로는 옮길 수 없습니다')
+    expect(same).toBe('부모 바꾸기는 상세 「부모」 칸에서 — 다른 부모 줄로는 옮길 수 없습니다')
     expect(writes()).toEqual([])
     // 카드는 제자리.
     expect(q(`[data-board-lane="${P1}"] [data-board-column="st:todo"] [data-issue-card="K-11"]`)).not.toBeNull()
@@ -483,7 +483,7 @@ describe('R1-1 묶기=부모 끌기 중 이유 문구는 포인터가 올라간 
     expect(qa('[data-column-reason]')).toHaveLength(0)
     // 막힌 칸(다른 레인)은 흐림 + title.
     expect(q(`[data-board-lane="none"] [data-board-column="st:doing"]`)?.classList.contains('drag-blocked')).toBe(true)
-    expect(q(`[data-board-lane="none"] [data-board-column="st:doing"]`)?.getAttribute('title')).toBe('부모 바꾸기는 상세에서 — 다른 부모 줄로는 옮길 수 없습니다')
+    expect(q(`[data-board-lane="none"] [data-board-column="st:doing"]`)?.getAttribute('title')).toBe('부모 바꾸기는 상세 「부모」 칸에서 — 다른 부모 줄로는 옮길 수 없습니다')
     hover('col:st:doing@none')
     mouse(document, 'mousemove', 60, 520)
     await settle()

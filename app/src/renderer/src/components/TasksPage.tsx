@@ -22,6 +22,7 @@ import { spaceCapabilities, WORK_PRIORITIES } from '../../../shared/work.js'
 import { useTaskDrag, type TaskDrop } from '../hooks/useTaskDrag.js'
 import { DETAIL_READING, request, useTasksPage, type MoveNotice } from '../hooks/useTasksPage.js'
 import { useTaskDetail } from '../hooks/useTaskDetail.js'
+import { useDetailHistory } from '../hooks/useDetailHistory.js'
 import { usePrStatus } from '../hooks/usePrStatus.js'
 import {
   CATEGORY_LABEL,
@@ -73,7 +74,7 @@ import {
 import './tasks.css'
 import './task-detail.css'
 import './work-links.css'
-import { TaskDetail, type DetailManage } from './TaskDetail.js'
+import { TaskDetail, type DetailLeave, type DetailManage } from './TaskDetail.js'
 import { ArchivedTasks } from './ArchivedTasks.js'
 import { StartWorkModal } from './StartWorkModal.js'
 import { WorkLinksContext, type DetailWorkActions, type WorkLinksView } from './WorkLinkChips.js'
@@ -109,8 +110,8 @@ type BacklogSection = { id: 'board' | 'backlog'; label: string; rows: TasksRow[]
 
 const IDLE: ColumnDragView = { mode: 'idle', reason: null }
 const NO_TRANSITION = '워크플로에 이 전이가 없습니다'
-/** 묶기=부모 에서 다른 레인으로 놓기 — 부모 바꾸기는 이번 범위 밖이다(LIFE-745 C6, 쓰기 0). */
-const LANE_LOCKED = '부모 바꾸기는 상세에서 — 다른 부모 줄로는 옮길 수 없습니다'
+/** 묶기=부모 에서 다른 레인으로 놓기 — 끌어서 부모를 바꾸지 않는다(LIFE-745 C6, 쓰기 0). 부모는 상세 「부모」 칸에서 바꾼다(CORR-18 C4). */
+const LANE_LOCKED = '부모 바꾸기는 상세 「부모」 칸에서 — 다른 부모 줄로는 옮길 수 없습니다'
 const BUSY = '앞 변경을 출처가 확인하는 중…'
 
 /** 첫 실행 빈 화면(LIFE-860 C7ⓐ) — 비개발자 문(C8). */
@@ -200,6 +201,14 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const detailTarget = useMemo(() => (selectedId === null ? null : parseUid(selectedId)), [selectedId])
   const detail = useTaskDetail({ open: detailMounted, target: detailTarget, page, notify })
   const detailEscape = useRef<(() => boolean) | null>(null)
+  /** 상세의 이동 확인(CORR-18 C7) — 본문 초안이 바뀐 채 카드·검색·닫기로 상세를 바꾸려 하면 상세가 묻는다. */
+  const detailLeave = useRef<DetailLeave | null>(null)
+  const leaveDetail = (action: () => void): void => {
+    if (detailMounted && detailLeave.current?.(action) === true) return
+    action()
+  }
+  // 상세 이동 이력(CORR-18 C8) — 상세가 보이는 동안 고른 작업의 바뀜을 쌓는다(상세 밖 이동 포함 — H6).
+  const detailHistory = useDetailHistory({ selectedId, shown: detailMounted, select: setSelectedId })
   const openDetail = (uid: string): void => {
     setSelectedId(uid)
     detailPanel.show()
@@ -292,11 +301,12 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const focusSeq = focus?.seq ?? 0
   useEffect(() => {
     if (focus == null) return
-    if (focus.itemId !== null) { openDetail(itemUid({ connectionId: focus.connectionId, itemId: focus.itemId })); return }
+    // 사용자 조작이다 — 본문 초안이 바뀐 상세면 먼저 묻는다(C7, r1 D).
+    if (focus.itemId !== null) { focusRef.current(itemUid({ connectionId: focus.connectionId, itemId: focus.itemId })); return }
     let live = true
     void window.corral.workRequest({ requestId: `focus-${focus.seq}-${Date.now()}`, connectionId: focus.connectionId, call: { op: 'findByKey', key: focus.key } }).then((response) => {
       if (!live || !response.ok || response.result.op !== 'findByKey' || response.result.item === null) return
-      openDetail(itemUid({ connectionId: focus.connectionId, itemId: response.result.item.id }))
+      focusRef.current(itemUid({ connectionId: focus.connectionId, itemId: response.result.item.id }))
     })
     return () => { live = false }
   }, [focusSeq])
@@ -400,7 +410,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const parentOfRow = (row: TasksRow): ParentInfo | null => parentInfo({ connectionId: row.space.connectionId, item: row.item, rows, fetched: fetchedParents })
   const parents = useMemo((): ParentsView => ({
     parentOf: ({ connectionId, item }) => parentInfo({ connectionId, item, rows, fetched: fetchedParents }),
-    open: (uid) => setSelectedId(uid),
+    open: (uid) => leaveRef.current(() => setSelectedId(uid)),
     statusLabel: (parent) => {
       if (parent.lookup.state !== 'found') return null
       const { item } = parent.lookup
@@ -408,6 +418,15 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       return statuses.find((status) => status.key === item.statusKey)?.label ?? CATEGORY_LABEL[item.category]
     },
   }), [rows, fetchedParents, load.data, setSelectedId])
+  const leaveRef = useRef(leaveDetail)
+  leaveRef.current = leaveDetail
+  /** 사이드바 작업 줄 진입 — 지금 보는 작업이면 확인 없이 패널만 보인다(r2 R2-C), 다른 작업이면 초안 확인(C7). */
+  const focusDetail = (uid: string): void => {
+    if (uid === selectedId) openDetail(uid)
+    else leaveDetail(() => openDetail(uid))
+  }
+  const focusRef = useRef(focusDetail)
+  focusRef.current = focusDetail
   const parentChoices = useMemo(() => parentOptions({ rows, fetched: fetchedParents }), [rows, fetchedParents])
 
   // --- 끌기 (C7·C8) ---
@@ -421,14 +440,16 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     page,
     space,
     writeBlockOf,
-    openItem: (target) => openDetail(itemUid(target)),
+    openItem: (target) => leaveDetail(() => openDetail(itemUid(target))),
     notifyFailure: (message) => notify({ kind: 'failed', message }),
     onCreated: ({ connectionId, item }) => {
       const uid = itemUid({ connectionId, itemId: item.id })
+      // 열린 상세의 자식으로 만들었으면(C12) 상세 자식 목록을 다시 읽는다.
+      if (detailTarget !== null && detailTarget.connectionId === connectionId && item.parentId === detailTarget.itemId) detail.reloadChildren()
       const id = toast(
         <div className="tasks-toast" data-toast="created">
           <span className="tasks-toast-label">{item.key} 를 만들었습니다</span>
-          <button type="button" className="tasks-toast-undo" data-toast-open="" onClick={() => { openDetail(uid); toast.dismiss(id) }}>열기</button>
+          <button type="button" className="tasks-toast-undo" data-toast-open="" onClick={() => { leaveDetail(() => openDetail(uid)); toast.dismiss(id) }}>열기</button>
         </div>,
         { duration: 6000 },
       )
@@ -624,8 +645,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     setPrefs({ detailFull: false })
     detailPanel.show()
   }
-  const latest = useRef({ menu, onClose, setPrefs, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel: detailPanel.hide })
-  latest.current = { menu, onClose, setPrefs, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel: detailPanel.hide }
+  const hidePanel = (): void => leaveDetail(detailPanel.hide)
+  const latest = useRef({ menu, onClose, setPrefs, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel })
+  latest.current = { menu, onClose, setPrefs, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel }
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent): void => {
@@ -713,8 +735,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
 
   // Q1 — 상세에 보이는 그 카드를 다시 누르면 패널 숨기기(선택 유지), 아니면 패널 열고 상세 보기 + 그 작업.
   const toggleSelect = (uid: string): void => {
-    if (selectedId === uid && detailShown) { detailPanel.hide(); return }
-    openDetail(uid)
+    if (selectedId === uid && detailShown) { hidePanel(); return }
+    if (selectedId === uid) { openDetail(uid); return }
+    leaveDetail(() => openDetail(uid))
   }
   // ⤢ — 페이지에서는 전체 모드 ↔ 패널(돌아오면 패널 상세). 터미널 화면에서는 페이지를 열고 그 위 전체 모드(Q3).
   const toggleFull = (): void => {
@@ -730,6 +753,14 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const closeDetail = (): void => {
     if (fullActive) leaveFull()
     else detailPanel.hide()
+  }
+  // 「이 작업의 자식으로 만들기」(CORR-18 C12) — 만들기 창을 이 작업의 스페이스·부모·첫 자식 종류로 연다.
+  const createChild = ({ parentId, kindKey }: { parentId: string; kindKey: string }): void => {
+    const current = detail.item
+    if (detailTarget === null || current === null) return
+    const opened = creator.openModal({ parent: { target: { connectionId: detailTarget.connectionId, spaceKey: current.spaceKey }, parentId, kindKey } })
+    // 열리지 않았으면(쓰기 막힘·창이 이미 열림) 그 사유를 알린다(r1 L).
+    if (!opened) notify({ kind: 'failed', message: `${current.key} — 만들기 창을 열지 못했습니다: ${writeBlockOf(detailTarget.connectionId) ?? '만들기 창이 이미 열려 있습니다.'}` })
   }
   // LIFE-682 — 상세가 앱 오른쪽 패널(가운데 영역의 flex 형제)로 나가 보기 영역은 레이아웃이 자연히 남은 폭을 준다. LIFE-670 밀기 장치는 없앴다.
   const mainRef = useRef<HTMLDivElement | null>(null)
@@ -1090,6 +1121,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
               onToggleFull={toggleFull}
               onClose={closeDetail}
               spaceOf={spaceOf}
+              history={detailHistory}
+              leaveRef={detailLeave}
+              onCreateChild={createChild}
             />
           ) : selectedId === null ? (
             <div className="right-panel-empty" data-detail-empty="">작업을 고르면 여기에 상세가 보입니다</div>

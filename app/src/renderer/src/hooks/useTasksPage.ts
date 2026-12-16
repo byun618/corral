@@ -301,6 +301,13 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   const settledSeq = useRef(0)
   /** 적용됐을 수 있는 실패 — 서버 값이 쓰기 전 base 와 다를 수 있다. 열린 상세가 정본을 다시 받을 때까지 쓰기를 막는다(LIFE-623 R4-A). */
   const [unsureWrite, setUnsureWrite] = useState<UnsureWrite | null>(null)
+  /** 보드 쓰기(끌기·보드 되돌리기)가 실패했다(즉시·늦게) — 열린 상세가 받아 그 뒤 줄 선 쓰기를 보내지 않는다(CORR-18 C5 S2·S6). */
+  const [failedWrite, setFailedWrite] = useState<UnsureWrite | null>(null)
+  const failedSeq = useRef(0)
+  const markFailed = useCallback((uid: string): void => {
+    failedSeq.current += 1
+    setFailedWrite({ uid, seq: failedSeq.current })
+  }, [])
   const unsureSeq = useRef(0)
   const markUnsure = useCallback(({ uid, error }: { uid: string; error: WorkError }): void => {
     if (error.maybeApplied !== true) return
@@ -972,6 +979,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
         if (written.generation !== currentGeneration(connectionId)) return
         // 늦게 온 실패는 알린다 — 화면은 아래 재조회가 서버 값으로 되돌린다(원복을 따로 쓰지 않는다).
         if (!late.ok) notify({ kind: 'failed', message: `${original.key} — ${late.error.message}` })
+        if (!late.ok) markFailed(uid)
         if (!late.ok) markUnsure({ uid, error: late.error })
         if (!late.ok) doubtLane({ written })
         reconcileUnit()
@@ -991,6 +999,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       // 역방향 의도는 doneAt 을 낙관 규칙(null)으로 두므로 이동 전 값을 되살린다 — 재조회까지 실패해도 보드 숨김 판정이 서버와 같게(LIFE-702 G1).
       patch({ connectionId, spaceKey, apply: (items) => applyIntent({ items, itemId: row.item.id, intent: reverse, statuses }).map((entry) => (entry.id === row.item.id ? { ...entry, doneAt: original.doneAt } : entry)) })
       notify({ kind: 'failed', message: `${original.key} — ${response.ok ? '출처 응답을 확인하지 못했습니다.' : response.error.message}` })
+      markFailed(uid)
       if (!response.ok) markUnsure({ uid, error: response.error })
       doubtLane({ written })
       if (lastOfUnit) reconcileUnit()
@@ -1016,7 +1025,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       setSearchRound((value) => value + 1)
     }
     confirmed(settled)
-  }, [patch, gate, notify, reflect, currentGeneration, markUnsure, beginWrite, endWrite, reconcileUnit, doubtLane])
+  }, [patch, gate, notify, reflect, currentGeneration, markUnsure, markFailed, beginWrite, endWrite, reconcileUnit, doubtLane])
 
   /** 상세 단건 읽기 하나를 그 카드의 진행 중 읽기로 센다 — 돌려준 함수로 뺀다(두 번 불러도 한 번만). */
   const holdRead = useCallback((uid: string): (() => void) => {
@@ -1243,7 +1252,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     reload, retry, loadMore, invalidateMore,
     hits, searchNotes, workingEntries, working: workingLookups, workingKeys, linked,
     move: (request: MoveRequest) => move({ ...request, undo: false, restore: null }),
-    writeItem, settledWrite, writtenRound, unsureWrite, startedWrite, holdRead,
+    writeItem, settledWrite, writtenRound, unsureWrite, failedWrite, startedWrite, holdRead,
     /** 만들기(LIFE-604) — 진입마다 잠금 하나. `createBusy` = 지금 확정을 기다리는 잠금 열쇠. */
     createItem, createBusy,
     /** 확인 안 된 쓰기가 있는 카드(uid) — 끌기 잠금·「확인하는 중」 표시(R2-A). */

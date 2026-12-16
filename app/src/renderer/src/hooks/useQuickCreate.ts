@@ -233,15 +233,22 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     return writeBlockOf(target.connectionId)
   }, [defaultTarget, writeBlockOf])
 
-  const openModal = useCallback(({ statusKey = null, placement = null, title = null }: { statusKey?: string | null; placement?: WorkPlacement | null; title?: string | null } = {}): boolean => {
+  const openModal = useCallback(({ statusKey = null, placement = null, title = null, parent = null }: {
+    statusKey?: string | null
+    placement?: WorkPlacement | null
+    title?: string | null
+    /** 「이 작업의 자식으로 만들기」(CORR-18 C12) — 그 작업의 스페이스에서 부모·종류를 채워 연다. 부모가 받아 둔 목록에 없으면 `checkParent` 가 비우고 알린다. */
+    parent?: { target: CreateTarget; parentId: string; kindKey: string } | null
+  } = {}): boolean => {
     if (modalRef.current !== null) return false
-    const target = defaultTarget()
+    const target = parent?.target ?? defaultTarget()
     if (target === null || writeBlockOf(target.connectionId) !== null) return false
     const key = draftKey(target)
     const draft = drafts.current.get(key) ?? null
-    // 진입점이 준 값(칸 상태·섹션 배치·인라인 제목)이 있으면 그것으로 새로 연다 — 초안은 그대로 남는다(닫아도 건드리지 않는다).
-    const entry = statusKey !== null || placement !== null || title !== null
-    const base = draft !== null && !entry ? draft : { ...freshForm({ target, statusKey, placement }), title: title ?? '' }
+    // 진입점이 준 값(칸 상태·섹션 배치·인라인 제목·부모)이 있으면 그것으로 새로 연다 — 초안은 그대로 남는다(닫아도 건드리지 않는다).
+    const entry = statusKey !== null || placement !== null || title !== null || parent !== null
+    const fresh = { ...freshForm({ target, statusKey, placement }), title: title ?? '' }
+    const base = draft !== null && !entry ? draft : parent === null ? fresh : { ...fresh, kindKey: parent.kindKey, parentId: parent.parentId }
     // 초안의 부모가 지금 목록에 없으면 비우고 알린다 — 칩과 요청이 늘 같은 부모(R1-D).
     const checked = checkParent({ form: base, items: dataOf(target)?.items ?? [] })
     const unknown = uncertain.current.has(key)

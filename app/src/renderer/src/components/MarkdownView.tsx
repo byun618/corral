@@ -85,12 +85,14 @@ function classOf(node: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
 }
 
-export function MarkdownView({ source, keyPattern, onOpenKey, onToggleCheck, onBlockedLink, className }: {
+export function MarkdownView({ source, keyPattern, onOpenKey, onToggleCheck, checkReason, onBlockedLink, className }: {
   source: string
   keyPattern: string | null
   onOpenKey: (key: string) => void
   /** 체크 칸 누름 — 소스 줄 번호(1부터)와 바꿀 값. 없으면 체크 칸은 읽기 전용. */
   onToggleCheck?: (input: { line: number; checked: boolean }) => void
+  /** 체크 칸이 지금 막힌 이유(CORR-18 — 앞 변경 확인 중) — 읽기 전용 체크 칸의 툴팁. */
+  checkReason?: string
   onBlockedLink?: (reason: string) => void
   className?: string
 }): React.JSX.Element {
@@ -128,8 +130,8 @@ export function MarkdownView({ source, keyPattern, onOpenKey, onToggleCheck, onB
       const line = lineOf(node)
       return task ? <CheckLine.Provider value={line === null ? null : { line, mapped: toggleCheckLine({ source, line }) !== null }}>{item}</CheckLine.Provider> : item
     },
-    input: ({ type, checked }) => (type === 'checkbox' ? <CheckBox checked={checked === true} onToggle={onToggleCheck} /> : null),
-  }), [onOpenKey, onToggleCheck, onBlockedLink, source])
+    input: ({ type, checked }) => (type === 'checkbox' ? <CheckBox checked={checked === true} onToggle={onToggleCheck} reason={checkReason} /> : null),
+  }), [onOpenKey, onToggleCheck, checkReason, onBlockedLink, source])
   return (
     <div className={`md-rendered${className === undefined ? '' : ` ${className}`}`} data-md-rendered="">
       <Markdown remarkPlugins={plugins} components={components}>{source}</Markdown>
@@ -137,7 +139,7 @@ export function MarkdownView({ source, keyPattern, onOpenKey, onToggleCheck, onB
   )
 }
 
-function CheckBox({ checked, onToggle }: { checked: boolean; onToggle: ((input: { line: number; checked: boolean }) => void) | undefined }): React.JSX.Element {
+function CheckBox({ checked, onToggle, reason }: { checked: boolean; onToggle: ((input: { line: number; checked: boolean }) => void) | undefined; reason: string | undefined }): React.JSX.Element {
   const at = useContext(CheckLine)
   const enabled = onToggle !== undefined && at !== null && at.mapped
   return (
@@ -147,7 +149,7 @@ function CheckBox({ checked, onToggle }: { checked: boolean; onToggle: ((input: 
       data-md-check={at?.line ?? ''}
       checked={checked}
       disabled={!enabled}
-      title={onToggle !== undefined && at !== null && !at.mapped ? UNMAPPED : undefined}
+      title={onToggle !== undefined && at !== null && !at.mapped ? UNMAPPED : onToggle === undefined ? reason : undefined}
       onChange={() => { if (enabled) onToggle({ line: at.line, checked: !checked }) }}
       onClick={(event) => event.stopPropagation()}
     />

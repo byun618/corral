@@ -214,7 +214,8 @@ describe('R6-B · R6-D 보드 쓰기와 상세', () => {
     expect(undoToast('우선순위')).not.toBeNull()
     const held = holdWhere((call) => call.op === 'changeStatus')
     await dragTo({ card: 'CORE-2', zone: 'col:st:core-doing' })
-    const during = { undo: undoToast('우선순위') !== null, held: held.held(), busy: q('[data-issue-busy]') !== null }
+    // CORR-18 C5 — 확인 중 표시는 상세 머리에서 빠졌다(원 기대: `[data-issue-busy]`). 확인 중은 보드 카드 잠금으로 본다.
+    const during = { undo: undoToast('우선순위') !== null, held: held.held(), busy: cardLocked('CORE-2') !== null }
     await held.release()
     console.log('R6-B', { during, status: server.statusKey })
     expect(during.held).toBe(1); expect(during.busy).toBe(true); expect(during.undo).toBe(false)
@@ -258,17 +259,19 @@ describe('R6-B · R6-D 보드 쓰기와 상세', () => {
     console.log('R6-D-undo', { during, again: again !== null, status: server.statusKey })
     expect(during).toBe(0); expect(again).not.toBeNull(); expect(server.statusKey).toBe('core-todo')
   })
-  it('D-reverse 보드 쓰기 확인 중에는 상세 우선순위 저장이 보내지지 않는다(C12) — 끝난 뒤 저장된다', async () => {
+  // CORR-18 C5 S6 — 보드 쓰기 확인 중 상세 칸은 막히지 않고 고른 값은 줄에 선다(원 기대: 칸 막힘 · 끝난 뒤 다시 골라 저장).
+  it('D-reverse 보드 쓰기 확인 중에는 상세 우선순위 저장이 보내지지 않는다(C12) — 줄에 섰다가 끝난 뒤 저장된다', async () => {
     const r = await rig(); await openCard('CORE-2'); const server = serverItem(r, 'm-2')
     const held = holdWhere((call) => call.op === 'changeStatus')
     await dragTo({ card: 'CORE-2', zone: 'col:st:core-doing' })
     const disabled = el('[data-field="priority"]').hasAttribute('disabled')
     click('[data-field="priority"]'); if (q('[data-priority-row="high"]') !== null) click('[data-priority-row="high"]'); await settle()
-    const during = { held: held.held(), disabled, updates: r.calls.filter((call) => call.op === 'updateItem').length }
+    const during = { held: held.held(), disabled, updates: r.calls.filter((call) => call.op === 'updateItem').length, waiting: q('[data-side-row="priority"] [data-slot-state="waiting"]') !== null }
     await held.release()
-    click('[data-field="priority"]'); click('[data-priority-row="high"]'); await settle(16)
+    await settle(16)
     console.log('R6-D-reverse', { during, status: server.statusKey, priority: server.priority, banner: banner() })
-    expect(during.held).toBe(1); expect(during.disabled).toBe(true); expect(during.updates).toBe(0)
+    expect(during.held).toBe(1); expect(during.disabled).toBe(false); expect(during.updates).toBe(0); expect(during.waiting).toBe(true)
+    expect(r.calls.filter((call) => call.op === 'updateItem')).toHaveLength(1)
     expect(server.statusKey).toBe('core-doing'); expect(server.priority).toBe('high'); expect(banner()).toBeNull()
   })
 })

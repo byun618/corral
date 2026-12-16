@@ -1367,3 +1367,158 @@ describe('r1 I — 판별 장면', () => {
     expect(writes().map((call) => call.op)).toEqual(['updateItem', 'updateItem'])
   })
 })
+
+describe('r2 L·M·N — 결과 모름 · 되돌리기 확인 지연 · 보관 되돌리기 잠김', () => {
+  const statusWrites = (): string[] => writes().map((call) => (call.op === 'changeStatus' ? `${call.itemId}>${call.statusKey}` : call.op))
+  const undoOf = (text: string): HTMLElement => {
+    const button = qa('[data-toast-undo]').find((entry) => entry.closest('[data-toast]')?.textContent?.includes(text) === true)
+    if (button === undefined) throw new Error(`되돌리기 버튼 없음: ${text}`)
+    return button
+  }
+  /** 가짜 타이머로 30초 확인 지연을 넘긴다 — `body` 안에서 쓰기를 시작한다. */
+  async function pastDelay(body: () => void): Promise<void> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      body()
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_101) })
+    } finally {
+      vi.useRealTimers()
+    }
+    await settle()
+  }
+
+  it('N① 상태 — 쓰기 중 세대 바뀜(답 버림) = 결과 토스트 「1건 결과 확인 못 함」 · 되돌리기 목록에 없음 · 양성 대조(K-1 은 되돌림)', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    hold.add('changeStatus:i3')
+    toastCalls.length = 0
+    click(el('[data-bulk-action="status"]'))
+    click(bulkMenuItem('개발 중'))
+    await settle()
+    expect(toastCalls).toEqual([])
+    generation += 1
+    await republish()
+    release('changeStatus:i3')
+    await settle()
+    expect(toastCalls).toEqual(['1건 상태 → 개발 중 · 1건 결과 확인 못 함되돌리기'])
+    calls = []
+    toastCalls.length = 0
+    click(undoOf('1건 상태'))
+    await settle()
+    expect(statusWrites()).toEqual(['i1>todo'])
+    expect(toastCalls).toEqual(['1건 되돌렸습니다'])
+  })
+
+  it('N① 우선순위(writeItem stale) — 쓰기 중 세대 바뀜 = 「1건 결과 확인 못 함」 · 되돌리기는 K-1 만', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    hold.add('updateItem:i3')
+    toastCalls.length = 0
+    click(el('[data-bulk-action="priority"]'))
+    click(bulkMenuItem('가장 높음'))
+    await settle()
+    generation += 1
+    await republish()
+    release('updateItem:i3')
+    await settle()
+    expect(toastCalls).toEqual(['1건 우선순위 → 가장 높음 · 1건 결과 확인 못 함되돌리기'])
+    calls = []
+    click(undoOf('1건 우선순위'))
+    await settle()
+    expect(writes()).toEqual([{ op: 'updateItem', itemId: 'i1', fields: { priority: 'medium' }, ifVersion: null }])
+  })
+
+  it('L 되돌리기 중 확인 지연 = 30초에 결과 토스트 「1건 되돌렸습니다 · 1건 확인 지연」(늦은 답을 기다리지 않음) · 늦은 성공 뒤 후속 토스트 1개', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    click(el('[data-bulk-action="priority"]'))
+    click(bulkMenuItem('가장 높음'))
+    await settle()
+    hold.add('updateItem:i3')
+    toastCalls.length = 0
+    await pastDelay(() => { undoLast() })
+    expect(toastCalls).toEqual(['1건 되돌렸습니다 · 1건 확인 지연'])
+    release('updateItem:i3')
+    await settle()
+    expect(toastCalls).toEqual(['1건 되돌렸습니다 · 1건 확인 지연', '늦게 확인 — 1건 되돌렸습니다'])
+  })
+
+  it('L·M 상태 되돌리기 중 확인 지연 → 세대 바뀜 뒤 늦은 답 = 결과 토스트는 30초에 · 후속 토스트 「늦게 확인 — 1건 결과 확인 못 함」', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    click(el('[data-bulk-action="status"]'))
+    click(bulkMenuItem('개발 중'))
+    await settle()
+    hold.add('changeStatus:i3')
+    toastCalls.length = 0
+    await pastDelay(() => { undoLast() })
+    expect(statusWrites().slice(-2).sort()).toEqual(['i1>todo', 'i3>todo'])
+    expect(toastCalls).toEqual(['1건 되돌렸습니다 · 1건 확인 지연'])
+    generation += 1
+    await republish()
+    release('changeStatus:i3')
+    await settle()
+    expect(toastCalls).toEqual(['1건 되돌렸습니다 · 1건 확인 지연', '늦게 확인 — 1건 결과 확인 못 함'])
+  })
+
+  it('M 첫 일괄 — 세대 바뀜 뒤 늦은 답 = 후속 토스트 「늦게 확인 — … 1건 결과 확인 못 함」', async () => {
+    await render()
+    pick(['K-1', 'K-3'])
+    hold.add('changeStatus:i3')
+    toastCalls.length = 0
+    await pastDelay(() => {
+      click(el('[data-bulk-action="status"]'))
+      click(bulkMenuItem('개발 중'))
+    })
+    expect(toastCalls).toEqual(['1건 상태 → 개발 중 · 1건 확인 지연되돌리기'])
+    generation += 1
+    await republish()
+    release('changeStatus:i3')
+    await settle()
+    expect(toastCalls).toEqual(['1건 상태 → 개발 중 · 1건 확인 지연되돌리기', '늦게 확인 — 1건 결과 확인 못 함'])
+  })
+
+  it('M 첫 일괄 — 지연 2건 중 1건이 조용히 끝남(마지막 쓰기 아님) = 나머지의 후속 토스트가 나온다 · 그 되돌리기는 늦은 성공만', async () => {
+    await render()
+    pick(['K-1', 'K-2', 'K-3'])
+    hold.add('changeStatus:i2')
+    hold.add('changeStatus:i3')
+    toastCalls.length = 0
+    await pastDelay(() => {
+      click(el('[data-bulk-action="status"]'))
+      click(bulkMenuItem('완료함'))
+    })
+    expect(toastCalls).toEqual(['1건 상태 → 완료함 · 2건 확인 지연되돌리기'])
+    // 잠금이 풀린 K-2 를 우클릭으로 다시 옮긴다 — 붙든 첫 쓰기는 그 카드의 마지막 쓰기가 아니게 된다.
+    rightClick(card('K-2'))
+    click(menuAction('menu:status'))
+    click(qa('[data-context-submenu] [data-menu-action]').find((entry) => entry.textContent?.includes('할 일') === true) ?? el('missing'))
+    await settle()
+    toastCalls.length = 0
+    release('changeStatus:i2')
+    await settle()
+    expect(toastCalls).toEqual([])
+    release('changeStatus:i3')
+    await settle()
+    expect(toastCalls).toEqual(['늦게 확인 — 1건 상태 → 완료함 · 1건 결과 확인 못 함되돌리기'])
+    calls = []
+    click(undoOf('늦게 확인'))
+    await settle()
+    expect(statusWrites()).toEqual(['i3>todo'])
+  })
+
+  it('N③ 보관 되돌리기 때 연결 쓰기 막힘 = 대상마다 건너뜀(쓰기 0) · 수를 알린다', async () => {
+    await render()
+    pick(['K-1', 'K-2'])
+    click(el('[data-bulk-action="archive"]'))
+    await settle()
+    connectionStatus = 'offline'
+    await republish()
+    calls = []
+    toastCalls.length = 0
+    undoLast()
+    await settle()
+    expect(writes()).toEqual([])
+    expect(toastCalls).toEqual(['2건은 잠겨 있어 되돌리지 않았습니다'])
+  })
+})

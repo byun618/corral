@@ -13,7 +13,7 @@ import type { WorkItem } from '../../../shared/work.js'
 import { bulkGate, changes, pickLabel, type BulkAction, type BulkGate, type BulkPick, type BulkTarget } from '../bulk-model.js'
 import { picksResolution, restorableResolution, rowUid, type TasksRow } from '../tasks-model.js'
 import { restoreFocus, type OpAnchor } from './useItemOps.js'
-import type { ItemWriteOutcome, MoveNotice, TasksPageModel } from './useTasksPage.js'
+import type { ItemWriteOutcome, MoveNotice, SinkNotice, TasksPageModel } from './useTasksPage.js'
 
 export type BulkPicker = { seq: number; action: Exclude<BulkAction, 'archive'>; anchor: OpAnchor }
 
@@ -77,22 +77,26 @@ export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unar
     const { page: now } = latest.current
     const { row } = target
     const { item } = row
-    const heard: MoveNotice[] = []
+    const heard: SinkNotice[] = []
     /** 결과를 정한 뒤 온 알림의 받는 곳 — 확인 지연이면 늦은 결과를 기다리고, 아니면 버린다(일괄 토스트가 이미 셌다). */
-    let after: ((notice: MoveNotice) => void) | null = null
-    const sink = (notice: MoveNotice): void => {
+    let after: ((notice: SinkNotice) => void) | null = null
+    const sink = (notice: SinkNotice): void => {
       if (after === null) heard.push(notice)
       else after(notice)
     }
-    /** 알림 하나 → 정해진 결과. 확인 지연·되돌림 알림은 아직(null). 실패 문구는 「키 — 이유」 라 이유만(결과 토스트가 키를 붙인다). */
-    const settledOf = (notice: MoveNotice): Settled | null => {
+    /**
+     * 알림 하나 → 정해진 결과. 확인 지연은 아직(null). 실패 문구는 「키 — 이유」 라 이유만(결과 토스트가 키를 붙인다).
+     * 늦은 답이 알림 없이 끝남(`unsettled`) = 결과 모름 — 늦은 결과가 늘 정해진다(r2 M).
+     */
+    const settledOf = (notice: SinkNotice): Settled | null => {
       switch (notice.kind) {
         case 'moved': return { kind: 'ok', target, before: item, undoable: true }
-        case 'final': return { kind: 'ok', target, before: item, undoable: false }
-        case 'failed': return { kind: 'failed', key: item.key, message: notice.message.startsWith(`${item.key} — `) ? notice.message.slice(item.key.length + 3) : notice.message }
-        case 'delayed':
+        case 'final':
         case 'undone':
-          return null
+          return { kind: 'ok', target, before: item, undoable: false }
+        case 'unsettled': return { kind: 'unknown' }
+        case 'failed': return { kind: 'failed', key: item.key, message: notice.message.startsWith(`${item.key} — `) ? notice.message.slice(item.key.length + 3) : notice.message }
+        case 'delayed': return null
       }
     }
     const fromNotices = (): Outcome => {
@@ -168,9 +172,41 @@ export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unar
         case 'parent': return { kind: 'parent', parent: before.parentId === null ? null : { id: before.parentId, key: '' } }
       }
     })()
-    const outcome = await writeOne({ target, pick: back })
-    return outcome.kind === 'delayed' ? outcome.later : outcome
+    // 늦음은 기다리지 않는다 — 결과 토스트에 「확인 지연」 으로 세고 늦은 결과는 후속 토스트로(r2 L).
+    return writeOne({ target, pick: back })
   }, [writeOne])
+
+  /**
+   * 되돌린 결과 토스트 1개(C11) — 대상 전원이 정해진 뒤 한 번. 늦음은 「K건 확인 지연」 으로 세고 기다리지 않는다(r2 L),
+   * 그 늦은 결과는 다 정해지면 후속 토스트 하나(「늦게 확인 — 」, 첫 일괄의 후속 토스트와 같은 규칙).
+   */
+  const undoReport = useCallback(({ pick, results, late }: { pick: BulkPick; results: ('changed' | 'locked' | Outcome)[]; late: boolean }) => {
+    const sent = results.flatMap((result) => (typeof result === 'object' ? [result] : []))
+    const back = sent.filter((result) => result.kind === 'ok').length
+    const changed = results.filter((result) => result === 'changed').length
+    const locked = results.filter((result) => result === 'locked').length
+    const lost = sent.flatMap((result) => (result.kind === 'failed' ? [result] : []))
+    const delayed = sent.flatMap((result) => (result.kind === 'delayed' ? [result] : []))
+    const unsure = sent.filter((result) => result.kind === 'unknown').length
+    const parts = [
+      back > 0 ? `${back}건 되돌렸습니다` : null,
+      changed > 0 ? `${changed}건은 그 뒤 바뀌어 되돌리지 않았습니다` : null,
+      locked > 0 ? `${locked}건은 잠겨 있어 되돌리지 않았습니다` : null,
+      lost.length > 0 ? `${lost.length}건 되돌리기 실패 — ${lost.map((entry) => `${entry.key}(${entry.message})`).join(', ')}` : null,
+      delayed.length > 0 ? `${delayed.length}건 확인 지연` : null,
+      unsure > 0 ? `${unsure}건 결과 확인 못 함` : null,
+    ].filter((part) => part !== null)
+    if (delayed.length > 0) {
+      void Promise.all(delayed.map((entry) => entry.later)).then((settled) => { undoReportRef.current({ pick, results: settled, late: true }) })
+    }
+    if (pick.kind === 'archive' && back > 0) latest.current.afterArchive()
+    if (parts.length === 0) return
+    const label = `${late ? '늦게 확인 — ' : ''}${parts.join(' · ')}`
+    if (back > 0) latest.current.notify({ kind: 'undone', label })
+    else latest.current.notify({ kind: 'failed', message: label })
+  }, [])
+  const undoReportRef = useRef(undoReport)
+  undoReportRef.current = undoReport
 
   /**
    * 결과 토스트 1개 — 「N건 <동작>」(되돌리기 없는 성공 포함) + 되돌릴 수 없음·실패·확인 지연·결과 모름. 단건이 되돌리기를 준 성공이 있으면 「되돌리기」.
@@ -206,29 +242,11 @@ export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unar
       kind: 'moved',
       label,
       undo: () => {
-        void Promise.all(undoable.map((entry) => undoOne({ entry, pick }))).then((results) => {
-          const sent = results.flatMap((result) => (typeof result === 'object' ? [result] : []))
-          const back = sent.filter((result) => result.kind === 'ok').length
-          const changed = results.filter((result) => result === 'changed').length
-          const locked = results.filter((result) => result === 'locked').length
-          const lost = sent.flatMap((result) => (result.kind === 'failed' ? [result] : []))
-          const unsure = sent.filter((result) => result.kind === 'unknown').length
-          const parts = [
-            back > 0 ? `${back}건 되돌렸습니다` : null,
-            changed > 0 ? `${changed}건은 그 뒤 바뀌어 되돌리지 않았습니다` : null,
-            locked > 0 ? `${locked}건은 잠겨 있어 되돌리지 않았습니다` : null,
-            lost.length > 0 ? `${lost.length}건 되돌리기 실패 — ${lost.map((entry) => `${entry.key}(${entry.message})`).join(', ')}` : null,
-            unsure > 0 ? `${unsure}건 결과 확인 못 함` : null,
-          ].filter((part) => part !== null)
-          if (pick.kind === 'archive' && back > 0) latest.current.afterArchive()
-          if (parts.length === 0) return
-          if (back > 0) latest.current.notify({ kind: 'undone', label: parts.join(' · ') })
-          else latest.current.notify({ kind: 'failed', message: parts.join(' · ') })
-        })
+        void Promise.all(undoable.map((entry) => undoOne({ entry, pick }))).then((results) => { undoReport({ pick, results, late: false }) })
         return true
       },
     })
-  }, [undoOne])
+  }, [undoOne, undoReport])
   const reportRef = useRef(report)
   reportRef.current = report
 

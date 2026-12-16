@@ -90,8 +90,13 @@ export type MoveNotice = { kind: 'moved'; label: string; undo: () => boolean; bi
  * 상세의 쓰기 하나(LIFE-602) — 잠금 열쇠는 `(연결, itemId)`. `optimistic` 이 있으면 보드 자료에 먼저 쓰고, 실패하면 그 작업만 쓰기 전 값으로 돌린다.
  * 자식 만들기는 부모의 잠금을 쓴다(`itemId` = 부모).
  */
+/**
+ * `sink` 로만 가는 알림(CORR-31 r2 M) — 확인 지연 뒤 늦은 답이 알림 없이 끝났다(세대 바뀜·마지막 쓰기 아님·응답 모양 다름).
+ * 페이지 토스트에는 나가지 않는다 — 일괄 쪽이 그 대상을 「결과 모름」 으로 정한다.
+ */
+export type SinkNotice = MoveNotice | { kind: 'unsettled' }
 /** `sink` — 이 쓰기의 알림(확인 지연·늦은 실패)을 페이지 토스트 대신 받는다(CORR-31 일괄 — 결과를 모아 토스트 1개). */
-export type ItemWrite = { connectionId: string; spaceKey: string; itemId: string; call: WorkCall; optimistic: ((item: WorkItem) => WorkItem) | null; sink?: (notice: MoveNotice) => void }
+export type ItemWrite = { connectionId: string; spaceKey: string; itemId: string; call: WorkCall; optimistic: ((item: WorkItem) => WorkItem) | null; sink?: (notice: SinkNotice) => void }
 /** 결과 — 성공 · 출처 실패(충돌 포함) · 잠김(앞 쓰기 확인 중 — 보내지 않았다) · 늦음(확인 지연, 실패 아님) · 버림(세대가 바뀜·더 새 요청). */
 export type ItemWriteOutcome = { kind: 'ok'; result: WorkResult } | { kind: 'failed'; error: WorkError } | { kind: 'busy' } | { kind: 'late'; settled: Promise<LateSettled> } | { kind: 'stale' }
 /** 확인 지연 뒤 끝난 결과(LIFE-602 수정 1 R1-C) — 상세가 서버 정본으로 돌아가거나 초안을 남기는 데 쓴다. 세대가 바뀌었으면 stale. */
@@ -879,7 +884,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       : current))
   }, [gate, keepCreated])
 
-  const move = useCallback(async ({ row, intent, undo, restore, sink }: MoveRequest & { undo: boolean; restore: WorkResolutionChoice | null; sink?: (notice: MoveNotice) => void }): Promise<void> => {
+  const move = useCallback(async ({ row, intent, undo, restore, sink }: MoveRequest & { undo: boolean; restore: WorkResolutionChoice | null; sink?: (notice: SinkNotice) => void }): Promise<void> => {
     const say = sink ?? notify
     const call = callOf({ item: row.item, intent, restore })
     if (call === null) return
@@ -927,7 +932,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       succeeded.current.add(written)
       settledSeq.current += 1
       setSettledWrite({ uid, item: settled, seq: settledSeq.current, sent, call })
-      if (latestWrite.current.get(lane) !== written) return
+      // 마지막 쓰기가 아니면 알림 없음 — 일괄 쪽(`sink`)에만 「결과 모름」(r2 M). 되돌리기는 새로 주지 않는다.
+      if (latestWrite.current.get(lane) !== written) { sink?.({ kind: 'unsettled' }); return }
       if (undo) { say({ kind: 'undone', label: `${original.key} 를 되돌렸습니다` }); return }
       // 앞 변경이 확인되기 전에 시작한 쓰기 — 「옮기기 전 값」 이 서버가 인정한 적 없는 값일 수 있다. 되돌리기로 그 값을 저장하지 않는다(R1-B, R2-A 보장).
       if (unsureBase()) {
@@ -978,7 +984,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       void asked.answer.then((late) => {
         lagging.current.delete(written)
         endWrite({ uid, written })
-        if (written.generation !== currentGeneration(connectionId)) return
+        if (written.generation !== currentGeneration(connectionId)) { sink?.({ kind: 'unsettled' }); return }
         // 늦게 온 실패는 알린다 — 화면은 아래 재조회가 서버 값으로 되돌린다(원복을 따로 쓰지 않는다).
         if (!late.ok) say({ kind: 'failed', message: `${original.key} — ${late.error.message}` })
         if (!late.ok) markFailed(uid)
@@ -988,6 +994,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
         // 늦은 성공(R5-B · R4-B) — 화면 값은 재조회가 정한다(이 답이 옛 값일 수 있다). 상세 확정·되돌리기만 즉시 성공과 같은 규칙으로.
         const settled = late.ok && (late.result.op === 'changeStatus' || late.result.op === 'setPlacement' || late.result.op === 'reorder') && late.result.item.id === row.item.id ? late.result.item : null
         if (settled !== null) confirmed(settled)
+        // 늦은 성공인데 알림이 없는 갈래(응답 모양 다름) — 일괄 쪽에 「결과 모름」 으로(r2 M).
+        else if (late.ok) sink?.({ kind: 'unsettled' })
       })
       return
     }
@@ -1255,9 +1263,9 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     reload, retry, loadMore, invalidateMore,
     hits, searchNotes, workingEntries, working: workingLookups, workingKeys, linked,
     /** `sink` — 이 쓰기의 알림(되돌리기 토스트 포함)을 페이지 토스트 대신 받는다(CORR-31 일괄). */
-    move: (request: MoveRequest & { sink?: (notice: MoveNotice) => void }) => move({ ...request, undo: false, restore: null }),
+    move: (request: MoveRequest & { sink?: (notice: SinkNotice) => void }) => move({ ...request, undo: false, restore: null }),
     /** 메뉴·리스트 칸·완료 칸 갈래 고르기(CORR-30 C2·C5·C12) — 끌기와 같은 상태 쓰기(같은 잠금·낙관 이동·되돌리기 토스트). `resolution` = 고른 완료 갈래. */
-    changeStatus: ({ row, statusKey, resolution, sink }: { row: TasksRow; statusKey: string; resolution: WorkResolutionChoice | null; sink?: (notice: MoveNotice) => void }) => move({ row, intent: { kind: 'status', statusKey }, undo: false, restore: resolution, sink }),
+    changeStatus: ({ row, statusKey, resolution, sink }: { row: TasksRow; statusKey: string; resolution: WorkResolutionChoice | null; sink?: (notice: SinkNotice) => void }) => move({ row, intent: { kind: 'status', statusKey }, undo: false, restore: resolution, sink }),
     writeItem, settledWrite, writtenRound, unsureWrite, failedWrite, startedWrite, holdRead,
     /** 만들기(LIFE-604) — 진입마다 잠금 하나. `createBusy` = 지금 확정을 기다리는 잠금 열쇠. */
     createItem, createBusy,

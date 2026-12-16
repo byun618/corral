@@ -66,6 +66,7 @@ import {
 } from '../tasks-model.js'
 import { linkedTrees, workingFromLinks } from '../work-links-model.js'
 import { nextWorkStamp } from '../work-clock.js'
+import { useWorkLive } from './useWorkLive.js'
 
 export type TasksBanner = { kind: 'auth' | 'forbidden' | 'offline' | 'error'; message: string }
 
@@ -85,6 +86,8 @@ export type MoveRequest = { row: TasksRow; intent: DragIntent }
 export type MoveNotice = { kind: 'moved'; label: string; undo: () => boolean; bind?: (dismiss: () => void) => void } | { kind: 'undone'; label: string } | { kind: 'failed'; message: string } | { kind: 'delayed'; message: string }
   /** 되돌릴 수 없는 변경(LIFE-602 수정 1 R1-G — 원래 완료 갈래를 복원할 수 없음) — 되돌리기 버튼 없이 그 사실을 보인다. */
   | { kind: 'final'; label: string }
+  /** 바깥(CLI·MCP)에서 바뀐 것 한 줄(CORR-32) — 연발은 한 줄로 묶어 온다. 떠 있는 되돌리기 토스트를 지우지 않는다. */
+  | { kind: 'outside'; label: string }
 
 /**
  * 상세의 쓰기 하나(LIFE-602) — 잠금 열쇠는 `(연결, itemId)`. `optimistic` 이 있으면 보드 자료에 먼저 쓰고, 실패하면 그 작업만 쓰기 전 값으로 돌린다.
@@ -349,7 +352,9 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   /** 성공이 확정된 쓰기 — 겹친 앞 쓰기가 모두 성공했으면 뒤 쓰기의 「옮기기 전 값」 은 확인된 값이다(R1-B). */
   const succeeded = useRef(new WeakSet<Override>())
   /** 쓰기 실패·완료 분류 변경 뒤 서버 재조회 — `reload` 는 아래에서 정의된다. */
-  const reloadRef = useRef<(options: { quiet: boolean }) => Promise<string[]>>(async () => [])
+  const reloadRef = useRef<(options: { quiet: boolean; only?: ReadonlySet<string> }) => Promise<string[]>>(async () => [])
+  /** 답을 기다리는 목록 읽기(토큰) — 바깥 변경의 일부 읽기는 이것이 비었을 때만(CORR-32 C11, 진행 중 읽기를 일부 읽기로 밀어내지 않게). */
+  const loadsInFlight = useRef(new Set<string>())
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   /**
    * 답이 안 온 쓰기가 있는 카드(uid) — 잠금 중이든 30초 늦음이든(정합화 단위 `outstanding` 그대로, LIFE-632 C5). 열린 상세는 이 카드의 쓰기를 막고 기다린다:
@@ -618,11 +623,12 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
    * 목록 다시 받기 — 돌려주는 값 = 이번에 **실제로 받아 화면에 쓴** (연결, 스페이스) 열쇠(`연결::스페이스`). 실패한 대상·버려진 응답(겹친 재조회·세대 바뀜)은 없다.
    * 「목록 다시 확인」(LIFE-604 R2-A)이 이걸로 확인 여부를 가른다.
    */
-  const reload = useCallback(async ({ quiet }: { quiet: boolean }): Promise<string[]> => {
+  const reload = useCallback(async ({ quiet, only }: { quiet: boolean; only?: ReadonlySet<string> }): Promise<string[]> => {
     if (space === null) { setLoad(EMPTY_LOAD); return [] }
     const id = spaceId(space)
     gate.invalidate('more')
     const token = gate.issue('load')
+    loadsInFlight.current.add(token)
     const startSeq = writeSeq.current
     const startSettles = settles.current
     const startDoubt = doubtClock.current
@@ -631,7 +637,10 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       ? { ...current, loadingMore: false }
       : { spaceId: id, phase: 'loading', data: current.spaceId === id ? current.data : [], error: null, loadingMore: false }))
     const generations = new Map(targets.map((target) => [target.connectionId, currentGeneration(target.connectionId)]))
-    const results = await Promise.all(targets.map(async (target): Promise<SpaceResult> => {
+    // 일부만 다시 읽기(CORR-32 C11 — 로컬 바깥 변경은 로컬 스페이스만): 고른 대상 밖이고 지금 그린 자료가 있으면 읽지 않고 그대로 둔다(null).
+    const shownBefore = loadRef.current.spaceId === id ? loadRef.current.data : []
+    const results = await Promise.all(targets.map(async (target): Promise<SpaceResult | null> => {
+      if (only !== undefined && same && !only.has(`${target.connectionId}::${target.spaceKey}`) && shownBefore.some((entry) => entry.connectionId === target.connectionId && entry.spaceKey === target.spaceKey)) return null
       const at = `${token}/${target.connectionId}/${target.spaceKey}`
       const [statuses, first] = await Promise.all([
         request({ requestId: `${at}/st`, connectionId: target.connectionId, call: { op: 'listStatuses', spaceKey: target.spaceKey } }),
@@ -661,6 +670,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       }
       return { ok: true, data, pages }
     }))
+    loadsInFlight.current.delete(token)
     if (!gate.accepts({ key: 'load', requestId: token })) return []
     // 요청 뒤에 순서 쓰기가 성공했거나 늦은 답이 왔으면 이 응답은 그 전 값일 수 있다 — 버리고 다시 읽는다(R4-C). 화면은 지금 그대로라 옛 순서로 깜빡이지 않는다.
     if (settles.current !== startSettles) return reloadRef.current({ quiet })
@@ -675,11 +685,11 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     const replay = [...unsettled, ...later]
       .filter((entry) => entry.generation === currentGeneration(entry.connectionId))
     if (!same) pagesRef.current = new Map()
-    const error = results.flatMap((result) => (result.ok ? [] : [result.error]))[0] ?? null
+    const error = results.flatMap((result) => (result === null || result.ok ? [] : [result.error]))[0] ?? null
     const shown = loadRef.current.spaceId === id ? loadRef.current.data : []
     const data = results.flatMap((result, index) => {
-      if (!result.ok) {
-        // 실패한 대상은 지금 보이던 자료를 그대로 둔다(R2-F) — 받아 둔 쪽 수도 그대로.
+      if (result === null || !result.ok) {
+        // 실패한 대상(·일부 읽기에서 고르지 않은 대상)은 지금 보이던 자료를 그대로 둔다(R2-F) — 받아 둔 쪽 수도 그대로.
         const target = targets[index]
         return shown.filter((entry) => entry.connectionId === target?.connectionId && entry.spaceKey === target.spaceKey)
       }
@@ -691,12 +701,18 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     })
     setLoad({ spaceId: id, phase: error === null ? 'ready' : 'error', data, error, loadingMore: false })
     setReadSeq((value) => value + 1)
-    // 실패 뒤에 시작한 재조회가 다 받아졌다 — 그 갈래의 화면은 이제 서버 값이다(R1-B).
-    if (error === null) for (const [lane, mark] of doubt.current) if (mark <= startDoubt) doubt.current.delete(lane)
+    // 실패 뒤에 시작한 재조회가 다 받아졌다 — 그 갈래의 화면은 이제 서버 값이다(R1-B). 일부 읽기(CORR-32)는 안 읽은 대상이 있어 걷지 않는다.
+    if (error === null && results.every((result) => result !== null)) for (const [lane, mark] of doubt.current) if (mark <= startDoubt) doubt.current.delete(lane)
     void refreshCreated(data)
-    return results.flatMap((result) => (result.ok && generations.get(result.data.connectionId) === currentGeneration(result.data.connectionId) ? [`${result.data.connectionId}::${result.data.spaceKey}`] : []))
+    return results.flatMap((result) => (result !== null && result.ok && generations.get(result.data.connectionId) === currentGeneration(result.data.connectionId) ? [`${result.data.connectionId}::${result.data.spaceKey}`] : []))
   }, [space, targets, gate, currentGeneration, refreshCreated])
   reloadRef.current = reload
+
+  // 바깥 변경 실시간 반영(CORR-32) — 보이는 스페이스면 조용히 다시 읽고, 열린 상세에는 `live` 로 넘기고, 한 줄로 알린다(`useWorkLive`).
+  const liveSelected = useMemo(() => (selectedId === null ? null : parseUid(selectedId)), [selectedId])
+  // 다른 목록 읽기가 진행 중이면 전부 읽는다 — 그 읽기를 밀어낸 자리를 일부 읽기가 대신하면 다른 출처 스페이스가 새로 받을 값을 잃는다.
+  const liveReload = useCallback(({ quiet, only }: { quiet: boolean; only: ReadonlySet<string> }) => reloadRef.current({ quiet, only: loadsInFlight.current.size > 0 ? undefined : only }), [])
+  const live = useWorkLive({ open, settings, targets, selected: liveSelected, data: load.data, unanswered, reload: liveReload, notify: (label) => notify({ kind: 'outside', label }) })
 
   // 스페이스가 바뀌면 다시 짓고, 다시 열면 조용히 새로 받는다(지금 그림은 둔 채).
   const loadedFor = useRef<string | null>(null)
@@ -1255,6 +1271,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     /** 메뉴·리스트 칸·완료 칸 갈래 고르기(CORR-30 C2·C5·C12) — 끌기와 같은 상태 쓰기(같은 잠금·낙관 이동·되돌리기 토스트). `resolution` = 고른 완료 갈래. */
     changeStatus: ({ row, statusKey, resolution }: { row: TasksRow; statusKey: string; resolution: WorkResolutionChoice | null }) => move({ row, intent: { kind: 'status', statusKey }, undo: false, restore: resolution }),
     writeItem, settledWrite, writtenRound, unsureWrite, failedWrite, startedWrite, holdRead,
+    /** 바깥 변경 신호(CORR-32) — 열린 상세가 자기 작업에 닿은 것을 골라 다시 읽는다. */
+    live,
     /** 만들기(LIFE-604) — 진입마다 잠금 하나. `createBusy` = 지금 확정을 기다리는 잠금 열쇠. */
     createItem, createBusy,
     /** 확인 안 된 쓰기가 있는 카드(uid) — 끌기 잠금·「확인하는 중」 표시(R2-A). */

@@ -40,7 +40,7 @@ import {
   type WorkSpace,
   type WorkStatus,
 } from '../../shared/work.js'
-import { LOCAL_CAPABILITIES, LOCAL_SPACE_DESCRIPTION_MAX, localNameProblem, localSpaceProblem, normalizeLocalPrefix, readWorkLinkValue, takenMessage, workLinkIdentity } from '../../shared/local-work.js'
+import { LOCAL_CAPABILITIES, LOCAL_SPACE_DESCRIPTION_MAX, type LocalReach, localNameProblem, localSpaceProblem, normalizeLocalPrefix, readWorkLinkValue, takenMessage, workLinkIdentity } from '../../shared/local-work.js'
 import { isBusy, transaction } from './db.js'
 import { isRank, rankBetween } from './rank.js'
 
@@ -213,6 +213,63 @@ export class LocalWorkStore {
       return this.decide({ call, writeId })
     } catch (error) {
       return { ok: false, error: this.errorOf(error) }
+    }
+  }
+
+  /**
+   * 쓰기가 닿는 곳(CORR-32 변경 신호) — 쓰기 **전에** 읽는다: 지울 작업의 키·스페이스, 목록이 바뀔 다른 작업(옛·새 부모 · 관계 상대).
+   * 없는 작업·스페이스면 그 칸이 비고, 읽기 연산은 빈 값이다. 읽기만 한다 — 실패해도 쓰기를 막지 않게 부르는 쪽이 감싼다.
+   */
+  reach(call: WorkCall): LocalReach {
+    const none: LocalReach = { spaceKey: null, item: null, related: [] }
+    const of = ({ itemId, related = () => [] }: { itemId: string; related?: (item: ItemRow) => (string | null | undefined)[] }): LocalReach => {
+      const item = this.item(itemId)
+      if (item === null) return none
+      return { spaceKey: item.spaceId, item: { id: item.id, key: this.keyOf(item) }, related: [...new Set(related(item).filter((id): id is string => typeof id === 'string' && id !== item.id))] }
+    }
+    switch (call.op) {
+      case 'changeStatus':
+      case 'updateItem':
+      case 'setPlacement':
+      case 'changeKind':
+      case 'reorder':
+      case 'addComment':
+      case 'updateComment':
+      case 'deleteComment':
+      case 'saveWorkLink':
+      case 'removeWorkLink':
+        return of({ itemId: call.itemId })
+      case 'setParent':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId, call.parentId] })
+      case 'addRelation':
+        return of({ itemId: call.itemId, related: () => [this.itemByKey(call.otherKey)?.id] })
+      case 'removeRelation':
+        return of({ itemId: call.itemId, related: (item) => [this.relationsOf(item).find((relation) => relation.id === call.relationId)?.other.id] })
+      case 'archiveItem':
+      case 'unarchiveItem':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId] })
+      case 'deleteItem':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId, ...this.relationsOf(item).map((relation) => relation.other.id)] })
+      case 'createItem':
+        return { spaceKey: this.spaceOf(call.spaceKey)?.id ?? call.spaceKey, item: null, related: call.parentId === null ? [] : [call.parentId] }
+      case 'updateSpace':
+      case 'archiveSpace':
+      case 'unarchiveSpace':
+      case 'deleteSpace':
+        return { ...none, spaceKey: call.spaceKey }
+      case 'createSpace':
+      case 'listSpaces':
+      case 'listStatuses':
+      case 'listItems':
+      case 'getItem':
+      case 'findByKey':
+      case 'listTransitions':
+      case 'listChildren':
+      case 'getCreateMeta':
+      case 'listHistory':
+      case 'searchItems':
+      case 'listComments':
+        return none
     }
   }
 

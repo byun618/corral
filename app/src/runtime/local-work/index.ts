@@ -9,16 +9,23 @@
 
 import { readWorkCall, type WorkCall } from '../../shared/work.js'
 import { isRecord, safeParse } from '../../shared/json.js'
-import { LOCAL_WORK_COMMAND } from '../../shared/local-work.js'
+import { LOCAL_WORK_COMMAND, type LocalWorkChange, type LocalWorkOrigin } from '../../shared/local-work.js'
 import { RuntimeError, type CommandModule, type CommandSpec, type Invocation } from '../contracts.js'
 import { localDbPath, openLocalDb, type LocalDb } from './db.js'
 import { readLinkCall } from './link-call.js'
 import { LocalWorkStore, type LocalOutcome } from './store.js'
+import type { LocalReach } from '../../shared/local-work.js'
+import type { WorkResult } from '../../shared/work.js'
 
 export type LocalReply = { outcome: LocalOutcome; prefixes: string[] }
 
-export type LocalWorkOptions = { pageSize?: number; busyTimeoutMs?: number; file?: string }
+export type LocalWorkOptions = { pageSize?: number; busyTimeoutMs?: number; file?: string; onChange?: (change: LocalWorkChange) => void }
 export type LocalWorkModule = CommandModule & {
+  /**
+   * 저장소 연산 하나 — 쓰기가 성공하면(`outcome.ok`) 변경 신호를 하나 낸다(CORR-32). `work local`·`work …` 가 같이 지난다.
+   * `origin` = 그 요청이 지난 길의 표시(`LocalWorkChange`).
+   */
+  answer(request: LocalRequest & { origin: LocalWorkOrigin }): LocalOutcome
   close(): void
   /** 열린 저장소 — 없으면 연다. 시험·관문 도구가 스페이스를 심을 때(런타임 안에서만). */
   store(): LocalWorkStore
@@ -39,7 +46,8 @@ const SPEC: CommandSpec = {
   notes: ['Not registered in the CLI client. The body is { call, writeId } where call is one work contract operation.'],
 }
 
-const WRITES = new Set<WorkCall['op']>(['changeStatus', 'updateItem', 'createItem', 'setPlacement', 'setParent', 'changeKind', 'reorder', 'addRelation', 'removeRelation', 'addComment', 'updateComment', 'deleteComment', 'saveWorkLink', 'removeWorkLink', 'createSpace', 'archiveItem', 'unarchiveItem', 'deleteItem', 'updateSpace', 'archiveSpace', 'unarchiveSpace', 'deleteSpace'])
+/** 쓰기 연산 — 직렬 lane 의 변경 표시와 변경 신호(CORR-32)가 같이 본다. 시험이 이 목록을 읽어 연산마다 신호를 센다. */
+export const WRITES: ReadonlySet<WorkCall['op']> = new Set<WorkCall['op']>(['changeStatus', 'updateItem', 'createItem', 'setPlacement', 'setParent', 'changeKind', 'reorder', 'addRelation', 'removeRelation', 'addComment', 'updateComment', 'deleteComment', 'saveWorkLink', 'removeWorkLink', 'createSpace', 'archiveItem', 'unarchiveItem', 'deleteItem', 'updateSpace', 'archiveSpace', 'unarchiveSpace', 'deleteSpace'])
 
 export type LocalRequest = { call: WorkCall; writeId: string | null }
 
@@ -65,6 +73,18 @@ export function localWorkModule(userData: string, options: LocalWorkOptions = {}
     opened = { db, store: new LocalWorkStore({ db: db.db, deviceId: db.deviceId, pageSize: options.pageSize }) }
     return opened.store
   }
+  /** 쓰기 → 저장소 → 성공이면 신호. 닿는 곳(`reach`)은 쓰기 전에 읽는다(지울 작업의 키). 신호를 듣는 쪽의 예외는 쓰기 결과에 닿지 않는다(R1). */
+  const answer = ({ call, writeId, origin }: LocalRequest & { origin: LocalWorkOrigin }): LocalOutcome => {
+    const store = open()
+    const listener = options.onChange
+    if (listener === undefined || !WRITES.has(call.op)) return store.answer({ call, writeId })
+    let reach: LocalReach | null = null
+    try { reach = store.reach(call) } catch { /* 닿는 곳을 못 읽어도 쓰기는 간다 — 신호는 연산만 싣는다. */ }
+    const outcome = store.answer({ call, writeId })
+    if (!outcome.ok) return outcome
+    try { listener(changeOf({ call, origin, reach, result: outcome.result })) } catch { /* 듣는 쪽 실패는 쓰기와 무관하다(R1). */ }
+    return outcome
+  }
   return {
     specs: [SPEC],
     validate(invocation: Invocation) {
@@ -75,13 +95,14 @@ export function localWorkModule(userData: string, options: LocalWorkOptions = {}
       return request !== null && WRITES.has(request.call.op)
     },
     serialKey: () => 'local-work',
-    async execute(invocation): Promise<LocalReply> {
+    async execute(invocation, context): Promise<LocalReply> {
       const request = readLocalRequest(invocation.stdin)
       if (request === null) throw new RuntimeError('invalid_argument', '로컬 일감 요청 본문이 잘못됐습니다.')
-      const store = open()
-      const outcome = store.answer(request)
-      return { outcome, prefixes: store.prefixes() }
+      // 데스크톱(같은 프로세스 `invoke`)이 낸 쓰기만 자기 쓰기다 — 소켓으로 온 `work local` 은 바깥이다(CORR-32).
+      const outcome = answer({ ...request, origin: context.transport === 'process' ? 'app' : 'outside' })
+      return { outcome, prefixes: open().prefixes() }
     },
+    answer,
     close() {
       closed = true
       if (opened === null) return
@@ -90,5 +111,20 @@ export function localWorkModule(userData: string, options: LocalWorkOptions = {}
     },
     store: open,
     opens: () => opens,
+  }
+}
+
+/** 성공한 쓰기 하나의 신호 — 만든 작업·스페이스는 결과에서, 나머지는 쓰기 전에 읽은 닿는 곳에서. */
+function changeOf({ call, origin, reach, result }: { call: WorkCall; origin: LocalWorkOrigin; reach: LocalReach | null; result: WorkResult }): LocalWorkChange {
+  const made = result.op === 'createItem' ? { id: result.item.id, key: result.item.key } : null
+  const spaceKey = result.op === 'createItem' ? result.item.spaceKey : result.op === 'createSpace' ? result.space.key : reach?.spaceKey ?? null
+  return {
+    op: call.op,
+    origin,
+    spaceKey,
+    item: made ?? reach?.item ?? null,
+    related: reach?.related ?? [],
+    statusKey: result.op === 'changeStatus' ? result.item.statusKey : null,
+    fields: call.op === 'updateItem' ? Object.keys(call.fields) : [],
   }
 }

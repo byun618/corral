@@ -1,7 +1,7 @@
 // 로컬 출처 상수 (LIFE-859 ③⑤) — main 의 출처 클라이언트와 런타임 로컬 모듈이 같이 본다. `node:sqlite` 를 끌고 오지 않는다.
 
 import { isRecord } from './json.js'
-import type { WorkCapabilities, WorkLink } from './work.js'
+import type { WorkCapabilities, WorkLink, WorkOp } from './work.js'
 
 export const LOCAL_SOURCE_ID = 'local'
 
@@ -105,6 +105,29 @@ export function localKeyPattern(prefixes: readonly string[]): string | null {
   const kept = [...new Set(prefixes.filter((prefix) => PREFIX.test(prefix)))].sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
   return kept.length === 0 ? null : `(?<![A-Za-z0-9_])(?:${kept.join('|')})-\\d+`
 }
+
+/**
+ * 로컬 저장소 변경 신호(CORR-32) — 런타임이 쓰기 연산이 **성공**한 뒤 쓰기 1건당 하나 낸다(메모리 안 알림, DB 형식 무관). main 이 창에 그대로 보낸다(`corral:workChange`).
+ * - `origin` — 그 쓰기가 지난 경로의 표시: `app` = 이 앱 프로세스 안에서 `work local` 로 낸 쓰기(렌더러 `workRequest`·main 내부 — 작업 링크 등),
+ *   `outside` = 그 밖(소켓으로 온 `work …` CLI·MCP, 소켓으로 온 `work local`). 시각으로 가르지 않는다.
+ * - `spaceKey` — 그 쓰기가 닿은 스페이스(id). 스페이스 만들기 전 등 모르면 null. `item` — 연산이 가리키는 작업(지운 작업은 지우기 전 키).
+ * - `related` — 목록이 바뀐 다른 작업 id(옛·새 부모 · 관계 상대 · 지운 작업의 관계 상대). 열린 상세가 자기 자식·관계 목록을 다시 읽을지 본다.
+ * - `statusKey` — 상태 바꾸기의 새 상태 키. `fields` — 칸 바꾸기(`updateItem`)에서 바꾼 칸 이름.
+ */
+export type LocalWorkChange = {
+  op: WorkOp
+  origin: LocalWorkOrigin
+  spaceKey: string | null
+  item: { id: string; key: string } | null
+  related: string[]
+  statusKey: string | null
+  fields: string[]
+}
+export type LocalWorkOrigin = 'app' | 'outside'
+/** main → 렌더러 push 채널(CORR-32). */
+export const WORK_CHANGE_CHANNEL = 'corral:workChange'
+/** 쓰기 전에 읽는 닿는 곳 — 저장소가 정한다(`LocalWorkStore.reach`). */
+export type LocalReach = { spaceKey: string | null; item: { id: string; key: string } | null; related: string[] }
 
 /** 런타임 명령 이름 — main 만 부른다(CLI 에 등록하지 않는다 — 사람·에이전트 표면은 LIFE-861). */
 export const LOCAL_WORK_COMMAND = 'work local'

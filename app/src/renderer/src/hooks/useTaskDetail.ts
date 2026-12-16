@@ -328,6 +328,11 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
    * 신호 도착 시각으로 둔다(실패한 쓰기를 보낸 시각이 아니라) — 그 쓰기가 아직 답이 없던 동안 시작한 읽기·쓰기도 그 쓰기가 적용되기 전 값을 봤을 수 있다.
    */
   const fenceRef = useRef(0)
+  /**
+   * 바깥 변경 표지(CORR-32 R4 2행) — 이 작업에 닿은 바깥 신호를 받은 시각(`at`, 이 파일의 시계)과 그 뒤 다시 읽기를 낸 시각(`asked`).
+   * 그 신호 뒤에 시작한 단건 읽기가 `acceptItem` 으로 받아지면 걷힌다. 쓰기 진행·줄 서기·단건 읽기 중에는 읽지 않고 둔다 — 풀리는 렌더마다 본다.
+   */
+  const liveDueRef = useRef<{ session: number; at: number; asked: number; comments: boolean; children: boolean } | null>(null)
   /** 첫 읽기 체인이 단건에서 실패한 출발점(LIFE-632 R5-C) — 그 뒤 다른 길(보드 확정·재조회)로 정본을 받으면 부가 읽기를 그 출발점으로 이어 시작한다. */
   const extrasDueRef = useRef<Origin | null>(null)
   /**
@@ -498,6 +503,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
    */
   const acceptItem = useCallback(({ value, stamp }: { value: WorkItem; stamp: number }): WorkItem | null => {
     if (stamp <= baseStampRef.current || stamp <= fenceRef.current) return null
+    // 바깥 변경 표지(CORR-32) — 그 신호 **뒤에 시작한** 읽기가 받아졌으면 걷는다(R4 2행).
+    if (liveDueRef.current !== null && stamp > liveDueRef.current.at) liveDueRef.current = null
     baseStampRef.current = stamp
     confirmedRef.current = stamp
     setUnconfirmed(false)
@@ -1000,6 +1007,42 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       break
     }
   }, [holding, blocked, queueSeen, base])
+
+  // 바깥 변경 신호(CORR-32) — 이 작업에 닿은 것(작업 자신 · 목록이 바뀐 부모·관계 상대)만 표지로 세운다. 닫힌 상세는 다시 열 때 첫 읽기가 맡는다.
+  const liveSeenRef = useRef(page.live.seq)
+  const [, setLiveRound] = useState(0)
+  useEffect(() => {
+    const fresh = page.live.entries.filter((entry) => entry.seq > liveSeenRef.current)
+    liveSeenRef.current = page.live.seq
+    if (!open || target === null) return
+    const hits = fresh.filter((entry) => entry.connectionId === target.connectionId && (entry.change.item?.id === target.itemId || entry.change.related.includes(target.itemId)))
+    if (hits.length === 0) return
+    const kept = liveDueRef.current?.session === session ? liveDueRef.current : null
+    liveDueRef.current = {
+      session,
+      at: tick(),
+      asked: kept?.asked ?? 0,
+      comments: (kept?.comments ?? false) || hits.some((entry) => entry.change.op === 'addComment' || entry.change.op === 'updateComment' || entry.change.op === 'deleteComment'),
+      children: (kept?.children ?? false) || hits.some((entry) => entry.change.related.includes(target.itemId)),
+    }
+    setLiveRound((value) => value + 1)
+  }, [page.live])
+
+  // 표지 적용 — 줄 보내기 effect 뒤에 둔다(같은 렌더에 줄의 맨 앞이 나갔으면 그 쓰기가 진행 중이다). 의존 없이 렌더마다 본다:
+  // 이 작업의 쓰기 진행(`holding`·보낸 쓰기)·줄 서기·단건 읽기가 모두 풀린 렌더에서 다음 요청 없이 단건(+연산별 코멘트·자식·활동)을 다시 읽는다.
+  // 신호 뒤 이미 한 번 냈으면(`asked > at`) 다시 내지 않는다 — 그 읽기가 실패·밀렸으면 다음 신호까지 둔다(돌지 않게).
+  useEffect(() => {
+    const due = liveDueRef.current
+    if (due === null) return
+    if (!open || here === null || due.session !== session) { liveDueRef.current = null; return }
+    if (due.asked > due.at) return
+    if (holdingRef.current || inflightOf(session) > 0 || queueRef.current.length > 0 || (readsRef.current.get(session) ?? 0) > 0) return
+    due.asked = tick()
+    void refreshItem(here)
+    void refreshActivity(here)
+    if (due.comments) void refreshComments(here)
+    if (due.children) void refreshChildren(here)
+  })
 
   /** 확정까지 기다린다 — 늦은 쓰기는 그 약속을, 아니면 그대로. 입력 정리는 이 결과로만 한다. */
   const finalOf = useCallback((outcome: DetailOutcome): Promise<DetailFinal> => (outcome.kind === 'late' ? outcome.settled : Promise.resolve(outcome)), [])

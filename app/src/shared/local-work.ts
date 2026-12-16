@@ -25,6 +25,7 @@ export const LOCAL_CAPABILITIES: WorkCapabilities = {
   spaceUpdate: { state: 'on' },
   spaceArchive: { state: 'on' },
   spaceDelete: { state: 'on' },
+  kindChange: { state: 'on' },
 }
 
 /** LA 가 쓰는 접두사 — 로컬 스페이스는 이 접두사를 가질 수 없다(LA 키 `LIFE-n` 과 섞이지 않게). 대소문자 무시. */

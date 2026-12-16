@@ -32,6 +32,7 @@ import type {
   WorkError,
   WorkHistoryEntry,
   WorkItem,
+  WorkKind,
   WorkResolutionChoice,
   WorkResponse,
   WorkResult,
@@ -66,7 +67,7 @@ export type DetailFinal = { kind: 'ok'; result: WorkResult } | { kind: 'failed';
 export type DetailOutcome = DetailFinal | { kind: 'late'; settled: Promise<DetailFinal> }
 
 /** 쓰기의 칸 — 줄 서기·칸별 「저장 중」 의 단위(CORR-18 C5). */
-export type WriteSlot = 'title' | 'body' | 'status' | 'priority' | 'due' | 'placement' | 'parent' | 'relation' | 'child' | 'comment' | 'override'
+export type WriteSlot = 'title' | 'body' | 'status' | 'priority' | 'due' | 'placement' | 'parent' | 'kind' | 'relation' | 'child' | 'comment' | 'override'
 
 /** 칸 하나의 쓰기 상태 — 보내 확인 중 · 줄에서 대기 · 앞 쓰기 실패로 보내지 않음. 없으면 조용함. */
 export type SlotState = { state: 'saving' } | { state: 'waiting' } | { state: 'dropped'; message: string }
@@ -123,6 +124,7 @@ function withVersion({ call, version }: { call: WorkCall; version: string | null
     case 'changeStatus':
     case 'setPlacement':
     case 'setParent':
+    case 'changeKind':
       return { ...call, ifVersion: version }
     default:
       return call
@@ -145,6 +147,7 @@ function sentVersion(call: WorkCall): string | null {
     case 'changeStatus':
     case 'setPlacement':
     case 'setParent':
+    case 'changeKind':
       return call.ifVersion
     default:
       return null
@@ -168,6 +171,8 @@ function fieldsOf(call: WorkCall): ConflictField[] {
       return ['placement']
     case 'setParent':
       return ['parent']
+    case 'changeKind':
+      return ['kind']
     default:
       return []
   }
@@ -187,6 +192,8 @@ function slotOfCall(call: WorkCall): WriteSlot {
       return 'placement'
     case 'setParent':
       return 'parent'
+    case 'changeKind':
+      return 'kind'
     case 'addRelation':
     case 'removeRelation':
       return 'relation'
@@ -219,6 +226,8 @@ export function sameAsBase({ call, base }: { call: WorkCall; base: WorkItem }): 
       return call.placement === (base.placement ?? 'board')
     case 'setParent':
       return call.parentId === base.parentId
+    case 'changeKind':
+      return call.kindKey === base.kind.key
     default:
       return false
   }
@@ -258,6 +267,8 @@ function proves({ call, field, current, statuses }: { call: WorkCall; field: Con
     }
     case 'setPlacement':
       return field === 'placement' && call.placement === current.placement
+    case 'changeKind':
+      return field === 'kind' && call.kindKey === current.kind.key
     default:
       return false
   }
@@ -334,6 +345,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   /** 단건 읽기를 출처가 거절했다(LIFE-862 C11ⓖ — 다른 곳에서 지운 작업 등). 상세는 「없는 작업」 안내로 그린다. 단건을 다시 받으면 풀린다. */
   const [gone, setGone] = useState<string | null>(null)
   const [statuses, setStatuses] = useState<WorkStatus[] | null>(null)
+  /** 스페이스 종류 정의 — 종류 칸 후보(CORR-19). 상태 목록과 같은 읽기에서 받는다. */
+  const [kinds, setKinds] = useState<WorkKind[] | null>(null)
   const statusesRef = useRef(statuses)
   statusesRef.current = statuses
   const [parents, setParents] = useState<ParentRef[]>([])
@@ -618,6 +631,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
     setBase(null)
     setItem(listed)
     setStatuses(null)
+    setKinds(null)
     setChildren({ state: 'loading' })
     setComments({ state: 'loading' })
     setHistory({ state: 'loading' })
@@ -639,12 +653,17 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
 
   /** 단건 뒤의 부가 읽기 — 상태 목록 · 부모 경로 · 자식 · 코멘트 · 활동. 출발점(origin)을 끝까지 든다. */
   const loadExtras = useCallback(async ({ loaded, origin }: { loaded: WorkItem; origin: Origin }): Promise<void> => {
-    const known = loadDataRef.current.find((entry) => entry.connectionId === origin.target.connectionId && entry.spaceKey === loaded.spaceKey)?.statuses ?? null
-    if (known !== null) setStatuses(known)
-    else {
+    const known = loadDataRef.current.find((entry) => entry.connectionId === origin.target.connectionId && entry.spaceKey === loaded.spaceKey) ?? null
+    if (known !== null) {
+      setStatuses(known.statuses)
+      setKinds(known.kinds)
+    } else {
       const listed = await read({ key: 'statuses', call: { op: 'listStatuses', spaceKey: loaded.spaceKey }, origin })
       if (!alive(origin.session)) return
-      if (listed !== null && listed.ok && listed.result.op === 'listStatuses') setStatuses(listed.result.statuses)
+      if (listed !== null && listed.ok && listed.result.op === 'listStatuses') {
+        setStatuses(listed.result.statuses)
+        setKinds(listed.result.kinds)
+      }
     }
     void loadParents({ start: loaded, origin })
     void refreshChildren(origin)
@@ -950,7 +969,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       if (current !== null && sameAsBase({ call: entry.spec.call, base: current })) {
         putSlot({ slot: entry.slot, value: null })
         setQueueSeen((value) => value + 1)
-        entry.resolve(entry.spec.call.op === 'updateItem' || entry.spec.call.op === 'changeStatus' || entry.spec.call.op === 'setPlacement' || entry.spec.call.op === 'setParent'
+        entry.resolve(entry.spec.call.op === 'updateItem' || entry.spec.call.op === 'changeStatus' || entry.spec.call.op === 'setPlacement' || entry.spec.call.op === 'setParent' || entry.spec.call.op === 'changeKind'
           ? { kind: 'ok', result: { op: entry.spec.call.op, item: current } }
           : { kind: 'left' })
         continue
@@ -1036,7 +1055,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   const spaceData = useMemo(() => (target === null || spaceKey === null ? null : page.load.data.find((entry) => entry.connectionId === target.connectionId && entry.spaceKey === spaceKey) ?? null), [page.load.data, target, spaceKey])
 
   return {
-    target, uid, session, item, base, phase, gone, statuses, parents, children, comments, history, records, conflict, transitions, transitionBlocks,
+    target, uid, session, item, base, phase, gone, statuses, kinds, parents, children, comments, history, records, conflict, transitions, transitionBlocks,
     caps, descriptor, connection, blocked, busy, holding, slots, commentsGate, canReload, spaceData,
     write, finalOf, versionOf, reloadFromServer, refreshLinks, reloadActivity, reloadChildren, overrideConflict, loadTransitions, openKey, openItem, lookupKey, holdBasis, dropBasis,
   }

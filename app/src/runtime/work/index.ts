@@ -84,9 +84,11 @@ export const WORK_SPECS: CommandSpec[] = [
     examples: ['corral work link-remove DEMO-1 --branch feature/notes --json'], notes: [LINK_NOTE, 'Removing a link that is not there is not an error; the answer is the current list. The same path on another machine is kept.'] }),
   spec({ name: 'links', summary: 'List work links of a local item', usage: '<KEY|ID>', positional: true, examples: ['corral work links DEMO-1 --json'] }),
   spec({ name: 'history', summary: 'List the change history of a local item, oldest first', usage: '<KEY|ID>', positional: true, examples: ['corral work history DEMO-1 --json'],
-    notes: ['One row per changed field (status, title, body, priority, dueAt, placement, parent, relation, child), oldest first, no pages. writeId is the --write-id of the write that left it. Creating an item, comments and work links leave no row.'] }),
+    notes: ['One row per changed field (status, title, body, priority, dueAt, placement, parent, relation, child, kind), oldest first, no pages. writeId is the --write-id of the write that left it. Creating an item, comments and work links leave no row.'] }),
   spec({ name: 'parent', summary: 'Move a local item under another parent, or detach it', usage: '<KEY|ID> --to KEY|ID|none [--if-version VALUE] [--write-id VALUE]', positional: true, flags: ['to', 'if-version', 'write-id'],
     examples: ['corral work parent DEMO-3 --to DEMO-1 --json', 'corral work parent DEMO-3 --to none --json'], notes: ['--to none detaches the item. The parent must be in the same space, must allow this kind and cannot be the item itself or one of its descendants.', WRITE_ID_NOTE, RETRY_NOTE] }),
+  spec({ name: 'kind', summary: 'Change the kind of a local item, keeping its key', usage: '<KEY|ID> --to KIND [--if-version VALUE] [--write-id VALUE]', positional: true, flags: ['to', 'if-version', 'write-id'],
+    examples: ['corral work kind DEMO-3 --to checkpoint --json'], notes: ['Kind keys come from `corral work statuses`. Key, parent, children, comments and links stay. The parent must allow the new kind, and every child (archived ones too) must be allowed under it — otherwise it is refused with the child keys (nothing is moved for you). Changing to the same kind changes nothing (the version stays).', WRITE_ID_NOTE, RETRY_NOTE] }),
   spec({ name: 'placement', summary: 'Move a local item between the board and the backlog', usage: '<KEY|ID> --to board|backlog [--if-version VALUE] [--write-id VALUE]', positional: true, flags: ['to', 'if-version', 'write-id'],
     examples: ['corral work placement DEMO-3 --to backlog --json'], notes: ['Moving to where the item already is changes nothing (the version stays).', WRITE_ID_NOTE, RETRY_NOTE] }),
   spec({ name: 'archive', summary: 'Archive a local item (hide it from lists; it can be unarchived)', usage: '<KEY|ID> [--write-id VALUE]', positional: true, flags: ['write-id'],
@@ -104,7 +106,7 @@ export const WORK_SPECS: CommandSpec[] = [
     examples: ['corral work space-delete --space DEMO --confirm DEMO --json'], notes: [DELETE_NOTE, 'Statuses, kinds and every item of the space (with their comments, history, work links and links) go with it; items of other spaces that were linked get a history row. The prefix becomes free again: a new space with it starts at number 1.', WRITE_ID_NOTE, RETRY_NOTE] }),
 ]
 
-const WRITES = new Set(['work create', 'work update', 'work status', 'work comment', 'work relate', 'work unrelate', 'work link-add', 'work link-remove', 'work parent', 'work placement',
+const WRITES = new Set(['work create', 'work update', 'work status', 'work comment', 'work relate', 'work unrelate', 'work link-add', 'work link-remove', 'work parent', 'work kind', 'work placement',
   'work archive', 'work unarchive', 'work delete', 'work space-update', 'work space-archive', 'work space-unarchive', 'work space-delete'])
 
 function exactlyOne({ inv, names }: { inv: Invocation; names: string[] }): void {
@@ -155,6 +157,9 @@ export function validateWork(inv: Invocation): void {
       return
     case 'work parent':
       if (inv.flags.to === undefined) reject('work parent needs --to KEY|ID|none')
+      return
+    case 'work kind':
+      if (typeof inv.flags.to !== 'string' || inv.flags.to.length === 0) reject('work kind needs --to KIND')
       return
     case 'work placement':
       if (inv.flags.to === undefined) reject('work placement needs --to board|backlog')
@@ -411,6 +416,8 @@ export function workModule(store?: WorkStore): CommandModule {
           const to = text(inv, 'to') ?? ''
           return ask({ op: 'setParent', itemId: target.id, spaceKey: target.spaceKey, parentId: to.toLowerCase() === 'none' ? null : item(to).id, ifVersion: text(inv, 'if-version') ?? null }, writeIdOf(inv))
         }
+        case 'work kind':
+          return ask({ op: 'changeKind', itemId: item(ref).id, kindKey: text(inv, 'to'), ifVersion: text(inv, 'if-version') ?? null }, writeIdOf(inv))
         case 'work placement':
           return ask({ op: 'setPlacement', itemId: item(ref).id, placement: text(inv, 'to'), ifVersion: text(inv, 'if-version') ?? null }, writeIdOf(inv))
         case 'work archive':

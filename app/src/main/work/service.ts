@@ -970,6 +970,7 @@ function isWrite(call: WorkCall): boolean {
     case 'changeStatus':
     case 'setPlacement':
     case 'setParent':
+    case 'changeKind':
     case 'reorder':
     case 'addRelation':
     case 'removeRelation':
@@ -1026,6 +1027,7 @@ function checkWriteShape(outcome: WorkOutcome): WorkOutcome {
     case 'changeStatus':
     case 'setPlacement':
     case 'setParent':
+    case 'changeKind':
     case 'reorder':
     case 'updateItem':
     case 'createItem':
@@ -1069,6 +1071,11 @@ export function changesOf({ call, result, statusLabel, seen }: {
       return [{ itemId: call.itemId, change: { field: 'placement', to: call.placement } }]
     case 'setParent':
       return [{ itemId: call.itemId, change: { field: 'parent', parentId: call.parentId } }]
+    case 'changeKind': {
+      // 같은 종류(저장 0)는 남기지 않는다 — 쓰기 전에 본 종류가 이미 그 종류면(CORR-19 C4).
+      if (result.op !== 'changeKind' || seen(call.itemId)?.kind.key === call.kindKey) return []
+      return [{ itemId: call.itemId, change: { field: 'kind', kindKey: result.item.kind.key, kindLabel: result.item.kind.label } }]
+    }
     case 'addRelation':
       return result.op === 'addRelation' ? [{ itemId: call.itemId, change: { field: 'relation', action: 'add', kind: result.relation.kind, otherKey: result.relation.other.key } }] : []
     case 'removeRelation': {

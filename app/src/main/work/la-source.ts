@@ -132,6 +132,8 @@ export const LA_CAPABILITIES: WorkCapabilities = {
   spaceUpdate: { state: 'hidden' },
   spaceArchive: { state: 'hidden' },
   spaceDelete: { state: 'hidden' },
+  // CORR-19 — LA 출처는 들어낼 예정(CORR-27)이라 종류 바꾸기 계약을 넣지 않는다.
+  kindChange: { state: 'disabled', reason: 'LA 출처에서는 corral 이 종류를 바꾸지 않습니다 — LA 에서 바꾸세요.' },
 }
 
 const KIND_LABELS: Record<'checkpoint' | 'task' | 'bug', string> = { checkpoint: 'Checkpoint', task: 'Task', bug: 'Bug' }
@@ -265,6 +267,8 @@ export class LaSource implements WorkSourceClient {
         return unsupported('spaceArchive')
       case 'deleteSpace':
         return unsupported('spaceDelete')
+      case 'changeKind':
+        return unsupported('kindChange')
     }
   }
 
@@ -710,7 +714,7 @@ function withWriteId({ args, writeId }: { args: Record<string, unknown>; writeId
   return writeId === null ? args : { ...args, clientWriteId: writeId }
 }
 
-/** LA 이력 칸 이름 → 계약 칸. 계약 밖(`kind`·`goal`·`archived`·모르는 이름)은 null(버린다). */
+/** LA 이력 칸 이름 → 계약 칸. 계약 밖(`goal`·`archived`·모르는 이름)은 null(버린다). `kind` 는 계약 칸(CORR-19)이라 보인다 — 이름 공간을 같이 쓴다. */
 function historyField(field: string): WorkHistoryField | null {
   return WORK_HISTORY_FIELDS.find((known) => known === field) ?? null
 }
@@ -724,7 +728,7 @@ function conflictMessage(key: string): string {
   return `${key} 이(가) 연 뒤에 바뀌었습니다 — 새로 불러오거나 덮어쓰세요.`
 }
 
-function unsupported(name: 'order' | 'querySearch' | 'spaceCreate' | 'itemArchive' | 'itemDelete' | 'spaceUpdate' | 'spaceArchive' | 'spaceDelete'): WorkOutcome {
+function unsupported(name: 'order' | 'querySearch' | 'spaceCreate' | 'itemArchive' | 'itemDelete' | 'spaceUpdate' | 'spaceArchive' | 'spaceDelete' | 'kindChange'): WorkOutcome {
   const capability = LA_CAPABILITIES[name]
   const reason = capability.state === 'disabled' ? capability.reason : 'LA 는 이 연산을 하지 않습니다.'
   return { ok: false, error: workError({ kind: 'unsupported', message: reason }) }

@@ -15,6 +15,7 @@ import { createPortal } from 'react-dom'
 import { WORK_PRIORITIES, type WorkCall, type WorkFieldPatch, type WorkItem, type WorkRelation, type WorkRelationKind, type WorkStatus } from '../../../shared/work.js'
 import type { EditSlot, TaskDetailModel, WriteSlot } from '../hooks/useTaskDetail.js'
 import { emptyReason, parentCandidates } from '../parent-picker-model.js'
+import { kindChangeCall, kindOptions, type KindOption } from '../kind-change-model.js'
 import { DetailSideRow, SlotNote } from './DetailSideRow.js'
 import { WorkParentPicker } from './WorkParentPicker.js'
 import {
@@ -45,7 +46,7 @@ import { MarkdownEditor } from './MarkdownEditor.js'
 import { MarkdownView } from './MarkdownView.js'
 import { KindIcon, SpaceDot, StatusCircle } from './TasksViews.js'
 
-type Menu = 'status' | 'priority' | 'parent' | 'more' | null
+type Menu = 'status' | 'priority' | 'parent' | 'kind' | 'more' | null
 
 /** 상세 이동 이력의 ← → (CORR-18 C8) — 작업 페이지의 `useDetailHistory`. */
 export type DetailHistoryNav = { canBack: boolean; canForward: boolean; back: () => void; forward: () => void }
@@ -543,9 +544,7 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
                     )}
                   </span>
                 </DetailSideRow>
-                <DetailSideRow label="종류" field="kind">
-                  <span className="issue-kind-value" data-issue-kind={item.kind.key}><KindIcon kind={item.kind} /> {item.kind.label}</span>
-                </DetailSideRow>
+                <KindField detail={detail} item={item} menu={menu} setMenu={setMenu} writable={writable} />
                 <ParentField detail={detail} item={item} menu={menu} setMenu={setMenu} writable={writable} onOpen={open} />
                 <Fields detail={detail} item={item} now={now} menu={menu} setMenu={setMenu} writable={writable} saveFields={saveFields} />
                 <BlockedRow item={item} onOpen={open} />
@@ -868,6 +867,95 @@ function ParentField({ detail, item, menu, setMenu, writable, onOpen }: { detail
       </span>
       {reason === null ? null : <span className="issue-muted issue-reason" data-parent-reason="">{reason}</span>}
       {error === null ? null : <span className="issue-inline-error" data-parent-error="" role="status">{error}</span>}
+    </DetailSideRow>
+  )
+}
+
+/**
+ * 종류 칸(CORR-19 C10·C11) — 값 + 「바꾸기」(스페이스 종류 목록). 능력 `kindChange` 가 숨김이면 값만, 흐림이면 흐린 단추 + 이유(쓰기 0).
+ * 규칙에 걸리는 후보는 흐리고 이유(`kind-change-model.ts` — 편의, 출처가 권위). 고르면 `changeKind` 1건(지금 종류 = 0) —
+ * 성공하면 되돌리기 토스트, 거절은 이 칸에 사유(낙관 값은 hook 이 되돌린다), 충돌은 배너. 쓰기는 줄 서기 칸 `kind`.
+ */
+function KindField({ detail, item, menu, setMenu, writable }: { detail: TaskDetailModel; item: WorkItem; menu: Menu; setMenu: (menu: Menu) => void; writable: boolean }): React.JSX.Element {
+  const capability = detail.caps?.kindChange ?? { state: 'on' as const }
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => { setError(null) }, [detail.uid])
+  const reason = capability.state === 'disabled' ? capability.reason : null
+  const kinds = detail.kinds ?? detail.spaceData?.kinds ?? []
+  const parentRow = item.parentId === null ? null : (detail.spaceData?.items ?? []).find((entry) => entry.id === item.parentId) ?? null
+  const options = kindOptions({
+    item,
+    kinds,
+    parent: parentRow === null ? null : { key: parentRow.key, kindKey: parentRow.kind.key },
+    children: detail.children.state === 'ready' ? detail.children.value : null,
+  })
+
+  const pick = (option: KindOption): void => {
+    if (option.blocked !== null) return
+    setMenu(null)
+    if (option.current) return
+    const before = item.kind
+    const next = option.kind
+    setError(null)
+    void (async () => {
+      const final = await detail.finalOf(await detail.write({
+        call: kindChangeCall({ item, kindKey: next.key, ifVersion: detail.versionOf(detail.base) }),
+        optimistic: (value) => ({ ...value, kind: next }),
+        label: `${item.key} 종류 → ${next.label}`,
+        undo: (now) => ({ call: kindChangeCall({ item, kindKey: before.key, ifVersion: detail.versionOf(now) }), optimistic: (value) => ({ ...value, kind: before }), label: null, undo: null, slot: 'kind' }),
+        quiet: true,
+        slot: 'kind',
+      }))
+      if (final.kind === 'failed' && final.error.kind !== 'conflict') setError(`종류를 바꾸지 못했습니다 — ${final.error.message} (그대로 ${before.label})`)
+      else if (final.kind === 'ok') setError(null)
+    })()
+  }
+
+  return (
+    <DetailSideRow label="종류" field="kind" slot={detail.slots.get('kind')}>
+      <span className="issue-status-anchor issue-kind-field" data-detail-menu="">
+        <span className="issue-kind-value" data-issue-kind={item.kind.key}><KindIcon kind={item.kind} /> {item.kind.label}</span>
+        {capability.state === 'hidden' ? null : (
+          <button
+            type="button"
+            className={`issue-link-btn${reason === null ? '' : ' is-disabled'}`}
+            data-kind-change=""
+            aria-disabled={reason !== null || !writable ? true : undefined}
+            aria-expanded={menu === 'kind'}
+            title={reason ?? detail.blocked ?? '종류 고르기'}
+            onClick={() => {
+              if (reason !== null || !writable) return
+              setMenu(menu === 'kind' ? null : 'kind')
+            }}
+          >
+            바꾸기
+          </button>
+        )}
+        {menu === 'kind' ? (
+          <div className="tasks-menu issue-kind-menu" data-kind-menu={item.key} data-detail-menu="" role="menu" aria-label={`${item.key} 종류 고르기`}>
+            {options.length === 0 ? <div className="tasks-menu-note" data-kind-empty="">이 스페이스의 종류 목록을 아직 받지 못했습니다</div> : null}
+            {options.map((option) => (
+              <button
+                key={option.kind.key}
+                type="button"
+                role="menuitem"
+                className={`tasks-menu-row${option.current ? ' is-on' : ''}${option.blocked === null ? '' : ' is-blocked'}`}
+                data-kind-option={option.kind.key}
+                aria-disabled={option.blocked === null ? undefined : true}
+                title={option.blocked ?? undefined}
+                onClick={() => pick(option)}
+              >
+                <KindIcon kind={option.kind} />
+                <span className="tasks-menu-name">{option.kind.label}</span>
+                {option.current ? <span className="issue-muted" data-kind-current="">지금</span> : null}
+                {option.blocked === null ? null : <span className="issue-status-blocked-reason" data-kind-blocked="">{option.blocked}</span>}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </span>
+      {reason === null ? null : <span className="issue-muted issue-reason" data-kind-reason="">{reason}</span>}
+      {error === null ? null : <span className="issue-inline-error" data-kind-error="" role="status">{error}</span>}
     </DetailSideRow>
   )
 }

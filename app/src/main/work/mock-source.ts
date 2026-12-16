@@ -89,7 +89,7 @@ export const PLAIN_BEHAVIOR: MockBehavior = { fault: null, delayMs: 0, rejectWri
 
 function capsOf(token: string): Partial<WorkCapabilities> {
   const caps: Partial<WorkCapabilities> = {}
-  for (const match of token.matchAll(/cap-(order|placement|cursorPaging|relations|comments|history|conflictCheck|workLinkStore)-(off|hide)/g)) {
+  for (const match of token.matchAll(/cap-(order|placement|cursorPaging|relations|comments|history|conflictCheck|workLinkStore|kindChange)-(off|hide)/g)) {
     const capability: WorkCapability = match[2] === 'hide' ? { state: 'hidden' } : { state: 'disabled', reason: `모의 출처가 이 능력을 껐습니다 (cap-${match[1]}-off).` }
     switch (match[1]) {
       case 'order': caps.order = capability; break
@@ -100,6 +100,7 @@ function capsOf(token: string): Partial<WorkCapabilities> {
       case 'history': caps.history = capability; break
       case 'conflictCheck': caps.conflictCheck = capability; break
       case 'workLinkStore': caps.workLinkStore = capability; break
+      case 'kindChange': caps.kindChange = capability; break
     }
   }
   if (token.includes('transition-any')) caps.transition = { mode: 'any' }
@@ -151,6 +152,8 @@ export const MOCK_CAPABILITIES: WorkCapabilities = {
   spaceUpdate: { state: 'hidden' },
   spaceArchive: { state: 'hidden' },
   spaceDelete: { state: 'hidden' },
+  // CORR-19 B3 — 막힌 출처의 모양(흐림 + 이유). `cap-kindChange-hide` 토큰이면 숨김.
+  kindChange: { state: 'disabled', reason: '모의 출처에서는 종류를 바꾸지 않습니다.' },
 }
 
 const PAIR: Record<WorkRelationKind, WorkRelationKind> = {
@@ -525,6 +528,8 @@ export class MockSource implements WorkSourceClient {
       case 'unarchiveSpace':
       case 'deleteSpace':
         return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에는 보관·삭제·스페이스 수정이 없습니다.' }) }
+      case 'changeKind':
+        return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에서는 종류를 바꾸지 않습니다.' }) }
       case 'listHistory': {
         if (this.item(call.itemId) === null) return rejected('없는 작업입니다.')
         return { ok: true, result: { op: 'listHistory', entries: [...(this.state.history[call.itemId] ?? [])] } }

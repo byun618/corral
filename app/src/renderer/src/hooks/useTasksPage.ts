@@ -67,7 +67,8 @@ import {
 import { linkedTrees, workingFromLinks } from '../work-links-model.js'
 import { looksLikeQuery, progressData, serverBlocks, serverFilterOf, shownData, spaceUid, type ServerResult, type ServerSpec } from '../server-filter-model.js'
 import { nextWorkStamp } from '../work-clock.js'
-import { useWorkLive } from './useWorkLive.js'
+import { undoVerdict, type OutsideState } from '../undo-rule.js'
+import { useWorkLive, type LiveEntry } from './useWorkLive.js'
 
 export type TasksBanner = { kind: 'auth' | 'forbidden' | 'offline' | 'error'; message: string }
 
@@ -208,6 +209,19 @@ function describe({ item, intent, statuses }: { item: WorkItem; intent: DragInte
     case 'placement': return `${item.key} → ${intent.placement === 'board' ? '보드' : '백로그'}`
     case 'reorder': return `${item.key} 순서를 옮겼습니다`
     case 'none': return item.key
+  }
+}
+
+/**
+ * 그 뒤에도 이 이동 쓰기가 쓴 값 그대로인가(CORR-34 R2 상태·배치·순서 행) — 상태는 갈래를 실어 보냈으면 갈래까지, 배치는 없음 = board,
+ * 순서는 응답 rank 또는 확정 때 보이던 rank(낙관 순서). 같은 값으로 다시 쓰였으면 그대로로 본다.
+ */
+function wroteStill({ item, settled, call, shownRank }: { item: WorkItem; settled: WorkItem; call: WorkCall; shownRank: string | null }): boolean {
+  switch (call.op) {
+    case 'changeStatus': return item.statusKey === settled.statusKey && (call.resolution === undefined || call.resolution === null || item.resolution === settled.resolution)
+    case 'setPlacement': return (item.placement ?? 'board') === (settled.placement ?? 'board')
+    case 'reorder': return item.rank === settled.rank || (shownRank !== null && item.rank === shownRank)
+    default: return true
   }
 }
 
@@ -375,6 +389,29 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   const reloadRef = useRef<(options: { quiet: boolean; only?: ReadonlySet<string> }) => Promise<string[]>>(async () => [])
   /** 답을 기다리는 목록 읽기(토큰) — 바깥 변경의 일부 읽기는 이것이 비었을 때만(CORR-32 C11, 진행 중 읽기를 일부 읽기로 밀어내지 않게). */
   const loadsInFlight = useRef(new Set<string>())
+  /**
+   * 바깥 변경 표지(CORR-34 R1 ②) — 바깥 신호가 닿은 작업(uid) → 그 스페이스(`연결::스페이스`)·신호 시각(`at`, work-clock)·상태.
+   * 세우는 것 = 신호(`useWorkLive` 가 목록 읽기를 내기 직전). 지우는 것 = 그 신호 **뒤에 시작한** 목록 읽기가 그 스페이스를 받아 씀(`reload`).
+   * 그 읽기가 실패로 끝나면 `unknown`(확인 못 함) — 그 뒤 시작한 읽기가 받아지면 걷힌다. 시각은 신호 순번과 읽기 시작 순번(같은 시계)으로만 견준다.
+   */
+  const outsideMarks = useRef(new Map<string, { space: string; at: number; state: 'receiving' | 'unknown' }>())
+  const markOutside = useCallback((entries: readonly LiveEntry[]): void => {
+    for (const entry of entries) {
+      const at = nextWorkStamp()
+      const space = `${entry.connectionId}::${entry.change.spaceKey}`
+      const ids = [...(entry.change.item === null ? [] : [entry.change.item.id]), ...entry.change.related]
+      for (const id of ids) outsideMarks.current.set(itemUid({ connectionId: entry.connectionId, itemId: id }), { space, at, state: 'receiving' })
+    }
+  }, [])
+  /** 그 스페이스를 읽기 시작한 시각(`readAt`) 앞의 표지를 — 받아졌으면 걷고, 실패면 「확인 못 함」 으로. */
+  const settleOutside = useCallback(({ space: key, readAt, ok }: { space: string; readAt: number; ok: boolean }): void => {
+    for (const [uid, mark] of outsideMarks.current) {
+      if (mark.space !== key || mark.at >= readAt) continue
+      if (ok) outsideMarks.current.delete(uid)
+      else outsideMarks.current.set(uid, { ...mark, state: 'unknown' })
+    }
+  }, [])
+  const outsideOf = useCallback((uid: string): OutsideState => outsideMarks.current.get(uid)?.state ?? null, [])
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   /**
    * 답이 안 온 쓰기가 있는 카드(uid) — 잠금 중이든 30초 늦음이든(정합화 단위 `outstanding` 그대로, LIFE-632 C5). 열린 상세는 이 카드의 쓰기를 막고 기다린다:
@@ -750,6 +787,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     if (quiet) for (const spec of specsRef.current) if (only === undefined || only.has(spec.uid)) void readServerRef.current({ spec, quiet: true })
     gate.invalidate('more')
     const token = gate.issue('load')
+    // 바깥 변경 표지(CORR-34 R1 ②)의 「신호 뒤에 시작한 읽기」 판정 시각 — 신호 시각과 같은 시계.
+    const readAt = nextWorkStamp()
     loadsInFlight.current.add(token)
     const startSeq = writeSeq.current
     const startSettles = settles.current
@@ -823,18 +862,32 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     })
     setLoad({ spaceId: id, phase: error === null ? 'ready' : 'error', data, error, loadingMore: false })
     setReadSeq((value) => value + 1)
+    // 바깥 변경 표지(R1 ②) — 받아 쓴 대상은 그 앞 표지를 걷고, 실패한 대상(·세대가 바뀐 답)은 「확인 못 함」. 읽지 않은 대상(일부 읽기)은 둔다.
+    // 버려진 읽기(겹친 재조회 — 위 이른 반환)는 표지를 건드리지 않는다: 그 읽기를 밀어낸 뒤 읽기가 더 늦게 시작해 같은 판정을 한다.
+    results.forEach((result, index) => {
+      const target = targets[index]
+      if (result === null || target === undefined) return
+      const ok = result.ok && generations.get(result.data.connectionId) === currentGeneration(result.data.connectionId)
+      settleOutside({ space: `${target.connectionId}::${target.spaceKey}`, readAt, ok })
+    })
     // 실패 뒤에 시작한 재조회가 다 받아졌다 — 그 갈래의 화면은 이제 서버 값이다(R1-B). 일부 읽기(CORR-32)는 안 읽은 대상이 있어 걷지 않는다.
     if (error === null && results.every((result) => result !== null)) for (const [lane, mark] of doubt.current) if (mark <= startDoubt) doubt.current.delete(lane)
     void refreshCreated(data)
     return results.flatMap((result) => (result !== null && result.ok && generations.get(result.data.connectionId) === currentGeneration(result.data.connectionId) ? [`${result.data.connectionId}::${result.data.spaceKey}`] : []))
-  }, [space, targets, gate, currentGeneration, refreshCreated])
+  }, [space, targets, gate, currentGeneration, refreshCreated, settleOutside])
   reloadRef.current = reload
 
   // 바깥 변경 실시간 반영(CORR-32) — 보이는 스페이스면 조용히 다시 읽고, 열린 상세에는 `live` 로 넘기고, 한 줄로 알린다(`useWorkLive`).
   const liveSelected = useMemo(() => (selectedId === null ? null : parseUid(selectedId)), [selectedId])
   // 다른 목록 읽기가 진행 중이면 전부 읽는다 — 그 읽기를 밀어낸 자리를 일부 읽기가 대신하면 다른 출처 스페이스가 새로 받을 값을 잃는다.
   const liveReload = useCallback(({ quiet, only }: { quiet: boolean; only: ReadonlySet<string> }) => reloadRef.current({ quiet, only: loadsInFlight.current.size > 0 ? undefined : only }), [])
-  const live = useWorkLive({ open, settings, targets, selected: liveSelected, data: load.data, unanswered, reload: liveReload, notify: (label) => notify({ kind: 'outside', label }) })
+  const live = useWorkLive({ open, settings, targets, selected: liveSelected, data: load.data, unanswered, reload: liveReload, notify: (label) => notify({ kind: 'outside', label }), onOutside: markOutside })
+  // 표지가 선 스페이스가 더는 보이지 않거나(전환) 페이지가 닫히면 그 신호 뒤 읽기는 오지 않는다(`useWorkLive` 가 대기를 버린다) — 「받는 중」 으로 멈춰 두지 않고
+  // 「확인 못 함」 으로 바꾼다. 다시 보이면 그 읽기(뒤에 시작)가 받아질 때 걷힌다.
+  useEffect(() => {
+    const shown = new Set(open ? targets.map((target) => `${target.connectionId}::${target.spaceKey}`) : [])
+    for (const [uid, mark] of outsideMarks.current) if (!shown.has(mark.space) && mark.state === 'receiving') outsideMarks.current.set(uid, { ...mark, state: 'unknown' })
+  }, [open, targets])
 
   // 스페이스가 바뀌면 다시 짓고, 다시 열면 조용히 새로 받는다(지금 그림은 둔 채).
   const loadedFor = useRef<string | null>(null)
@@ -1080,6 +1133,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
         return
       }
       const back = restorable !== null && restorable.restorable ? restorable.resolution : null
+      // 순서 쓰기가 쓴 값(R2 순서 행) — 응답의 rank 와, 확정 때 목록이 보이는 rank(낙관 순서 — 다시 읽기 전까지는 응답 rank 와 표기가 다르다).
+      const shownRank = listedItems({ connectionId, spaceKey, itemId: original.id })?.find((entry) => entry.id === original.id)?.rank ?? null
       say({
         kind: 'moved',
         label: describe({ item: original, intent, statuses }),
@@ -1100,9 +1155,18 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
             say({ kind: 'failed', message: `${original.key} — 그 뒤 바뀐 것이 있어 되돌리지 않습니다.` })
             return true
           }
+          // R1 ②·③(CORR-34) — 바깥 변경 받는 중이면 남기고, 지금 목록 값이 이 쓰기가 쓴 값이 아니거나 목록에서 빠졌으면 거둔다.
+          // 그 스페이스를 보고 있지 않으면(다른 스페이스로 옮겨 감 — R1-E) 목록이 없어 쓴 값과 견준다(바깥 신호가 왔으면 표지가 「확인 못 함」 으로 막는다).
           const now = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)
+          const listed = listedItems({ connectionId, spaceKey, itemId: original.id })
+          const item = listed === null ? settled : listed.find((entry) => entry.id === original.id) ?? null
+          const verdict = undoVerdict({ lock: null, outside: outsideOf(uid), holds: () => item !== null && wroteStill({ item, settled, call, shownRank }) })
+          if (verdict.kind === 'skip') {
+            say({ kind: 'failed', message: `${original.key} — ${verdict.reason}` })
+            return !verdict.keep
+          }
+          if (item === null) return true
           const at = now ?? row.space
-          const item = now?.items.find((entry) => entry.id === original.id) ?? settled
           void move({ row: { item, space: at, status: at.statuses.find((status) => status.key === item.statusKey) ?? null }, intent: reverse, undo: true, restore: back, sink })
           return true
         },
@@ -1167,7 +1231,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       setSearchRound((value) => value + 1)
     }
     confirmed(settled)
-  }, [patch, gate, notify, reflect, currentGeneration, markUnsure, markFailed, beginWrite, endWrite, reconcileUnit, doubtLane])
+  }, [patch, gate, notify, reflect, currentGeneration, markUnsure, markFailed, beginWrite, endWrite, reconcileUnit, doubtLane, outsideOf])
 
   /** 상세 단건 읽기 하나를 그 카드의 진행 중 읽기로 센다 — 돌려준 함수로 뺀다(두 번 불러도 한 번만). */
   const holdRead = useCallback((uid: string): (() => void) => {
@@ -1429,6 +1493,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     writeItem, settledWrite, writtenRound, unsureWrite, failedWrite, startedWrite, holdRead,
     /** 바깥 변경 신호(CORR-32) — 열린 상세가 자기 작업에 닿은 것을 골라 다시 읽는다. */
     live,
+    /** 그 작업(uid)의 바깥 변경 표지(CORR-34 R1 ②) — 되돌리기가 누를 때 본다. */
+    outsideOf,
     /** 만들기(LIFE-604) — 진입마다 잠금 하나. `createBusy` = 지금 확정을 기다리는 잠금 열쇠. */
     createItem, createBusy,
     /** 확인 안 된 쓰기가 있는 카드(uid) — 끌기 잠금·「확인하는 중」 표시(R2-A). */

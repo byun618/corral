@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { WorkItem } from '../../../shared/work.js'
 import { bulkGate, changes, pickLabel, type BulkAction, type BulkGate, type BulkPick, type BulkTarget } from '../bulk-model.js'
 import { picksResolution, restorableResolution, rowUid, type TasksRow } from '../tasks-model.js'
+import { OUTSIDE_RECEIVING, undoVerdict, type UndoVerdict } from '../undo-rule.js'
 import { restoreFocus, type OpAnchor } from './useItemOps.js'
 import type { ItemWriteOutcome, MoveNotice, SinkNotice, TasksPageModel } from './useTasksPage.js'
 
@@ -32,8 +33,20 @@ type Settled = Exclude<Outcome, { kind: 'delayed' }>
 
 /** 보관 한 건 — TasksPage 의 메뉴 보관과 같은 요청(토스트 없이). */
 export type ArchiveOne = (target: { connectionId: string; itemId: string }) => Promise<{ ok: true; key: string } | { ok: false; message: string }>
+/** 보관 되돌리기의 값 검사(CORR-34 R2 보관 행) — 누를 때 단건 읽기 1회. 보관된 채인가 · 꺼내져 있음 · 읽기 실패(이유). */
+export type ArchivedNow = (target: { connectionId: string; itemId: string }) => Promise<{ state: 'archived' } | { state: 'changed' } | { state: 'failed'; message: string }>
+/** 되돌리기 한 건을 건너뛴 까닭 — 그 뒤 바뀜(③) · 잠김(①) · 바깥 변경 확인 못 함(②) · 바깥 변경 받는 중(②). */
+type Skipped = 'changed' | 'locked' | 'unconfirmed' | 'waiting'
+function skippedOf(why: Extract<UndoVerdict, { kind: 'skip' }>['why']): Skipped {
+  switch (why) {
+    case 'changed': return 'changed'
+    case 'locked': return 'locked'
+    case 'unknown': return 'unconfirmed'
+    case 'receiving': return 'waiting'
+  }
+}
 
-export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unarchiveOne, afterArchive }: {
+export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unarchiveOne, archivedNow, afterArchive }: {
   page: TasksPageModel
   /** 쓰기 잠금 이유(연결 막힘·앞 변경 확인 중·상세 읽는 중) — 되돌리기 때 대상마다 본다(r1 D). */
   lockOf: (row: TasksRow) => string | null
@@ -42,13 +55,14 @@ export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unar
   targetsNow: () => BulkTarget[]
   archiveOne: ArchiveOne
   unarchiveOne: ArchiveOne
+  archivedNow: ArchivedNow
   /** 보관·꺼내기가 하나라도 성공한 뒤 — 목록·보관 목록을 한 번 다시 읽는다. */
   afterArchive: () => void
 }) {
   const [picker, setPicker] = useState<BulkPicker | null>(null)
   const seqRef = useRef(0)
-  const latest = useRef({ page, notify, targetsNow, lockOf, archiveOne, unarchiveOne, afterArchive })
-  latest.current = { page, notify, targetsNow, lockOf, archiveOne, unarchiveOne, afterArchive }
+  const latest = useRef({ page, notify, targetsNow, lockOf, archiveOne, unarchiveOne, archivedNow, afterArchive })
+  latest.current = { page, notify, targetsNow, lockOf, archiveOne, unarchiveOne, archivedNow, afterArchive }
   /** 열 때 포커스가 있던 곳 — 닫힌 뒤 그 자리(연 카드·막대 단추)로 되돌린다(R4 「닫힘 뒤 포커스」). */
   const focusAtOpen = useRef<Element | null>(null)
 
@@ -144,21 +158,29 @@ export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unar
   }, [])
 
   /**
-   * 되돌리기 한 건 — 단건 되돌리기 규칙(R4): 목록에서 빠짐(보관 제외)·그 뒤 같은 칸(상태는 갈래까지 — r1 H)이 바뀜이면 `changed`,
-   * 잠김(연결 쓰기 막힘·앞 변경 확인 중·상세 읽는 중 — `lockOf`, r1 D)이면 `locked` 로 건너뛴다. 아니면 이전 값으로 단건 쓰기 1회.
+   * 되돌리기 한 건 — 단건 되돌리기 규칙(CORR-34 R1 `undoVerdict`): 잠김(연결 쓰기 막힘·앞 변경 확인 중·상세 읽는 중 — `lockOf`, r1 D) = `locked`,
+   * 바깥 변경 받는 중 = `waiting`(누를 때 먼저 걸러 여기 오지 않는다)·확인 못 함 = `unconfirmed`, 목록에서 빠짐·그 뒤 같은 칸(상태는 갈래까지 — r1 H)이 바뀜 = `changed`.
+   * 보관은 누를 때 단건 읽기 1회가 값 검사다(보관된 채가 아니면 `changed`, 읽기 실패 = `unconfirmed`). 아니면 이전 값으로 단건 쓰기 1회.
    */
-  const undoOne = useCallback(async ({ entry, pick }: { entry: Extract<Outcome, { kind: 'ok' }>; pick: BulkPick }): Promise<'changed' | 'locked' | Outcome> => {
+  const undoOne = useCallback(async ({ entry, pick }: { entry: Extract<Outcome, { kind: 'ok' }>; pick: BulkPick }): Promise<Skipped | Outcome> => {
     const { page: now, lockOf } = latest.current
     const uid = rowUid(entry.target.row)
     const { before } = entry
     if (pick.kind === 'archive') {
+      // ② 는 이 단건 읽기가 맡는다 — 누를 때 시작하므로 그 전 신호를 다 본다(R1 ② 보관).
       if (lockOf(entry.target.row) !== null) return 'locked'
-      const result = await latest.current.unarchiveOne({ connectionId: entry.target.row.space.connectionId, itemId: before.id })
+      const target = { connectionId: entry.target.row.space.connectionId, itemId: before.id }
+      const read = await latest.current.archivedNow(target)
+      if (read.state === 'failed') return 'unconfirmed'
+      if (read.state === 'changed') return 'changed'
+      const result = await latest.current.unarchiveOne(target)
       return result.ok ? { kind: 'ok', target: entry.target, before, undoable: false } : { kind: 'failed', key: before.key, message: result.message }
     }
-    const row = now.rows.find((candidate) => rowUid(candidate) === uid)
-    if (row === undefined || !holds({ item: row.item, pick })) return 'changed'
-    if (lockOf(row) !== null) return 'locked'
+    const row = now.rows.find((candidate) => rowUid(candidate) === uid) ?? null
+    const lock = row === null ? null : lockOf(row)
+    const verdict = undoVerdict({ lock, outside: now.outsideOf(uid), holds: () => row !== null && holds({ item: row.item, pick }) })
+    if (verdict.kind === 'skip') return skippedOf(verdict.why)
+    if (row === null) return 'changed'
     const target: BulkTarget = { row, caps: entry.target.caps, lock: null }
     const back = ((): BulkPick => {
       switch (pick.kind) {
@@ -180,11 +202,13 @@ export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unar
    * 되돌린 결과 토스트 1개(C11) — 대상 전원이 정해진 뒤 한 번. 늦음은 「K건 확인 지연」 으로 세고 기다리지 않는다(r2 L),
    * 그 늦은 결과는 다 정해지면 후속 토스트 하나(「늦게 확인 — 」, 첫 일괄의 후속 토스트와 같은 규칙).
    */
-  const undoReport = useCallback(({ pick, results, late }: { pick: BulkPick; results: ('changed' | 'locked' | Outcome)[]; late: boolean }) => {
+  const undoReport = useCallback(({ pick, results, late }: { pick: BulkPick; results: (Skipped | Outcome)[]; late: boolean }) => {
     const sent = results.flatMap((result) => (typeof result === 'object' ? [result] : []))
     const back = sent.filter((result) => result.kind === 'ok').length
     const changed = results.filter((result) => result === 'changed').length
     const locked = results.filter((result) => result === 'locked').length
+    const unconfirmed = results.filter((result) => result === 'unconfirmed').length
+    const waiting = results.filter((result) => result === 'waiting').length
     const lost = sent.flatMap((result) => (result.kind === 'failed' ? [result] : []))
     const delayed = sent.flatMap((result) => (result.kind === 'delayed' ? [result] : []))
     const unsure = sent.filter((result) => result.kind === 'unknown').length
@@ -192,6 +216,8 @@ export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unar
       back > 0 ? `${back}건 되돌렸습니다` : null,
       changed > 0 ? `${changed}건은 그 뒤 바뀌어 되돌리지 않았습니다` : null,
       locked > 0 ? `${locked}건은 잠겨 있어 되돌리지 않았습니다` : null,
+      unconfirmed > 0 ? `${unconfirmed}건은 바깥 변경을 확인하지 못해 되돌리지 않았습니다` : null,
+      waiting > 0 ? `${waiting}건은 바깥 변경을 받는 중이라 되돌리지 않았습니다` : null,
       lost.length > 0 ? `${lost.length}건 되돌리기 실패 — ${lost.map((entry) => `${entry.key}(${entry.message})`).join(', ')}` : null,
       delayed.length > 0 ? `${delayed.length}건 확인 지연` : null,
       unsure > 0 ? `${unsure}건 결과 확인 못 함` : null,
@@ -242,6 +268,13 @@ export function useTaskBulk({ page, notify, targetsNow, lockOf, archiveOne, unar
       kind: 'moved',
       label,
       undo: () => {
+        // R1 ②(CORR-34) — 바깥 변경을 받는 중인 대상이 있으면 아무것도 보내지 않고 단추를 남긴다(받은 뒤 다시 누르면 대상마다 값 검사).
+        // 보관은 누를 때 단건 읽기가 ② 를 맡아 여기서 걸지 않는다.
+        const waiting = pick.kind === 'archive' ? [] : undoable.filter((entry) => latest.current.page.outsideOf(rowUid(entry.target.row)) === 'receiving')
+        if (waiting.length > 0) {
+          latest.current.notify({ kind: 'failed', message: `${waiting.map((entry) => entry.before.key).join('·')} — ${OUTSIDE_RECEIVING}` })
+          return false
+        }
         void Promise.all(undoable.map((entry) => undoOne({ entry, pick }))).then((results) => { undoReport({ pick, results, late: false }) })
         return true
       },

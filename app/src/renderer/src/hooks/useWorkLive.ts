@@ -73,7 +73,7 @@ export function noticeLine({ count, change, statusLabel, spaceName }: { count: n
   return count > 1 ? `바깥 변경 ${count}건 — 마지막: ${last}` : `바깥 변경 — ${last}`
 }
 
-export function useWorkLive({ open, settings, targets, selected, data, unanswered, reload, notify }: {
+export function useWorkLive({ open, settings, targets, selected, data, unanswered, reload, notify, onOutside }: {
   /** 작업 페이지가 열려 있는가 — 닫혀 있으면 목록을 읽지 않고 알리지 않는다. */
   open: boolean
   settings: WorkSettingsState | null
@@ -88,9 +88,13 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
   /** 목록 다시 읽기 — `only` = 다시 읽을 대상(`연결::스페이스`, 보이는 로컬 스페이스). 다른 출처 스페이스는 읽지 않는다(C11). */
   reload: (options: { quiet: boolean; only: ReadonlySet<string> }) => Promise<unknown>
   notify: (line: string) => void
+  /**
+   * 목록 다시 읽기를 내기 **직전**에 그 신호들을 알린다(CORR-34 R1 ② 바깥 변경 표지) — 표지 시각이 그 뒤 시작하는 읽기보다 앞서야 그 읽기가 표지를 걷는다.
+   */
+  onOutside?: (entries: readonly LiveEntry[]) => void
 }): LiveFeed {
-  const latest = useRef({ open, settings, targets, selected, data, unanswered, reload, notify })
-  latest.current = { open, settings, targets, selected, data, unanswered, reload, notify }
+  const latest = useRef({ open, settings, targets, selected, data, unanswered, reload, notify, onOutside })
+  latest.current = { open, settings, targets, selected, data, unanswered, reload, notify, onOutside }
   const [feed, setFeed] = useState<LiveFeed>(EMPTY_FEED)
   const seqRef = useRef(0)
   /** 다시 읽기 대기 — 신호가 닿았고 아직 읽기를 내지 않은 대상(`연결::스페이스`). */
@@ -161,6 +165,7 @@ export function useWorkLive({ open, settings, targets, selected, data, unanswere
         if (uid === null || !now.unanswered.has(uid)) continue
         afterWrites.current.set(uid, (afterWrites.current.get(uid) ?? new Set()).add(`${entry.connectionId}::${entry.change.spaceKey}`))
       }
+      now.onOutside?.(lists)
       raise(lists.map((entry) => `${entry.connectionId}::${entry.change.spaceKey}`))
     }
     const touched = visible[0] ?? detail[0]

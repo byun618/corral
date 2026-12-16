@@ -43,6 +43,7 @@ import type {
 } from '../../../shared/work.js'
 import { conflictFields, type ConflictField } from '../task-detail-model.js'
 import { nextWorkStamp } from '../work-clock.js'
+import { undoVerdict } from '../undo-rule.js'
 import { LatestGate, itemUid, writeBlock } from '../tasks-model.js'
 import { request, type MoveNotice, type TasksPageModel } from './useTasksPage.js'
 
@@ -331,8 +332,9 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
   /**
    * 바깥 변경 표지(CORR-32 R4 2행) — 이 작업에 닿은 바깥 신호를 받은 시각(`at`, 이 파일의 시계)과 그 뒤 다시 읽기를 낸 시각(`asked`).
    * 그 신호 뒤에 시작한 단건 읽기가 `acceptItem` 으로 받아지면 걷힌다. 쓰기 진행·줄 서기·단건 읽기 중에는 읽지 않고 둔다 — 풀리는 렌더마다 본다.
+   * `failed` = 그 신호 뒤에 낸 읽기가 받아지지 않고 끝났다(CORR-34 R1 「확인 못 함」) — 되돌리기는 보내지 않고 거둔다. 다음 신호·받아진 읽기가 걷는다.
    */
-  const liveDueRef = useRef<{ session: number; at: number; asked: number; comments: boolean; children: boolean } | null>(null)
+  const liveDueRef = useRef<{ session: number; at: number; asked: number; comments: boolean; children: boolean; failed: boolean } | null>(null)
   /** 첫 읽기 체인이 단건에서 실패한 출발점(LIFE-632 R5-C) — 그 뒤 다른 길(보드 확정·재조회)로 정본을 받으면 부가 읽기를 그 출발점으로 이어 시작한다. */
   const extrasDueRef = useRef<Origin | null>(null)
   /**
@@ -853,10 +855,14 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
               const now = baseRef.current
               // 결과 판 = 지금 판일 때만 — 그 사이 다음 쓰기·판 변화가 있었으면 이미 사라졌어야 한다(여기서도 다시 본다).
               if (!entry.live || entry.pending || !alive(started) || now === null || now.version !== entry.version) { expire(entry); return false }
+              // R1 한 규칙(CORR-34) — ① 잠금 ② 바깥 변경 표지(CORR-32 상세 표지: 받는 중 = 남김, 그 읽기 실패 = 거둠). ③ 은 위 판 검사.
               const reason = blockedRef.current ?? (holdingRef.current || queueRef.current.length > 0 ? '앞 변경을 출처가 확인하는 중…' : null)
-              if (reason !== null) {
-                notify({ kind: 'failed', message: `${current.key} — ${reason}` })
-                return false
+              const due = liveDueRef.current
+              const verdict = undoVerdict({ lock: reason, outside: due === null ? null : due.failed ? 'unknown' : 'receiving', holds: () => true })
+              if (verdict.kind === 'skip') {
+                notify({ kind: 'failed', message: `${current.key} — ${verdict.reason}` })
+                if (!verdict.keep) expire(entry)
+                return !verdict.keep
               }
               void writeRef.current({ ...undo(now), label: null, undo: null, undoing: true })
               return true
@@ -1037,6 +1043,7 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       asked: kept?.asked ?? 0,
       comments: (kept?.comments ?? false) || hits.some((entry) => entry.change.op === 'addComment' || entry.change.op === 'updateComment' || entry.change.op === 'deleteComment'),
       children: (kept?.children ?? false) || hits.some((entry) => entry.change.related.includes(target.itemId)),
+      failed: false,
     }
     setLiveRound((value) => value + 1)
   }, [page.live])
@@ -1056,6 +1063,8 @@ export function useTaskDetail({ open, target, page, notify }: { open: boolean; t
       // 받아지지 않았고(실패·버림) 그 사이 base 시각이 올랐다(쓰기 시작 — 읽기 시각 가드가 이 읽기를 버렸다) → 표지를 다시 「낼 수 있음」 으로:
       // 그 쓰기가 풀린 렌더에서 한 번 더 읽는다(r2 M). base 시각이 오르는 일(새 쓰기) 없이는 다시 서지 않으니 돌지 않는다 — 실패만이면 그대로 둔다(G).
       if (taken === null && liveDueRef.current === due && baseStampRef.current > due.asked) due.asked = 0
+      // 실패·버림으로 끝났고 다시 낼 길이 없다 — 「확인 못 함」(CORR-34 R1). 되돌리기가 「받는 중」 으로 멈춘 채 남지 않게.
+      else if (taken === null && liveDueRef.current === due) due.failed = true
     }).finally(() => { liveReadsRef.current -= 1; setLiveRound((value) => value + 1) })
     void refreshActivity(here)
     if (due.comments) void refreshComments(here)

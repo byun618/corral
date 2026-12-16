@@ -15,6 +15,7 @@ import { emptyReason, parentCandidates } from '../parent-picker-model.js'
 import { cellMenu, itemMenu, treeMenu, type ItemMenu, type ItemOp, type ItemTree, type StatusSource } from '../item-ops-model.js'
 import { PRIORITY_LABEL, dueLabel, itemUid, picksResolution, rowUid, type TasksRow } from '../tasks-model.js'
 import { treesFor, type LinkedTree } from '../work-links-model.js'
+import { undoVerdict } from '../undo-rule.js'
 import { request, type MoveNotice, type TasksPageModel } from './useTasksPage.js'
 
 /** 조작 대상 — 받은 목록의 행이면 `row`, 다른 스페이스의 키 일치 결과면 null(상태 목록이 없다). */
@@ -46,6 +47,12 @@ export function targetOfRow(row: TasksRow): OpTarget {
 export function anchorOf(element: HTMLElement): OpAnchor {
   const rect = element.getBoundingClientRect()
   return { x: rect.left, y: rect.bottom, opener: element }
+}
+
+/** 위로 여는 표면의 연 자리 — 요소 왼쪽 **위**(일괄 막대 고르기, CORR-34 BD-19). 메뉴 아래 끝이 단추 위 끝에 닿아 단추를 덮지 않는다. */
+export function anchorAboveOf(element: HTMLElement): OpAnchor {
+  const rect = element.getBoundingClientRect()
+  return { x: rect.left, y: rect.top, opener: element }
 }
 
 /**
@@ -248,15 +255,14 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
       kind: 'moved',
       label: `${item.key} ${fieldsLabel(fields)}`,
       undo: () => {
-        const lock = latest.current.lockOf(target)
-        if (lock !== null) { latest.current.notify({ kind: 'failed', message: `${item.key} — ${lock}` }); return false }
-        // 그 뒤 같은 칸이 바뀌었으면(다른 쓰기·재조회) 되돌리지 않는다 — 후행 값을 덮지 않는다.
+        // R1 한 규칙(CORR-34) — ① 잠금 ② 바깥 변경 받는 중 ③ 그 뒤 같은 칸이 바뀜(다른 쓰기·재조회)·목록에서 빠짐 — 후행 값을 덮지 않는다.
         const current = findNow(target.uid)
-        if (current === null || !sameFields({ item: current.item, fields })) {
-          latest.current.notify({ kind: 'failed', message: `${item.key} — 그 뒤 바뀐 것이 있어 되돌리지 않습니다.` })
-          return true
+        const verdict = undoVerdict({ lock: latest.current.lockOf(target), outside: latest.current.page.outsideOf(target.uid), holds: () => current !== null && sameFields({ item: current.item, fields }) })
+        if (verdict.kind === 'skip') {
+          latest.current.notify({ kind: 'failed', message: `${item.key} — ${verdict.reason}` })
+          return !verdict.keep
         }
-        void writeFieldsRef.current({ target: current, fields: before, before: fields, undo: true })
+        if (current !== null) void writeFieldsRef.current({ target: current, fields: before, before: fields, undo: true })
         return true
       },
     })
@@ -291,14 +297,14 @@ export function useItemOps({ page, open, spaceCapsOf, lockOf, notify, archive, s
       kind: 'moved',
       label: `${item.key} ${shapeLabel(change)}`,
       undo: () => {
-        const lock = latest.current.lockOf(target)
-        if (lock !== null) { latest.current.notify({ kind: 'failed', message: `${item.key} — ${lock}` }); return false }
+        // R1 한 규칙(CORR-34) — 우선순위·마감 되돌리기와 같다.
         const current = findNow(target.uid)
-        if (current === null || !shapeHolds({ item: current.item, change })) {
-          latest.current.notify({ kind: 'failed', message: `${item.key} — 그 뒤 바뀐 것이 있어 되돌리지 않습니다.` })
-          return true
+        const verdict = undoVerdict({ lock: latest.current.lockOf(target), outside: latest.current.page.outsideOf(target.uid), holds: () => current !== null && shapeHolds({ item: current.item, change }) })
+        if (verdict.kind === 'skip') {
+          latest.current.notify({ kind: 'failed', message: `${item.key} — ${verdict.reason}` })
+          return !verdict.keep
         }
-        void writeShapeRef.current({ target: current, change: before, undo: true })
+        if (current !== null) void writeShapeRef.current({ target: current, change: before, undo: true })
         return true
       },
     })

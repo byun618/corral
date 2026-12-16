@@ -123,7 +123,9 @@ function answer(request: WorkRequest): WorkResponse {
     case 'listItems': return respond(request, { op: 'listItems', items: itemsOf(connectionId).filter((entry) => entry.spaceKey === call.spaceKey), nextCursor: null, truncated: false })
     case 'findByKey': return respond(request, { op: 'findByKey', item: itemsOf(connectionId).find((entry) => entry.key === call.key) ?? null })
     case 'getItem': {
-      const found = itemsOf(connectionId).find((entry) => entry.id === call.itemId)
+      // 보관된 일감도 단건으로는 보관 표지와 함께 온다(LIFE-862 — 로컬·LA 출처 모양). 보관 되돌리기의 값 검사(CORR-34 R2)가 이 읽기를 쓴다.
+      const kept = (archived.get(connectionId) ?? []).find((entry) => entry.id === call.itemId)
+      const found = itemsOf(connectionId).find((entry) => entry.id === call.itemId) ?? (kept === undefined ? undefined : { ...kept, archived: true })
       return found === undefined ? fail(request, '없음') : respond(request, { op: 'getItem', item: found })
     }
     case 'listTransitions': return respond(request, { op: 'listTransitions', statusKeys: ['doing'], blocked: [] })

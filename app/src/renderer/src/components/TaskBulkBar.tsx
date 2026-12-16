@@ -3,7 +3,7 @@
 // 눌러도 고르기가 열리지 않고 쓰기 0, 이유만 알린다(R1).
 import { createPortal } from 'react-dom'
 import { BULK_ACTION_LABEL, type BulkAction, type BulkGate, type BulkMenu, type BulkPick } from '../bulk-model.js'
-import { anchorOf } from '../hooks/useItemOps.js'
+import { anchorAboveOf } from '../hooks/useItemOps.js'
 import type { TaskBulkModel } from '../hooks/useTaskBulk.js'
 import { ContextMenu } from './ContextMenu.js'
 
@@ -38,7 +38,7 @@ export function TaskBulkBar({ count, gateOf, menuOf, bulk, onBlocked, onClear }:
           if (gate.state === 'off') { onBlocked(gate.reason); return }
           if (action === 'archive') { bulk.run({ action, pick: { kind: 'archive' } }); return }
           if (bulk.picker?.action === action) { bulk.close(); return }
-          bulk.open({ action, anchor: anchorOf(event.currentTarget) })
+          bulk.open({ action, anchor: anchorAboveOf(event.currentTarget) })
         }}
       >{BULK_ACTION_LABEL[action]}{action === 'archive' ? '' : ' ▾'}</button>
     )

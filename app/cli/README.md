@@ -473,7 +473,7 @@ a filter no row could ever match.
 
 ## Local work items
 
-Twenty-four `work` commands read and change the local work source (the spaces and items the app keeps on this Mac). They are for people and agents; the app's own internal call is not exposed. Examples below use `corral` (the installed shim; from a checkout use `node cli/corral.mjs`).
+Twenty-six `work` commands read and change the local work source (the spaces and items the app keeps on this Mac). They are for people and agents; the app's own internal call is not exposed. Examples below use `corral` (the installed shim; from a checkout use `node cli/corral.mjs`).
 
 - `work spaces [--archived exclude|only|all]` · `work statuses --space KEY` · `work list --space KEY [--kind KEY] [--parent KEY|ID | --root KEY|ID] [--category todo|in_progress|done] [--placement board|backlog] [--query TEXT] [--archived exclude|only|all] [--cursor VALUE]`
 - `work get <KEY|ID>` · `work comments <KEY|ID>` · `work links <KEY|ID>` · `work history <KEY|ID>`
@@ -484,7 +484,7 @@ Twenty-four `work` commands read and change the local work source (the spaces an
 - `work relate <KEY|ID> --relation is_blocked_by|blocks|duplicates|is_duplicated_by|relates_to --other KEY|ID [--write-id VALUE]` · `work unrelate <KEY|ID> --relation-id ID [--write-id VALUE]`
 - `work link-add <KEY|ID> (--worktree PATH | --branch NAME | --pr URL | --session ID) [--repo-root PATH] [--state open|merged|closed] [--agent NAME] [--machine NAME] [--repo NAME]`
 - `work link-remove <KEY|ID> (--worktree PATH | --branch NAME | --pr URL | --session ID) [--repo-root PATH] [--state open|merged|closed] [--agent NAME] [--machine NAME]`
-- `work comment <KEY|ID> (--body VALUE | --stdin)`
+- `work comment <KEY|ID> (--body VALUE | --stdin)` · `work comment-update <KEY|ID> --comment ID (--body VALUE | --stdin)` · `work comment-delete <KEY|ID> --comment ID`
 - `work archive <KEY|ID> [--write-id VALUE]` · `work unarchive <KEY|ID> [--write-id VALUE]` · `work delete <KEY|ID> --confirm KEY [--write-id VALUE]`
 - `work space-update --space KEY [--name VALUE] [--description VALUE|none]` · `work space-archive --space KEY` · `work space-unarchive --space KEY` · `work space-delete --space KEY --confirm PREFIX [--write-id VALUE]`
 
@@ -505,7 +505,7 @@ corral work comment DEMO-2 --body "Done for this release"
 corral work comments DEMO-2 --json
 ```
 
-`work status` applies any move, backward and same-status included (there is no forward-only guard); `--resolution` is only for a move to a done status and is refused otherwise. `work create` cannot start an item in a done status. A comment that is empty or only whitespace is refused.
+`work status` applies any move, backward and same-status included (there is no forward-only guard); `--resolution` is only for a move to a done status and is refused otherwise. `work create` cannot start an item in a done status. A comment that is empty or only whitespace is refused. `work comment-update` replaces only the text of a comment (id, author and `createdAt` stay) and `work comment-delete` removes it for good — there is no trash; `--comment` is `comments[].id` from `work comments` on that item, and a comment of another item or one already deleted is refused (`work_rejected`). Neither leaves a history row.
 
 **Filters.** `work list` filters combine with AND and page the filtered result the same way (pass `nextCursor` back with the same filters). `--parent` is the direct children, `--root` every descendant at any depth without the root itself (not both); `--category` is the status category; `--placement` is board or backlog; `--query` matches the title, the body and the key, ignoring case. Without a filter the list is exactly the unfiltered list above.
 
@@ -591,6 +591,8 @@ Tools (inputs follow the life-assistant `issue_*` tools of the same name; result
 | `issue_transition` | `id` or `key`, `toStatusLabel` or `toCategoryKey`, `resolution`, `ifVersion`, `clientWriteId` |
 | `issue_comment_add` | `issueId`, `body` |
 | `issue_comment_list` | `issueId` |
+| `issue_comment_update` | `issueId`, `id`, `body` |
+| `issue_comment_delete` | `issueId`, `id` |
 | `issue_link_create` | `id` or `key`, `relation`, `otherKey`, `clientWriteId` |
 | `issue_link_delete` | `linkId`, `id` or `key`, `clientWriteId` |
 | `issue_work_link_add` | `issueId`, `link`, `machine`, `repo` |
@@ -613,6 +615,7 @@ An argument the tool does not take (for example life-assistant's `goalId` or `li
 - `issue_archive`/`issue_unarchive` and the space tools behave like the CLI commands above. `issue_delete` and `space_delete` cannot be undone (there is no trash): `confirmKey` must repeat the item's key and `confirmPrefix` the space prefix, or the call is refused and nothing changes; an item with children is refused. `space_update` changes `name` and `description` only (`description: null` clears it; the string `"none"` is refused; a prefix argument is refused).
 - `issue_work_link_add`/`_remove`: an omitted `machine` means the app's name for this Mac (recorded when the app starts; the call is refused when it is missing, e.g. with only `corral serve`), not "no machine"; `machine: null` is refused. `_remove` ignores the extra values of `link` (a string or null is not checked further), but an unknown field or a wrong type is still refused. `issue_work_link_list` answers `{ op: "listWorkLinks", workLinks }` (rows as in `issue_get`), not life-assistant's array — `listWorkLinks` is a name for this answer, not a work contract operation.
 - `issue_history_list` is oldest first and has no pages (`cursor`, `limit` are refused); the answer is `{ op: "listHistory", entries }` and each entry is `{ id, at, author, field, from, to, writeId }` (no `origin`; `author` is null). `from`/`to` use keys and contract names: a relation reads `is_blocked_by DEMO-2` (life-assistant: `is blocked by LIFE-71`); the moved item's `parent` row reads the key only, `DEMO-1` (life-assistant: `LIFE-1 title`); the `child` row left on the parent when an item is created under it reads `DEMO-2 Child title` (the same shape as life-assistant); a later parent change leaves only the moved item's `parent` row — the old and new parents get no `child` row (life-assistant adds both); a placement reads `board`/`backlog` (life-assistant: `보드`/`백로그`).
+- `issue_comment_update`/`issue_comment_delete` also need `issueId` (life-assistant takes the comment `id` alone): the local source finds the comment within that item and refuses a comment of another item (`work_rejected`). `issue_comment_delete` cannot be undone (there is no trash), and neither leaves a history row.
 - `issue_link_delete` answers `{ op: "removeRelation", relationId }` (life-assistant: `{ deleted: true, linkId }`).
 - A given `machine` (and `--machine`) is trimmed first and must then be 1–100 characters with no control characters (line breaks, tabs) — the same check as life-assistant, and the same length the app keeps for its own name for this Mac.
 - `clientWriteId` has the life-assistant shape (`^[A-Za-z0-9_-]{1,64}$`) and comes back as `writeId` on the history rows of that write.

@@ -435,7 +435,9 @@ export class MockSource implements WorkSourceClient {
         return { ok: true, result: { op: 'listStatuses', statuses, kinds: KINDS } }
       }
       case 'listItems': {
-        // 서버 필터(CORR-33)는 하지 않는다 — 필터를 버린 전체 목록을 돌려주지 않고 거절(능력 문이 먼저 막는다).
+        // 서버 필터(CORR-33)는 하지 않는다 — 필터를 버린 전체 목록을 돌려주지 않고 거절. 앱 경로에서는 서비스 능력 문이 먼저 막아 닿지 않는다.
+        // 남기는 까닭(리뷰 r2 m18): 모의 출처는 배치·코멘트 수정처럼 꺼진 능력을 안쪽에서도 거절하는 「막힌 출처」 본보기다 — 서비스 없이 출처를 부르는
+        // 시험·도구가 필터 없는 전체를 서버 결과로 오해하지 않게(R1). corr33-filter.test.ts 「모의 출처를 직접 부르면 …」 이 이 줄을 잡는다.
         if (call.filter !== undefined) return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처는 서버 필터를 하지 않습니다.' }) }
         if (this.space(call.spaceKey) === null) return rejected('없는 스페이스입니다.')
         const all = this.state.items.filter((item) => item.spaceKey === call.spaceKey).sort((a, b) => (a.rank ?? '').localeCompare(b.rank ?? ''))

@@ -101,12 +101,36 @@ export function serverBlocks({ settings, connectionIds, query }: { settings: Wor
   return out
 }
 
-/** 화면에 그릴 스페이스 자료 — 받은 서버 결과가 있는 스페이스만 그 결과로 바꾼 사본. 부분 결과면 `truncated`(수 자리의 「받은 것」). 받아 둔 목록은 그대로다. */
-export function shownData({ data, results }: { data: SpaceData[]; results: ReadonlyMap<string, ServerResult> }): SpaceData[] {
+/** 화면에 그릴 스페이스 자료 — 받은 서버 결과가 **지금 필터의 결과**인 스페이스만 그 결과로 바꾼 사본(키가 다르면 받아 둔 목록 — 리뷰 r2 SC2-5). 부분 결과면 `truncated`(수 자리의 「받은 것」). 받아 둔 목록은 그대로다. */
+export function shownData({ data, results, specs }: { data: SpaceData[]; results: ReadonlyMap<string, ServerResult>; specs: ServerSpec[] }): SpaceData[] {
   return data.map((space) => {
-    const result = results.get(spaceUid(space))
-    return result?.phase === 'ready' ? { ...space, items: result.items, nextCursor: null, truncated: result.partial } : space
+    const result = readyResult({ uid: spaceUid(space), results, specs })
+    return result === null ? space : { ...space, items: result.items, nextCursor: null, truncated: result.partial }
   })
+}
+
+/**
+ * 진행(레인 머리·카드 — 부모의 자식 진행)을 셀 자료(리뷰 r2 SC2-1). 진행은 맞은 자식만이 아니라 부모의 자식 전부다:
+ * - 본문 검색이 걸린 스페이스 = 받아 둔 행 ∪ 서버 결과(같은 작업은 결과 쪽) · 받아 둔 쪽이 부분이거나 결과가 부분이면 부분(「받은 것」).
+ * - 아래 전체만 = 서버 결과 그대로(자손이 끝까지 왔다 — 정확한 진행, 결과가 부분이면 부분).
+ * - 서버 결과가 없는 스페이스 = 받아 둔 행(base 규칙).
+ */
+export function progressData({ data, results, specs }: { data: SpaceData[]; results: ReadonlyMap<string, ServerResult>; specs: ServerSpec[] }): SpaceData[] {
+  return data.map((space) => {
+    const uid = spaceUid(space)
+    const result = readyResult({ uid, results, specs })
+    if (result === null) return space
+    const text = specs.find((spec) => spec.uid === uid)?.filter.text
+    if (text === undefined) return { ...space, items: result.items, nextCursor: null, truncated: result.partial }
+    const found = new Set(result.items.map((item) => item.id))
+    return { ...space, items: [...space.items.filter((item) => !found.has(item.id)), ...result.items], truncated: space.truncated || result.partial }
+  })
+}
+
+function readyResult({ uid, results, specs }: { uid: string; results: ReadonlyMap<string, ServerResult>; specs: ServerSpec[] }): Extract<ServerResult, { phase: 'ready' }> | null {
+  const result = results.get(uid)
+  if (result?.phase !== 'ready') return null
+  return specs.some((spec) => spec.uid === uid && spec.key === result.key) ? result : null
 }
 
 /** 이 자료의 수가 받은 것만의 집계인가 — 다음 쪽이 남았거나 상한·출처에서 잘렸다(C10). */

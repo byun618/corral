@@ -574,19 +574,19 @@ export class JiraSource implements WorkSourceClient {
 
   /**
    * 이 스페이스의 자손 전부 — 단계마다 앞 단계 id 를 `JIRA_PARENT_CHUNK` 개씩 `project = S AND parent in (…)` 로 묻는다. 이미 본 이슈는 다시 내려가지 않는다(사슬이 돌아도 멈춤).
-   * 상한보다 한 건 더 찾아 본다 — 정확히 상한에서 끝난 자손은 완전한 결과다(리뷰 r1 SC5).
+   * 부분 여부는 단계 질의가 남은 몫(`limit`)보다 더 있다고 말할 때만이다 — 남은 몫이 0 이어도 다음 단계·다음 묶음을 한 번 물어 본다.
+   * 그래서 정확히 상한에서 끝난 자손은 완전한 결과다(리뷰 r1 SC5 · r2 m20: 「한 건 더」 상수는 필요 없어 뺐다).
    */
   private async subtree({ spaceKey, rootId }: { spaceKey: string; rootId: string }): Promise<Step<{ issues: JiraIssue[]; truncated: boolean }>> {
     const seen = new Set<string>([rootId])
     const out: JiraIssue[] = []
-    const probe = this.filterLimit + 1
     let frontier = [rootId]
     for (let depth = 0; frontier.length > 0; depth += 1) {
       if (depth >= SUBTREE_DEPTH_MAX) return { ok: true, value: { issues: out.slice(0, this.filterLimit), truncated: true } }
       const next: string[] = []
       for (let index = 0; index < frontier.length; index += JIRA_PARENT_CHUNK) {
         const ids = frontier.slice(index, index + JIRA_PARENT_CHUNK)
-        const level = await this.issuesUpTo({ jql: `project = ${jqlString(spaceKey)} AND parent in (${ids.join(', ')}) ORDER BY created ASC`, what: '「아래 전체」', limit: probe - out.length })
+        const level = await this.issuesUpTo({ jql: `project = ${jqlString(spaceKey)} AND parent in (${ids.join(', ')}) ORDER BY created ASC`, what: '「아래 전체」', limit: this.filterLimit - out.length })
         if (!level.ok) return level
         for (const issue of level.value.issues) {
           if (seen.has(issue.id)) continue
@@ -594,7 +594,7 @@ export class JiraSource implements WorkSourceClient {
           out.push(issue)
           next.push(issue.id)
         }
-        if (level.value.truncated || out.length > this.filterLimit) return { ok: true, value: { issues: out.slice(0, this.filterLimit), truncated: true } }
+        if (level.value.truncated) return { ok: true, value: { issues: out, truncated: true } }
       }
       frontier = next
     }

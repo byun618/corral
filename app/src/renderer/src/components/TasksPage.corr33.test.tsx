@@ -21,6 +21,7 @@ import { mockSourceEntry, seedMockState } from '../../../main/work/mock-source.j
 import { relayWorkChange } from '../../../main/work/live.js'
 import { workHarness } from '../../../main/work/test-kit.js'
 import { SEARCH_DEBOUNCE_MS } from '../hooks/useTasksPage.js'
+import { SERVER_PARTIAL } from '../server-filter-model.js'
 import { TasksPageInPanel } from './TasksPage.harness.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
@@ -875,6 +876,8 @@ describe('리뷰 r1 수정 — 화면', () => {
     await searched()
     expect(qa('[data-tasks-board] [data-issue-card]')).toHaveLength(500)
     expect(el('[data-server-partial]').textContent).toContain('앞 500건만')
+    // 「더 불러오기」 자리도 부분 결과 이유(리뷰 r2 m26).
+    expect(el('[data-tasks-more="capped"]').getAttribute('title')).toBe(SERVER_PARTIAL)
     expect(counts().length).toBeGreaterThan(0)
     expect(counts().every((entry) => entry.partial)).toBe(true)
   })
@@ -1015,5 +1018,76 @@ describe('리뷰 r1 SC3 — 부모 후보는 받아 둔 목록(화면 행으로 
     if (q('[data-tasks-menu="parent"]') !== null) click('[data-filter="parent"]')
     click('[data-bulk-action="parent"]')
     expect(bulkLabels()).toEqual(before)
+  })
+})
+
+describe('리뷰 r2 수정', () => {
+  const laneProgress = (): string[] => qa('[data-board-lane] [data-lane-progress]').map((entry) => entry.textContent ?? '')
+
+  it('SC2-1 — 본문 검색 결과 위의 레인 진행은 부모의 자식 진행(받아 둔 행 ∪ 결과) · 받아 둔 쪽이 부분이면 「받은 것」', async () => {
+    await rig({ prefs: async () => ({ swimlane: 'parent' }) })
+    expect(laneProgress()).toEqual(['자식 0/1 · 받은 것', '자식 0/1 · 받은 것'])
+    search('zebra')
+    await searched()
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6'])
+    // DEMO-1 의 자식: 받아 둔 DEMO-2 + 결과 DEMO-4 · DEMO-2 의 자식: 받아 둔 DEMO-3 + 결과 DEMO-6 — 맞은 자식만(0/1)이 아니다. 받아 둔 쪽이 부분이라 표기.
+    expect(laneProgress()).toEqual(['자식 0/2 · 받은 것', '자식 0/2 · 받은 것'])
+  })
+
+  it('SC2-1 — 본문 검색으로 부모 카드만 맞아도 카드 진행은 그 부모의 자식(받아 둔 행) 기준 + 부분 표기', async () => {
+    await rig()
+    search('Beta')
+    await searched()
+    expect(cards()).toEqual(['DEMO-2'])
+    const progress = el('[data-tasks-board] [data-issue-card="DEMO-2"] [data-issue-progress]')
+    expect(progress.textContent).toContain('0/1')
+    expect(progress.hasAttribute('data-progress-partial')).toBe(true)
+  })
+
+  it('SC2-2 — 보관된 작업 보기가 열린 동안 검색해도 서버 필터 요청·안내 0 · 닫으면 다시 건다', async () => {
+    const r = await rig()
+    click('[data-archived-open]')
+    await settle()
+    search('zebra')
+    await searched()
+    expect(r.filterCalls()).toEqual([])
+    expect(q('[data-server-searching]')).toBeNull()
+    click('[data-archived-open]')
+    await searched()
+    expect(r.filterCalls()).toEqual([{ text: 'zebra' }])
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6'])
+  })
+
+  it('SC2-3 m12 (C12 요청 없이 상태가 오간 장면) — 읽는 중 필터 끔 → 같은 검색어 다시: 옛 읽기의 늦은 답은 새 필터의 결과로 쓰이지 않는다(찾는 중 유지)', async () => {
+    const r = await rig()
+    const held = r.hold(isFilter({ text: 'zebra' }))
+    search('zebra')
+    await wait(SEARCH_DEBOUNCE_MS + 30)
+    expect(r.filterCalls()).toEqual([{ text: 'zebra' }])
+    search('')
+    search('zebra')
+    await settle(2)
+    await held.release()
+    expect(q('[data-server-searching]')).not.toBeNull()
+    await searched()
+    expect(r.filterCalls()).toHaveLength(2)
+    expect(cards()).toEqual(['DEMO-4', 'DEMO-6'])
+    expect(q('[data-server-searching]')).toBeNull()
+  })
+
+  it('SC2-4 — 「아래 전체」 + 키 모양 검색: 그 아래 작업(손자)은 키 일치 영역에, 그 밖 작업은 빠진다', async () => {
+    await rig()
+    await pickParent('DEMO-1')
+    click('[data-scope="subtree"]')
+    await searched()
+    if (q('[data-tasks-menu="parent"]') !== null) click('[data-filter="parent"]')
+    const keyHits = (): string[] => qa('[data-search-hits] [data-issue-row]').map((entry) => entry.getAttribute('data-issue-row') ?? '')
+    search('DEMO-6')
+    await searched()
+    expect(keyHits()).toEqual(['DEMO-6'])
+    expect(cards()).toEqual([])
+    search('DEMO-8')
+    await searched()
+    expect(keyHits()).toEqual([])
   })
 })

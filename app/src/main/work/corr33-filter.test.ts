@@ -6,7 +6,7 @@ import { capabilitiesOf, readWorkCall, readWorkRequest, WORK_QUERY_MAX, type Wor
 import { JIRA_CAPABILITIES, JIRA_PARENT_CHUNK } from './jira-source.js'
 import { LA_CAPABILITIES, LA_CATCH_ALL_KEY } from './la-source.js'
 import { FIXTURE_STATUS } from './la-mcp-fixture.js'
-import { MOCK_CAPABILITIES } from './mock-source.js'
+import { MOCK_CAPABILITIES, mockSourceEntry, seedMockState } from './mock-source.js'
 import { FAKE_JIRA_TOKEN, FAKE_LA_TOKEN, JIRA_ACCOUNT, jiraFixtureHarness, laFixtureHarness } from './test-kit.js'
 
 type La = Awaited<ReturnType<typeof laFixtureHarness>>
@@ -57,6 +57,12 @@ describe('CORR-33 C1 — 계약 손검증', () => {
     expect(capabilitiesOf(call({ rootId: 'r' }))).toEqual(['subtreeFilter'])
     expect(capabilitiesOf(call({ text: 'a', rootId: 'r' }))).toEqual(['bodySearch', 'subtreeFilter'])
     expect(capabilitiesOf(call(undefined))).toEqual([])
+  })
+
+  it('리뷰 r2 m18 — 모의 출처를 직접(서비스 능력 문 없이) 부르면 필터 목록은 거절(필터 없는 전체를 돌려주지 않는다)', async () => {
+    const client = mockSourceEntry({ state: seedMockState() }).create({ token: 'mock_c33', account: {} })
+    expect(await client.call({ op: 'listItems', spaceKey: 'CORE', cursor: null, filter: { text: 'x' } })).toMatchObject({ ok: false, error: { kind: 'unsupported' } })
+    expect(await client.call({ op: 'listItems', spaceKey: 'CORE', cursor: null })).toMatchObject({ ok: true })
   })
 
   it('능력 표 — 로컬·LA·Jira 켜짐, 모의 흐림 + 이유', () => {

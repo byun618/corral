@@ -298,6 +298,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const archiveCap = space?.kind === 'space' ? settings?.connections.find((connection) => connection.id === space.connectionId)?.capabilities?.itemArchive ?? null : null
   const archivedSpace = space?.kind === 'space' && archiveCap !== null && archiveCap.state !== 'hidden' ? space : null
   const showArchived = archivedOpen && archivedSpace !== null
+  const { setArchivedView } = page
+  useEffect(() => { setArchivedView(showArchived) }, [showArchived, setArchivedView])
   // 상세의 ⋯ 메뉴가 보낸다 — 성공하면 목록·보관 목록을 다시 읽고, 지웠으면 선택을 비운다(지운 작업의 상세를 남기지 않는다). 상세는 단건을 다시 받는다.
   const manageTarget = useRef(detailTarget)
   manageTarget.current = detailTarget
@@ -407,7 +409,12 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const passesChips = (row: TasksRow): boolean => passes(row.item, row.space.connectionId, appliedOf(row)?.rootId === undefined ? prefs.filters : { ...prefs.filters, parent: null })
   const passesQuery = (row: TasksRow): boolean => appliedOf(row)?.text !== undefined || passesText({ item: row.item, query })
   // 키 일치(E2) — 필터를 우회하지 않고(R1-I), 정확히 그 키인 작업은 맨 앞 영역으로 옮기고 나머지 목록에서 뺀다(R1-J).
-  const hits = page.hits.filter((hit) => passes(hit.item, hit.connectionId))
+  // 「아래 전체」 가 걸린 스페이스의 키 일치는 부모 칩 대신 그 결과(자손 전부)에 드는지로 본다 — 갈래를 따른다(리뷰 r2 SC2-4).
+  const subtreeUids = new Set(rows.filter((row) => appliedOf(row)?.rootId !== undefined).map(rowUid))
+  const hits = page.hits.filter((hit) => {
+    if (page.server.applied.get(spaceUid({ connectionId: hit.connectionId, spaceKey: hit.item.spaceKey }))?.rootId === undefined) return passes(hit.item, hit.connectionId)
+    return passes(hit.item, hit.connectionId, { ...prefs.filters, parent: null }) && subtreeUids.has(itemUid({ connectionId: hit.connectionId, itemId: hit.item.id }))
+  })
   const hitUids = new Set(hits.map((hit) => itemUid({ connectionId: hit.connectionId, itemId: hit.item.id })))
   const filtered = useMemo(
     () => rows.filter((row) => passesChips(row) && passesQuery(row) && !hitUids.has(rowUid(row))),
@@ -755,10 +762,10 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     // 완료 레인은 진행 레인 뒤·「부모 없음」 앞(LIFE-746) — 완료 판정은 레인 머리 진행과 같은 행(`rows`)으로.
     // 검색 중(레인 = 일치 카드만)이거나 상세가 열린 카드가 든 레인은 완료여도 기본 펼침(r1 지적 1).
     const searching = query.trim().length > 0
-    return boardLaneOrder({ lanes: parentLanes({ rows: boardRows, parentOf: parentOfRow }), rows }).map(({ lane, complete }) => ({
+    return boardLaneOrder({ lanes: parentLanes({ rows: boardRows, parentOf: parentOfRow }), rows: page.progressRows }).map(({ lane, complete }) => ({
       lane, complete, reveal: searching || (detailMounted && lane.rows.some((row) => rowUid(row) === selectedId)), bands: laneBands({ bands, lane }),
     }))
-  }, [prefs.swimlane, boardRows, bands, rows, fetchedParents, query, detailMounted, selectedId])
+  }, [prefs.swimlane, boardRows, bands, rows, page.progressRows, fetchedParents, query, detailMounted, selectedId])
   // 레인 토글 기록(LIFE-746 C1 ⓒ) — 보드가 빠지는 보기 전환·빈 상태를 넘어 이 페이지가 살아 있는 동안 남는다. 영속하지 않는다.
   // 부모 레인 id(부모 uid)는 연결·부모로 이미 유일하다. 「부모 없음」 은 스페이스·「전체」 마다 다른 레인이라 지금 보는 범위로 가른다(r2 지적 1).
   const [laneToggles, setLaneToggles] = useState<ReadonlyMap<string, boolean>>(new Map())
@@ -1269,7 +1276,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
           <div className="tasks-scroll" data-tasks-scroll="board">
             {hits.length > 0 ? <KeyHits hits={hits} selectedId={shownId} onSelect={toggleSelect} /> : null}
             <Board
-              bands={bands} lanes={boardLanes} laneToggles={shownToggles} onLaneToggle={({ id, folded }) => setLaneToggles((current) => new Map(current).set(toggleKey(id), folded))} rows={rows} all={all} density={prefs.density} selectedId={shownId} drag={drag} now={now} columnView={columnView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))} partial={countPartial}
+              bands={bands} lanes={boardLanes} laneToggles={shownToggles} onLaneToggle={({ id, folded }) => setLaneToggles((current) => new Map(current).set(toggleKey(id), folded))} rows={page.progressRows} all={all} density={prefs.density} selectedId={shownId} drag={drag} now={now} columnView={columnView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))} partial={countPartial}
               columnFooter={(column) => {
                 if (column.unmapped) return null
                 // 「전체」 분류 칸(C9) — 만들기 창(스페이스는 창 머리에서), 고른 스페이스의 그 분류 첫 상태로. 부모 레인 안이면 그 레인 부모의 자식으로(C8).
@@ -1307,7 +1314,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         return (
           <ListView
             groups={listGroups}
-            allRows={rows}
+            allRows={page.progressRows}
             all={all}
             now={now}
             selectedId={shownId}

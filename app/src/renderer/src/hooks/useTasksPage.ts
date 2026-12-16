@@ -65,7 +65,7 @@ import {
   type TasksSpace,
 } from '../tasks-model.js'
 import { linkedTrees, workingFromLinks } from '../work-links-model.js'
-import { looksLikeQuery, serverBlocks, serverFilterOf, shownData, spaceUid, type ServerResult, type ServerSpec } from '../server-filter-model.js'
+import { looksLikeQuery, progressData, serverBlocks, serverFilterOf, shownData, spaceUid, type ServerResult, type ServerSpec } from '../server-filter-model.js'
 import { nextWorkStamp } from '../work-clock.js'
 import { useWorkLive } from './useWorkLive.js'
 
@@ -659,15 +659,17 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
 
   // --- 서버 필터 (CORR-33) ---
   /** 스페이스마다 보낼 서버 필터 — 키·질의 모양이 아닌 검색어(본문 검색) · 「아래 전체」 루트. 능력이 막힌 연결은 없다(받아 둔 목록을 글·직계로 거른다). */
+  // 「보관된 작업」 보기가 열린 동안은 서버 필터를 걸지 않는다 — 그 보기는 서버 검색 범위 밖이고 결과가 쓰이지 않는다(리뷰 r2 SC2-2). 화면이 알려 준다.
+  const [archivedView, setArchivedView] = useState(false)
   const specs = useMemo((): ServerSpec[] => {
-    if (settings === null) return []
+    if (settings === null || archivedView) return []
     return targets.flatMap((target) => {
       const filter = serverFilterOf({ settings, connectionId: target.connectionId, query, filters: prefs.filters })
       if (filter === null) return []
       const uid = spaceUid(target)
       return [{ uid, connectionId: target.connectionId, spaceKey: target.spaceKey, filter, key: `${uid}#${generationOf(target.connectionId)}#${filter.rootId ?? ''}#${filter.text ?? ''}` }]
     })
-  }, [settings, targets, query, prefs.filters])
+  }, [settings, targets, query, prefs.filters, archivedView])
   const specsRef = useRef(specs)
   specsRef.current = specs
   const specsId = specs.map((spec) => spec.key).join('|')
@@ -1367,8 +1369,10 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
 
   const rows = useMemo(() => rowsOf(load.spaceId === (space === null ? null : spaceId(space)) ? load.data : []), [load, space])
   // 화면에 그릴 자료(CORR-33) — 받은 서버 필터 결과가 있는 스페이스만 그 결과로 바꾼 사본. 받아 둔 목록(`rows` · `load`)은 그대로다(R2).
-  const shown = useMemo(() => shownData({ data: load.spaceId === (space === null ? null : spaceId(space)) ? load.data : [], results: server }), [load, space, server])
+  const shown = useMemo(() => shownData({ data: load.spaceId === (space === null ? null : spaceId(space)) ? load.data : [], results: server, specs }), [load, space, server, specs])
   const shownRows = useMemo(() => rowsOf(shown), [shown])
+  /** 진행을 셀 행(리뷰 r2 SC2-1) — 본문 검색 스페이스는 받아 둔 행 ∪ 결과(부모의 자식 진행), 아래 전체는 결과. */
+  const progressRows = useMemo(() => rowsOf(progressData({ data: load.spaceId === (space === null ? null : spaceId(space)) ? load.data : [], results: server, specs })), [load, space, server, specs])
   /** 서버 필터 상태 — 화면 행이 결과인 스페이스의 필터(`applied`) · 찾는 중 · 실패 · 부분 결과 · 막힌 출처 안내. */
   const serverView = useMemo(() => {
     const applied = new Map<string, WorkListFilter>()
@@ -1387,9 +1391,9 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
           break
       }
     }
-    const blocks = settings === null ? [] : serverBlocks({ settings, connectionIds: targets.map((target) => target.connectionId), query })
+    const blocks = settings === null || archivedView ? [] : serverBlocks({ settings, connectionIds: targets.map((target) => target.connectionId), query })
     return { applied, searching, errors, partial, blocks }
-  }, [specs, server, settings, targets, query])
+  }, [specs, server, settings, targets, query, archivedView])
 
   // 배너(C5) — 불러오기 오류 → 보이는 연결의 상태 오류 → 스페이스 목록 조회 실패(「전체」 포함) → 키 조회 오류 순.
   const scope = settings === null ? [] : settings.connections.filter((connection) => space === null || space.kind === 'all' || connection.id === space.connectionId)
@@ -1415,7 +1419,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     query, setQuery, selectedId, setSelectedId,
     load, rows, banner, connectionStatus, readSeq,
     /** 화면 자료·행(CORR-33) — 서버 필터 결과를 그 스페이스에 끼운 사본. 받아 둔 목록이 필요한 곳(부모 후보·선택지)은 `rows`·`load` 를 쓴다. */
-    shown, shownRows, server: serverView,
+    shown, shownRows, progressRows, server: serverView, setArchivedView,
     reload, retry, loadMore, invalidateMore,
     hits, searchNotes, workingEntries, working: workingLookups, workingKeys, linked,
     /** `sink` — 이 쓰기의 알림(되돌리기 토스트 포함)을 페이지 토스트 대신 받는다(CORR-31 일괄). */

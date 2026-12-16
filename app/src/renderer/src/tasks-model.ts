@@ -460,7 +460,9 @@ export function childProgress({ row, rows }: { row: TasksRow; rows: TasksRow[] }
   const { item } = row
   const children = rows.filter((entry) => entry.space.connectionId === row.space.connectionId && entry.item.parentId === item.id && entry.item.spaceKey === item.spaceKey)
   if (children.length === 0) return null
-  return { done: children.filter((entry) => entry.item.category === 'done').length, total: children.length, children, partial: row.space.nextCursor !== null || row.space.truncated }
+  // 자식 쪽 자료의 부분 여부도 본다 — 진행 행(CORR-33 SC2-1)은 카드 행과 다른 자료(받아 둔 행 ∪ 결과)일 수 있다. 같은 자료면 base 와 같은 값.
+  const partial = [row, ...children].some((entry) => entry.space.nextCursor !== null || entry.space.truncated)
+  return { done: children.filter((entry) => entry.item.category === 'done').length, total: children.length, children, partial }
 }
 
 // --- 부모 (LIFE-745) ---

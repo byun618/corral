@@ -376,7 +376,11 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 .tasks-row .tasks-parent-chip { align-self: center; max-width: 240px; }
 .tasks-working-head .tasks-parent-chip { align-self: center; max-width: 240px; }
 .tasks-key-hit-line { display: flex; align-items: center; gap: 8px; padding-right: 12px; }
-.tasks-key-hit-line > .tasks-key-hit-row { flex: 1; min-width: 0; }
+/* CORR-37 r4 R4-1 — 줄이 좁을 때(좁은 덩어리의 480 하한 등) 부모 칩이 행 몫을 깎아 행 글자(스페이스 라벨)가 칩과 겹쳤다. 행은 최소 내용(약 377 — 배지·키 72·제목 하한 120·
+   스페이스 110·간격·안쪽 24)에 여유를 둔 390 아래로 줄지 않고 칩이 먼저 줄어든다. 줄 자체가 그보다 좁으면(100%) 지금처럼 줄 폭까지 — 좁은 폭은 base 와 같다. */
+.tasks-key-hit-line > .tasks-key-hit-row { flex: 1; min-width: min(390px, 100%); }
+/* 행 안 칩(.tasks-row)과 같은 상한 240 — 긴 부모 제목 칩이 줄의 내용 폭을 끝없이 키우지 않는다. */
+.tasks-key-hit-line > .tasks-parent-chip { max-width: 240px; }
 .tasks-list-group .tasks-parent-chip { align-self: center; max-width: 360px; }
 .tasks-swimlane select { min-width: 64px; }
 /* 레인 머리는 sticky 라 레인(section) 오른쪽 끝을 넘지 못한다 — 머리가 보이는 폭보다 넓으면 가로 스크롤 끝에서 왼쪽이 잘렸다(LIFE-746 게이트 ① 수정 1).
@@ -413,7 +417,9 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 .tasks-archived-row:hover { background: var(--bg-row-hover); }
 .tasks-archived-row.is-selected { background: var(--bg-selected); }
 /* CORR-37 r3 R3-3 — 받는 중·없음·오류 줄도 보관 행과 같은 가로 범위(상한 980, 가운데). 행 목록 안의 오류 줄은 이미 그 범위라 그대로. */
-.tasks-archived-note { padding: 16px; color: var(--fg-muted); max-width: 980px; margin-inline: auto; }
+.tasks-archived-note { padding: 16px; color: var(--fg-muted); }
+/* 그릇 직속(받는 중·없음·오류)만 — 목록 안 「다음 쪽 받지 못함」 줄은 flex 열에서 auto 여백이 stretch 를 꺼 글자 폭으로 줄어들므로 base 처럼 행 범위를 채운다(r4 R4-2). */
+[data-tasks-scroll="archived"] > .tasks-archived-note { max-width: 980px; margin-inline: auto; }
 .tasks-archived-note.is-error { color: var(--st-error); }
 .tasks-archived-more { align-self: flex-start; margin: 8px 8px 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted); cursor: pointer; font-size: 12px; }
 

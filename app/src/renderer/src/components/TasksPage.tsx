@@ -23,7 +23,7 @@ import { spaceCapabilities, WORK_PRIORITIES } from '../../../shared/work.js'
 import { useTaskDrag, type TaskDrop } from '../hooks/useTaskDrag.js'
 import { DETAIL_READING, request, useTasksPage, type MoveNotice } from '../hooks/useTasksPage.js'
 import { useTaskDetail, type DetailTarget } from '../hooks/useTaskDetail.js'
-import { anchorOf, targetOfRow, useItemOps, type OpTarget } from '../hooks/useItemOps.js'
+import { anchorAboveOf, anchorOf, targetOfRow, useItemOps, type OpTarget } from '../hooks/useItemOps.js'
 import { useDetailHistory } from '../hooks/useDetailHistory.js'
 import { usePrStatus } from '../hooks/usePrStatus.js'
 import {
@@ -98,7 +98,8 @@ import { ItemOpsLayer } from './ItemOps.js'
 import { useParentLookup } from '../hooks/useParentLookup.js'
 import { SpaceCreateForm, takenPrefixes } from './SpaceCreateForm.js'
 import { useTaskSelection } from '../hooks/useTaskSelection.js'
-import { useTaskBulk, type ArchiveOne } from '../hooks/useTaskBulk.js'
+import { useTaskBulk, type ArchiveOne, type ArchivedNow } from '../hooks/useTaskBulk.js'
+import { undoVerdict } from '../undo-rule.js'
 import { bulkGate, bulkMenu, type BulkTarget } from '../bulk-model.js'
 import { navTarget, rangeBetween, readingOrder, taskKeyOf, type NavLayout } from '../task-nav-model.js'
 import { TaskBulkBar, TaskKeyHints } from './TaskBulkBar.js'
@@ -608,27 +609,46 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   }
   const archiveOne = archiveCall('archiveItem')
   const unarchiveOne = archiveCall('unarchiveItem')
+  /** 보관 되돌리기의 값 검사(CORR-34 R2 보관 행) — 누를 때 단건 읽기 1회(그 전 바깥 신호를 다 본다 — R1 ②). */
+  const archivedNow: ArchivedNow = async (target) => {
+    const response = await request({ requestId: `undo-archive:${target.itemId}:${Date.now()}`, connectionId: target.connectionId, call: { op: 'getItem', itemId: target.itemId } })
+    if (!response.ok) return { state: 'failed', message: response.error.message }
+    if (response.result.op !== 'getItem') return { state: 'failed', message: '출처 응답 모양이 다릅니다.' }
+    return response.result.item.archived === true ? { state: 'archived' } : { state: 'changed' }
+  }
   const afterArchive = (): void => {
     setArchivedSeq((value) => value + 1)
     void page.reload({ quiet: true })
   }
   /**
    * 단건 보관 성공 토스트 — 「되돌리기」 = `unarchiveItem` 1회(CORR-31 C11, 묶음 코디 결정 — 일괄 보관과 같은 되돌리기). 보관한 작업은 목록에서 빠지는 것이 정상이라
-   * 「목록에 있나」 는 보지 않는다. 쓰기 잠금(연결 막힘)이면 보내지 않고 버튼은 남는다.
+   * 「목록에 있나」 는 보지 않는다. R1 한 규칙(CORR-34): ① 쓰기 잠금(연결 막힘)이면 보내지 않고 단추를 남긴다. ②·③ = 누를 때 단건 읽기 1회 —
+   * 보관된 채가 아니면(그 뒤 꺼내짐) 보내지 않고 단추를 거둔다, 읽기 실패면 보내지 않고 단추를 남긴다(R2 — 쓰기 0). 읽는 동안 다시 누르면 받지 않는다.
    */
   const notifyArchived = ({ target, key }: { target: { connectionId: string; itemId: string }; key: string }): void => {
+    let dismiss: () => void = () => {}
+    let checking = false
     notify({
       kind: 'moved',
       label: `${key} 을(를) 보관했습니다`,
+      bind: (close) => { dismiss = close },
       undo: () => {
-        const blocked = writeBlockOf(target.connectionId)
-        if (blocked !== null) { notify({ kind: 'failed', message: `${key} — ${blocked}` }); return false }
-        void unarchiveOne(target).then((result) => {
+        if (checking) return false
+        const verdict = undoVerdict({ lock: writeBlockOf(target.connectionId), outside: null, holds: () => true })
+        if (verdict.kind === 'skip') { notify({ kind: 'failed', message: `${key} — ${verdict.reason}` }); return !verdict.keep }
+        checking = true
+        void archivedNow(target).then(async (read) => {
+          checking = false
+          if (read.state === 'failed') { notify({ kind: 'failed', message: `${key} — 보관 상태를 확인하지 못해 되돌리지 않았습니다(${read.message}). 다시 되돌리세요.` }); return }
+          const settled = undoVerdict({ lock: null, outside: null, holds: () => read.state === 'archived' })
+          dismiss()
+          if (settled.kind === 'skip') { notify({ kind: 'failed', message: `${key} — ${settled.reason}` }); return }
+          const result = await unarchiveOne(target)
           if (!result.ok) { notify({ kind: 'failed', message: `${key} — ${result.message}` }); return }
           afterArchive()
           notify({ kind: 'undone', label: `${key} 을(를) 보관에서 꺼냈습니다` })
         })
-        return true
+        return false
       },
     })
   }
@@ -814,7 +834,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     const received = load.data.find((entry) => entry.connectionId === row.space.connectionId && entry.spaceKey === row.space.spaceKey) ?? row.space
     return [{ row: { ...row, space: received }, caps: spaceCapsOf(row), lock: lockOf(row) }]
   })
-  const bulk = useTaskBulk({ page: { ...page, rows }, notify, targetsNow: () => bulkTargets, lockOf, archiveOne, unarchiveOne, afterArchive })
+  const bulk = useTaskBulk({ page: { ...page, rows }, notify, targetsNow: () => bulkTargets, lockOf, archiveOne, unarchiveOne, archivedNow, afterArchive })
   /** 카드·행 요소 — 키 이동 대상(`data-nav-uid`). */
   const navElement = (uid: string): HTMLElement | null => [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-nav-uid]') ?? [])].find((element) => element.getAttribute('data-nav-uid') === uid) ?? null
   const focusNav = (uid: string): void => {
@@ -860,7 +880,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     if (gate.state === 'off') { notify({ kind: 'failed', message: gate.reason }); return }
     const button = rootRef.current?.querySelector<HTMLElement>(`[data-bulk-action="${action}"]`) ?? null
     if (button === null) return
-    const anchor = anchorOf(button)
+    const anchor = anchorAboveOf(button)
     bulk.open({ action, anchor: { x: anchor.x, y: anchor.y, opener: from ?? button } })
   }
   /**

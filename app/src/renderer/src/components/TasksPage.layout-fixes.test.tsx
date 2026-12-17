@@ -125,19 +125,33 @@ function alignOf(element: Element): 'left' | 'center' | 'right' {
   const parent = element.parentElement
   return parent === null ? 'left' : alignOf(parent)
 }
-/** 그 행이 줄어들 수 있는 최소 폭 — 줄지 않는 칸은 기본 폭, 줄어드는 칸은 min-width(둘 다 CSS 계산값), + gap + 좌우 안쪽 여백. */
-function minRowWidth(row: Element): { min: number; cells: { name: string; shrink: number; basis: number; min: number }[] } {
+/**
+ * 그 행이 줄어들 수 있는 최소 폭 — 줄지 않는 칸은 기본 폭, 줄어드는 칸은 min-width(둘 다 CSS 계산값), + gap + 좌우 안쪽 여백.
+ * 기본 폭 = 명시 width, 없으면 flex-basis(CORR-35 — 리스트의 줄어드는 칸은 width 대신 flex-basis), 그것도 없으면 width 속성(svg).
+ * `minContent` (CORR-35) = 안쪽 래퍼(`.tasks-list-inner { min-width: min-content }`)의 하한에 그 행이 기여하는 폭 — 실엔진(Chromium)은 칸마다 명시 width 가
+ * 있으면 그 width(줄임 하한 min-width 가 아니다)를, width 가 없고 contain: inline-size 면 min-width 를 쓴다. 래퍼가 이 폭으로 넓어지면 행은 넘침이 없다고 보고
+ * 줄지 않는다(CORR-34 C7 이 `min` 만 봐서 통과·실창 미달로 갈린 칸).
+ */
+function minRowWidth(row: Element): { min: number; minContent: number; cells: { name: string; shrink: number; basis: number; min: number; contribution: number }[] } {
   const style = getComputedStyle(row)
   const children = [...row.children].filter((child) => getComputedStyle(child).position !== 'absolute')
+  const definite = (value: string): boolean => value !== '' && value !== 'auto' && !value.includes('%')
   const cells = children.map((child) => {
     const cell = getComputedStyle(child)
+    const name = String(child.getAttribute('class') ?? child.tagName)
     const shrink = cell.flexShrink === '' ? 1 : Number(cell.flexShrink)
-    const basis = cell.width !== '' && cell.width !== 'auto' ? px(cell.width) : Number(child.getAttribute('width') ?? '0')
-    return { name: String(child.getAttribute('class') ?? child.tagName), shrink, basis, min: cell.minWidth === '' || cell.minWidth === 'auto' ? 0 : px(cell.minWidth) }
+    const attribute = child.getAttribute('width')
+    const basis = definite(cell.width) ? px(cell.width) : definite(cell.flexBasis) ? px(cell.flexBasis) : Number(attribute ?? '0')
+    const min = cell.minWidth === '' || cell.minWidth === 'auto' ? 0 : px(cell.minWidth)
+    const contained = /\b(inline-size|size|strict)\b/.test(cell.contain)
+    const contribution = definite(cell.width) ? px(cell.width) : contained ? min : attribute !== null ? Number(attribute) : Number.NaN
+    if (Number.isNaN(contribution)) throw new Error(`래퍼 기여 폭을 모르는 칸 ${name}`)
+    return { name, shrink, basis, min, contribution }
   })
   const gap = px(style.columnGap === '' ? style.gap : style.columnGap)
+  const around = gap * Math.max(0, cells.length - 1) + px(style.paddingLeft) + px(style.paddingRight)
   const sum = cells.reduce((total, cell) => total + (cell.shrink === 0 ? cell.basis : cell.min), 0)
-  return { min: sum + gap * Math.max(0, cells.length - 1) + px(style.paddingLeft) + px(style.paddingRight), cells }
+  return { min: sum + around, minContent: cells.reduce((total, cell) => total + cell.contribution, 0) + around, cells }
 }
 async function renderList({ all }: { all: boolean }): Promise<void> {
   loadCss()
@@ -197,6 +211,9 @@ describe('C7 사이드바 연 기본 창(목록 899)에서 리스트가 넘치�
       const header = minRowWidth(head())
       expect(row.min, JSON.stringify(row.cells)).toBeLessThanOrEqual(899)
       expect(header.min).toBeLessThanOrEqual(899)
+      // CORR-35 — 래퍼 min-content 하한(명시 폭 기여)도 목록 clientWidth 890 안. 넘으면 래퍼가 넓어져 줄임 규칙이 발동하지 않는다(「전체」 base 988).
+      expect(row.minContent, JSON.stringify(row.cells)).toBeLessThanOrEqual(890)
+      expect(header.minContent, JSON.stringify(header.cells)).toBeLessThanOrEqual(890)
       for (const className of FIXED) {
         expect(getComputedStyle(cellIn(listRow('K-4'), className)).flexShrink, className).toBe('0')
         expect(getComputedStyle(cellIn(head(), className)).flexShrink, `머리 ${className}`).toBe('0')
@@ -247,6 +264,16 @@ describe('C8 상세 사이드 가로 넘침 없음 (DT-01)', () => {
   })
 })
 
+/** 길이 하나를 기준 폭 `whole` 로 푼다 — `Npx` · `N%` · `calc(N% - Mpx)`(happy-dom 은 calc 를 풀지 않는다). 모르는 모양이면 던진다. */
+function resolveLength(value: string, whole: number): number {
+  const percent = /^(\d+(?:\.\d+)?)%$/.exec(value)
+  if (percent !== null) return (whole * Number(percent[1])) / 100
+  const calc = /^calc\((\d+(?:\.\d+)?)% - (\d+(?:\.\d+)?)px\)$/.exec(value)
+  if (calc !== null) return (whole * Number(calc[1])) / 100 - Number(calc[2])
+  if (/^\d+(?:\.\d+)?px$/.test(value)) return px(value)
+  throw new Error(`길이 모양 모름 ${value}`)
+}
+
 describe('C9 종류 「바꾸기」 메뉴가 사이드 폭 안 (DT-16)', () => {
   for (const full of [true, false]) {
     it(`${full ? '넓은 모드' : '좁은 패널'} — 부모 피커와 같은 폭 규칙 · 흐린 행 이유 전문이 감겨 보인다`, async () => {
@@ -275,6 +302,18 @@ describe('C9 종류 「바꾸기」 메뉴가 사이드 폭 안 (DT-16)', () => 
       for (const reason of shown) {
         const style = getComputedStyle(reason)
         expect([style.whiteSpace, style.textOverflow]).toEqual(['normal', 'clip'])
+      }
+      // CORR-35 — 감긴 이유 박스(기본 폭 + 좌우 여백)가 행 안쪽 폭을 넘지 않는다(넘으면 메뉴에 가로 막대 — base `100% + 20`). 메뉴 clientWidth 179·298 두 값.
+      const row = shown[0]?.closest('.tasks-menu-row')
+      if (!(row instanceof HTMLElement)) throw new Error('이유 행 없음')
+      for (const menuWidth of [179, 298]) {
+        const inner = menuWidth - px(getComputedStyle(menu).paddingLeft) - px(getComputedStyle(menu).paddingRight) - px(getComputedStyle(row).paddingLeft) - px(getComputedStyle(row).paddingRight)
+        for (const reason of shown) {
+          const style = getComputedStyle(reason)
+          const outer = resolveLength(style.flexBasis, inner) + px(style.marginLeft) + px(style.marginRight)
+          const shrinksToFit = Number(style.flexShrink) > 0 && px(style.minWidth) === 0 && style.minWidth !== 'auto' && style.minWidth !== ''
+          expect(outer <= inner || shrinksToFit, `${menuWidth} ${style.flexBasis} + ${style.marginLeft} > ${inner}`).toBe(true)
+        }
       }
     })
   }

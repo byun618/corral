@@ -272,7 +272,10 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 /* CORR-34 LS-08 — 리스트(행·머리 같은 규칙)에서 줄어도 되는 칸은 부모·배지·스페이스뿐 — 제목이 하한에 닿은 뒤에 준다(제목은 기본 폭 0 에서 남는 폭만 받는다).
    기본 폭은 그대로(180·180·110)라 넉넉한 폭에서는 base 와 같다. 키·상태·우선순위·마감·「▶ 시작」 은 줄지 않는다(learnings ui.md). */
 :is(.tasks-list-row, .tasks-list-head) > .tasks-row-title { min-width: 64px; }
-:is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-parent, .tasks-parent-chip, .tasks-row-badges, .tasks-row-space) { flex-shrink: 1; }
+/* CORR-35 LS-08 — 안쪽 래퍼(.tasks-list-inner)의 min-content 하한에 명시 width 가 아니라 하한(min-width)으로 기여하게: width 대신 같은 기본 폭을 flex-basis 로,
+   contain: inline-size 로 내용 폭 0 → 기여 = min-width. 명시 width 면 래퍼가 그 합(「전체」 988)으로 넓어져 줄임이 일어나지 않았다. */
+:is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-parent, .tasks-parent-chip, .tasks-row-badges) { width: auto; flex: 0 1 180px; contain: inline-size; }
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-space { width: auto; flex: 0 1 110px; contain: inline-size; }
 :is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-parent, .tasks-parent-chip) { min-width: 120px; }
 :is(.tasks-list-row, .tasks-list-head) > .tasks-row-badges { min-width: 96px; }
 :is(.tasks-list-row, .tasks-list-head) > .tasks-row-space { min-width: 72px; }

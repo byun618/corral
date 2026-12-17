@@ -32,11 +32,12 @@ describe('CORR-37 가운데 정렬 — 넘치면 start', () => {
     expect(board.get('container-type')).toBe('inline-size')
     expect(board.has('grid-template-columns')).toBe(false)
   })
-  it('보드의 키 일치·「더 불러오기」 줄은 열 폭에 기여하지 않고 보드 폭을 채운다', () => {
-    expect(decls(`${BOARD} > :is(.tasks-key-hits, .tasks-list-more)`).get('contain')).toBe('inline-size')
+  it('보드의 키 일치·「더 불러오기」 줄은 열 폭에 기여하지 않고 보드 폭을 채우되, 보이는 폭(100cqi)을 넘지 않는다(r2 R2-1)', () => {
+    const lines = decls(`${BOARD} > :is(.tasks-key-hits, .tasks-list-more)`)
+    expect([lines.get('contain'), lines.get('max-width')]).toEqual(['inline-size', '100cqi'])
   })
-  it('보이는 레인 0개(빈 레인 묶음)면 그 줄들이 min(980, 그릇 안쪽) 폭으로 열을 정한다 — 열 폭 0 으로 접히지 않는다(r1 H1)', () => {
-    expect(decls(`${BOARD}:has(> .tasks-lanes:empty) > :is(.tasks-key-hits, .tasks-list-more)`).get('width')).toBe('min(980px, 100cqi)')
+  it('덩어리가 비면(빈 레인 묶음 · 빈 칸 묶음) 그 줄들이 min(980, 그릇 안쪽) 폭으로 열을 정한다 — 열 폭 0 으로 접히지 않는다(r1 H1 · r2 R2-4)', () => {
+    expect(decls(`${BOARD}:has(> :is(.tasks-lanes, .tasks-board):empty) > :is(.tasks-key-hits, .tasks-list-more)`).get('width')).toBe('min(980px, 100cqi)')
   })
   it('백로그·작업 중 = 상한 980 + auto 여백, 백로그 min-content 하한 그대로(LIFE-670 L-B)', () => {
     const backlog = decls('.tasks-backlog')

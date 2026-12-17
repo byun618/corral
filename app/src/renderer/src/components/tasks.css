@@ -384,10 +384,11 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 /* CORR-37 — 보드 덩어리(칸 묶음·레인) 가운데: 그릇을 격자 한 열(auto — 덩어리 max-content)로 두고 safe center. 넘치면 start 로 떨어져 왼쪽부터 가로 스크롤
    (safe 없는 center 는 넘친 왼쪽을 스크롤로 못 간다). 키 일치·「더 불러오기」 줄은 contain 으로 열 폭에 기여하지 않고 그 열(= 보드 폭)을 채운다. */
 [data-tasks-scroll="board"] { container-type: inline-size; display: grid; justify-content: safe center; align-content: start; }
-[data-tasks-scroll="board"] > :is(.tasks-key-hits, .tasks-list-more) { contain: inline-size; }
-/* CORR-37 r1 H1 — 묶기=부모인데 보이는 레인이 0개(빈 .tasks-lanes)면 열 폭을 정할 덩어리가 없어 위 줄들이 열 폭 0 으로 접힌다.
-   그때만 그 줄들이 백로그와 같은 min(980, 그릇 안쪽) 폭(100cqi = 그릇 내용 폭)으로 열을 정하고 가운데에 온다. */
-[data-tasks-scroll="board"]:has(> .tasks-lanes:empty) > :is(.tasks-key-hits, .tasks-list-more) { width: min(980px, 100cqi); }
+/* 보드가 그릇보다 넓으면(넘침) 열 = 보드 폭이라 줄이 화면 밖까지 늘어난다 — 상한을 보이는 폭(100cqi = 그릇 내용 폭)으로 두어 base 처럼 보이는 폭 안에서 닫힌다(r2 R2-1). */
+[data-tasks-scroll="board"] > :is(.tasks-key-hits, .tasks-list-more) { contain: inline-size; max-width: 100cqi; }
+/* CORR-37 r1 H1 — 덩어리가 비면(묶기=부모의 레인 0개 = 빈 .tasks-lanes · 묶기 없음의 밴드 0개 = 빈 .tasks-board — r2 R2-4) 열 폭을 정할 것이 없어
+   위 줄들이 열 폭 0 으로 접힌다. 그때만 그 줄들이 백로그와 같은 min(980, 그릇 안쪽) 폭(100cqi = 그릇 내용 폭)으로 열을 정하고 가운데에 온다. */
+[data-tasks-scroll="board"]:has(> :is(.tasks-lanes, .tasks-board):empty) > :is(.tasks-key-hits, .tasks-list-more) { width: min(980px, 100cqi); }
 .tasks-lanes { display: flex; flex-direction: column; gap: 14px; min-width: min-content; }
 .tasks-lane { display: flex; flex-direction: column; gap: 8px; }
 .tasks-lane-head {

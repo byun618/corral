@@ -384,8 +384,11 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 /* CORR-37 — 보드 덩어리(칸 묶음·레인) 가운데: 그릇을 격자 한 열(auto — 덩어리 max-content)로 두고 safe center. 넘치면 start 로 떨어져 왼쪽부터 가로 스크롤
    (safe 없는 center 는 넘친 왼쪽을 스크롤로 못 간다). 키 일치·「더 불러오기」 줄은 contain 으로 열 폭에 기여하지 않고 그 열(= 보드 폭)을 채운다. */
 [data-tasks-scroll="board"] { container-type: inline-size; display: grid; justify-content: safe center; align-content: start; }
-/* 보드가 그릇보다 넓으면(넘침) 열 = 보드 폭이라 줄이 화면 밖까지 늘어난다 — 상한을 보이는 폭(100cqi = 그릇 내용 폭)으로 두어 base 처럼 보이는 폭 안에서 닫힌다(r2 R2-1). */
-[data-tasks-scroll="board"] > :is(.tasks-key-hits, .tasks-list-more) { contain: inline-size; max-width: 100cqi; }
+/* 보드가 그릇보다 넓으면(넘침) 열 = 보드 폭이라 줄이 화면 밖까지 늘어난다 — 상한을 보이는 폭(100cqi = 그릇 내용 폭)으로 두어 base 처럼 보이는 폭 안에서 닫힌다(r2 R2-1).
+   덩어리가 좁으면(모든 레인 접힘·상태 1개 — r3 R3-1) 줄이 그 폭으로 좁아져 키 일치 행 글자가 잘린다 — 줄은 읽을 수 있는 하한 480(키 일치 행 최소 내용 약 390 + 여유,
+   보이는 폭이 더 좁으면 그 폭)을 열 폭에 기여하고, 덩어리(칸 묶음·레인)는 justify-self: center 로 그 열 가운데에 남는다. 덩어리가 480 이상이면 열 = 덩어리 폭 그대로. */
+[data-tasks-scroll="board"] > :is(.tasks-key-hits, .tasks-list-more) { contain: inline-size; max-width: 100cqi; min-width: min(480px, 100cqi); }
+[data-tasks-scroll="board"] > :is(.tasks-board, .tasks-lanes) { justify-self: center; }
 /* CORR-37 r1 H1 — 덩어리가 비면(묶기=부모의 레인 0개 = 빈 .tasks-lanes · 묶기 없음의 밴드 0개 = 빈 .tasks-board — r2 R2-4) 열 폭을 정할 것이 없어
    위 줄들이 열 폭 0 으로 접힌다. 그때만 그 줄들이 백로그와 같은 min(980, 그릇 안쪽) 폭(100cqi = 그릇 내용 폭)으로 열을 정하고 가운데에 온다. */
 [data-tasks-scroll="board"]:has(> :is(.tasks-lanes, .tasks-board):empty) > :is(.tasks-key-hits, .tasks-list-more) { width: min(980px, 100cqi); }
@@ -409,7 +412,8 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 .tasks-archived-row { display: flex; align-items: center; gap: 8px; height: var(--h-issue-row); padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; color: var(--fg); cursor: pointer; font-size: 12.5px; }
 .tasks-archived-row:hover { background: var(--bg-row-hover); }
 .tasks-archived-row.is-selected { background: var(--bg-selected); }
-.tasks-archived-note { padding: 16px; color: var(--fg-muted); }
+/* CORR-37 r3 R3-3 — 받는 중·없음·오류 줄도 보관 행과 같은 가로 범위(상한 980, 가운데). 행 목록 안의 오류 줄은 이미 그 범위라 그대로. */
+.tasks-archived-note { padding: 16px; color: var(--fg-muted); max-width: 980px; margin-inline: auto; }
 .tasks-archived-note.is-error { color: var(--st-error); }
 .tasks-archived-more { align-self: flex-start; margin: 8px 8px 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted); cursor: pointer; font-size: 12px; }
 

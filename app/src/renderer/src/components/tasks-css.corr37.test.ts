@@ -36,6 +36,10 @@ describe('CORR-37 가운데 정렬 — 넘치면 start', () => {
     const lines = decls(`${BOARD} > :is(.tasks-key-hits, .tasks-list-more)`)
     expect([lines.get('contain'), lines.get('max-width')]).toEqual(['inline-size', '100cqi'])
   })
+  it('덩어리가 좁아도 줄은 읽을 수 있는 하한(min(480, 보이는 폭))을 열 폭에 기여하고, 덩어리는 그 열 가운데에 남는다(r3 R3-1)', () => {
+    expect(decls(`${BOARD} > :is(.tasks-key-hits, .tasks-list-more)`).get('min-width')).toBe('min(480px, 100cqi)')
+    expect(decls(`${BOARD} > :is(.tasks-board, .tasks-lanes)`).get('justify-self')).toBe('center')
+  })
   it('덩어리가 비면(빈 레인 묶음 · 빈 칸 묶음) 그 줄들이 min(980, 그릇 안쪽) 폭으로 열을 정한다 — 열 폭 0 으로 접히지 않는다(r1 H1 · r2 R2-4)', () => {
     expect(decls(`${BOARD}:has(> :is(.tasks-lanes, .tasks-board):empty) > :is(.tasks-key-hits, .tasks-list-more)`).get('width')).toBe('min(980px, 100cqi)')
   })
@@ -55,6 +59,8 @@ describe('CORR-37 가운데 정렬 — 넘치면 start', () => {
   it('보관된 작업 = 행 폭 상한 980(좌우 안쪽 16 밖) + auto 여백 · 받는 중 골격 = safe center', () => {
     const archived = decls('.tasks-archived-list')
     expect([archived.get('max-width'), archived.get('margin-inline')]).toEqual(['calc(980px + 32px)', 'auto'])
+    const note = decls('.tasks-archived-note')
+    expect([note.get('max-width'), note.get('margin-inline')]).toEqual(['980px', 'auto'])
     expect(decls('.tasks-loading').get('justify-content')).toBe('safe center')
   })
   it('가운데 수단에 safe 없는 center 를 쓰지 않는다 — 넘친 왼쪽을 스크롤로 못 간다', () => {

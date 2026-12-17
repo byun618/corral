@@ -38,7 +38,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { RepoRow } from '../../../shared/types.js'
-import { WORK_SEARCH_SPACES_MAX, type WorkCall, type WorkError, type WorkItem, type WorkResolutionChoice, type WorkResponse, type WorkResult, type WorkSettingsState, type WorkStatus } from '../../../shared/work.js'
+import { WORK_FILTER_RESULT_MAX, WORK_SEARCH_SPACES_MAX, type WorkCall, type WorkError, type WorkItem, type WorkListFilter, type WorkResolutionChoice, type WorkResponse, type WorkResult, type WorkSettingsState, type WorkStatus } from '../../../shared/work.js'
 import {
   DEFAULT_TASKS_PREFS,
   LatestGate,
@@ -65,7 +65,10 @@ import {
   type TasksSpace,
 } from '../tasks-model.js'
 import { linkedTrees, workingFromLinks } from '../work-links-model.js'
+import { looksLikeQuery, progressData, serverBlocks, serverFilterOf, shownData, spaceUid, type ServerResult, type ServerSpec } from '../server-filter-model.js'
 import { nextWorkStamp } from '../work-clock.js'
+import { readSettles, undoVerdict, type OutsideState } from '../undo-rule.js'
+import { useWorkLive, type LiveEntry } from './useWorkLive.js'
 
 export type TasksBanner = { kind: 'auth' | 'forbidden' | 'offline' | 'error'; message: string }
 
@@ -85,12 +88,22 @@ export type MoveRequest = { row: TasksRow; intent: DragIntent }
 export type MoveNotice = { kind: 'moved'; label: string; undo: () => boolean; bind?: (dismiss: () => void) => void } | { kind: 'undone'; label: string } | { kind: 'failed'; message: string } | { kind: 'delayed'; message: string }
   /** 되돌릴 수 없는 변경(LIFE-602 수정 1 R1-G — 원래 완료 갈래를 복원할 수 없음) — 되돌리기 버튼 없이 그 사실을 보인다. */
   | { kind: 'final'; label: string }
+  /** 바깥(CLI·MCP)에서 바뀐 것 한 줄(CORR-32) — 연발은 한 줄로 묶어 온다. 떠 있는 되돌리기 토스트를 지우지 않는다. */
+  | { kind: 'outside'; label: string }
+/** 쓰기 결과 알림 — 페이지 알림에서 바깥 변경 한 줄(`outside`, CORR-32)을 뺀 것. 쓰기의 `sink` 는 이것만 받는다(바깥 알림은 페이지 `notify` 로만 간다). */
+export type ResultNotice = Exclude<MoveNotice, { kind: 'outside' }>
+/**
+ * `sink` 로만 가는 알림(CORR-31 r2 M) — 확인 지연 뒤 늦은 답이 알림 없이 끝났다(세대 바뀜·마지막 쓰기 아님·응답 모양 다름).
+ * 페이지 토스트에는 나가지 않는다 — 일괄 쪽이 그 대상을 「결과 모름」 으로 정한다.
+ */
+export type SinkNotice = ResultNotice | { kind: 'unsettled' }
 
 /**
  * 상세의 쓰기 하나(LIFE-602) — 잠금 열쇠는 `(연결, itemId)`. `optimistic` 이 있으면 보드 자료에 먼저 쓰고, 실패하면 그 작업만 쓰기 전 값으로 돌린다.
  * 자식 만들기는 부모의 잠금을 쓴다(`itemId` = 부모).
  */
-export type ItemWrite = { connectionId: string; spaceKey: string; itemId: string; call: WorkCall; optimistic: ((item: WorkItem) => WorkItem) | null }
+/** `sink` — 이 쓰기의 알림(확인 지연·늦은 실패)을 페이지 토스트 대신 받는다(CORR-31 일괄 — 결과를 모아 토스트 1개). */
+export type ItemWrite = { connectionId: string; spaceKey: string; itemId: string; call: WorkCall; optimistic: ((item: WorkItem) => WorkItem) | null; sink?: (notice: ResultNotice) => void }
 /** 결과 — 성공 · 출처 실패(충돌 포함) · 잠김(앞 쓰기 확인 중 — 보내지 않았다) · 늦음(확인 지연, 실패 아님) · 버림(세대가 바뀜·더 새 요청). */
 export type ItemWriteOutcome = { kind: 'ok'; result: WorkResult } | { kind: 'failed'; error: WorkError } | { kind: 'busy' } | { kind: 'late'; settled: Promise<LateSettled> } | { kind: 'stale' }
 /** 확인 지연 뒤 끝난 결과(LIFE-602 수정 1 R1-C) — 상세가 서버 정본으로 돌아가거나 초안을 남기는 데 쓴다. 세대가 바뀌었으면 stale. */
@@ -168,7 +181,7 @@ function bannerOf(error: WorkError): TasksBanner {
 /** 끌기 의도 → 출처 연산. 판(`ifVersion`)은 싣지 않는다 — 보드 끌기는 충돌 배너가 없는 자리다(Q7: 보드는 조용히 새 값으로). */
 function callOf({ item, intent, restore }: { item: WorkItem; intent: DragIntent; restore: WorkResolutionChoice | null }): WorkCall | null {
   switch (intent.kind) {
-    // 되돌리기가 완료함·취소함으로 돌아갈 때만 그 갈래를 싣는다(R1-G) — 그 밖에는 지금처럼 갈래 없이(출처 기본).
+    // 갈래는 되돌리기가 완료함·취소함으로 돌아갈 때(R1-G)와 메뉴·완료 칸 놓기에서 갈래를 고른 때(CORR-30 C2·C12)만 싣는다 — 그 밖에는 지금처럼 갈래 없이(출처 기본).
     case 'status': return restore === null ? { op: 'changeStatus', itemId: item.id, statusKey: intent.statusKey, ifVersion: null } : { op: 'changeStatus', itemId: item.id, statusKey: intent.statusKey, ifVersion: null, resolution: restore }
     case 'reorder': return { op: 'reorder', itemId: item.id, afterId: intent.afterId }
     case 'placement': return { op: 'setPlacement', itemId: item.id, placement: intent.placement, ifVersion: null }
@@ -199,19 +212,42 @@ function describe({ item, intent, statuses }: { item: WorkItem; intent: DragInte
   }
 }
 
+/**
+ * 그 뒤에도 이 이동 쓰기가 쓴 값 그대로인가(CORR-34 R2 상태·배치·순서 행) — 상태는 갈래를 실어 보냈으면 갈래까지, 배치는 없음 = board,
+ * 순서는 응답 rank 또는 확정 때 보이던 rank(낙관 순서). 같은 값으로 다시 쓰였으면 그대로로 본다.
+ */
+function wroteStill({ item, settled, call, shownRank }: { item: WorkItem; settled: WorkItem; call: WorkCall; shownRank: string | null }): boolean {
+  switch (call.op) {
+    case 'changeStatus': return item.statusKey === settled.statusKey && (call.resolution === undefined || call.resolution === null || item.resolution === settled.resolution)
+    case 'setPlacement': return (item.placement ?? 'board') === (settled.placement ?? 'board')
+    case 'reorder': return item.rank === settled.rank || (shownRank !== null && item.rank === shownRank)
+    default: return true
+  }
+}
+
 /** 정합화·되돌리기 수명의 갈래(LIFE-622) — 카드 하나 안에서 연산마다. */
 function laneOf({ uid, op }: { uid: string; op: WorkCall['op'] }): string {
   return `${uid}|${op}`
 }
 
+/**
+ * 목록에 이미 쓰기 답보다 **더 새 판**이 있나(CORR-32 r1 D) — 판이 둘 다 정수 글(로컬 저장소처럼 판이 오르는 출처)일 때만 견준다. 답이 붙들린 사이
+ * 바깥 쓰기를 다시 읽어 목록이 더 새 판이면, 그 답(바깥 쓰기 전 값)으로 덮지 않는다 — 그 목록 값에는 내 쓰기도 이미 들어 있다(판은 내 쓰기 뒤에 올랐다).
+ * 판을 견줄 수 없는 출처는 지금 그대로(답으로 덮는다).
+ */
+export function newerShown({ shown, answer }: { shown: string | null; answer: string | null }): boolean {
+  const integer = /^\d+$/
+  return shown !== null && answer !== null && integer.test(shown) && integer.test(answer) && Number(shown) > Number(answer)
+}
+
 /** 작업 하나의 상태·분류·배치·완료 시각을 그 값으로(순서 값은 둔다). doneAt 은 보드 숨김 판정이 기댄다(LIFE-702 F1). */
 function setFields({ item }: { item: WorkItem }): (items: WorkItem[]) => WorkItem[] {
-  return (items) => items.map((entry) => (entry.id === item.id ? { ...entry, statusKey: item.statusKey, category: item.category, placement: item.placement, doneAt: item.doneAt } : entry))
+  return (items) => items.map((entry) => (entry.id === item.id && !newerShown({ shown: entry.version, answer: item.version }) ? { ...entry, statusKey: item.statusKey, category: item.category, resolution: item.resolution, placement: item.placement, doneAt: item.doneAt } : entry))
 }
 
 /** 목록 자료의 작업을 서버 값으로 — 목록은 가벼운 모양(본문·연결 null)을 지킨다. */
 function replaceItem({ item }: { item: WorkItem }): (items: WorkItem[]) => WorkItem[] {
-  return (items) => items.map((entry) => (entry.id === item.id ? { ...item, body: entry.body, relations: entry.relations } : entry))
+  return (items) => items.map((entry) => (entry.id === item.id && !newerShown({ shown: entry.version, answer: item.version }) ? { ...item, body: entry.body, relations: entry.relations } : entry))
 }
 
 /** 목록 끝에 붙들어 두는 만든 작업 수 상한(R1-B). */
@@ -261,15 +297,8 @@ export function splitSearchCalls(calls: { connectionId: string; call: WorkCall }
   })
 }
 
-/** 검색어가 출처 질의 모양인가 — 모양 글이 잘못된 정규식이면 질의로 보지 않는다(글로 거른다). */
-export function looksLikeQuery({ query, pattern }: { query: string; pattern: string | null }): boolean {
-  if (pattern === null || query.trim().length === 0) return false
-  try {
-    return new RegExp(pattern, 'i').test(query)
-  } catch {
-    return false
-  }
-}
+// 검색어가 출처 질의 모양인가 — 순수 판정은 서버 필터 모델에 둔다(순환 import 없앰, 리뷰 r1 SC6). 기존 import 자리는 여기서 그대로 받는다.
+export { looksLikeQuery }
 
 const NO_UNREAD: ReadonlySet<string> = new Set()
 
@@ -301,6 +330,13 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   const settledSeq = useRef(0)
   /** 적용됐을 수 있는 실패 — 서버 값이 쓰기 전 base 와 다를 수 있다. 열린 상세가 정본을 다시 받을 때까지 쓰기를 막는다(LIFE-623 R4-A). */
   const [unsureWrite, setUnsureWrite] = useState<UnsureWrite | null>(null)
+  /** 보드 쓰기(끌기·보드 되돌리기)가 실패했다(즉시·늦게) — 열린 상세가 받아 그 뒤 줄 선 쓰기를 보내지 않는다(CORR-18 C5 S2·S6). */
+  const [failedWrite, setFailedWrite] = useState<UnsureWrite | null>(null)
+  const failedSeq = useRef(0)
+  const markFailed = useCallback((uid: string): void => {
+    failedSeq.current += 1
+    setFailedWrite({ uid, seq: failedSeq.current })
+  }, [])
   const unsureSeq = useRef(0)
   const markUnsure = useCallback(({ uid, error }: { uid: string; error: WorkError }): void => {
     if (error.maybeApplied !== true) return
@@ -316,6 +352,14 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   const [spaceFetch, setSpaceFetch] = useState<ReadonlyMap<string, SpaceFetch>>(new Map())
   const loadRef = useRef(load)
   loadRef.current = load
+  /**
+   * 서버 필터 결과(CORR-33) — 스페이스(`연결::스페이스`)마다. 받아 둔 목록(`load`)과 따로 둔다(R2 — 필터를 끄면 요청 없이 받아 둔 목록이 돌아온다).
+   * 상태 표(01-criteria R4): 필터가 켜지거나 바뀌면 「찾는 중」 + 디바운스 뒤 요청 · 받아들여진 답(gate 통과 + 그 답의 필터 = 지금 필터)만 결과로 쓴다 ·
+   * 끄면 지운다(날아가는 답은 gate·필터 대조가 버린다) · 바깥 신호·쓰기 뒤의 조용한 다시 읽기는 그 신호 **뒤에 시작한** 읽기다(시작할 때 지금 필터를 다시 읽는다).
+   */
+  const [server, setServer] = useState<ReadonlyMap<string, ServerResult>>(new Map())
+  const serverRef = useRef(server)
+  serverRef.current = server
   const overrides = useRef<Override[]>([])
   const writeSeq = useRef(0)
   /** 확인 안 된 쓰기 — 카드(uid)마다 하나. 있으면 그 카드의 끌기·되돌리기는 잠긴다(R2-A). */
@@ -342,7 +386,85 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   /** 성공이 확정된 쓰기 — 겹친 앞 쓰기가 모두 성공했으면 뒤 쓰기의 「옮기기 전 값」 은 확인된 값이다(R1-B). */
   const succeeded = useRef(new WeakSet<Override>())
   /** 쓰기 실패·완료 분류 변경 뒤 서버 재조회 — `reload` 는 아래에서 정의된다. */
-  const reloadRef = useRef<(options: { quiet: boolean }) => Promise<string[]>>(async () => [])
+  const reloadRef = useRef<(options: { quiet: boolean; only?: ReadonlySet<string> }) => Promise<string[]>>(async () => [])
+  /** 답을 기다리는 목록 읽기(토큰) — 바깥 변경의 일부 읽기는 이것이 비었을 때만(CORR-32 C11, 진행 중 읽기를 일부 읽기로 밀어내지 않게). */
+  const loadsInFlight = useRef(new Set<string>())
+  /**
+   * 바깥 변경 표지(CORR-34 R1 ②) — 바깥 신호가 닿은 작업(uid) → 그 작업이 있는 스페이스(`연결::스페이스`)·신호 시각(`at`, work-clock)·상태(`kind`).
+   * - `receiving` — 신호 뒤 시작한 그 스페이스 읽기를 기다린다. 그 읽기가 **그 작업 값을 서버 값으로** 쓰면 걷는다(r1 A · 기준 정정 1).
+   *   그 작업에 확인 안 된 내 쓰기가 있던 읽기(시작 때 답 없음 · 읽는 동안 쓰기 시작)는 그 쓰기를 다시 얹으므로 걷지 않는다 — 쓰기가 아직 답 없으면
+   *   `waiting-write` 로, 이미 다 답했으면 그 자리에서 후속 읽기를 낸다(r2 I — 「받는 중」 으로 멈춘 채 남는 길이 없다).
+   * - `waiting-write` — 그 작업에 답 없는 내 쓰기가 있다. 다 답하면(아래 효과 — 답 뒤 읽기의 주인은 여기 하나, r2 J) `receiving` 으로 돌리고 읽기를 낸다.
+   *   이 상태에서 오는 읽기는 판정하지 않는다(답 뒤 읽기가 정한다).
+   * - `unknown` — 맡은 읽기가 실패했거나 그 스페이스를 읽지 않을 상황(안 보임·닫힘 — r1 B). 그 뒤 받아진 읽기가 걷는다.
+   * 세우는 것 = 이 앱이 받은 바깥 신호(보이는 스페이스·페이지 열림과 무관). 신호의 `related` 작업은 받아 둔 목록에서 그 작업이 있는 스페이스를 찾아 그 기준으로(r2 M).
+   * 서버 필터가 걸린 스페이스는 받아 둔 목록에 있는 작업 = 목록 읽기, 없는 작업 = 결과 읽기가 맡고, 둘 다에서 빠진 작업은 나중에 끝난 쪽이 맡는다(r1 D · r2 K). 시각은 신호 순번과 읽기 시작 순번(같은 시계)으로만 견준다.
+   */
+  type OutsideMark = { itemId: string; space: string; at: number; kind: 'receiving' | 'waiting-write' | 'unknown' }
+  const outsideMarks = useRef(new Map<string, OutsideMark>())
+  /** 작업(uid)마다 마지막 쓰기 시작 시각(work-clock) — 읽기 시작 뒤에 쓰기가 시작했으면 그 읽기는 그 쓰기를 다시 얹었을 수 있다. */
+  const writeMarks = useRef(new Map<string, number>())
+  /**
+   * 스페이스(`연결::스페이스`)마다 마지막으로 받아진 목록 읽기·서버 필터 결과 읽기의 작업 id — 받는 그 자리에서 적는다(렌더를 기다리는 `loadRef`·`serverRef` 는
+   * 같은 틱에 끝난 다른 읽기를 아직 모른다). 서버 필터 스페이스에서 어느 읽기가 그 작업 표지를 맡는지 가른다(r1 D · r2 K).
+   */
+  const readIds = useRef(new Map<string, { list: ReadonlySet<string> | null; result: ReadonlySet<string> | null }>())
+  const noteIds = useCallback(({ space: key, list, result }: { space: string; list?: ReadonlySet<string>; result?: ReadonlySet<string> }): void => {
+    const known = readIds.current.get(key) ?? { list: null, result: null }
+    readIds.current.set(key, { list: list ?? known.list, result: result ?? known.result })
+  }, [])
+  /** 보이는 스페이스 — 표지를 세울 때 읽기가 올 스페이스인지 본다(아래에서 매 렌더 채운다). */
+  const shownRef = useRef<ReadonlySet<string>>(new Set())
+  /** 후속 읽기 — 그 스페이스 목록(·서버 필터 결과)을 조용히 다시 읽는다. 다른 목록 읽기가 진행 중이면 전부(`liveReload` 와 같은 규칙). */
+  const readAgain = useCallback((space: string): void => {
+    void reloadRef.current({ quiet: true, only: loadsInFlight.current.size > 0 ? undefined : new Set([space]) })
+  }, [])
+  const markOutside = useCallback((entries: readonly LiveEntry[]): void => {
+    // 신호 스페이스는 `useWorkLive` 가 읽는다 — 그 밖 스페이스에 선 `related` 표지(보이는 스페이스)는 여기서 그 스페이스를 읽는다(받는 중으로 멈추지 않게).
+    const elsewhere = new Set<string>()
+    for (const entry of entries) {
+      const at = nextWorkStamp()
+      const own = (itemId: string): string | null => {
+        if (itemId === entry.change.item?.id) return `${entry.connectionId}::${entry.change.spaceKey}`
+        const found = loadRef.current.data.find((data) => data.connectionId === entry.connectionId && data.items.some((item) => item.id === itemId))
+        return found === undefined ? null : `${found.connectionId}::${found.spaceKey}`
+      }
+      const ids = [...(entry.change.item === null ? [] : [entry.change.item.id]), ...entry.change.related]
+      for (const id of ids) {
+        const uid = itemUid({ connectionId: entry.connectionId, itemId: id })
+        const space = own(id)
+        // 그 작업에 답 없는 내 쓰기가 있어도 `receiving` 으로 세운다 — 신호 뒤 읽기의 끝(`settleOutside`)이 그때 쓰기 상태로 `waiting-write`·후속 읽기를 가른다(r3 O · m07).
+        const kind: OutsideMark['kind'] = space === null || !shownRef.current.has(space) ? 'unknown' : 'receiving'
+        outsideMarks.current.set(uid, { itemId: id, space: space ?? `${entry.connectionId}::${entry.change.spaceKey}`, at, kind })
+        if (kind === 'receiving' && space !== null && space !== `${entry.connectionId}::${entry.change.spaceKey}`) elsewhere.add(space)
+      }
+    }
+    for (const key of elsewhere) readAgain(key)
+  }, [readAgain])
+  /**
+   * 그 스페이스를 읽기 시작한 시각(`readAt`) 앞의 `receiving` 표지 중 이 읽기가 맡은 작업(`covers`)을 — 실패면 「확인 못 함」, 받아졌으면 걷되
+   * 그 작업에 확인 안 된 내 쓰기가 있던 읽기(`busyAt` · 읽는 동안 쓰기 시작)는 걷지 않는다. 돌려주는 값 = 후속 읽기가 필요한가(쓰기가 이미 다 답함).
+   */
+  const settleOutside = useCallback(({ space: key, readAt, ok, busyAt, covers }: { space: string; readAt: number; ok: boolean; busyAt: ReadonlySet<string>; covers: (itemId: string) => boolean }): boolean => {
+    let again = false
+    for (const [uid, mark] of outsideMarks.current) {
+      if (mark.kind === 'waiting-write' || mark.space !== key || mark.at >= readAt || !covers(mark.itemId)) continue
+      if (!ok) outsideMarks.current.set(uid, { ...mark, kind: 'unknown' })
+      else if (!busyAt.has(uid) && (writeMarks.current.get(uid) ?? 0) <= readAt) outsideMarks.current.delete(uid)
+      else if (outstanding.current.has(uid)) outsideMarks.current.set(uid, { ...mark, kind: 'waiting-write' })
+      else again = true
+    }
+    return again
+  }, [])
+  const outsideOf = useCallback((uid: string): OutsideState => {
+    const mark = outsideMarks.current.get(uid)
+    switch (mark?.kind) {
+      case undefined: return null
+      case 'unknown': return 'unknown'
+      case 'receiving':
+      case 'waiting-write': return 'receiving'
+    }
+  }, [])
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
   /**
    * 답이 안 온 쓰기가 있는 카드(uid) — 잠금 중이든 30초 늦음이든(정합화 단위 `outstanding` 그대로, LIFE-632 C5). 열린 상세는 이 카드의 쓰기를 막고 기다린다:
@@ -550,6 +672,18 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     }))
   }, [currentGeneration])
 
+  /**
+   * 그 작업이 든 목록 — 받아 둔 목록에 있으면 그것, 없고 서버 필터 결과에 있으면 그것(CORR-33 C13 — 결과에만 있는 행도 쓰기 전 값·순서를 안다). 둘 다 없으면 null.
+   * refs 만 읽는다(쓰기 콜백이 첫 렌더의 함수를 들고 있어도 지금 값을 본다).
+   */
+  const listedItems = ({ connectionId, spaceKey, itemId }: { connectionId: string; spaceKey: string; itemId: string }): WorkItem[] | null => {
+    const base = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)?.items
+    if (base?.some((item) => item.id === itemId) === true) return base
+    const result = serverRef.current.get(spaceUid({ connectionId, spaceKey }))
+    if (result?.phase === 'ready' && result.items.some((item) => item.id === itemId)) return result.items
+    return base ?? null
+  }
+
   /** 그 카드의 가장 나중 쓰기인가(카드에 묶이지 않은 변경은 늘 참). */
   const isLatest = (entry: Override): boolean => {
     const lane = writeLane.current.get(entry)
@@ -568,6 +702,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     const before = [...open].filter((entry) => writeLane.current.get(entry) === lane)
     const unsure = (): boolean => doubted || before.some((entry) => !succeeded.current.has(entry))
     if (open.size > 0) overlapped.current.add(uid)
+    writeMarks.current.set(uid, nextWorkStamp())
     open.add(written)
     outstanding.current.set(uid, open)
     setUnanswered(new Set(outstanding.current.keys()))
@@ -604,18 +739,125 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     const entry: Override = { seq: writeSeq.current, connectionId, generation: currentGeneration(connectionId), spaceKey, apply }
     overrides.current.push(entry)
     setLoad((value) => ({ ...value, data: value.data.map((data) => (data.connectionId === connectionId && data.spaceKey === spaceKey ? { ...data, items: apply(data.items) } : data)) }))
+    // 서버 필터 결과 행에도 같은 변경(CORR-33 C13 — 받아 둔 행과 같은 낙관·확정·원복 규칙).
+    const uid = spaceUid({ connectionId, spaceKey })
+    setServer((current) => {
+      const result = current.get(uid)
+      return result?.phase === 'ready' ? new Map(current).set(uid, { ...result, items: apply(result.items) }) : current
+    })
     return entry
   }, [])
+
+  // --- 서버 필터 (CORR-33) ---
+  /** 스페이스마다 보낼 서버 필터 — 키·질의 모양이 아닌 검색어(본문 검색) · 「아래 전체」 루트. 능력이 막힌 연결은 없다(받아 둔 목록을 글·직계로 거른다). */
+  // 「보관된 작업」 보기가 열린 동안은 서버 필터를 걸지 않는다 — 그 보기는 서버 검색 범위 밖이고 결과가 쓰이지 않는다(리뷰 r2 SC2-2). 화면이 알려 준다.
+  const [archivedView, setArchivedView] = useState(false)
+  const specs = useMemo((): ServerSpec[] => {
+    if (settings === null || archivedView) return []
+    return targets.flatMap((target) => {
+      const filter = serverFilterOf({ settings, connectionId: target.connectionId, query, filters: prefs.filters })
+      if (filter === null) return []
+      const uid = spaceUid(target)
+      return [{ uid, connectionId: target.connectionId, spaceKey: target.spaceKey, filter, key: `${uid}#${generationOf(target.connectionId)}#${filter.rootId ?? ''}#${filter.text ?? ''}` }]
+    })
+  }, [settings, targets, query, prefs.filters, archivedView])
+  const specsRef = useRef(specs)
+  specsRef.current = specs
+  const specsId = specs.map((spec) => spec.key).join('|')
+
+  /**
+   * 서버 필터 결과 읽기 — 같은 필터로 커서를 따라 결과 상한(`WORK_FILTER_RESULT_MAX`)까지. 답은 gate(그 스페이스의 마지막 읽기) + 지금 필터와 같을 때만 쓴다.
+   * 쓰기 전에 그 읽기 **뒤에** 화면에 쓴 변경과 확인 안 된 쓰기를 다시 적용한다(목록 다시 받기와 같은 규칙 — 늦은 답이 그 뒤 낙관 값을 덮지 않는다).
+   * `quiet` = 지금 보이는 결과를 둔 채 다시 읽는다(바깥 신호·쓰기 뒤) — 실패하면 보이던 결과를 그대로 둔다(받아 둔 목록의 조용한 다시 읽기와 같다).
+   */
+  const readServer = useCallback(async ({ spec, quiet }: { spec: ServerSpec; quiet: boolean }): Promise<void> => {
+    const token = gate.issue(`filter:${spec.uid}`)
+    const startSeq = writeSeq.current
+    const readAt = nextWorkStamp()
+    const busyAt = new Set(outstanding.current.keys())
+    /** 받아 둔 목록에 없는 작업(결과에만 있거나 둘 다에 없음)의 표지는 이 읽기가 맡는다(r1 D · r2 K — 둘 다에 없으면 ③ 이 「빠짐」 으로 거둔다). */
+    const resultOnly = (itemId: string): boolean => !(readIds.current.get(spec.uid)?.list?.has(itemId) ?? loadRef.current.data.find((entry) => entry.connectionId === spec.connectionId && entry.spaceKey === spec.spaceKey)?.items.some((item) => item.id === itemId) ?? false)
+    const items: WorkItem[] = []
+    let cursor: string | null = null
+    let truncated = false
+    let error: WorkError | null = null
+    // 이 읽기가 아직 지금 필터의 읽기인가 — 아니면 쪽을 더 묻지 않고 버린다(R4 · 리뷰 r1 GK3).
+    const current = (): boolean => gate.accepts({ key: `filter:${spec.uid}`, requestId: token }) && specsRef.current.some((entry) => entry.key === spec.key)
+    for (let page = 0; page < 100; page += 1) {
+      if (page > 0 && !current()) return
+      const response = await request({ requestId: `${token}/${page}`, connectionId: spec.connectionId, call: { op: 'listItems', spaceKey: spec.spaceKey, cursor, filter: spec.filter } })
+      if (!response.ok) { error = response.error; break }
+      if (response.result.op !== 'listItems') { error = { kind: 'invalid_response', message: '출처 응답 모양이 다릅니다.', status: null }; break }
+      const known = new Set(items.map((item) => item.id))
+      items.push(...response.result.items.filter((item) => !known.has(item.id)))
+      truncated ||= response.result.truncated
+      cursor = response.result.nextCursor
+      if (cursor === null || items.length >= WORK_FILTER_RESULT_MAX) break
+    }
+    // 적용 시점 확인(R4) — gate 수락 + 그 스페이스의 지금 필터(검색어·루트·세대)가 이 읽기의 필터인가. 아니면 버린다(지금 필터의 읽기가 표지를 지운다).
+    if (!current()) return
+    if (error !== null) {
+      void settleOutside({ space: spec.uid, readAt, ok: false, busyAt, covers: resultOnly })
+      const failed = error
+      setServer((current) => (quiet && current.get(spec.uid)?.phase === 'ready' ? current : new Map(current).set(spec.uid, { key: spec.key, phase: 'error', error: failed })))
+      return
+    }
+    // 다시 적용할 변경 = 읽기 뒤 화면에 쓴 변경 + 아직 확인 안 된 쓰기 전부(시작 순번과 무관 — 그 사이 다른 스페이스의 일부 읽기가
+    // `overrides` 를 가지치기해도 미확인 쓰기의 낙관 값이 이 결과에서 빠지지 않는다, 리뷰 r1 SC7). 같은 변경은 한 번만.
+    const later = overrides.current.filter((entry) => entry.seq > startSeq)
+    const unsettled = [...pendingWrites.current.values(), ...lagging.current].filter((entry) => isLatest(entry))
+    const replayed = [...new Set([...unsettled, ...later])]
+      .filter((entry) => entry.connectionId === spec.connectionId && entry.spaceKey === spec.spaceKey && entry.generation === currentGeneration(entry.connectionId))
+      .sort((a, b) => a.seq - b.seq)
+      .reduce((current, entry) => entry.apply(current), items.slice(0, WORK_FILTER_RESULT_MAX))
+    setServer((current) => new Map(current).set(spec.uid, { key: spec.key, phase: 'ready', items: replayed, partial: cursor !== null || truncated || items.length > WORK_FILTER_RESULT_MAX }))
+    noteIds({ space: spec.uid, result: new Set(items.map((item) => item.id)) })
+    if (settleOutside({ space: spec.uid, readAt, ok: true, busyAt, covers: resultOnly })) readAgain(spec.uid)
+  }, [gate, currentGeneration, settleOutside, readAgain, noteIds])
+  const readServerRef = useRef(readServer)
+  readServerRef.current = readServer
+
+  // 필터가 켜지거나 바뀌면 그 스페이스를 「찾는 중」 으로 두고 입력이 멈춘 뒤 읽는다. 꺼진 스페이스는 결과를 지운다(받아 둔 목록이 곧바로 보인다 — 요청 없음).
+  useEffect(() => {
+    const wanted = new Map(specs.map((spec) => [spec.uid, spec]))
+    for (const uid of serverRef.current.keys()) if (wanted.get(uid)?.key !== serverRef.current.get(uid)?.key) gate.invalidate(`filter:${uid}`)
+    // 필터가 꺼진 스페이스 — 그 결과 읽기가 맡기로 한 표지(받아 둔 목록에 없는 작업)는 버려진 결과 읽기로 맡을 쪽이 없어진다. 그 스페이스 목록을 한 번 읽어
+    // (이제 필터가 없어 목록 읽기가 전부 맡는다) 「받는 중」 으로 남지 않게 한다(r3 N).
+    for (const uid of serverRef.current.keys()) {
+      if (wanted.has(uid)) continue
+      if ([...outsideMarks.current.values()].some((mark) => mark.space === uid && mark.kind === 'receiving')) readAgain(uid)
+    }
+    setServer((current) => {
+      const next = new Map<string, ServerResult>()
+      for (const spec of specs) {
+        const kept = current.get(spec.uid)
+        next.set(spec.uid, kept !== undefined && kept.key === spec.key ? kept : { key: spec.key, phase: 'loading' })
+      }
+      return next
+    })
+    if (!open) return
+    // 새 필터 + 아직 결과가 없는 필터(앞 실행의 디바운스는 정리 때 취소됐다 — 닫혀 있던 동안 켠 필터 포함).
+    const fresh = specs.filter((spec) => { const known = serverRef.current.get(spec.uid); return known === undefined || known.key !== spec.key || known.phase === 'loading' })
+    if (fresh.length === 0) return
+    const timer = setTimeout(() => { for (const spec of fresh) void readServerRef.current({ spec, quiet: false }) }, SEARCH_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [open, specsId])
 
   /**
    * 목록 다시 받기 — 돌려주는 값 = 이번에 **실제로 받아 화면에 쓴** (연결, 스페이스) 열쇠(`연결::스페이스`). 실패한 대상·버려진 응답(겹친 재조회·세대 바뀜)은 없다.
    * 「목록 다시 확인」(LIFE-604 R2-A)이 이걸로 확인 여부를 가른다.
    */
-  const reload = useCallback(async ({ quiet }: { quiet: boolean }): Promise<string[]> => {
+  const reload = useCallback(async ({ quiet, only }: { quiet: boolean; only?: ReadonlySet<string> }): Promise<string[]> => {
     if (space === null) { setLoad(EMPTY_LOAD); return [] }
     const id = spaceId(space)
+    // 서버 필터 스페이스는 그 결과도 조용히 다시 읽는다(CORR-33 C12 — 바깥 신호·쓰기 뒤·다시 열기). 이 읽기는 지금 시작하므로 그 전 신호를 다 본다.
+    if (quiet) for (const spec of specsRef.current) if (only === undefined || only.has(spec.uid)) void readServerRef.current({ spec, quiet: true })
     gate.invalidate('more')
     const token = gate.issue('load')
+    // 바깥 변경 표지(CORR-34 R1 ②)의 「신호 뒤에 시작한 읽기」 판정 시각 — 신호 시각과 같은 시계.
+    const readAt = nextWorkStamp()
+    const busyAt = new Set(outstanding.current.keys())
+    loadsInFlight.current.add(token)
     const startSeq = writeSeq.current
     const startSettles = settles.current
     const startDoubt = doubtClock.current
@@ -624,7 +866,10 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       ? { ...current, loadingMore: false }
       : { spaceId: id, phase: 'loading', data: current.spaceId === id ? current.data : [], error: null, loadingMore: false }))
     const generations = new Map(targets.map((target) => [target.connectionId, currentGeneration(target.connectionId)]))
-    const results = await Promise.all(targets.map(async (target): Promise<SpaceResult> => {
+    // 일부만 다시 읽기(CORR-32 C11 — 로컬 바깥 변경은 로컬 스페이스만): 고른 대상 밖이고 지금 그린 자료가 있으면 읽지 않고 그대로 둔다(null).
+    const shownBefore = loadRef.current.spaceId === id ? loadRef.current.data : []
+    const results = await Promise.all(targets.map(async (target): Promise<SpaceResult | null> => {
+      if (only !== undefined && same && !only.has(`${target.connectionId}::${target.spaceKey}`) && shownBefore.some((entry) => entry.connectionId === target.connectionId && entry.spaceKey === target.spaceKey)) return null
       const at = `${token}/${target.connectionId}/${target.spaceKey}`
       const [statuses, first] = await Promise.all([
         request({ requestId: `${at}/st`, connectionId: target.connectionId, call: { op: 'listStatuses', spaceKey: target.spaceKey } }),
@@ -654,6 +899,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       }
       return { ok: true, data, pages }
     }))
+    loadsInFlight.current.delete(token)
     if (!gate.accepts({ key: 'load', requestId: token })) return []
     // 요청 뒤에 순서 쓰기가 성공했거나 늦은 답이 왔으면 이 응답은 그 전 값일 수 있다 — 버리고 다시 읽는다(R4-C). 화면은 지금 그대로라 옛 순서로 깜빡이지 않는다.
     if (settles.current !== startSettles) return reloadRef.current({ quiet })
@@ -668,11 +914,11 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     const replay = [...unsettled, ...later]
       .filter((entry) => entry.generation === currentGeneration(entry.connectionId))
     if (!same) pagesRef.current = new Map()
-    const error = results.flatMap((result) => (result.ok ? [] : [result.error]))[0] ?? null
+    const error = results.flatMap((result) => (result === null || result.ok ? [] : [result.error]))[0] ?? null
     const shown = loadRef.current.spaceId === id ? loadRef.current.data : []
     const data = results.flatMap((result, index) => {
-      if (!result.ok) {
-        // 실패한 대상은 지금 보이던 자료를 그대로 둔다(R2-F) — 받아 둔 쪽 수도 그대로.
+      if (result === null || !result.ok) {
+        // 실패한 대상(·일부 읽기에서 고르지 않은 대상)은 지금 보이던 자료를 그대로 둔다(R2-F) — 받아 둔 쪽 수도 그대로.
         const target = targets[index]
         return shown.filter((entry) => entry.connectionId === target?.connectionId && entry.spaceKey === target.spaceKey)
       }
@@ -684,12 +930,52 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     })
     setLoad({ spaceId: id, phase: error === null ? 'ready' : 'error', data, error, loadingMore: false })
     setReadSeq((value) => value + 1)
-    // 실패 뒤에 시작한 재조회가 다 받아졌다 — 그 갈래의 화면은 이제 서버 값이다(R1-B).
-    if (error === null) for (const [lane, mark] of doubt.current) if (mark <= startDoubt) doubt.current.delete(lane)
+    // 바깥 변경 표지(R1 ②) — 받아 쓴 대상은 그 앞 표지를 걷고(확인 안 된 내 쓰기가 있던 작업은 빼고), 실패한 대상은 「확인 못 함」. 읽지 않은 대상(일부 읽기)은 둔다.
+    // 받은 목록에 없는 작업은 서버 필터가 걸린 스페이스면 그 결과 읽기가 맡는다(r1 D) — 아니면 목록에서 빠진 것이라 이 읽기가 맡는다(③ 이 거둔다).
+    // 버려진 읽기(겹친 재조회 — 위 이른 반환)는 표지를 건드리지 않는다: 그 읽기를 밀어낸 뒤 읽기가 더 늦게 시작해 같은 판정을 한다.
+    const again = new Set<string>()
+    results.forEach((result, index) => {
+      const target = targets[index]
+      if (result === null || target === undefined) return
+      const ok = readSettles({ ok: result.ok, askedGeneration: generations.get(target.connectionId), nowGeneration: currentGeneration(target.connectionId) })
+      const listed = new Set(result.ok ? result.data.items.map((item) => item.id) : [])
+      const filtered = specsRef.current.some((spec) => spec.uid === spaceUid(target))
+      const key = `${target.connectionId}::${target.spaceKey}`
+      if (ok) noteIds({ space: key, list: listed })
+      const inResult = (itemId: string): boolean => readIds.current.get(key)?.result?.has(itemId) ?? false
+      // 목록에 없고 지금 결과에도 없으면(둘 다에서 빠짐) 이 읽기가 맡는다 — 결과 읽기가 먼저 끝났을 때 그 작업은 아직 받아 둔 목록에 있어 결과 읽기가 맡지 않았다(r2 K).
+      if (settleOutside({ space: key, readAt, ok, busyAt, covers: (itemId) => !ok || listed.has(itemId) || !filtered || !inResult(itemId) })) again.add(key)
+    })
+    for (const key of again) readAgain(key)
+    // 실패 뒤에 시작한 재조회가 다 받아졌다 — 그 갈래의 화면은 이제 서버 값이다(R1-B). 일부 읽기(CORR-32)는 안 읽은 대상이 있어 걷지 않는다.
+    if (error === null && results.every((result) => result !== null)) for (const [lane, mark] of doubt.current) if (mark <= startDoubt) doubt.current.delete(lane)
     void refreshCreated(data)
-    return results.flatMap((result) => (result.ok && generations.get(result.data.connectionId) === currentGeneration(result.data.connectionId) ? [`${result.data.connectionId}::${result.data.spaceKey}`] : []))
-  }, [space, targets, gate, currentGeneration, refreshCreated])
+    return results.flatMap((result) => (result !== null && result.ok && generations.get(result.data.connectionId) === currentGeneration(result.data.connectionId) ? [`${result.data.connectionId}::${result.data.spaceKey}`] : []))
+  }, [space, targets, gate, currentGeneration, refreshCreated, settleOutside, readAgain, noteIds])
   reloadRef.current = reload
+
+  // 바깥 변경 실시간 반영(CORR-32) — 보이는 스페이스면 조용히 다시 읽고, 열린 상세에는 `live` 로 넘기고, 한 줄로 알린다(`useWorkLive`).
+  const liveSelected = useMemo(() => (selectedId === null ? null : parseUid(selectedId)), [selectedId])
+  // 다른 목록 읽기가 진행 중이면 전부 읽는다 — 그 읽기를 밀어낸 자리를 일부 읽기가 대신하면 다른 출처 스페이스가 새로 받을 값을 잃는다.
+  const liveReload = useCallback(({ quiet, only }: { quiet: boolean; only: ReadonlySet<string> }) => reloadRef.current({ quiet, only: loadsInFlight.current.size > 0 ? undefined : only }), [])
+  const live = useWorkLive({ open, settings, targets, selected: liveSelected, data: load.data, reload: liveReload, notify: (label) => notify({ kind: 'outside', label }), onOutside: markOutside })
+  // 표지가 선 스페이스가 더는 보이지 않거나(전환) 페이지가 닫히면 그 읽기·답 뒤 읽기는 오지 않는다(`useWorkLive` 가 대기를 버린다) — 「받는 중」 으로 멈춰 두지 않고
+  // 「확인 못 함」 으로 바꾼다. 다시 보이면 그 뒤 시작한 읽기가 받아질 때 걷힌다.
+  shownRef.current = new Set(open ? targets.map((target) => `${target.connectionId}::${target.spaceKey}`) : [])
+  useEffect(() => {
+    for (const [uid, mark] of outsideMarks.current) if (!shownRef.current.has(mark.space) && mark.kind !== 'unknown') outsideMarks.current.set(uid, { ...mark, kind: 'unknown' })
+  }, [open, targets])
+  // 답 뒤 읽기(r2 J — 주인은 여기 하나): `waiting-write` 표지의 쓰기가 다 답하면(요청 없이 일어난다 — 답이 올 때마다 본다) `receiving` 으로 돌리고 그 스페이스를 읽는다.
+  // 그 사이 안 보이게 된 표지는 위 효과가 이미 「확인 못 함」 으로 바꿨다.
+  useEffect(() => {
+    const due = new Set<string>()
+    for (const [uid, mark] of outsideMarks.current) {
+      if (mark.kind !== 'waiting-write' || unanswered.has(uid)) continue
+      outsideMarks.current.set(uid, { ...mark, kind: 'receiving' })
+      due.add(mark.space)
+    }
+    if (due.size > 0) void liveReload({ quiet: true, only: due })
+  }, [unanswered])
 
   // 스페이스가 바뀌면 다시 짓고, 다시 열면 조용히 새로 받는다(지금 그림은 둔 채).
   const loadedFor = useRef<string | null>(null)
@@ -707,7 +993,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
 
   const loadMore = useCallback(async () => {
     const current = loadRef.current
-    const target = current.data.find((entry) => entry.nextCursor !== null)
+    // 서버 필터 결과를 그리는 스페이스는 받아 둔 쪽을 더 받지 않는다(그 스페이스 행은 결과다 — CORR-33).
+    const target = current.data.find((entry) => entry.nextCursor !== null && serverRef.current.get(spaceUid(entry))?.phase !== 'ready')
     if (target === undefined || target.nextCursor === null || current.loadingMore) return
     const spaceAt = current.spaceId
     setLoad((value) => ({ ...value, loadingMore: true }))
@@ -871,22 +1158,23 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       : current))
   }, [gate, keepCreated])
 
-  const move = useCallback(async ({ row, intent, undo, restore }: MoveRequest & { undo: boolean; restore: WorkResolutionChoice | null }): Promise<void> => {
+  const move = useCallback(async ({ row, intent, undo, restore, sink }: MoveRequest & { undo: boolean; restore: WorkResolutionChoice | null; sink?: (notice: SinkNotice) => void }): Promise<void> => {
+    const say = sink ?? notify
     const call = callOf({ item: row.item, intent, restore })
     if (call === null) return
     const { connectionId, spaceKey, statuses } = row.space
     const uid = rowUid(row)
     // 확인 안 된 쓰기가 있는 카드는 잠근다(R2-A) — 끌기 손잡이도 잠겨 있지만 되돌리기 버튼은 여기서 막는다.
     if (pendingWrites.current.has(uid)) {
-      notify({ kind: 'failed', message: `${row.item.key} — 앞 변경을 출처가 확인하는 중입니다. 확인된 뒤 다시 하세요.` })
+      say({ kind: 'failed', message: `${row.item.key} — 앞 변경을 출처가 확인하는 중입니다. 확인된 뒤 다시 하세요.` })
       return
     }
     // 상세가 그 작업을 다시 받는 중이면 보내지 않는다(R6-D) — 기다렸다 보내는 길은 없다.
     if (detailReads.current.has(uid)) {
-      notify({ kind: 'failed', message: `${row.item.key} — ${DETAIL_READING}입니다. 받은 뒤 다시 하세요.` })
+      say({ kind: 'failed', message: `${row.item.key} — ${DETAIL_READING}입니다. 받은 뒤 다시 하세요.` })
       return
     }
-    const before = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)?.items ?? [row.item]
+    const before = listedItems({ connectionId, spaceKey, itemId: row.item.id }) ?? [row.item]
     // 겹친 쓰기가 없으면 이 카드의 지금 값은 출처가 마지막으로 인정한 값(또는 마지막 재조회 값)이다 — 되돌리기·원복은 이 값으로.
     // 30초 늦음으로 잠금이 풀린 뒤 겹친 쓰기면 미확인 의도일 수 있다 — 되돌리기는 확정 때 `unsureBase()` 가 걸러 낸다(R1-B).
     const original = before.find((item) => item.id === row.item.id) ?? row.item
@@ -918,21 +1206,24 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       succeeded.current.add(written)
       settledSeq.current += 1
       setSettledWrite({ uid, item: settled, seq: settledSeq.current, sent, call })
-      if (latestWrite.current.get(lane) !== written) return
-      if (undo) { notify({ kind: 'undone', label: `${original.key} 를 되돌렸습니다` }); return }
+      // 마지막 쓰기가 아니면 알림 없음 — 일괄 쪽(`sink`)에만 「결과 모름」(r2 M). 되돌리기는 새로 주지 않는다.
+      if (latestWrite.current.get(lane) !== written) { sink?.({ kind: 'unsettled' }); return }
+      if (undo) { say({ kind: 'undone', label: `${original.key} 를 되돌렸습니다` }); return }
       // 앞 변경이 확인되기 전에 시작한 쓰기 — 「옮기기 전 값」 이 서버가 인정한 적 없는 값일 수 있다. 되돌리기로 그 값을 저장하지 않는다(R1-B, R2-A 보장).
       if (unsureBase()) {
-        notify({ kind: 'final', label: `${describe({ item: original, intent, statuses })} · 앞 변경이 확인되기 전에 옮겨 되돌리기를 드리지 않습니다` })
+        say({ kind: 'final', label: `${describe({ item: original, intent, statuses })} · 앞 변경이 확인되기 전에 옮겨 되돌리기를 드리지 않습니다` })
         return
       }
       // 원래 완료 갈래를 다시 쓸 수 없으면 되돌리기를 내지 않는다 — 완료함으로 바꿔 끼우지 않는다(R1-G).
       const restorable = intent.kind === 'status' ? restorableResolution({ item: original, picks: picksResolution(settingsRef.current?.connections.find((connection) => connection.id === connectionId)?.capabilities ?? null) }) : null
       if (restorable !== null && !restorable.restorable) {
-        notify({ kind: 'final', label: `${describe({ item: original, intent, statuses })} · ${UNRESTORABLE_RESOLUTION}` })
+        say({ kind: 'final', label: `${describe({ item: original, intent, statuses })} · ${UNRESTORABLE_RESOLUTION}` })
         return
       }
       const back = restorable !== null && restorable.restorable ? restorable.resolution : null
-      notify({
+      // 순서 쓰기가 쓴 값(R2 순서 행) — 응답의 rank 와, 확정 때 목록이 보이는 rank(낙관 순서 — 다시 읽기 전까지는 응답 rank 와 표기가 다르다).
+      const shownRank = listedItems({ connectionId, spaceKey, itemId: original.id })?.find((entry) => entry.id === original.id)?.rank ?? null
+      say({
         kind: 'moved',
         label: describe({ item: original, intent, statuses }),
         // 되돌리기는 옮긴 맥락(연결·스페이스·작업·이전 값)을 들고 간다 — 다른 스페이스로 옮겨 가도 역요청을 보낸다(R1-E).
@@ -940,22 +1231,31 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
         // 이 카드에 확인 안 된 쓰기가 있으면 받지 않는다 — 버튼은 남아 잠금이 풀린 뒤 다시 누를 수 있다(R4-E).
         undo: () => {
           if (pendingWrites.current.has(uid)) {
-            notify({ kind: 'failed', message: `${original.key} — 앞 변경을 출처가 확인하는 중입니다. 확인된 뒤 다시 되돌리세요.` })
+            say({ kind: 'failed', message: `${original.key} — 앞 변경을 출처가 확인하는 중입니다. 확인된 뒤 다시 되돌리세요.` })
             return false
           }
           if (detailReads.current.has(uid)) {
-            notify({ kind: 'failed', message: `${original.key} — ${DETAIL_READING}입니다. 받은 뒤 다시 되돌리세요.` })
+            say({ kind: 'failed', message: `${original.key} — ${DETAIL_READING}입니다. 받은 뒤 다시 되돌리세요.` })
             return false
           }
           // 이 쓰기 뒤 같은 카드·갈래에 새 쓰기가 있었거나 세대가 바뀌었다(LIFE-622 R5-B) — 되돌리면 그 쓰기를 덮는다. 보내지 않고 버튼을 거둔다.
           if (latestWrite.current.get(lane) !== written || written.generation !== currentGeneration(connectionId)) {
-            notify({ kind: 'failed', message: `${original.key} — 그 뒤 바뀐 것이 있어 되돌리지 않습니다.` })
+            say({ kind: 'failed', message: `${original.key} — 그 뒤 바뀐 것이 있어 되돌리지 않습니다.` })
             return true
           }
+          // R1 ②·③(CORR-34) — 바깥 변경 받는 중이면 남기고, 지금 목록 값이 이 쓰기가 쓴 값이 아니거나 목록에서 빠졌으면 거둔다.
+          // 그 스페이스를 보고 있지 않으면(다른 스페이스로 옮겨 감 — R1-E) 목록이 없어 쓴 값과 견준다(바깥 신호가 왔으면 표지가 「확인 못 함」 으로 막는다).
           const now = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)
+          const listed = listedItems({ connectionId, spaceKey, itemId: original.id })
+          const item = listed === null ? settled : listed.find((entry) => entry.id === original.id) ?? null
+          const verdict = undoVerdict({ lock: null, outside: outsideOf(uid), holds: () => item !== null && wroteStill({ item, settled, call, shownRank }) })
+          if (verdict.kind === 'skip') {
+            say({ kind: 'failed', message: `${original.key} — ${verdict.reason}` })
+            return !verdict.keep
+          }
+          if (item === null) return true
           const at = now ?? row.space
-          const item = now?.items.find((entry) => entry.id === original.id) ?? settled
-          void move({ row: { item, space: at, status: at.statuses.find((status) => status.key === item.statusKey) ?? null }, intent: reverse, undo: true, restore: back })
+          void move({ row: { item, space: at, status: at.statuses.find((status) => status.key === item.statusKey) ?? null }, intent: reverse, undo: true, restore: back, sink })
           return true
         },
       })
@@ -965,19 +1265,21 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     if (asked.kind === 'late') {
       // 늦음은 실패가 아니다(R4-A) — 원복·실패 토스트 없이 「확인 지연」 만 알리고 낙관적 값을 둔다. 답이 오면(성공·실패 무관) 서버를 다시 읽어 맞춘다.
       lagging.current.add(written)
-      notify({ kind: 'delayed', message: `${original.key} — 출처 확인이 늦어지고 있습니다. 답이 오면 서버 값으로 맞춥니다.` })
+      say({ kind: 'delayed', message: `${original.key} — 출처 확인이 늦어지고 있습니다. 답이 오면 서버 값으로 맞춥니다.` })
       void asked.answer.then((late) => {
         lagging.current.delete(written)
         endWrite({ uid, written })
-        if (written.generation !== currentGeneration(connectionId)) return
+        if (written.generation !== currentGeneration(connectionId)) { sink?.({ kind: 'unsettled' }); return }
         // 늦게 온 실패는 알린다 — 화면은 아래 재조회가 서버 값으로 되돌린다(원복을 따로 쓰지 않는다).
-        if (!late.ok) notify({ kind: 'failed', message: `${original.key} — ${late.error.message}` })
+        if (!late.ok) say({ kind: 'failed', message: `${original.key} — ${late.error.message}` })
+        if (!late.ok) markFailed(uid)
         if (!late.ok) markUnsure({ uid, error: late.error })
         if (!late.ok) doubtLane({ written })
         reconcileUnit()
         // 늦은 성공(R5-B · R4-B) — 화면 값은 재조회가 정한다(이 답이 옛 값일 수 있다). 상세 확정·되돌리기만 즉시 성공과 같은 규칙으로.
         const settled = late.ok && (late.result.op === 'changeStatus' || late.result.op === 'setPlacement' || late.result.op === 'reorder') && late.result.item.id === row.item.id ? late.result.item : null
         if (settled !== null) confirmed(settled)
+        else if (late.ok) sink?.({ kind: 'unsettled' }) // 늦은 성공인데 알림이 없는 갈래(응답 모양 다름) — 일괄 쪽에 「결과 모름」 으로(r2 M).
       })
       return
     }
@@ -990,7 +1292,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       // 실패·버린 응답·모양이 다른 응답 = 그 카드 하나만 옮기기 전 자리로(순서는 그 카드만 되돌린다, R2-B), 그리고 서버를 다시 읽어 수렴한다.
       // 역방향 의도는 doneAt 을 낙관 규칙(null)으로 두므로 이동 전 값을 되살린다 — 재조회까지 실패해도 보드 숨김 판정이 서버와 같게(LIFE-702 G1).
       patch({ connectionId, spaceKey, apply: (items) => applyIntent({ items, itemId: row.item.id, intent: reverse, statuses }).map((entry) => (entry.id === row.item.id ? { ...entry, doneAt: original.doneAt } : entry)) })
-      notify({ kind: 'failed', message: `${original.key} — ${response.ok ? '출처 응답을 확인하지 못했습니다.' : response.error.message}` })
+      say({ kind: 'failed', message: `${original.key} — ${response.ok ? '출처 응답을 확인하지 못했습니다.' : response.error.message}` })
+      markFailed(uid)
       if (!response.ok) markUnsure({ uid, error: response.error })
       doubtLane({ written })
       if (lastOfUnit) reconcileUnit()
@@ -1016,7 +1319,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       setSearchRound((value) => value + 1)
     }
     confirmed(settled)
-  }, [patch, gate, notify, reflect, currentGeneration, markUnsure, beginWrite, endWrite, reconcileUnit, doubtLane])
+  }, [patch, gate, notify, reflect, currentGeneration, markUnsure, markFailed, beginWrite, endWrite, reconcileUnit, doubtLane, outsideOf])
 
   /** 상세 단건 읽기 하나를 그 카드의 진행 중 읽기로 센다 — 돌려준 함수로 뺀다(두 번 불러도 한 번만). */
   const holdRead = useCallback((uid: string): (() => void) => {
@@ -1037,10 +1340,11 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
    * 상세 쓰기(LIFE-602 D3) — 끌기와 같은 잠금·세대·확인 지연. 잠겨 있으면 보내지 않고 `busy`. 실패하면 그 작업만 쓰기 전 목록 값으로 돌리고
    * 서버를 다시 읽는다. 결과 처리(충돌 배너·되돌리기 토스트)는 부르는 쪽(상세)이 한다.
    */
-  const writeItem = useCallback(async ({ connectionId, spaceKey, itemId, call, optimistic }: ItemWrite): Promise<ItemWriteOutcome> => {
+  const writeItem = useCallback(async ({ connectionId, spaceKey, itemId, call, optimistic, sink }: ItemWrite): Promise<ItemWriteOutcome> => {
+    const say = sink ?? notify
     const uid = itemUid({ connectionId, itemId })
     if (pendingWrites.current.has(uid)) return { kind: 'busy' }
-    const listed = loadRef.current.data.find((entry) => entry.connectionId === connectionId && entry.spaceKey === spaceKey)?.items.find((item) => item.id === itemId) ?? null
+    const listed = listedItems({ connectionId, spaceKey, itemId })?.find((item) => item.id === itemId) ?? null
     let written: Override
     if (optimistic !== null && listed !== null) {
       written = patch({ connectionId, spaceKey, apply: (items) => items.map((item) => (item.id === itemId ? optimistic(item) : item)) })
@@ -1068,12 +1372,12 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     if (written.generation !== currentGeneration(connectionId)) { endWrite({ uid, written }); return { kind: 'stale' } }
     if (asked.kind === 'late') {
       lagging.current.add(written)
-      notify({ kind: 'delayed', message: `${listed?.key ?? '작업'} — 출처 확인이 늦어지고 있습니다. 답이 오면 서버 값으로 맞춥니다.` })
+      say({ kind: 'delayed', message: `${listed?.key ?? '작업'} — 출처 확인이 늦어지고 있습니다. 답이 오면 서버 값으로 맞춥니다.` })
       const settledLate = asked.answer.then((late): LateSettled => {
         lagging.current.delete(written)
         endWrite({ uid, written })
         if (written.generation !== currentGeneration(connectionId)) return { kind: 'stale' }
-        if (!late.ok) notify({ kind: 'failed', message: `${listed?.key ?? '작업'} — ${late.error.message}` })
+        if (!late.ok) say({ kind: 'failed', message: `${listed?.key ?? '작업'} — ${late.error.message}` })
         if (!late.ok) markUnsure({ uid, error: late.error })
         if (!late.ok) doubtLane({ written })
         settles.current += 1
@@ -1216,6 +1520,32 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   }, [reload])
 
   const rows = useMemo(() => rowsOf(load.spaceId === (space === null ? null : spaceId(space)) ? load.data : []), [load, space])
+  // 화면에 그릴 자료(CORR-33) — 받은 서버 필터 결과가 있는 스페이스만 그 결과로 바꾼 사본. 받아 둔 목록(`rows` · `load`)은 그대로다(R2).
+  const shown = useMemo(() => shownData({ data: load.spaceId === (space === null ? null : spaceId(space)) ? load.data : [], results: server, specs }), [load, space, server, specs])
+  const shownRows = useMemo(() => rowsOf(shown), [shown])
+  /** 진행을 셀 행(리뷰 r2 SC2-1) — 본문 검색 스페이스는 받아 둔 행 ∪ 결과(부모의 자식 진행), 아래 전체는 결과. */
+  const progressRows = useMemo(() => rowsOf(progressData({ data: load.spaceId === (space === null ? null : spaceId(space)) ? load.data : [], results: server, specs })), [load, space, server, specs])
+  /** 서버 필터 상태 — 화면 행이 결과인 스페이스의 필터(`applied`) · 찾는 중 · 실패 · 부분 결과 · 막힌 출처 안내. */
+  const serverView = useMemo(() => {
+    const applied = new Map<string, WorkListFilter>()
+    const searching: string[] = []
+    const errors: { uid: string; message: string }[] = []
+    const partial: { uid: string; count: number }[] = []
+    for (const spec of specs) {
+      const result = server.get(spec.uid)
+      if (result === undefined || result.key !== spec.key) { searching.push(spec.uid); continue }
+      switch (result.phase) {
+        case 'loading': searching.push(spec.uid); break
+        case 'error': errors.push({ uid: spec.uid, message: result.error.message }); break
+        case 'ready':
+          applied.set(spec.uid, spec.filter)
+          if (result.partial) partial.push({ uid: spec.uid, count: result.items.length })
+          break
+      }
+    }
+    const blocks = settings === null || archivedView ? [] : serverBlocks({ settings, connectionIds: targets.map((target) => target.connectionId), query })
+    return { applied, searching, errors, partial, blocks }
+  }, [specs, server, settings, targets, query, archivedView])
 
   // 배너(C5) — 불러오기 오류 → 보이는 연결의 상태 오류 → 스페이스 목록 조회 실패(「전체」 포함) → 키 조회 오류 순.
   const scope = settings === null ? [] : settings.connections.filter((connection) => space === null || space.kind === 'all' || connection.id === space.connectionId)
@@ -1240,10 +1570,19 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     adoptSpace,
     query, setQuery, selectedId, setSelectedId,
     load, rows, banner, connectionStatus, readSeq,
+    /** 화면 자료·행(CORR-33) — 서버 필터 결과를 그 스페이스에 끼운 사본. 받아 둔 목록이 필요한 곳(부모 후보·선택지)은 `rows`·`load` 를 쓴다. */
+    shown, shownRows, progressRows, server: serverView, setArchivedView,
     reload, retry, loadMore, invalidateMore,
     hits, searchNotes, workingEntries, working: workingLookups, workingKeys, linked,
-    move: (request: MoveRequest) => move({ ...request, undo: false, restore: null }),
-    writeItem, settledWrite, writtenRound, unsureWrite, startedWrite, holdRead,
+    /** `sink` — 이 쓰기의 알림(되돌리기 토스트 포함)을 페이지 토스트 대신 받는다(CORR-31 일괄). */
+    move: (request: MoveRequest & { sink?: (notice: SinkNotice) => void }) => move({ ...request, undo: false, restore: null }),
+    /** 메뉴·리스트 칸·완료 칸 갈래 고르기(CORR-30 C2·C5·C12) — 끌기와 같은 상태 쓰기(같은 잠금·낙관 이동·되돌리기 토스트). `resolution` = 고른 완료 갈래. */
+    changeStatus: ({ row, statusKey, resolution, sink }: { row: TasksRow; statusKey: string; resolution: WorkResolutionChoice | null; sink?: (notice: SinkNotice) => void }) => move({ row, intent: { kind: 'status', statusKey }, undo: false, restore: resolution, sink }),
+    writeItem, settledWrite, writtenRound, unsureWrite, failedWrite, startedWrite, holdRead,
+    /** 바깥 변경 신호(CORR-32) — 열린 상세가 자기 작업에 닿은 것을 골라 다시 읽는다. */
+    live,
+    /** 그 작업(uid)의 바깥 변경 표지(CORR-34 R1 ②) — 되돌리기가 누를 때 본다. */
+    outsideOf,
     /** 만들기(LIFE-604) — 진입마다 잠금 하나. `createBusy` = 지금 확정을 기다리는 잠금 열쇠. */
     createItem, createBusy,
     /** 확인 안 된 쓰기가 있는 카드(uid) — 끌기 잠금·「확인하는 중」 표시(R2-A). */

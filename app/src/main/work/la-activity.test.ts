@@ -122,7 +122,7 @@ describe('C4 쓰기 id 왕복 — 쓰기 5툴에 clientWriteId', () => {
 })
 
 describe('C5 변경 이력', () => {
-  it('능력 켜짐 · 끝까지(여러 쪽) · 오래된 것부터 · 계약 9칸만(kind·goal·archived·모르는 칸 버림) · body from/to null · writeId·author 그대로', async () => {
+  it('능력 켜짐 · 끝까지(여러 쪽) · 오래된 것부터 · 계약 칸만(goal·archived·모르는 칸 버림, kind 는 계약 칸이라 보임) · body from/to null · writeId·author 그대로', async () => {
     expect(LA_CAPABILITIES.history.state).toBe('on')
     const { harness, send } = await connect()
     const issueId = FIXTURE_IDS.task600
@@ -135,11 +135,12 @@ describe('C5 변경 이력', () => {
     const pages = harness.fixture.toolCalls.slice(start).filter((entry) => entry.tool === 'issue_history_list')
     expect(pages.length).toBe(3)
     expect(pages[0]?.args).toEqual({ issueId, limit: 200 })
-    expect(result.entries).toHaveLength(431)
+    expect(result.entries).toHaveLength(432)
     const stamps = result.entries.map((entry) => Date.parse(entry.at))
     expect(stamps).toEqual([...stamps].sort((a, b) => a - b))
     expect(result.entries[0]?.from).toBe('t0')
-    expect(result.entries.some((entry) => ['kind', 'goal', 'archived', 'color'].includes(entry.field))).toBe(false)
+    expect(result.entries.some((entry) => ['goal', 'archived', 'color'].includes(entry.field))).toBe(false)
+    expect(result.entries.filter((entry) => entry.field === 'kind')).toEqual([{ id: expect.any(String), at: expect.any(String), author: '웹', field: 'kind', from: null, to: 'x', writeId: null }])
     const body = result.entries.at(-1)
     expect(body).toEqual({ id: expect.any(String), at: expect.any(String), author: 'macbook', field: 'body', from: null, to: null, writeId: null })
     expect(Object.keys(result.entries[0] ?? {}).sort()).toEqual(['at', 'author', 'field', 'from', 'id', 'to', 'writeId'])

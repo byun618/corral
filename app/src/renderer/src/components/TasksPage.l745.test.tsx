@@ -11,7 +11,7 @@ import { TasksPageInPanel } from './TasksPage.harness.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
-const CAPS: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, itemArchive: { state: 'hidden' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' },
+const CAPS: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, itemArchive: { state: 'hidden' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' }, commentEdit: { state: 'hidden' }, kindChange: { state: 'hidden' }, bodySearch: { state: 'hidden' }, subtreeFilter: { state: 'hidden' },
   transition: { mode: 'any' }, placement: { state: 'on' }, relations: { state: 'on' }, parentChange: { state: 'on' },
   order: { state: 'on' }, cursorPaging: { state: 'disabled', reason: '커서 없음' },
   conflictCheck: { state: 'disabled', reason: 'x' }, comments: { state: 'disabled', reason: 'x' }, history: { state: 'disabled', reason: 'x' }, workLinkStore: { state: 'disabled', reason: 'x' },
@@ -378,9 +378,9 @@ describe('C6 묶기 상태의 끌기', () => {
     choose('[data-tasks-swimlane]', 'parent')
     await settle()
     const reason = await dragTo({ handle: q('[data-issue-card="K-11"]'), zone: 'col:st:doing@none' })
-    expect(reason).toBe('부모 바꾸기는 상세에서 — 다른 부모 줄로는 옮길 수 없습니다')
+    expect(reason).toBe('부모 바꾸기는 상세 「부모」 칸에서 — 다른 부모 줄로는 옮길 수 없습니다')
     const same = await dragTo({ handle: q('[data-issue-card="K-30"]'), zone: `col:st:todo@${PEXT}` })
-    expect(same).toBe('부모 바꾸기는 상세에서 — 다른 부모 줄로는 옮길 수 없습니다')
+    expect(same).toBe('부모 바꾸기는 상세 「부모」 칸에서 — 다른 부모 줄로는 옮길 수 없습니다')
     expect(writes()).toEqual([])
     // 카드는 제자리.
     expect(q(`[data-board-lane="${P1}"] [data-board-column="st:todo"] [data-issue-card="K-11"]`)).not.toBeNull()
@@ -483,7 +483,7 @@ describe('R1-1 묶기=부모 끌기 중 이유 문구는 포인터가 올라간 
     expect(qa('[data-column-reason]')).toHaveLength(0)
     // 막힌 칸(다른 레인)은 흐림 + title.
     expect(q(`[data-board-lane="none"] [data-board-column="st:doing"]`)?.classList.contains('drag-blocked')).toBe(true)
-    expect(q(`[data-board-lane="none"] [data-board-column="st:doing"]`)?.getAttribute('title')).toBe('부모 바꾸기는 상세에서 — 다른 부모 줄로는 옮길 수 없습니다')
+    expect(q(`[data-board-lane="none"] [data-board-column="st:doing"]`)?.getAttribute('title')).toBe('부모 바꾸기는 상세 「부모」 칸에서 — 다른 부모 줄로는 옮길 수 없습니다')
     hover('col:st:doing@none')
     mouse(document, 'mousemove', 60, 520)
     await settle()
@@ -563,15 +563,40 @@ describe('R1-3 늦은 응답 · 「+ 추가」 · aria-label · 레인 안 순�
     expect(getItems('ext-1')).toHaveLength(1)
   })
 
-  it('묶기=부모 에서는 칸 끝 「+ 추가」 가 없다(묶기 없음에는 있다)', async () => {
+  // CORR-30 C8 — 묶기=부모 칸 끝 추가가 생겼다(원 기대: 없음)
+  it('묶기=부모 에서도 칸 끝 「+ 추가」 가 있다 — 만든 작업의 부모 = 그 레인 부모, 상태 = 그 칸', async () => {
+    // 레인 부모 K-10 이 작업(task)을 자식으로 받게 둔다 — 만들기 메타·만들기 응답은 이 시험만 답한다.
+    items = items.map((entry) => (entry.id === 'p1' ? { ...entry, kind: { ...CHECKPOINT, childKinds: ['task'] } } : entry))
+    hold = (request) => {
+      const { requestId, connectionId, call } = request
+      if (call.op === 'getCreateMeta') return Promise.resolve({ requestId, connectionId, ok: true, result: { op: 'getCreateMeta', meta: { spaceKey: call.spaceKey, kindKey: call.kindKey, statusKeys: STATUSES.map((status) => status.key), defaultStatusKey: 'todo', placement: 'applies', accepts: { body: true, priority: true }, fields: [] } } })
+      if (call.op === 'createItem') {
+        const created = item({ id: 'new', key: 'K-40', title: call.title, parentId: call.parentId, statusKey: call.statusKey ?? 'todo', category: STATUSES.find((status) => status.key === call.statusKey)?.category ?? 'todo', rank: '9' })
+        items = [...items, created]
+        return Promise.resolve({ requestId, connectionId, ok: true, result: { op: 'createItem', item: created } })
+      }
+      return null
+    }
     await renderPage()
     expect(q('[data-inline-add-open]')).not.toBeNull()
     choose('[data-tasks-swimlane]', 'parent')
     await settle()
     expect(q('[data-board-lane]')).not.toBeNull()
-    expect(q('[data-inline-add-open]')).toBeNull()
+    expect(q('[data-inline-add-open]')).not.toBeNull()
     // 머리 「만들기」 는 남는다.
     expect(q('[data-tasks-create]')).not.toBeNull()
+    click(q(`[data-board-lane="${P1}"] [data-board-column="st:doing"] [data-inline-add-open]`))
+    await settle()
+    const input = q('[data-inline-add]')
+    if (!(input instanceof HTMLInputElement)) throw new Error('인라인 입력 없음')
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, '레인에서 만든 작업')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    await settle()
+    expect(writes()).toEqual([expect.objectContaining({ op: 'createItem', parentId: 'p1', statusKey: 'doing', kindKey: 'task' })])
+    expect(q(`[data-board-lane="${P1}"] [data-board-column="st:doing"] [data-issue-card="K-40"]`)).not.toBeNull()
   })
 
   it('칩 aria-label — 「부모 열기 — 키 제목」, 받는 중·실패는 그 문구', async () => {

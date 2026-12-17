@@ -41,6 +41,11 @@ export type WorkCapabilities = {
   /** 조건부 수정(`ifVersion`) — 꺼져 있으면 저장 충돌을 검사하지 못한다. */
   conflictCheck: WorkCapability
   comments: WorkCapability
+  /**
+   * 코멘트 수정·삭제(CORR-20) — 연산 `updateComment`·`deleteComment`. 로컬만 켜짐, LA·Jira·모의는 흐림 + 사유(D1 — 뒤 일감).
+   * 수정·삭제는 변경 기록·corral 활동을 남기지 않는다(`addComment` 와 같다 — D7).
+   */
+  commentEdit: WorkCapability
   /** 변경 이력(E8 · LIFE-602) — 코멘트와 별개다(Jira 는 둘 다, LA 는 L1e 뒤). 꺼져 있으면 활동은 corral 기록·코멘트만. */
   history: WorkCapability
   /** 작업 링크(worktree·브랜치·PR·세션)를 출처 쪽에 저장. */
@@ -63,6 +68,15 @@ export type WorkCapabilities = {
   spaceUpdate: WorkCapability
   spaceArchive: WorkCapability
   spaceDelete: WorkCapability
+  /** 종류 바꾸기(CORR-19) — 연산 `changeKind`. 로컬만 켜짐, Jira·LA·모의는 흐림(이유 — 그 서비스에서 바꾼다). */
+  kindChange: WorkCapability
+  /**
+   * 본문 포함 검색(CORR-33) — `listItems` 의 `filter.text`. 출처가 그 스페이스 안에서 제목·본문·키로 찾는다(대소문자 무시).
+   * 꺼진 출처에 보내면 거절한다(필터를 버리고 전체를 돌려주지 않는다) — 화면은 보내지 않고 받아 둔 행의 키·제목만 거른다.
+   */
+  bodySearch: WorkCapability
+  /** 「X 아래 전체」(CORR-33) — `listItems` 의 `filter.rootId`. 그 작업의 자손 전부(깊이 무관, 루트 제외). 꺼진 출처에 보내면 거절. */
+  subtreeFilter: WorkCapability
 }
 
 /**
@@ -223,7 +237,7 @@ export type WorkComment = { id: string; author: string | null; body: string; cre
 export type WorkFieldPatch = { title?: string; body?: string; priority?: WorkPriority | null; dueAt?: string | null }
 
 /** 이력에 나오는 칸 — 출처 이력(E8)과 corral 활동 기록이 같이 쓴다. */
-export const WORK_HISTORY_FIELDS = ['status', 'title', 'body', 'priority', 'dueAt', 'placement', 'parent', 'relation', 'child', 'archive'] as const
+export const WORK_HISTORY_FIELDS = ['status', 'title', 'body', 'priority', 'dueAt', 'placement', 'parent', 'relation', 'child', 'archive', 'kind'] as const
 export type WorkHistoryField = (typeof WORK_HISTORY_FIELDS)[number]
 
 /**
@@ -245,6 +259,8 @@ export type WorkActivityChange =
   | { field: 'dueAt'; to: string | null }
   | { field: 'placement'; to: WorkPlacement }
   | { field: 'parent'; parentId: string | null }
+  /** 종류 바꾸기(CORR-19) — 바뀐 뒤 종류. */
+  | { field: 'kind'; kindKey: string; kindLabel: string }
   | { field: 'relation'; action: 'add' | 'remove'; kind: WorkRelationKind | null; otherKey: string | null }
   | { field: 'child'; childKey: string; childTitle: string }
   /** 만들었음(LIFE-604 C10) — 새 작업 자신에 한 줄. 부모의 `child` 줄과 별개다. */
@@ -314,13 +330,22 @@ export type WorkCreateMeta = { spaceKey: string; kindKey: string; statusKeys: st
 export const WORK_CREATE_FIELD_VALUE_MAX = 10_000
 export const WORK_CREATE_FIELDS_MAX = 50
 
+/**
+ * 목록 서버 필터(CORR-33) — 준 칸은 모두 AND, 하나 이상. `text` = 제목·본문·키(능력 `bodySearch`) · `rootId` = 그 작업의 자손 전부(능력 `subtreeFilter`).
+ * 결과는 목록 모양(본문 null 허용, LIFE-623). 출처가 상한에서 잘랐으면 `truncated`.
+ */
+export type WorkListFilter = { text?: string; rootId?: string }
+
 /** 출처에 보내는 연산 하나 — 연결·요청 id 는 바깥 봉투(`WorkRequest`)가 든다. */
 export type WorkCall =
   /** `archived` — 보관 스페이스 읽기 선택(LIFE-862). 없으면 `exclude`. */
   | { op: 'listSpaces'; archived?: WorkArchivedFilter }
   | { op: 'listStatuses'; spaceKey: string }
-  /** `archived` — 보관 일감 읽기 선택(LIFE-862). 없으면 `exclude`(보관 일감 빠짐). */
-  | { op: 'listItems'; spaceKey: string; cursor: string | null; archived?: WorkArchivedFilter }
+  /**
+   * `archived` — 보관 일감 읽기 선택(LIFE-862). 없으면 `exclude`(보관 일감 빠짐).
+   * `filter` — 서버 필터(CORR-33). 커서는 같은 필터로 이어진다(다음 쪽도 같은 `filter` 를 싣는다). 보관 읽기(`archived` ≠ exclude)와 함께 쓰지 않는다.
+   */
+  | { op: 'listItems'; spaceKey: string; cursor: string | null; archived?: WorkArchivedFilter; filter?: WorkListFilter }
   | { op: 'getItem'; itemId: string }
   /** 키로 작업 하나 찾기 (E2 · LIFE-601) — 스페이스 무관. 키 모양 판별은 화면이 descriptor 의 `keyPattern` 으로만 한다. */
   | { op: 'findByKey'; key: string }
@@ -349,11 +374,20 @@ export type WorkCall =
   | { op: 'searchItems'; spaceKeys: string[]; query: string }
   | { op: 'setPlacement'; itemId: string; placement: WorkPlacement; ifVersion: string | null }
   | { op: 'setParent'; itemId: string; spaceKey: string; parentId: string | null; ifVersion: string | null }
+  /**
+   * 종류 바꾸기(CORR-19) — 능력 `kindChange`. 번호·부모·자식은 그대로, 종류만. 같은 스페이스의 종류만 · 부모 종류의 `childKinds` 안 ·
+   * 자식(보관 포함)마다 새 종류의 `childKinds` 안이어야 한다 — 아니면 출처가 거절(위반 자식 키 목록을 사유에). 같은 종류면 저장 0.
+   */
+  | { op: 'changeKind'; itemId: string; kindKey: string; ifVersion: string | null }
   | { op: 'reorder'; itemId: string; afterId: string | null }
   | { op: 'addRelation'; itemId: string; kind: WorkRelationKind; otherKey: string }
   | { op: 'removeRelation'; itemId: string; relationId: string }
   | { op: 'listComments'; itemId: string }
   | { op: 'addComment'; itemId: string; body: string }
+  /** 코멘트 본문 교체(CORR-20) — 능력 `commentEdit`. id·작성자·작성 시각은 그대로. `itemId` 의 코멘트가 아니면·없으면·본문이 공백뿐이면 거절(`rejected`). */
+  | { op: 'updateComment'; itemId: string; commentId: string; body: string }
+  /** 코멘트 지우기(CORR-20) — 능력 `commentEdit`. **되돌릴 수 없다.** `itemId` 의 코멘트가 아니면·없으면 거절(`rejected`). */
+  | { op: 'deleteComment'; itemId: string; commentId: string }
   /**
    * 작업 링크 쓰기·지우기(LIFE-603 C14 · L1a 대비) — 능력 `workLinkStore`. main 만 보낸다(렌더러 요청 손검증은 받지 않는다).
    * corral 로컬 링크(`repos.json`)가 정본이고, 이 연산은 출처에도 같은 링크를 남기는 사본이다 — 실패해도 로컬 링크는 그대로다.
@@ -405,6 +439,8 @@ export type WorkResult =
    * 옛 값으로 보충하지 않는다. 출처는 쓰기 뒤 단건을 다시 읽어 싣는다(계약 묶음 「쓰기 결과는 단건 모양」 이 세 출처를 검사한다).
    */
   | { op: 'changeStatus' | 'setPlacement' | 'setParent' | 'reorder' | 'updateItem' | 'createItem'; item: WorkItem }
+  /** 종류 바꾸기(CORR-19) — `changed` = 출처가 실제로 종류를 바꿨나(같은 종류면 false, 저장 0). main 은 이 값으로만 활동 줄을 남긴다(리뷰 r1 A). */
+  | { op: 'changeKind'; item: WorkItem; changed: boolean }
   | { op: 'listChildren'; items: WorkItem[] }
   | { op: 'getCreateMeta'; meta: WorkCreateMeta }
   | { op: 'listHistory'; entries: WorkHistoryEntry[] }
@@ -414,6 +450,9 @@ export type WorkResult =
   | { op: 'removeRelation'; relationId: string }
   | { op: 'listComments'; comments: WorkComment[] }
   | { op: 'addComment'; comment: WorkComment }
+  /** 바뀐 코멘트 — 직후 `listComments` 의 그 행과 같다. */
+  | { op: 'updateComment'; comment: WorkComment }
+  | { op: 'deleteComment'; itemId: string; commentId: string }
   /** 그 작업의 출처 링크 목록 전체(LA 응답 그대로 — 다른 machine 의 행 포함). */
   | { op: 'saveWorkLink' | 'removeWorkLink'; workLinks: WorkLinkRecord[] }
   | { op: 'createSpace'; space: WorkSpace }
@@ -607,6 +646,8 @@ export function capabilityOf(call: WorkCall): WorkCapabilityName | null {
       return 'placement'
     case 'setParent':
       return 'parentChange'
+    case 'changeKind':
+      return 'kindChange'
     case 'reorder':
       return 'order'
     case 'addRelation':
@@ -615,6 +656,9 @@ export function capabilityOf(call: WorkCall): WorkCapabilityName | null {
     case 'listComments':
     case 'addComment':
       return 'comments'
+    case 'updateComment':
+    case 'deleteComment':
+      return 'commentEdit'
     case 'saveWorkLink':
     case 'removeWorkLink':
       return 'workLinkStore'
@@ -635,17 +679,20 @@ export function capabilityOf(call: WorkCall): WorkCapabilityName | null {
   }
 }
 
-/** `setPlacement`·`setParent` 는 자기 능력 + (판이 있으면) 충돌 검사 둘을 본다. */
+/** `setPlacement`·`setParent`·`changeKind` 는 자기 능력 + (판이 있으면) 충돌 검사 둘을 본다. */
 export function capabilitiesOf(call: WorkCall): WorkCapabilityName[] {
   const own = capabilityOf(call)
   const list: WorkCapabilityName[] = own === null ? [] : [own]
-  if ((call.op === 'setPlacement' || call.op === 'setParent') && call.ifVersion !== null) list.push('conflictCheck')
+  if ((call.op === 'setPlacement' || call.op === 'setParent' || call.op === 'changeKind') && call.ifVersion !== null) list.push('conflictCheck')
   // 배치를 실은 만들기 — 배치 능력이 꺼진 출처에 「받는 척」 보내지 않는다(LIFE-604 E10).
   if (call.op === 'createItem' && call.placement !== undefined) list.push('placement')
   // 갈래를 실은 상태 변경 — 갈래 고르기 능력이 꺼진 출처에 보내지 않는다(LIFE-605 C4⑥).
   if (call.op === 'changeStatus' && call.resolution !== undefined && call.resolution !== null) list.push('resolution')
   // 보관 일감 읽기(LIFE-862) — 보관 능력이 꺼진 출처에 보관 목록을 묻지 않는다.
   if (call.op === 'listItems' && (call.archived ?? 'exclude') !== 'exclude') list.push('itemArchive')
+  // 서버 필터(CORR-33) — 능력이 꺼진 출처에 필터를 보내지 않는다(필터를 버린 전체 목록이 「결과」 로 오지 않게).
+  if (call.op === 'listItems' && call.filter?.text !== undefined) list.push('bodySearch')
+  if (call.op === 'listItems' && call.filter?.rootId !== undefined) list.push('subtreeFilter')
   return list
 }
 
@@ -671,9 +718,22 @@ export function readWorkPriority(value: unknown): WorkPriority | null {
   return pick(WORK_PRIORITIES, value)
 }
 
+/**
+ * 서버 필터 결과 상한(CORR-33) — 한 스페이스의 서버 필터 결과를 이만큼까지 이어 받는다(화면이 쪽을 따라가다 여기서 멈추면 부분 결과).
+ * 로컬 쪽 100 × 5 · LA 200 × 3(600 에서 멈춤) · Jira 50 × 10 — 한 화면이 그릴 만한 수이면서 「끝까지 받은」 결과가 흔하도록(작업 수백 건 스페이스).
+ * Jira 「아래 전체」 는 출처가 단계를 돌며 이 값에서 멈추고 `truncated` 로 알린다.
+ */
+export const WORK_FILTER_RESULT_MAX = 500
+
 /** 질의 검색 상한(LIFE-605) — 검색어 길이 · 한 번에 묻는 스페이스 수. */
 export const WORK_QUERY_MAX = 500
 export const WORK_SEARCH_SPACES_MAX = 50
+
+/** 코멘트 수정·삭제를 하지 않는 출처의 흐림 사유(CORR-20 D1) — LA·Jira·모의가 같은 글을 쓴다. */
+export const COMMENT_EDIT_OFF = '이 출처에서는 코멘트 수정·삭제를 지원하지 않습니다 — 로컬 작업에서만 됩니다.'
+
+/** 코멘트 본문 상한(`addComment`·`updateComment` 손검증). */
+export const WORK_COMMENT_MAX = 65_536
 
 /** 본문 상한 — 렌더러가 보내는 본문(편집기·체크 칸 저장). 출처 상한은 출처가 따로 거절한다. */
 export const WORK_BODY_MAX = 200_000
@@ -843,6 +903,25 @@ function onlyKeys({ value, allowed }: { value: Record<string, unknown>; allowed:
   return Object.keys(value).every((key) => value[key] === undefined || key === 'op' || allowed.includes(key))
 }
 
+/**
+ * 목록 서버 필터 손검증(CORR-33) — 없으면 undefined, 잘못된 모양은 null. 모르는 칸 · 빈 필터 · 글이 아닌 값 · 빈 글·공백뿐 · 상한 초과 길이 ·
+ * 루트가 하나가 아님(배열 등)은 거절한다.
+ */
+function readListFilter(value: unknown): WorkListFilter | undefined | null {
+  if (value === undefined) return undefined
+  if (!isRecord(value) || !onlyKeys({ value, allowed: ['text', 'rootId'] })) return null
+  const filter: WorkListFilter = {}
+  if (value.text !== undefined) {
+    if (!isString(value.text) || value.text.trim().length === 0 || value.text.length > WORK_QUERY_MAX) return null
+    filter.text = value.text
+  }
+  if (value.rootId !== undefined) {
+    if (!isNonEmpty(value.rootId)) return null
+    filter.rootId = value.rootId
+  }
+  return filter.text === undefined && filter.rootId === undefined ? null : filter
+}
+
 /** 보관 읽기 선택 — 없으면 undefined(= exclude), 모르는 값은 null. */
 function readArchivedFilter(value: unknown): WorkArchivedFilter | undefined | null {
   return value === undefined ? undefined : pick(WORK_ARCHIVED_FILTERS, value)
@@ -879,8 +958,14 @@ export function readWorkCall(value: unknown): WorkCall | null {
     case 'listItems': {
       const cursor = value.cursor ?? null
       const archived = readArchivedFilter(value.archived)
-      if (archived === null || !isNonEmpty(value.spaceKey) || !isNullableString(cursor)) return null
-      return archived === undefined ? { op, spaceKey: value.spaceKey, cursor } : { op, spaceKey: value.spaceKey, cursor, archived }
+      const filter = readListFilter(value.filter)
+      if (archived === null || filter === null || !isNonEmpty(value.spaceKey) || !isNullableString(cursor)) return null
+      // 서버 필터는 보관 읽기와 함께 쓰지 않는다(보관된 작업 보기는 받아 둔 목록을 글로 거른다 — CORR-33 범위 밖).
+      if (filter !== undefined && (archived ?? 'exclude') !== 'exclude') return null
+      const call: Extract<WorkCall, { op: 'listItems' }> = { op, spaceKey: value.spaceKey, cursor }
+      if (archived !== undefined) call.archived = archived
+      if (filter !== undefined) call.filter = filter
+      return call
     }
     case 'getItem':
     case 'listTransitions':
@@ -915,6 +1000,10 @@ export function readWorkCall(value: unknown): WorkCall | null {
         ? { op, itemId, spaceKey: value.spaceKey, parentId, ifVersion }
         : null
     }
+    case 'changeKind':
+      return onlyKeys({ value, allowed: ['itemId', 'kindKey', 'ifVersion'] }) && isNonEmpty(itemId) && isNonEmpty(value.kindKey) && value.kindKey.length <= 64 && isNullableString(ifVersion)
+        ? { op, itemId, kindKey: value.kindKey, ifVersion }
+        : null
     case 'reorder': {
       const afterId = value.afterId ?? null
       return isNonEmpty(itemId) && (afterId === null || isNonEmpty(afterId)) ? { op, itemId, afterId } : null
@@ -927,6 +1016,12 @@ export function readWorkCall(value: unknown): WorkCall | null {
       return isNonEmpty(itemId) && isNonEmpty(value.relationId) ? { op, itemId, relationId: value.relationId } : null
     case 'addComment':
       return isNonEmpty(itemId) && isString(value.body) && value.body.length > 0 && value.body.length <= 65_536 ? { op, itemId, body: value.body } : null
+    case 'updateComment':
+      return onlyKeys({ value, allowed: ['itemId', 'commentId', 'body'] }) && isNonEmpty(itemId) && isNonEmpty(value.commentId) && isString(value.body) && value.body.length > 0 && value.body.length <= WORK_COMMENT_MAX
+        ? { op, itemId, commentId: value.commentId, body: value.body }
+        : null
+    case 'deleteComment':
+      return onlyKeys({ value, allowed: ['itemId', 'commentId'] }) && isNonEmpty(itemId) && isNonEmpty(value.commentId) ? { op, itemId, commentId: value.commentId } : null
     case 'searchItems': {
       const keys = value.spaceKeys
       if (!Array.isArray(keys) || keys.length === 0 || keys.length > WORK_SEARCH_SPACES_MAX || !keys.every(isNonEmpty) || new Set(keys).size !== keys.length) return null

@@ -102,6 +102,8 @@ export interface CommandContext {
     userData: string;
     signal: AbortSignal;
     remote: boolean;
+    /** 요청이 온 길(CORR-32) — 소켓 클라이언트(CLI·MCP)인가, 같은 프로세스의 `invoke`(데스크톱 main)인가. 없으면 소켓으로 본다. */
+    transport?: 'socket' | 'process';
     deadlineAt: number;
     onEffect?: () => void;
 }

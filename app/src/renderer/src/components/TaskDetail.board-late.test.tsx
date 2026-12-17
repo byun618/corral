@@ -169,14 +169,16 @@ it('대조 — 늦은 보드 쓰기의 답 전에는 같은 카드 상세 쓰기
   expect(held.captured()).toBe(true)
   await timer.fire()
   vi.restoreAllMocks()
-  // 늦음으로 보드 잠금은 풀렸지만 답이 안 왔다 — 상세 쓰기 칸은 막힌다(배너가 아니다). 서버에는 보드 쓰기가 이미 적용돼 판이 올랐다.
+  // 늦음으로 보드 잠금은 풀렸지만 답이 안 왔다 — 상세 쓰기는 기다린다(배너가 아니다). 서버에는 보드 쓰기가 이미 적용돼 판이 올랐다.
+  // CORR-18 C5 S6·S3 — 칸은 막히지 않고(원 기대: 막힘) 고른 값은 줄에 서서 답 뒤 새 판으로 나간다(원 기대: 답 뒤 다시 골라 저장).
   const priority = el('[data-field="priority"]')
-  expect(priority instanceof HTMLButtonElement && priority.disabled).toBe(true)
+  expect(priority instanceof HTMLButtonElement && priority.disabled).toBe(false)
+  click('[data-field="priority"]')
+  click('[data-priority-row="lowest"]')
+  await settle(10)
   expect(q('[data-issue-conflict]')).toBeNull()
   expect(la.calls.filter((call) => call.op === 'updateItem')).toHaveLength(0)
   await held.release()
-  click('[data-field="priority"]')
-  click('[data-priority-row="lowest"]')
   await settle(30)
   expect(q('[data-issue-conflict]')).toBeNull()
   expect(issue.priority).toBe('lowest')

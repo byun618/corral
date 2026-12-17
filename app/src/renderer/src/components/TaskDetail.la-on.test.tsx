@@ -246,14 +246,15 @@ describe('LIFE-632 C5 ② 같은 카드에 답이 안 온 내 쓰기(30초 늦�
     await settle(20)
     const releaseA = await lateA()
     expect(issue.priority).toBe('highest')
-    // 기다림 — 칸이 막히고(배너 아님) B 는 나가지 않는다.
-    expect(disabled('[data-field="priority"]')).toBe(true)
-    expect(bodyEditDisabled()).toBe(true)
-    expect(banner()).toBeNull()
-    await releaseA()
+    // 기다림 — 배너 아님. CORR-18 C5 S3: 칸은 막히지 않고(원 기대: 막힘) 고른 B 는 줄에 서서 나가지 않는다 — 답 뒤 새 판으로 나간다.
     expect(disabled('[data-field="priority"]')).toBe(false)
+    expect(bodyEditDisabled()).toBe(false)
+    expect(banner()).toBeNull()
     const before = la.calls.length
     click('[data-field="priority"]'); click('[data-priority-row="lowest"]')
+    await settle(10)
+    expect(la.calls.slice(before).filter((call) => call.op === 'updateItem')).toHaveLength(0)
+    await releaseA()
     await settle(30)
     expect(banner()).toBeNull()
     expect(issue.priority).toBe('lowest')
@@ -268,7 +269,8 @@ describe('LIFE-632 C5 ② 같은 카드에 답이 안 온 내 쓰기(30초 늦�
     await openCard(`LIFE-${issue.sequentialId}`)
     await settle(20)
     const releaseA = await lateA()
-    expect(bodyEditDisabled()).toBe(true)
+    // CORR-18 C5 S8 — 기다리는 동안 본문 편집은 막히지 않는다(원 기대: 막힘). 저장은 답 뒤(이 시험은 답 뒤 저장 경로).
+    expect(bodyEditDisabled()).toBe(false)
     await releaseA()
     click('[data-issue-body-edit]')
     setValue(input('[data-md-editor] textarea'), 'B 본문')
@@ -287,7 +289,8 @@ describe('LIFE-632 C5 ② 같은 카드에 답이 안 온 내 쓰기(30초 늦�
     await settle(20)
     const release = await holdLate({ match: (call) => call.op === 'changeStatus', trigger: () => dragTo({ card: `LIFE-${issue.sequentialId}`, zone: `col:st:${FIXTURE_STATUS.analysis}` }) })
     expect(issue.statusId).toBe(FIXTURE_STATUS.analysis)
-    expect(bodyEditDisabled()).toBe(true)
+    // CORR-18 C5 S8 — 기다리는 동안 본문 편집은 막히지 않는다(원 기대: 막힘).
+    expect(bodyEditDisabled()).toBe(false)
     expect(banner()).toBeNull()
     await release()
     click('[data-issue-body-edit]')
@@ -329,7 +332,8 @@ describe('LIFE-632 C5 ② 같은 카드에 답이 안 온 내 쓰기(30초 늦�
     const releaseA = await holdLate({ match: (call) => call.op === 'changeStatus', trigger: () => { click('[data-issue-status]'); click(`[data-status-row="${FIXTURE_STATUS.done}"][data-status-resolution="completed"]`) } })
     expect(issue.resolution).toBe('completed')
     issue.resolution = 'cancelled'; issue.version += 1
-    expect(bodyEditDisabled()).toBe(true)
+    // CORR-18 C5 S8 — 기다리는 동안 본문 편집은 막히지 않는다(원 기대: 막힘).
+    expect(bodyEditDisabled()).toBe(false)
     await releaseA()
     click('[data-issue-body-edit]')
     setValue(input('[data-md-editor] textarea'), 'B 본문')
@@ -370,9 +374,13 @@ describe('LIFE-632 C5 ② 같은 카드에 답이 안 온 내 쓰기(30초 늦�
     expect(issue.priority).not.toBe('highest')
     issue.priority = 'highest'; issue.version += 1
     const before = la.calls.length
-    expect(disabled('[data-field="priority"]')).toBe(true)
+    // CORR-18 C5 S2 — 칸은 막히지 않고(원 기대: 막힘) 고른 B 는 줄에 선다 — 앞 쓰기가 거절되면 보내지 않는다.
+    expect(disabled('[data-field="priority"]')).toBe(false)
+    click('[data-field="priority"]'); click('[data-priority-row="lowest"]'); await settle(10)
     expect(la.calls.slice(before).filter((call) => call.op === 'updateItem')).toHaveLength(0)
     await releaseA()
+    expect(la.calls.slice(before).filter((call) => call.op === 'updateItem')).toHaveLength(0)
+    expect(q('[data-side-row="priority"] [data-slot-state="dropped"]')).not.toBeNull()
     // 늦은 거절 → 단건 재조회 — 상세 base = 서버(외부 highest, 새 판). 그 뒤의 쓰기는 본 값 위의 새 편집이고 판도 맞다.
     expect(la.calls.slice(before).filter((call) => call.op === 'getItem').length).toBeGreaterThanOrEqual(1)
     click('[data-issue-body-edit]')
@@ -414,6 +422,8 @@ describe('LIFE-632 C5 — 열린 본문 초안 + 결과 수용(리뷰 r2)', () =
     const issue = await openDraft(la)
     const statusKey = target === 'done' ? FIXTURE_STATUS.done : FIXTURE_STATUS.analysis
     await dragTo({ card: `LIFE-${issue.sequentialId}`, zone: `col:st:${statusKey}` })
+    // CORR-30 C12 — 완료 칸 놓기 뒤 갈래 고르기 한 단계(원 기대값 그대로)
+    if (target === 'done') { click('[data-drop-resolution] [data-menu-action="completed"]'); await settle() }
     expect(issue.statusId).toBe(statusKey)
     if (target === 'done') expect(issue.resolution).toBe('completed')
     click('[data-md-save]')
@@ -430,6 +440,8 @@ describe('LIFE-632 C5 — 열린 본문 초안 + 결과 수용(리뷰 r2)', () =
       external: () => { issue.resolution = 'cancelled'; issue.version += 1 },
     })
     await dragTo({ card: `LIFE-${issue.sequentialId}`, zone: `col:st:${FIXTURE_STATUS.done}` })
+    // CORR-30 C12 — 완료 칸 놓기 뒤 갈래 고르기 한 단계(원 기대값 그대로)
+    click('[data-drop-resolution] [data-menu-action="completed"]'); await settle()
     expect(injected()).toBe(true)
     click('[data-md-save]')
     await settle(30)

@@ -19,7 +19,7 @@
 // `foreignEdit` = 다른 곳(모의 웹)에서 고친 것처럼 상태를 바꾼다 — 판이 오르고 이력에 쓰기 id 없이 남는다(충돌·중복 제거 양성 대조).
 // 격리 실행 토큰 `drift` = 단건을 읽을 때마다(두 번째부터) 모의 웹이 우선순위를 바꾼다 — 저장 충돌 배너 재현용.
 
-import { createFieldsProblem } from '../../shared/work.js'
+import { COMMENT_EDIT_OFF, createFieldsProblem } from '../../shared/work.js'
 import type {
   WorkCall,
   WorkCapabilities,
@@ -89,7 +89,7 @@ export const PLAIN_BEHAVIOR: MockBehavior = { fault: null, delayMs: 0, rejectWri
 
 function capsOf(token: string): Partial<WorkCapabilities> {
   const caps: Partial<WorkCapabilities> = {}
-  for (const match of token.matchAll(/cap-(order|placement|cursorPaging|relations|comments|history|conflictCheck|workLinkStore)-(off|hide)/g)) {
+  for (const match of token.matchAll(/cap-(order|placement|cursorPaging|relations|comments|commentEdit|history|conflictCheck|workLinkStore|kindChange)-(off|hide)/g)) {
     const capability: WorkCapability = match[2] === 'hide' ? { state: 'hidden' } : { state: 'disabled', reason: `모의 출처가 이 능력을 껐습니다 (cap-${match[1]}-off).` }
     switch (match[1]) {
       case 'order': caps.order = capability; break
@@ -97,11 +97,15 @@ function capsOf(token: string): Partial<WorkCapabilities> {
       case 'cursorPaging': caps.cursorPaging = capability; break
       case 'relations': caps.relations = capability; break
       case 'comments': caps.comments = capability; break
+      case 'commentEdit': caps.commentEdit = capability; break
       case 'history': caps.history = capability; break
       case 'conflictCheck': caps.conflictCheck = capability; break
       case 'workLinkStore': caps.workLinkStore = capability; break
+      case 'kindChange': caps.kindChange = capability; break
     }
   }
+  // CORR-20 — 코멘트 수정·삭제는 모의 출처 기본 흐림. 화면 시험이 로컬처럼 켠 출처를 쓰도록 `cap-commentEdit-on` 만 켠다.
+  if (token.includes('cap-commentEdit-on')) caps.commentEdit = { state: 'on' }
   if (token.includes('transition-any')) caps.transition = { mode: 'any' }
   return caps
 }
@@ -138,6 +142,8 @@ export const MOCK_CAPABILITIES: WorkCapabilities = {
   cursorPaging: { state: 'on' },
   conflictCheck: { state: 'on' },
   comments: { state: 'on' },
+  // CORR-20 D1 — 코멘트 수정·삭제는 로컬만. 흐림 + 사유. `cap-commentEdit-hide` 토큰이면 숨김.
+  commentEdit: { state: 'disabled', reason: COMMENT_EDIT_OFF },
   history: { state: 'on' },
   // LIFE-603 C14 — 모의 출처는 켠다(L1a 가 들어온 출처의 모양). `cap-workLinkStore-off` 토큰이면 끈다.
   workLinkStore: { state: 'on' },
@@ -151,6 +157,11 @@ export const MOCK_CAPABILITIES: WorkCapabilities = {
   spaceUpdate: { state: 'hidden' },
   spaceArchive: { state: 'hidden' },
   spaceDelete: { state: 'hidden' },
+  // CORR-19 B3 — 막힌 출처의 모양(흐림 + 이유). `cap-kindChange-hide` 토큰이면 숨김.
+  kindChange: { state: 'disabled', reason: '모의 출처에서는 종류를 바꾸지 않습니다.' },
+  // CORR-33 B3 — 서버 필터 없는 출처의 모양(흐림 + 이유). 화면은 받아 둔 행의 키·제목만 거른다.
+  bodySearch: { state: 'disabled', reason: '모의 출처는 본문 검색을 하지 않습니다 — 받아 둔 작업의 키·제목만 거릅니다.' },
+  subtreeFilter: { state: 'disabled', reason: '모의 출처는 「아래 전체」 를 찾지 않습니다 — 직계 자식만 거릅니다.' },
 }
 
 const PAIR: Record<WorkRelationKind, WorkRelationKind> = {
@@ -424,6 +435,10 @@ export class MockSource implements WorkSourceClient {
         return { ok: true, result: { op: 'listStatuses', statuses, kinds: KINDS } }
       }
       case 'listItems': {
+        // 서버 필터(CORR-33)는 하지 않는다 — 필터를 버린 전체 목록을 돌려주지 않고 거절. 앱 경로에서는 서비스 능력 문이 먼저 막아 닿지 않는다.
+        // 남기는 까닭(리뷰 r2 m18): 모의 출처는 배치·코멘트 수정처럼 꺼진 능력을 안쪽에서도 거절하는 「막힌 출처」 본보기다 — 서비스 없이 출처를 부르는
+        // 시험·도구가 필터 없는 전체를 서버 결과로 오해하지 않게(R1). corr33-filter.test.ts 「모의 출처를 직접 부르면 …」 이 이 줄을 잡는다.
+        if (call.filter !== undefined) return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처는 서버 필터를 하지 않습니다.' }) }
         if (this.space(call.spaceKey) === null) return rejected('없는 스페이스입니다.')
         const all = this.state.items.filter((item) => item.spaceKey === call.spaceKey).sort((a, b) => (a.rank ?? '').localeCompare(b.rank ?? ''))
         const start = call.cursor === null ? 0 : Number(call.cursor)
@@ -515,6 +530,23 @@ export class MockSource implements WorkSourceClient {
       }
       case 'searchItems':
         return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에는 질의 검색이 없습니다.' }) }
+      case 'updateComment':
+      case 'deleteComment': {
+        // 켜진 때(`cap-commentEdit-on`)만 — 로컬 저장소와 같은 거절(그 작업의 코멘트가 아님·없음·공백 본문).
+        if (this.capabilities().commentEdit.state !== 'on') return { ok: false, error: workError({ kind: 'unsupported', message: COMMENT_EDIT_OFF }) }
+        if (this.item(call.itemId) === null) return rejected('없는 작업입니다.')
+        const list = this.state.comments[call.itemId] ?? []
+        const found = list.find((comment) => comment.id === call.commentId)
+        if (found === undefined) return rejected('이 작업에 없는 코멘트입니다 — 이미 지워졌을 수 있습니다.')
+        if (call.op === 'deleteComment') {
+          this.state.comments[call.itemId] = list.filter((comment) => comment !== found)
+          return { ok: true, result: { op: 'deleteComment', itemId: call.itemId, commentId: call.commentId } }
+        }
+        if (call.body.trim().length === 0) return rejected('코멘트 본문이 비었습니다.')
+        const comment: WorkComment = { ...found, body: call.body }
+        this.state.comments[call.itemId] = list.map((entry) => (entry === found ? comment : entry))
+        return { ok: true, result: { op: 'updateComment', comment } }
+      }
       case 'createSpace':
         return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에는 스페이스 만들기가 없습니다.' }) }
       case 'archiveItem':
@@ -525,6 +557,8 @@ export class MockSource implements WorkSourceClient {
       case 'unarchiveSpace':
       case 'deleteSpace':
         return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에는 보관·삭제·스페이스 수정이 없습니다.' }) }
+      case 'changeKind':
+        return { ok: false, error: workError({ kind: 'unsupported', message: '모의 출처에서는 종류를 바꾸지 않습니다.' }) }
       case 'listHistory': {
         if (this.item(call.itemId) === null) return rejected('없는 작업입니다.')
         return { ok: true, result: { op: 'listHistory', entries: [...(this.state.history[call.itemId] ?? [])] } }

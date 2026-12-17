@@ -10,7 +10,7 @@ import { TasksPageInPanel } from './TasksPage.harness.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
-const CAPS: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, itemArchive: { state: 'hidden' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' },
+const CAPS: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, itemArchive: { state: 'hidden' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' }, commentEdit: { state: 'hidden' }, kindChange: { state: 'hidden' }, bodySearch: { state: 'hidden' }, subtreeFilter: { state: 'hidden' },
   transition: { mode: 'any' }, placement: { state: 'on' }, relations: { state: 'on' }, parentChange: { state: 'on' },
   order: { state: 'on' }, cursorPaging: { state: 'disabled', reason: '커서 없음' },
   conflictCheck: { state: 'disabled', reason: 'x' }, comments: { state: 'disabled', reason: 'x' }, history: { state: 'disabled', reason: 'x' }, workLinkStore: { state: 'disabled', reason: 'x' },
@@ -151,6 +151,9 @@ describe('F1 끌기 — 옛 doneAt 이 남은 비완료 카드를 완료로 옮�
     await renderPage()
     expect(cards()).toEqual(['K-1'])
     await dragTo({ key: 'K-1', zone: 'col:st:done' })
+    // CORR-30 C12 — 완료 칸 놓기 뒤 갈래 고르기 한 단계(원 기대값 그대로)
+    click(document.querySelector('[data-drop-resolution] [data-menu-action="completed"]'))
+    await settle()
     expect(cards(), '놓은 직후').toEqual(['K-1'])
     act(() => releaseWrite())
     await settle()
@@ -193,6 +196,9 @@ describe('F1 끌기 성공 반영 — 서버 doneAt 이 목록에 실린다', ()
     items = [item({ id: 'i1', key: 'K-1', statusKey: 'doing', category: 'in_progress' }), item({ id: 'i2', key: 'K-2', rank: '2' })]
     await renderPage()
     await dragTo({ key: 'K-1', zone: 'col:st:done' })
+    // CORR-30 C12 — 완료 칸 놓기 뒤 갈래 고르기 한 단계(원 기대값 그대로)
+    click(document.querySelector('[data-drop-resolution] [data-menu-action="completed"]'))
+    await settle()
     await wait(60)
     await settle()
     expect(writes[0]?.doneAt).not.toBeNull()
@@ -245,7 +251,8 @@ describe('F4 필터 + 숨김 — 「필터를 지우면 다시 보입니다」 �
     expect(q('[data-tasks-empty]')).toBeNull()
     expect(host.textContent).not.toContain('필터를 지우면 다시 보입니다')
     expect(q('[data-tasks-board]')).not.toBeNull()
-    expect(host.textContent).not.toMatch(/숨김|숨긴/)
+    // CORR-29 C3ⓓ — 숨김뿐인 0 에서 안내가 보여 「보이기」 로 꺼낼 수 있다(옛 「안내 없음」 기대를 바꿨다).
+    expect(q('[data-tasks-shelf]')?.textContent).toBe('1건 숨김 · 보이기')
   })
 
   it('대조 — 필터를 통과한 행이 아예 없으면 지금처럼 필터 빈 상태', async () => {

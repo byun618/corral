@@ -101,9 +101,10 @@ const linkField: Field = { name: 'link', type: 'link', required: true, descripti
 const machineField: Field = { name: 'machine', type: 'string', minLength: 1, nonBlank: true, description: `Machine of the link (part of what makes a link the same): at most ${MACHINE_MAX} characters after trimming, no control characters. Omitted = the app's name for this Mac; refused when the app has not saved one yet.` }
 /** 보관 읽기 선택(LIFE-862) — LA `issue_list` 의 `archived` 와 같은 값. */
 const archivedField: Field = { name: 'archived', type: 'string', values: WORK_ARCHIVED_FILTERS, description: 'exclude (default) leaves archived ones out, only lists just the archived ones, all lists both. Archived ones carry archived: true.' }
+const commentIdField: Field = { name: 'id', type: 'string', required: true, minLength: 1, nonBlank: true, description: 'Comment id: comments[].id of issue_comment_list, or the id from issue_comment_add. A comment of another item is refused.' }
 const NO_UNDO = 'This cannot be undone — there is no trash.'
 /** issue_update 의 갈래 — 한 호출은 한 갈래만 저장한다(LIFE-901 D2: 섞으면 저장 전에 거절 — 일부만 저장되는 일이 없게). */
-const UPDATE_GROUPS = [['title', 'description', 'priority', 'dueAt'], ['parentId'], ['onBoard']]
+const UPDATE_GROUPS = [['title', 'description', 'priority', 'dueAt'], ['parentId'], ['onBoard'], ['kind']]
 
 /** 도구 목록 — 이름·입력 칸은 life-assistant `issue_*` 의 하위 집합 모양(같은 이름 = 같은 뜻·타입). 순서는 고정. 출력은 corral 작업 계약 JSON. */
 export const MCP_TOOLS: Tool[] = [
@@ -134,15 +135,16 @@ export const MCP_TOOLS: Tool[] = [
       flags: flags({ space: str(args, 'spaceKey'), title: str(args, 'title'), kind: str(args, 'kind'), body: str(args, 'description'), priority: str(args, 'priority'), parent: str(args, 'parentId'),
         category: str(args, 'categoryKey'), status: str(args, 'statusKey'), backlog: args.onBoard === false ? true : undefined, 'write-id': str(args, 'clientWriteId') }),
     } },
-  { name: 'issue_update', description: 'Change title, description, priority or due date of a local item — or its parent (parentId), or board/backlog (onBoard). One call changes one of those three groups; mixing them is refused before anything is saved. Use issue_transition for status.',
+  { name: 'issue_update', description: 'Change title, description, priority or due date of a local item — or its parent (parentId), board/backlog (onBoard) or kind (kind, keeping the key). One call changes one of those four groups; mixing them is refused before anything is saved. Use issue_transition for status.',
     fields: [{ name: 'id', type: 'string', required: true, minLength: 1, description: 'Item id (or key).' }, { name: 'title', type: 'string', minLength: 1, description: 'New title.' },
       { name: 'description', type: 'string', nullable: true, description: 'New body; null clears it.' }, { name: 'priority', type: 'string', nullable: true, values: WORK_PRIORITIES, description: 'New priority; null clears it.' },
       { name: 'dueAt', type: 'string', nullable: true, description: 'Due date, UTC ISO (2026-01-31T00:00:00Z); null clears it.' }, { name: 'ifVersion', type: 'string', minLength: 1, description: 'Refuse when the item version differs (conflict carries the current item).' },
-      { name: 'parentId', type: 'string', nullable: true, minLength: 1, description: 'New parent (id or key) in the same space; null detaches ("none" is refused). Not with other changes.' }, { name: 'onBoard', type: 'boolean', description: 'true = board, false = backlog. Not with other changes.' }, clientWriteId],
+      { name: 'parentId', type: 'string', nullable: true, minLength: 1, description: 'New parent (id or key) in the same space; null detaches ("none" is refused). Not with other changes.' }, { name: 'onBoard', type: 'boolean', description: 'true = board, false = backlog. Not with other changes.' },
+      { name: 'kind', type: 'string', minLength: 1, description: 'New kind key (from status_list kinds), keeping the key. The parent must allow it and every child (archived too) must be allowed under it — otherwise refused with the child keys. Not with other changes.' }, clientWriteId],
     map: (args) => {
       const groups = UPDATE_GROUPS.filter((group) => group.some((name) => name in args))
-      if (groups.length > 1) return { problem: 'Give only one of: title/description/priority/dueAt, parentId, onBoard — they are saved separately, so one call changes one group.' }
-      if (groups.length === 0) return { problem: 'Give at least one of title, description, priority, dueAt, parentId, onBoard.' }
+      if (groups.length > 1) return { problem: 'Give only one of: title/description/priority/dueAt, parentId, onBoard, kind — they are saved separately, so one call changes one group.' }
+      if (groups.length === 0) return { problem: 'Give at least one of title, description, priority, dueAt, parentId, onBoard, kind.' }
       const common = { 'if-version': str(args, 'ifVersion'), 'write-id': str(args, 'clientWriteId') }
       const target = [str(args, 'id') ?? '']
       if ('parentId' in args) {
@@ -150,6 +152,7 @@ export const MCP_TOOLS: Tool[] = [
         if (typeof args.parentId === 'string' && args.parentId.toLowerCase() === 'none') return { problem: 'parentId must be an item id or key, or null (null detaches).' }
         return { command: 'work parent', args: target, flags: flags({ to: args.parentId === null ? 'none' : str(args, 'parentId'), ...common }) }
       }
+      if ('kind' in args) return { command: 'work kind', args: target, flags: flags({ to: str(args, 'kind'), ...common }) }
       if (typeof args.onBoard === 'boolean') return { command: 'work placement', args: target, flags: flags({ to: args.onBoard ? 'board' : 'backlog', ...common }) }
       const changes = { title: str(args, 'title'), body: args.description === null ? '' : str(args, 'description'), priority: args.priority === null ? 'none' : str(args, 'priority'), due: args.dueAt === null ? 'none' : str(args, 'dueAt') }
       // `none` 은 CLI 의 지움 센티널이다 — MCP 에서는 `null` 만 지운다(문자열이 날짜를 조용히 지우지 않게 — r3 E2).
@@ -169,6 +172,13 @@ export const MCP_TOOLS: Tool[] = [
   { name: 'issue_comment_add', description: 'Add a comment to a local item. Not idempotent.', fields: [issueId, { name: 'body', type: 'string', required: true, minLength: 1, nonBlank: true, description: 'Comment text (not only whitespace).' }],
     map: (args) => ({ command: 'work comment', flags: flags({ body: str(args, 'body') }), args: [str(args, 'issueId') ?? ''] }) },
   { name: 'issue_comment_list', description: 'List comments of a local item, oldest first.', fields: [issueId], map: (args) => ({ command: 'work comments', flags: {}, args: [str(args, 'issueId') ?? ''] }) },
+  // CORR-20 — LA 와 같은 이름·`id`·`body`. 로컬 CLI 는 일감으로 코멘트를 찾으므로 issueId 도 받는다(그 일감의 코멘트가 아니면 거절).
+  { name: 'issue_comment_update', description: 'Replace the text of a comment on a local item. Only the text changes: id, author and createdAt stay. Leaves no history row. Not idempotent.',
+    fields: [issueId, commentIdField, { name: 'body', type: 'string', required: true, minLength: 1, nonBlank: true, description: 'New comment text (not only whitespace).' }],
+    map: (args) => ({ command: 'work comment-update', flags: flags({ comment: str(args, 'id'), body: str(args, 'body') }), args: [str(args, 'issueId') ?? ''] }) },
+  { name: 'issue_comment_delete', description: `Delete a comment from a local item. ${NO_UNDO} Leaves no history row. Not idempotent: deleting it again is refused.`,
+    fields: [issueId, commentIdField],
+    map: (args) => ({ command: 'work comment-delete', flags: flags({ comment: str(args, 'id') }), args: [str(args, 'issueId') ?? ''] }) },
   { name: 'issue_link_create', description: 'Link two local items: "<id|key> <relation> <otherKey>". Both items show the link and get a history row. The same link again (or its mirror) is refused. Not idempotent.',
     fields: [idField, keyField, { name: 'relation', type: 'string', required: true, values: WORK_RELATION_KINDS, description: 'Relation from this item to the other.' },
       { name: 'otherKey', type: 'string', required: true, minLength: 1, description: 'Key of the other item such as DEMO-2.' }, clientWriteId],

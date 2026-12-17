@@ -113,7 +113,9 @@ const D2_TOOLS = ['space_list', 'status_list', 'issue_list', 'issue_get', 'issue
   // LIFE-901 명령면 — 새 도구 여섯.
   'issue_link_create', 'issue_link_delete', 'issue_work_link_add', 'issue_work_link_remove', 'issue_work_link_list', 'issue_history_list',
   // LIFE-862 보관·삭제 — 새 도구 일곱(C10ⓐ).
-  'issue_archive', 'issue_unarchive', 'issue_delete', 'space_update', 'space_archive', 'space_unarchive', 'space_delete']
+  'issue_archive', 'issue_unarchive', 'issue_delete', 'space_update', 'space_archive', 'space_unarchive', 'space_delete',
+  // CORR-20 코멘트 수정·삭제 — 새 도구 둘.
+  'issue_comment_update', 'issue_comment_delete']
 
 describe('C4 corral mcp 규격 — dual-era', () => {
   it('ⓐ 옛 판 — initialize(2025-11-25·2025-06-18) → 협상 판·capabilities.tools·serverInfo, initialized 에 답 없음, tools/list·tools/call·ping', async () => {
@@ -277,7 +279,8 @@ describe('C5 MCP 도구 모양', () => {
     await failure('issue_create', { spaceKey: space, title: 'x', kind: 'task', goalId: 'g' }, 'invalid_argument')
     await failure('issue_create', { spaceKey: space, title: 'x', kind: 'task', categoryKey: 'todo', statusKey: 'todo' }, 'invalid_argument')
     await failure('issue_update', { id: parentId }, 'invalid_argument')
-    await failure('issue_update', { id: parentId, kind: 'bug' }, 'invalid_argument')
+    // CORR-19: kind 는 이제 받는다(종류 바꾸기) — LA 에만 있는 다른 칸으로 거절을 본다.
+    await failure('issue_update', { id: parentId, goalId: 'g' }, 'invalid_argument')
     await failure('issue_transition', { id: parentId, key: 'DEMO-1', toCategoryKey: 'done' }, 'invalid_argument')
     await failure('issue_transition', { id: parentId, toStatusLabel: '없는 상태' }, 'work_rejected')
     await failure('issue_transition', { seq: 1, toCategoryKey: 'done' }, 'invalid_argument')
@@ -733,7 +736,7 @@ describe('LIFE-901 MCP 명령면', () => {
     expect(fields).toMatchObject({
       issue_list: ['archived', 'categoryKey', 'cursor', 'kind', 'onBoard', 'parentId', 'q', 'rootId', 'spaceKey'],
       issue_create: ['categoryKey', 'clientWriteId', 'description', 'kind', 'onBoard', 'parentId', 'priority', 'spaceKey', 'statusKey', 'title'],
-      issue_update: ['clientWriteId', 'description', 'dueAt', 'id', 'ifVersion', 'onBoard', 'parentId', 'priority', 'title'],
+      issue_update: ['clientWriteId', 'description', 'dueAt', 'id', 'ifVersion', 'kind', 'onBoard', 'parentId', 'priority', 'title'],
       issue_transition: ['clientWriteId', 'id', 'ifVersion', 'key', 'resolution', 'toCategoryKey', 'toStatusLabel'],
       issue_link_create: ['clientWriteId', 'id', 'key', 'otherKey', 'relation'],
       issue_link_delete: ['clientWriteId', 'id', 'key', 'linkId'],

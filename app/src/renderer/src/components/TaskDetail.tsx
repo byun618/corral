@@ -4,11 +4,20 @@
 // descriptor(이름·키 모양)만 본다. LIFE-603(T5) — 상태 줄 오른쪽 「▶ 시작 / 열기 · 하나 더 시작」 과 본문 뒤 「실행」(링크된 worktree)은
 // `WorkLinkChips` 가 그린다. 링크는 main 이 해석해 트리에 실은 것 — 여기서 고르지 않는다.
 // `Esc` 단계(C1): 열린 메뉴·확인 팝오버(여기 `escapeRef`) → 입력 blur → 상세 닫기 → 페이지 닫기(앞 셋은 작업 페이지 키 처리기가 차례로 묻는다).
-// 편집기·제목 칸의 Esc 는 그 칸이 먼저 받아 「버림」 으로 끝낸다(기본 동작을 막아 페이지가 다시 처리하지 않는다).
+// 편집기·제목 칸의 Esc 는 그 칸이 먼저 받아 「버림」 으로 끝낸다(기본 동작을 막아 페이지가 다시 처리하지 않는다). 편집기는 바뀐 초안이면 Esc 두 번(C6).
+//
+// CORR-18 — 두 열: 가운데(`data-detail-main`) = 제목·본문·자식·활동, 사이드바(`data-detail-side`) = 상태·종류·부모·우선순위·마감·배치·막힘·작업·연결(C9).
+// 좁은 패널 모드는 CSS 가 한 열로 놓는다(제목 → 사이드바 → 본문…, C10). 위 경로 막대 = ← → + 조상 경로 + 지금 키(C8).
+// 앞 쓰기 확인 중에도 칸은 막지 않는다 — 저장은 hook 이 줄에 세우고 그 칸에 「저장 중」·「대기」 를 그린다(C5). 본문 초안이 바뀐 채 다른 작업으로 가거나
+// 상세를 닫으려 하면 「버리고 이동 / 계속 편집」 을 묻는다(C7 — `leave`, 작업 페이지의 이동도 `leaveRef` 로 같은 길).
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { WORK_PRIORITIES, type WorkCall, type WorkFieldPatch, type WorkItem, type WorkRelation, type WorkRelationKind, type WorkStatus } from '../../../shared/work.js'
-import type { EditSlot, TaskDetailModel } from '../hooks/useTaskDetail.js'
+import { commentSlot, type DetailFinal, type EditSlot, type TaskDetailModel, type WriteSlot } from '../hooks/useTaskDetail.js'
+import { emptyReason, parentCandidates } from '../parent-picker-model.js'
+import { kindChangeCall, kindOptions, type KindOption } from '../kind-change-model.js'
+import { DetailSideRow, SlotNote } from './DetailSideRow.js'
+import { WorkParentPicker } from './WorkParentPicker.js'
 import {
   ACTIVITY_FILTERS,
   ACTIVITY_FILTER_LABEL,
@@ -27,6 +36,7 @@ import {
   statusMenuRows,
   statusText,
   type ActivityFilter,
+  type ActivityRow,
   type StatusMenuRow,
 } from '../task-detail-model.js'
 import { toggleCheckLine } from '../markdown.js'
@@ -37,7 +47,12 @@ import { MarkdownEditor } from './MarkdownEditor.js'
 import { MarkdownView } from './MarkdownView.js'
 import { KindIcon, SpaceDot, StatusCircle } from './TasksViews.js'
 
-type Menu = 'status' | 'priority' | 'more' | null
+type Menu = 'status' | 'priority' | 'parent' | 'kind' | 'more' | null
+
+/** 상세 이동 이력의 ← → (CORR-18 C8) — 작업 페이지의 `useDetailHistory`. */
+export type DetailHistoryNav = { canBack: boolean; canForward: boolean; back: () => void; forward: () => void }
+/** 이동 확인(C7) — 본문 초안이 바뀌었으면 확인을 띄우고 true(부르는 쪽은 이동하지 않는다), 아니면 false. */
+export type DetailLeave = (action: () => void) => boolean
 
 /** 보관·꺼내기·삭제(LIFE-862) — 작업 페이지가 보내고 목록을 다시 읽는다. 실패면 그 문구, 성공이면 null. */
 export type DetailManage = { send: (call: WorkCall) => Promise<string | null> }
@@ -46,8 +61,10 @@ export type DetailManage = { send: (call: WorkCall) => Promise<string | null> }
 const NOT_READY = '상세를 받는 중이라 보내지 않았습니다 — 받은 뒤 다시 하세요.'
 
 const NO_TREES: LinkedTree[] = []
+/** 앞 변경 확인 중 체크 칸이 막힌 이유(r1 E — 줄 서기 대신 막음: 같은 본문 칸 대체로 앞 체크가 지워지지 않게). */
+const CHECK_HOLD = '앞 변경을 출처가 확인하는 중… — 확인된 뒤 체크할 수 있습니다'
 
-export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose, spaceOf, work, manage }: {
+export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose, spaceOf, work, manage, history, leaveRef, onCreateChild }: {
   detail: TaskDetailModel
   full: boolean
   now: number
@@ -61,6 +78,12 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
   work?: DetailWorkActions
   /** 보관·꺼내기·삭제(LIFE-862). 없으면 ⋯ 메뉴를 그리지 않는다. */
   manage?: DetailManage
+  /** 이동 이력 ← →(C8). 없으면 버튼이 흐리다. */
+  history?: DetailHistoryNav
+  /** 작업 페이지의 이동(카드·검색·닫기)이 묻는 이동 확인(C7). */
+  leaveRef?: React.MutableRefObject<DetailLeave | null>
+  /** 「이 작업의 자식으로 만들기」(C12) — 만들기 창을 부모 채워 연다. 없으면 버튼이 없다. */
+  onCreateChild?: (input: { parentId: string; kindKey: string }) => void
 }): React.JSX.Element | null {
   const { item, base, phase, statuses, descriptor, connection, blocked, conflict } = detail
   const [menu, setMenu] = useState<Menu>(null)
@@ -72,6 +95,8 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
   const [deleting, setDeleting] = useState(false)
   const [manageBusy, setManageBusy] = useState(false)
   const [manageError, setManageError] = useState<string | null>(null)
+  /** 본문 초안을 버릴지 묻는 중인 이동(C7). */
+  const [leaving, setLeaving] = useState<{ run: () => void } | null>(null)
   const keyPattern = descriptor?.keyPattern ?? null
   const sourceName = descriptor?.name ?? connection?.name ?? '출처'
   const links = useContext(WorkLinksContext)
@@ -97,6 +122,7 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
     setBodyNote(null)
     setDeleting(false)
     setManageError(null)
+    setLeaving(null)
   }, [detail.uid])
   // 같은 작업의 새 열기 회차(연결 세대 변경) — 앞 회차의 저장은 결과를 받지 않으므로 「저장 중」 만 풀고 초안은 둔다(R2-C).
   const savingRef = useRef(bodySaving)
@@ -109,10 +135,27 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
   }, [detail.session])
   /** 본문 편집기의 지금 초안 — 보낸 값과 비교한다(R2-B). */
   const bodyDraft = useRef('')
+  /** 본문 초안이 연 값과 다른가(C7) — 편집기가 열려 있고 초안 ≠ 지금 본문. 초안은 편집기만 다시 그리므로 물을 때 견준다. */
+  const shownRef = useRef({ editing, body: item?.body ?? '' })
+  shownRef.current = { editing, body: item?.body ?? '' }
+  /** 사용자 조작의 이동·닫기 — 초안이 바뀌었으면 확인을 띄우고 true. */
+  const guard: DetailLeave = (action) => {
+    if (!shownRef.current.editing || bodyDraft.current === shownRef.current.body) return false
+    setMenu(null)
+    setLeaving({ run: action })
+    return true
+  }
+  if (leaveRef !== undefined) leaveRef.current = guard
+  useEffect(() => () => { if (leaveRef !== undefined) leaveRef.current = null }, [leaveRef])
+  const leave = (action: () => void): void => { if (!guard(action)) action() }
+  // 이동 확인이 뜨면 보이게 — 스크롤 맨 위라 화면 밖일 수 있다(r1 H).
+  const leaveRefEl = useRef<HTMLDivElement | null>(null)
+  useEffect(() => { if (leaving !== null) leaveRefEl.current?.scrollIntoView?.({ block: 'nearest' }) }, [leaving])
   // 편집기가 닫히면 본문의 편집 기준도 놓는다(열 때 `openEditor` 가 잡는다 — R3-A).
   useEffect(() => { if (!editing) detail.dropBasis('body') }, [editing])
 
   escapeRef.current = () => {
+    if (leaving !== null) { setLeaving(null); return true }
     if (deleting) { if (!manageBusy) setDeleting(false); return true }
     if (confirm !== null) { setConfirm(null); return true }
     if (menu !== null) { setMenu(null); return true }
@@ -131,15 +174,38 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
     </div>
   )
 
+  // 이동 이력 ← →(C8) — 편집 화면·「없는 작업」·불러오는 중 화면 모두(r1 C — 이력의 사라진 작업에서 막다른 길이 되지 않게).
+  const back = (): void => { if (history?.canBack === true) leave(history.back) }
+  const forward = (): void => { if (history?.canForward === true) leave(history.forward) }
+  const pathNav = (
+    <>
+      <button type="button" className="issue-detail-icon issue-path-nav" data-detail-back="" disabled={history?.canBack !== true} onClick={back} title="뒤로 (←)" aria-label="뒤로">←</button>
+      <button type="button" className="issue-detail-icon issue-path-nav" data-detail-forward="" disabled={history?.canForward !== true} onClick={forward} title="앞으로 (→)" aria-label="앞으로">→</button>
+    </>
+  )
+  /** ← → 키(C8 H10) — 입력·편집기·열린 메뉴·확인 밖, 수식 키·조합 없을 때만. 입력 칸 안의 ← → 는 캐럿 이동 그대로. */
+  const arrowKeys = (event: React.KeyboardEvent): void => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || imeComposing(event.nativeEvent)) return
+    if (menu !== null || confirm !== null || leaving !== null || deleting) return
+    const target = event.target
+    if (target instanceof HTMLElement && (target.isContentEditable || target.closest('input, textarea, select, [role="menu"], [role="listbox"]') !== null)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.key === 'ArrowLeft') back()
+    else forward()
+  }
+
   // 출처가 단건을 거절했다(LIFE-862 C11ⓖ — 다른 곳에서 지운 작업). 편집 화면 대신 안내만 — 목록 값으로 그리지 않는다.
   if (detail.gone !== null) {
     return (
-      <aside className={`issue-detail${full ? ' is-full' : ''}`} data-issue-detail="" data-issue-gone={item?.key ?? ''} aria-label="없는 작업">
+      <aside className={`issue-detail${full ? ' is-full' : ''}`} data-issue-detail="" data-issue-gone={item?.key ?? ''} aria-label="없는 작업" onKeyDown={arrowKeys}>
         <div className="issue-detail-head">
           <span className="issue-detail-key">{item?.key ?? ''}</span>
           <span className="issue-detail-head-spacer" />
           <button type="button" className="issue-detail-icon" onClick={onClose} aria-label="상세 닫기">✕</button>
         </div>
+        <div className="issue-detail-path" data-detail-path="">{pathNav}</div>
         <div className="issue-detail-scroll">
           <div className="issue-detail-inner">
             <div className="issue-gone" role="status">
@@ -155,11 +221,12 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
 
   if (item === null) {
     return (
-      <aside className={`issue-detail${full ? ' is-full' : ''}`} data-issue-detail="" aria-label="작업 상세">
+      <aside className={`issue-detail${full ? ' is-full' : ''}`} data-issue-detail="" aria-label="작업 상세" onKeyDown={arrowKeys}>
         <div className="issue-detail-head">
           <span className="issue-detail-head-spacer" />
           <button type="button" className="issue-detail-icon" onClick={onClose} aria-label="상세 닫기">✕</button>
         </div>
+        <div className="issue-detail-path" data-detail-path="">{pathNav}</div>
         <div className="issue-detail-scroll">
           <div className="issue-detail-inner">
             {loadError ?? <div className="issue-detail-loading">불러오는 중…</div>}
@@ -231,21 +298,23 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
         : null,
     })
   }
-  const saveFields = ({ fields, label, optimistic, undoFields, basis }: { fields: WorkFieldPatch; label: string; optimistic: (value: WorkItem) => WorkItem; undoFields: WorkFieldPatch; basis?: EditSlot }): Promise<unknown> => detail.write({
+  const saveFields = ({ fields, label, optimistic, undoFields, basis, slot }: SaveFieldsInput): Promise<unknown> => detail.write({
     call: fieldCall({ itemId: item.id, fields, ifVersion: versionOf(base) }),
     optimistic,
     label,
     basis,
-    undo: (now) => ({ call: fieldCall({ itemId: item.id, fields: undoFields, ifVersion: versionOf(now) }), optimistic: (value) => ({ ...value, ...undoFields }), label: null, undo: null }),
+    slot,
+    undo: (now) => ({ call: fieldCall({ itemId: item.id, fields: undoFields, ifVersion: versionOf(now) }), optimistic: (value) => ({ ...value, ...undoFields }), label: null, undo: null, slot }),
   })
 
+  // 체크 칸은 앞 쓰기 확인 중 막는다(C5 줄 서기 밖) — 줄의 본문은 칸마다 1건이라, 확인 전 본문에서 만든 다음 체크가 앞 체크를 지운다.
   const toggleCheck = ({ line, checked }: { line: number; checked: boolean }): void => {
-    if (!writable || !bodyReady) return
+    if (!writable || !bodyReady || detail.holding) return
     const source = item.body ?? ''
     const next = toggleCheckLine({ source, line, checked })
     if (next === null) return
     // 체크 칸은 되돌리기 토스트를 내지 않는다(수정 5 — 되돌리기가 그 뒤 본문 변경까지 지우는 길을 없앤다). 저장 자체는 그 줄만 바뀐 본문.
-    void detail.write({ call: fieldCall({ itemId: item.id, fields: { body: next }, ifVersion: versionOf(base) }), optimistic: (value) => ({ ...value, body: next }), label: null, undo: null })
+    void detail.write({ call: fieldCall({ itemId: item.id, fields: { body: next }, ifVersion: versionOf(base) }), optimistic: (value) => ({ ...value, body: next }), label: null, undo: null, slot: 'body' })
   }
   const saveBody = async (text: string): Promise<void> => {
     if (!bodyReady) return
@@ -267,6 +336,7 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
       return
     }
     if (final.kind === 'failed') setBodyError(final.error.kind === 'conflict' ? '저장하지 않았습니다 — 위 충돌을 먼저 정하세요.' : `저장하지 못했습니다 — ${final.error.message}`)
+    else if (final.kind === 'dropped') setBodyError(`저장하지 않았습니다 — ${final.message}`)
     else if (final.kind === 'busy') setBodyError('앞 변경을 출처가 확인하는 중입니다 — 잠시 뒤 다시 저장하세요.')
     else setBodyError('상세를 다시 받는 중입니다 — 잠시 뒤 다시 저장하세요.')
   }
@@ -284,6 +354,10 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
     else setBodyNote('보낸 내용은 저장했습니다 — 그 뒤 고친 내용은 아직 저장하지 않았습니다.')
   }
 
+  const slots = detail.slots
+  const open = (id: string): void => leave(() => detail.openItem(id))
+  const openKey = (key: string): void => leave(() => void detail.openKey(key))
+
   return (
     <aside
       className={`issue-detail${full ? ' is-full' : ''}`}
@@ -291,12 +365,14 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
       aria-label={`${item.key} 상세`}
       onKeyDownCapture={(event) => {
         // Esc 단계: 열린 메뉴·확인 팝오버가 입력보다 먼저 닫힌다 — 포커스가 제목·편집기에 있어도(R1-I). 입력 칸은 이 Esc 를 받지 않는다.
-        if (event.key !== 'Escape' || imeComposing(event.nativeEvent) || (menu === null && confirm === null)) return
+        if (event.key !== 'Escape' || imeComposing(event.nativeEvent) || (menu === null && confirm === null && leaving === null)) return
         event.preventDefault()
         event.stopPropagation()
         setMenu(null)
         setConfirm(null)
+        setLeaving(null)
       }}
+      onKeyDown={arrowKeys}
     >
       <div className="issue-detail-head">
         <KindIcon kind={item.kind} />
@@ -335,10 +411,44 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
           </div>
         )}
         <button type="button" className="issue-detail-icon" data-issue-full={full ? 'full' : 'panel'} onClick={onToggleFull} title={full ? '패널로' : '페이지 전체로'} aria-label={full ? '패널로' : '페이지 전체로'}>⤢</button>
-        <button type="button" className="issue-detail-icon" data-issue-close="" onClick={onClose} title="닫기 (Esc)" aria-label="상세 닫기">✕</button>
+        <button type="button" className="issue-detail-icon" data-issue-close="" onClick={() => (full ? onClose() : leave(onClose))} title="닫기 (Esc)" aria-label="상세 닫기">✕</button>
+      </div>
+      <div className="issue-detail-path" data-detail-path="">
+        {pathNav}
+        {detail.parents.length === 0 ? null : (
+          <nav className="issue-parents" data-issue-parents="" aria-label="부모 경로">
+            {[...detail.parents].reverse().map((parent) => (
+              <span key={parent.id} className="issue-parent">
+                <button type="button" className="issue-parent-link" data-issue-parent={parent.key} onClick={() => open(parent.id)} title={parent.title}>
+                  <span className="issue-parent-key">{parent.key}</span> <span className="issue-parent-title">{parent.title}</span>
+                </button>
+                <span className="issue-parent-sep" aria-hidden>›</span>
+              </span>
+            ))}
+          </nav>
+        )}
+        <span className="issue-path-current" data-detail-path-current={item.key}>{item.key}</span>
+        <span className="issue-detail-head-spacer" />
+        {detail.busy ? <span className="issue-busy" data-issue-busy="">다시 받는 중…</span> : null}
       </div>
       <div className="issue-detail-scroll">
         <div className="issue-detail-inner" onMouseDown={(event) => { if (menu !== null && !(event.target instanceof Element && event.target.closest('[data-detail-menu]'))) setMenu(null) }}>
+          {leaving === null ? null : (
+            <div ref={leaveRefEl} className="issue-conflict" data-issue-leave-confirm="" role="alertdialog" aria-label="본문 초안 확인">
+              <div className="issue-conflict-text">본문에 저장하지 않은 내용이 있습니다 — 버리고 이동할까요?</div>
+              <div className="issue-conflict-actions">
+                <button type="button" className="issue-btn" data-leave-keep="" onClick={() => setLeaving(null)}>계속 편집</button>
+                <button type="button" className="issue-btn is-primary" data-leave-discard="" onClick={() => {
+                  const run = leaving.run
+                  setLeaving(null)
+                  setEditing(false)
+                  setBodyError(null)
+                  setBodyNote(null)
+                  run()
+                }}>버리고 이동</button>
+              </div>
+            </div>
+          )}
           {loadError}
           {manageError === null || deleting ? null : <div className="issue-conflict is-error" data-issue-manage-error="" role="alert"><div className="issue-conflict-text">{manageError}</div></div>}
           {conflict === null ? null : (
@@ -349,103 +459,107 @@ export function TaskDetail({ detail, full, now, escapeRef, onToggleFull, onClose
               </div>
               {editing ? <div className="issue-conflict-note">새로 불러오면 편집 중인 본문은 버려집니다.</div> : null}
               <div className="issue-conflict-actions">
-                <button type="button" className="issue-btn is-primary" data-conflict-reload="" disabled={!writable} onClick={() => { setEditing(false); setBodyError(null); detail.reloadFromServer() }}>새로 불러오기</button>
+                <button type="button" className="issue-btn is-primary" data-conflict-reload="" disabled={!writable || detail.holding} onClick={() => { setEditing(false); setBodyError(null); detail.reloadFromServer() }}>새로 불러오기</button>
                 <button type="button" className="issue-btn" data-conflict-override="" disabled={!writable} onClick={() => { void overrideConflict() }}>내 값으로 덮기</button>
               </div>
             </div>
           )}
 
-          {detail.parents.length === 0 ? null : (
-            <nav className="issue-parents" data-issue-parents="" aria-label="부모 경로">
-              {detail.parents.map((parent, index) => (
-                <span key={parent.id} className="issue-parent">
-                  {index > 0 ? <span className="issue-parent-sep" aria-hidden>‹</span> : null}
-                  <button type="button" className="issue-parent-link" data-issue-parent={parent.key} onClick={() => detail.openItem(parent.id)} title={parent.title}>
-                    <span className="issue-parent-key">{parent.key}</span> {parent.title}
-                  </button>
-                </span>
-              ))}
-            </nav>
-          )}
-
-          <TitleField
-            item={item}
-            writable={writable}
-            blocked={blocked}
-            onHold={() => detail.holdBasis('title')}
-            onDone={() => detail.dropBasis('title')}
-            onSave={(title) => saveFields({ fields: { title }, label: `${item.key} 제목을 바꿨습니다`, optimistic: (value) => ({ ...value, title }), undoFields: { title: item.title }, basis: 'title' })}
-          />
-
-          <div className="issue-status-row">
-            <div className="issue-status-anchor" data-detail-menu="">
-              <button
-                type="button"
-                className={`issue-status-btn${writable ? '' : ' is-blocked'}${item.category === 'done' && item.resolution === 'cancelled' ? ' is-cancel' : ''}`}
-                data-issue-status={item.statusKey}
-                data-issue-resolution={item.resolution ?? ''}
-                title={blocked ?? undefined}
-                aria-disabled={writable ? undefined : true}
-                aria-expanded={menu === 'status'}
-                onClick={() => {
-                  if (!writable) return
-                  if (menu === 'status') { setMenu(null); return }
-                  setMenu('status')
-                  void detail.loadTransitions()
-                }}
-              >
-                <StatusCircle category={item.category} fill={statusFill({ statuses: statuses ?? [], statusKey: item.statusKey })} />
-                <span>{statusText({ status, item })}</span>
-                <span className="tasks-caret" aria-hidden>▾</span>
-              </button>
-              {menu === 'status' ? <StatusMenu detail={detail} statuses={statuses ?? []} item={item} onPick={pickStatus} /> : null}
-              {confirm === null ? null : (
-                <div className="issue-confirm" data-issue-confirm="" role="dialog" aria-label="되돌리기 확인">
-                  <div className="issue-confirm-text">{statusText({ status, item })} → {confirm.label} 로 되돌릴까요?</div>
-                  <div className="issue-confirm-actions">
-                    <button type="button" className="issue-btn" data-confirm-cancel="" onClick={() => setConfirm(null)}>취소</button>
-                    <button type="button" className="issue-btn is-primary" data-confirm-ok="" onClick={() => applyStatus(confirm)}>되돌리기</button>
-                  </div>
-                </div>
-              )}
-            </div>
-            {detail.busy ? <span className="issue-busy" data-issue-busy="">확인하는 중…</span> : null}
-            {work === undefined ? null : <><span className="issue-detail-head-spacer" /><WorkButtons trees={trees} actions={work} /></>}
-          </div>
-
-          <Fields detail={detail} item={item} now={now} menu={menu} setMenu={setMenu} writable={writable} saveFields={saveFields} />
-
-          <section className="issue-section" data-issue-body="">
-            <div className="issue-section-head">
-              <span>본문</span>
-              <span className="issue-detail-head-spacer" />
-              {editing ? null : <button type="button" className="issue-link-btn" data-issue-body-edit="" disabled={!writable || !bodyReady || bodyLock !== null} title={blocked ?? bodyLock ?? (bodyReady ? undefined : '본문을 불러오는 중…')} onClick={openEditor}>편집</button>}
-            </div>
-            {bodyLock === null || editing ? null : <div className="issue-body-lock" data-issue-body-lock="">{bodyLock}</div>}
-            {editing && item.bodySaveNote !== undefined ? <div className="issue-body-lock" data-issue-body-save-note="">{item.bodySaveNote}</div> : null}
-            {editing ? (
-              <MarkdownEditor key={detail.uid ?? ''} initial={item.body ?? ''} keyPattern={keyPattern} saving={bodySaving} error={bodyError ?? bodyNote} draftRef={bodyDraft} onSave={(text) => void saveBody(text)} onCancel={() => { setEditing(false); setBodyError(null); setBodyNote(null) }} />
-            ) : (
-              <div
-                className="issue-body-view"
-                onClick={(event) => {
-                  if (!writable || !bodyReady || bodyLock !== null || (event.target instanceof Element && event.target.closest('a, input, button'))) return
-                  if ((window.getSelection()?.toString() ?? '') !== '') return
-                  openEditor()
-                }}
-              >
-                {(item.body ?? '').trim().length === 0
-                  ? <div className="md-empty">{base === null ? (phase.state === 'error' ? '본문을 받지 못했습니다 — 위의 「다시 시도」' : '본문을 불러오는 중…') : '본문이 없습니다 — 눌러서 쓰기'}</div>
-                  : <MarkdownView source={item.body ?? ''} keyPattern={keyPattern} onOpenKey={(key) => void detail.openKey(key)} onToggleCheck={writable && bodyReady ? toggleCheck : undefined} />}
+          <div className="issue-detail-cols">
+            <div className="issue-detail-main" data-detail-main="">
+              <div className="issue-title-box">
+                <TitleField
+                  item={item}
+                  writable={writable}
+                  blocked={blocked}
+                  onHold={() => detail.holdBasis('title')}
+                  onDone={() => detail.dropBasis('title')}
+                  onSave={(title) => saveFields({ fields: { title }, label: `${item.key} 제목을 바꿨습니다`, optimistic: (value) => ({ ...value, title }), undoFields: { title: item.title }, basis: 'title', slot: 'title' })}
+                />
+                <SlotNote state={slots.get('title')} />
               </div>
-            )}
-          </section>
 
-          {work === undefined ? null : <WorkRunSection trees={trees} itemKey={item.key} now={now} actions={work} />}
-          {work === undefined ? null : <RemoteLinksSection item={item} trees={trees} now={now} />}
-          <Relations detail={detail} item={item} spaceOf={spaceOf} />
-          <Children detail={detail} item={item} />
-          <Activity detail={detail} statuses={statuses ?? []} sourceName={sourceName} now={now} keyPattern={keyPattern} />
+              <section className="issue-section" data-issue-body="">
+                <div className="issue-section-head">
+                  <span>본문</span>
+                  <SlotNote state={editing ? undefined : slots.get('body')} />
+                  <span className="issue-detail-head-spacer" />
+                  {editing ? null : <button type="button" className="issue-link-btn" data-issue-body-edit="" disabled={!writable || !bodyReady || bodyLock !== null} title={blocked ?? bodyLock ?? (bodyReady ? undefined : '본문을 불러오는 중…')} onClick={openEditor}>편집</button>}
+                </div>
+                {bodyLock === null || editing ? null : <div className="issue-body-lock" data-issue-body-lock="">{bodyLock}</div>}
+                {editing && item.bodySaveNote !== undefined ? <div className="issue-body-lock" data-issue-body-save-note="">{item.bodySaveNote}</div> : null}
+                {editing ? (
+                  <MarkdownEditor key={detail.uid ?? ''} initial={item.body ?? ''} keyPattern={keyPattern} saving={bodySaving} error={bodyError ?? bodyNote ?? (slots.get('body')?.state === 'waiting' ? '대기 — 앞 변경을 출처가 확인한 뒤 저장합니다' : null)} draftRef={bodyDraft} onSave={(text) => void saveBody(text)} onCancel={() => { setEditing(false); setBodyError(null); setBodyNote(null) }} />
+                ) : (
+                  <div
+                    className="issue-body-view"
+                    onClick={(event) => {
+                      if (!writable || !bodyReady || bodyLock !== null || (event.target instanceof Element && event.target.closest('a, input, button'))) return
+                      if ((window.getSelection()?.toString() ?? '') !== '') return
+                      openEditor()
+                    }}
+                  >
+                    {(item.body ?? '').trim().length === 0
+                      ? <div className="md-empty">{base === null ? (phase.state === 'error' ? '본문을 받지 못했습니다 — 위의 「다시 시도」' : '본문을 불러오는 중…') : '본문이 없습니다 — 눌러서 쓰기'}</div>
+                      : <MarkdownView source={item.body ?? ''} keyPattern={keyPattern} onOpenKey={openKey} onToggleCheck={writable && bodyReady && !detail.holding ? toggleCheck : undefined} checkReason={detail.holding ? CHECK_HOLD : undefined} />}
+                  </div>
+                )}
+              </section>
+
+              <Children detail={detail} item={item} onOpen={open} onCreateChild={onCreateChild} />
+              <Activity detail={detail} statuses={statuses ?? []} sourceName={sourceName} now={now} keyPattern={keyPattern} onOpenKey={openKey} />
+            </div>
+
+            <div className="issue-detail-side" data-detail-side="">
+              <div className="issue-fields" data-issue-fields="">
+                <DetailSideRow label="상태" field="status" slot={slots.get('status')}>
+                  <span className="issue-status-anchor" data-detail-menu="">
+                    <button
+                      type="button"
+                      className={`issue-status-btn${writable ? '' : ' is-blocked'}${item.category === 'done' && item.resolution === 'cancelled' ? ' is-cancel' : ''}`}
+                      data-issue-status={item.statusKey}
+                      data-issue-resolution={item.resolution ?? ''}
+                      title={blocked ?? undefined}
+                      aria-disabled={writable ? undefined : true}
+                      aria-expanded={menu === 'status'}
+                      onClick={() => {
+                        if (!writable) return
+                        if (menu === 'status') { setMenu(null); return }
+                        setMenu('status')
+                        void detail.loadTransitions()
+                      }}
+                    >
+                      <StatusCircle category={item.category} fill={statusFill({ statuses: statuses ?? [], statusKey: item.statusKey })} />
+                      <span>{statusText({ status, item })}</span>
+                      <span className="tasks-caret" aria-hidden>▾</span>
+                    </button>
+                    {menu === 'status' ? <StatusMenu detail={detail} statuses={statuses ?? []} item={item} onPick={pickStatus} /> : null}
+                    {confirm === null ? null : (
+                      <div className="issue-confirm" data-issue-confirm="" role="dialog" aria-label="되돌리기 확인">
+                        <div className="issue-confirm-text">{statusText({ status, item })} → {confirm.label} 로 되돌릴까요?</div>
+                        <div className="issue-confirm-actions">
+                          <button type="button" className="issue-btn" data-confirm-cancel="" onClick={() => setConfirm(null)}>취소</button>
+                          <button type="button" className="issue-btn is-primary" data-confirm-ok="" onClick={() => applyStatus(confirm)}>되돌리기</button>
+                        </div>
+                      </div>
+                    )}
+                  </span>
+                </DetailSideRow>
+                <KindField detail={detail} item={item} menu={menu} setMenu={setMenu} writable={writable} />
+                <ParentField detail={detail} item={item} menu={menu} setMenu={setMenu} writable={writable} onOpen={open} />
+                <Fields detail={detail} item={item} now={now} menu={menu} setMenu={setMenu} writable={writable} saveFields={saveFields} />
+                <BlockedRow item={item} onOpen={open} />
+              </div>
+              {work === undefined ? null : (
+                <section className="issue-section issue-side-work" data-issue-work="">
+                  <div className="issue-section-head"><span>작업</span><span className="issue-detail-head-spacer" /><WorkButtons trees={trees} actions={work} /></div>
+                  <WorkRunSection trees={trees} itemKey={item.key} now={now} actions={work} />
+                  <RemoteLinksSection item={item} trees={trees} now={now} />
+                </section>
+              )}
+              <Relations detail={detail} item={item} spaceOf={spaceOf} onOpen={open} />
+            </div>
+          </div>
         </div>
       </div>
       {/* 삭제 확인(LIFE-862 C11ⓑ) — 상세 패널 밖(body)에 띄운다. 확인 키는 이 작업의 키 그대로 보낸다(저장소가 다시 견준다). */}
@@ -518,9 +632,9 @@ function StatusMenu({ detail, statuses, item, onPick }: { detail: TaskDetailMode
   )
 }
 
-/** 제목 칸 — 포커스 = 편집 시작(편집 기준을 잡는다), blur = 저장 뒤 기준을 놓는다(R3-A). 상세를 받기 전에는 읽기 전용(R3-E). */
 /**
- * 제목 — 쓸 수 없는 동안(앞 쓰기 확인 중·상세를 받는 중 등)은 입력 자체가 잠긴다(readOnly + 입력 무시 — 화면에만 남는 제목 없음, 수정 5).
+ * 제목 — 막힌 동안(상세를 받는 중·다시 받는 중·연결 끊김·미확인 — `blocked`)은 입력 자체가 잠긴다(readOnly + 입력 무시 — 화면에만 남는 제목 없음, 수정 5).
+ * 앞 쓰기 확인 중은 잠그지 않는다 — 저장(blur)은 hook 이 줄에 세운다(CORR-18 C5 S8).
  * 편집 기준은 **처음 고칠 때**의 base 로 잡는다(포커스가 아니다 — 잠긴 동안 포커스한 칸이 풀린 뒤 옛 판으로 저장하지 않게).
  */
 function TitleField({ item, writable, blocked, onSave, onHold, onDone }: { item: WorkItem; writable: boolean; blocked: string | null; onSave: (title: string) => Promise<unknown>; onHold: () => void; onDone: () => void }): React.JSX.Element {
@@ -572,6 +686,8 @@ function TitleField({ item, writable, blocked, onSave, onHold, onDone }: { item:
   )
 }
 
+type SaveFieldsInput = { fields: WorkFieldPatch; label: string; optimistic: (value: WorkItem) => WorkItem; undoFields: WorkFieldPatch; basis?: EditSlot; slot?: WriteSlot }
+
 function Fields({ detail, item, now, menu, setMenu, writable, saveFields }: {
   detail: TaskDetailModel
   item: WorkItem
@@ -579,7 +695,7 @@ function Fields({ detail, item, now, menu, setMenu, writable, saveFields }: {
   menu: Menu
   setMenu: (menu: Menu) => void
   writable: boolean
-  saveFields: (input: { fields: WorkFieldPatch; label: string; optimistic: (value: WorkItem) => WorkItem; undoFields: WorkFieldPatch; basis?: EditSlot }) => Promise<unknown>
+  saveFields: (input: SaveFieldsInput) => Promise<unknown>
 }): React.JSX.Element {
   const placement = detail.caps?.placement ?? { state: 'on' as const }
   const tone = dueTone({ dueAt: item.dueAt, now })
@@ -595,9 +711,9 @@ function Fields({ detail, item, now, menu, setMenu, writable, saveFields }: {
     })
   }
   return (
-    <div className="issue-fields" data-issue-fields="">
-      <span className="issue-field-label">우선순위</span>
-      <span className="issue-field-value issue-status-anchor" data-detail-menu="">
+    <>
+      <DetailSideRow label="우선순위" field="priority" slot={detail.slots.get('priority')}>
+      <span className="issue-status-anchor" data-detail-menu="">
         <button type="button" className="issue-field-btn" data-field="priority" disabled={!writable} title={detail.blocked ?? undefined} onClick={() => setMenu(menu === 'priority' ? null : 'priority')}>
           {item.priority === null ? <span className="issue-muted">없음</span> : <><span className={`tasks-prio prio-${item.priority}`}>{PRIORITY_GLYPH[item.priority] ?? '–'}</span> {PRIORITY_LABEL[item.priority]}</>}
         </button>
@@ -614,7 +730,7 @@ function Fields({ detail, item, now, menu, setMenu, writable, saveFields }: {
                   setMenu(null)
                   if (priority === item.priority) return
                   const before = item.priority
-                  void saveFields({ fields: { priority }, label: `${item.key} 우선순위 → ${priority === null ? '없음' : PRIORITY_LABEL[priority]}`, optimistic: (value) => ({ ...value, priority }), undoFields: { priority: before } })
+                  void saveFields({ fields: { priority }, label: `${item.key} 우선순위 → ${priority === null ? '없음' : PRIORITY_LABEL[priority]}`, optimistic: (value) => ({ ...value, priority }), undoFields: { priority: before }, slot: 'priority' })
                 }}
               >
                 <span className={`tasks-prio${priority === null ? '' : ` prio-${priority}`}`}>{priority === null ? '' : PRIORITY_GLYPH[priority] ?? '–'}</span>
@@ -624,8 +740,8 @@ function Fields({ detail, item, now, menu, setMenu, writable, saveFields }: {
           </div>
         ) : null}
       </span>
-      <span className="issue-field-label">마감</span>
-      <span className="issue-field-value">
+      </DetailSideRow>
+      <DetailSideRow label="마감" field="due" slot={detail.slots.get('due')}>
         <input
           type="date"
           className={`issue-due${tone === 'over' || tone === 'soon' ? ` due-${tone}` : ''}`}
@@ -637,10 +753,10 @@ function Fields({ detail, item, now, menu, setMenu, writable, saveFields }: {
             const dueAt = dueFromInput(event.target.value)
             if (dueAt === undefined || dueInputValue(dueAt) === dueInputValue(item.dueAt)) return
             const before = item.dueAt
-            void saveFields({ fields: { dueAt }, label: `${item.key} 마감 → ${dueAt === null ? '없음' : event.target.value}`, optimistic: (value) => ({ ...value, dueAt }), undoFields: { dueAt: before } })
+            void saveFields({ fields: { dueAt }, label: `${item.key} 마감 → ${dueAt === null ? '없음' : event.target.value}`, optimistic: (value) => ({ ...value, dueAt }), undoFields: { dueAt: before }, slot: 'due' })
           }}
         />
-      </span>
+      </DetailSideRow>
       {done === null ? null : (
         <>
           <span className="issue-field-label">완료</span>
@@ -654,9 +770,8 @@ function Fields({ detail, item, now, menu, setMenu, writable, saveFields }: {
         </>
       )}
       {placement.state === 'hidden' ? null : (
-        <>
-          <span className="issue-field-label">배치</span>
-          <span className={`issue-field-value issue-segment${placement.state === 'disabled' ? ' is-disabled' : ''}`} data-field="placement" title={placement.state === 'disabled' ? placement.reason : detail.blocked ?? undefined}>
+        <DetailSideRow label="배치" field="placement" slot={detail.slots.get('placement')}>
+          <span className={`issue-segment${placement.state === 'disabled' ? ' is-disabled' : ''}`} data-field="placement" title={placement.state === 'disabled' ? placement.reason : detail.blocked ?? undefined}>
             {(['board', 'backlog'] as const).map((value) => (
               <button
                 key={value}
@@ -670,13 +785,203 @@ function Fields({ detail, item, now, menu, setMenu, writable, saveFields }: {
               </button>
             ))}
           </span>
-        </>
+        </DetailSideRow>
       )}
-    </div>
+    </>
   )
 }
 
-function Relations({ detail, item, spaceOf }: { detail: TaskDetailModel; item: WorkItem; spaceOf: (spaceKey: string) => { name: string; color: string | null; index: number } | null }): React.JSX.Element | null {
+/**
+ * 부모 칸(CORR-18 C1·C3·G5) — 값(키 + 제목, 누르면 그 작업으로) + 「바꾸기」(피커). 능력 `parentChange` 가 숨김이면 값만, 흐림이면 흐린 단추 + 이유(쓰기 0).
+ * 고르면 `setParent` 1건(지금 부모를 다시 고르면 0) — 성공하면 되돌리기 토스트, 거절은 이 칸에 사유(낙관 값은 hook 이 되돌린다), 충돌은 배너.
+ */
+function ParentField({ detail, item, menu, setMenu, writable, onOpen }: { detail: TaskDetailModel; item: WorkItem; menu: Menu; setMenu: (menu: Menu) => void; writable: boolean; onOpen: (itemId: string) => void }): React.JSX.Element {
+  const capability = detail.caps?.parentChange ?? { state: 'on' as const }
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => { setError(null) }, [detail.uid])
+  const items = detail.spaceData?.items ?? []
+  const known = (id: string): { key: string; title: string } | null => {
+    const chain = detail.parents.find((parent) => parent.id === id)
+    if (chain !== undefined) return chain
+    const listed = items.find((entry) => entry.id === id)
+    return listed === undefined ? null : { key: listed.key, title: listed.title }
+  }
+  const parent = item.parentId === null ? null : known(item.parentId)
+  const candidates = parentCandidates({ item, items })
+  const reason = capability.state === 'disabled' ? capability.reason : null
+
+  const pick = (parentId: string | null): void => {
+    setMenu(null)
+    if (parentId === item.parentId) return
+    const before = item.parentId
+    const target = parentId === null ? null : known(parentId)
+    const beforeRef = before === null ? null : known(before)
+    setError(null)
+    void (async () => {
+      const final = await detail.finalOf(await detail.write({
+        call: { op: 'setParent', itemId: item.id, spaceKey: item.spaceKey, parentId, ifVersion: detail.versionOf(detail.base) },
+        optimistic: (value) => ({ ...value, parentId }),
+        label: `${item.key} 부모 → ${target === null ? '없음' : target.key}`,
+        undo: (now) => ({ call: { op: 'setParent', itemId: item.id, spaceKey: item.spaceKey, parentId: before, ifVersion: detail.versionOf(now) }, optimistic: (value) => ({ ...value, parentId: before }), label: null, undo: null, slot: 'parent' }),
+        quiet: true,
+        slot: 'parent',
+      }))
+      if (final.kind === 'failed' && final.error.kind !== 'conflict') setError(`부모를 바꾸지 못했습니다 — ${final.error.message}${beforeRef === null ? '' : ` (그대로 ${beforeRef.key})`}`)
+      else if (final.kind === 'ok') setError(null)
+    })()
+  }
+
+  return (
+    <DetailSideRow label="부모" field="parent" slot={detail.slots.get('parent')}>
+      <span className="issue-status-anchor issue-parent-field" data-detail-menu="" data-issue-parent-field={item.parentId ?? ''}>
+        {item.parentId === null ? <span className="issue-muted" data-parent-value="none">없음</span> : (
+          <button type="button" className="issue-field-btn issue-parent-value" data-parent-value={parent?.key ?? item.parentId} title={parent?.title} onClick={() => { if (item.parentId !== null) onOpen(item.parentId) }}>
+            <span className="issue-parent-value-title">{parent?.title ?? '(받아 두지 않은 작업)'}</span>
+            <span className="issue-row-key">{parent?.key ?? ''}</span>
+          </button>
+        )}
+        {capability.state === 'hidden' ? null : (
+          <button
+            type="button"
+            className={`issue-link-btn${reason === null ? '' : ' is-disabled'}`}
+            data-parent-change=""
+            aria-disabled={reason !== null || !writable ? true : undefined}
+            aria-expanded={menu === 'parent'}
+            title={reason ?? detail.blocked ?? '부모 고르기'}
+            onClick={() => {
+              if (reason !== null || !writable) return
+              setMenu(menu === 'parent' ? null : 'parent')
+            }}
+          >
+            바꾸기
+          </button>
+        )}
+        {menu === 'parent' ? (
+          <WorkParentPicker
+            item={item}
+            candidates={candidates}
+            emptyReason={detail.spaceData === null ? `이 스페이스(${item.spaceKey})의 작업을 받아 두지 않아 후보가 없습니다 — 작업 페이지에서 그 스페이스를 열면 후보가 생깁니다` : emptyReason({ kind: item.kind, kinds: detail.spaceData.kinds })}
+            onPick={pick}
+            onClose={() => setMenu(null)}
+          />
+        ) : null}
+      </span>
+      {reason === null ? null : <span className="issue-muted issue-reason" data-parent-reason="">{reason}</span>}
+      {error === null ? null : <span className="issue-inline-error" data-parent-error="" role="status">{error}</span>}
+    </DetailSideRow>
+  )
+}
+
+/**
+ * 종류 칸(CORR-19 C10·C11) — 값 + 「바꾸기」(스페이스 종류 목록). 능력 `kindChange` 가 숨김이면 값만, 흐림이면 흐린 단추 + 이유(쓰기 0).
+ * 규칙에 걸리는 후보는 흐리고 이유(`kind-change-model.ts` — 편의, 출처가 권위). 고르면 `changeKind` 1건(지금 종류 = 0) —
+ * 성공하면 되돌리기 토스트, 거절은 이 칸에 사유(낙관 값은 hook 이 되돌린다), 충돌은 배너. 쓰기는 줄 서기 칸 `kind`.
+ */
+function KindField({ detail, item, menu, setMenu, writable }: { detail: TaskDetailModel; item: WorkItem; menu: Menu; setMenu: (menu: Menu) => void; writable: boolean }): React.JSX.Element {
+  const capability = detail.caps?.kindChange ?? { state: 'on' as const }
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => { setError(null) }, [detail.uid])
+  const reason = capability.state === 'disabled' ? capability.reason : null
+  const kinds = detail.kinds ?? detail.spaceData?.kinds ?? []
+  // 부모 종류 — 받아 둔 목록에 있으면 그것, 없으면 부모 경로(단건으로 읽은 사슬)에서. 목록 없이 연 상세도 흐린다(리뷰 r1 D).
+  const listedParent = item.parentId === null ? null : (detail.spaceData?.items ?? []).find((entry) => entry.id === item.parentId) ?? null
+  const chainParent = item.parentId === null ? null : detail.parents.find((entry) => entry.id === item.parentId) ?? null
+  const parentRow = listedParent !== null ? { key: listedParent.key, kindKey: listedParent.kind.key } : chainParent === null ? null : { key: chainParent.key, kindKey: chainParent.kindKey }
+  const options = kindOptions({
+    item,
+    kinds,
+    parent: parentRow,
+    children: detail.children.state === 'ready' ? detail.children.value : null,
+  })
+
+  const pick = (option: KindOption): void => {
+    if (option.blocked !== null) return
+    setMenu(null)
+    if (option.current) return
+    const before = item.kind
+    const next = option.kind
+    setError(null)
+    void (async () => {
+      const final = await detail.finalOf(await detail.write({
+        call: kindChangeCall({ item, kindKey: next.key, ifVersion: detail.versionOf(detail.base) }),
+        optimistic: (value) => ({ ...value, kind: next }),
+        label: `${item.key} 종류 → ${next.label}`,
+        undo: (now) => ({ call: kindChangeCall({ item, kindKey: before.key, ifVersion: detail.versionOf(now) }), optimistic: (value) => ({ ...value, kind: before }), label: null, undo: null, slot: 'kind' }),
+        quiet: true,
+        slot: 'kind',
+      }))
+      if (final.kind === 'failed' && final.error.kind !== 'conflict') setError(`종류를 바꾸지 못했습니다 — ${final.error.message} (그대로 ${before.label})`)
+      else if (final.kind === 'ok') setError(null)
+    })()
+  }
+
+  return (
+    <DetailSideRow label="종류" field="kind" slot={detail.slots.get('kind')}>
+      <span className="issue-status-anchor issue-kind-field" data-detail-menu="">
+        <span className="issue-kind-value" data-issue-kind={item.kind.key}><KindIcon kind={item.kind} /> {item.kind.label}</span>
+        {capability.state === 'hidden' ? null : (
+          <button
+            type="button"
+            className={`issue-link-btn${reason === null ? '' : ' is-disabled'}`}
+            data-kind-change=""
+            aria-disabled={reason !== null || !writable ? true : undefined}
+            aria-expanded={menu === 'kind'}
+            title={reason ?? detail.blocked ?? '종류 고르기'}
+            onClick={() => {
+              if (reason !== null || !writable) return
+              setMenu(menu === 'kind' ? null : 'kind')
+            }}
+          >
+            바꾸기
+          </button>
+        )}
+        {menu === 'kind' ? (
+          <div className="tasks-menu issue-kind-menu" data-kind-menu={item.key} data-detail-menu="" role="menu" aria-label={`${item.key} 종류 고르기`}>
+            {options.length === 0 ? <div className="tasks-menu-note" data-kind-empty="">이 스페이스의 종류 목록을 아직 받지 못했습니다</div> : null}
+            {options.map((option) => (
+              <button
+                key={option.kind.key}
+                type="button"
+                role="menuitem"
+                className={`tasks-menu-row${option.current ? ' is-on' : ''}${option.blocked === null ? '' : ' is-blocked'}`}
+                data-kind-option={option.kind.key}
+                aria-disabled={option.blocked === null ? undefined : true}
+                title={option.blocked ?? undefined}
+                onClick={() => pick(option)}
+              >
+                <KindIcon kind={option.kind} />
+                <span className="tasks-menu-name">{option.kind.label}</span>
+                {option.current ? <span className="issue-muted" data-kind-current="">지금</span> : null}
+                {option.blocked === null ? null : <span className="issue-status-blocked-reason" data-kind-blocked="">{option.blocked}</span>}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </span>
+      {reason === null ? null : <span className="issue-muted issue-reason" data-kind-reason="">{reason}</span>}
+      {error === null ? null : <span className="issue-inline-error" data-kind-error="" role="status">{error}</span>}
+    </DetailSideRow>
+  )
+}
+
+/** 막힘 칸 — 열린(완료 아닌) 「막힘」 연결 수와 키. 연결을 아직 받지 않았으면 —. */
+function BlockedRow({ item, onOpen }: { item: WorkItem; onOpen: (itemId: string) => void }): React.JSX.Element {
+  const open = item.relations === null ? null : item.relations.filter((relation) => relation.kind === 'is_blocked_by' && relation.other.category !== 'done')
+  return (
+    <DetailSideRow label="막힘" field="blocked">
+      {open === null ? <span className="issue-muted">—</span> : open.length === 0 ? <span className="issue-muted" data-blocked-count="0">없음</span> : (
+        <span className="issue-blocked-value" data-blocked-count={open.length}>
+          <span className="issue-blocked-count">{open.length}</span>
+          {open.map((relation) => (
+            <button key={relation.id} type="button" className="issue-field-btn issue-row-key" data-blocked-key={relation.other.key} title={relation.other.title} onClick={() => onOpen(relation.other.id)}>{relation.other.key}</button>
+          ))}
+        </span>
+      )}
+    </DetailSideRow>
+  )
+}
+
+function Relations({ detail, item, spaceOf, onOpen }: { detail: TaskDetailModel; item: WorkItem; spaceOf: (spaceKey: string) => { name: string; color: string | null; index: number } | null; onOpen: (itemId: string) => void }): React.JSX.Element | null {
   const capability = detail.caps?.relations ?? { state: 'on' as const }
   const [form, setForm] = useState(false)
   const [kind, setKind] = useState<WorkRelationKind>('relates_to')
@@ -720,13 +1025,14 @@ function Relations({ detail, item, spaceOf }: { detail: TaskDetailModel; item: W
       return
     }
     if (final.kind === 'failed') setError(final.error.message)
+    else if (final.kind === 'dropped') setError(final.message)
     else if (final.kind === 'busy') setError('앞 변경을 출처가 확인하는 중입니다.')
     else if (final.kind === 'stale') setError(NOT_READY)
   }
 
   return (
     <section className={`issue-section${capability.state === 'disabled' ? ' is-disabled' : ''}`} data-issue-links="" title={capability.state === 'disabled' ? capability.reason : undefined}>
-      <div className="issue-section-head"><span>연결</span></div>
+      <div className="issue-section-head"><span>연결</span><SlotNote state={detail.slots.get('relation')} /></div>
       {capability.state === 'disabled' ? <div className="issue-muted issue-reason">{capability.reason}</div> : null}
       {groups.map((group) => (
         <div key={group.kind} className="issue-link-group" data-link-group={group.kind}>
@@ -737,7 +1043,7 @@ function Relations({ detail, item, spaceOf }: { detail: TaskDetailModel; item: W
             return (
               <div key={relation.id} className={`issue-link-row${resolved ? ' is-resolved' : ''}`} data-link-row={relation.other.key}>
                 <StatusCircle category={relation.other.category} fill={0.5} />
-                <button type="button" className="issue-link-open" onClick={() => detail.openItem(relation.other.id)} title={relation.other.statusLabel}>
+                <button type="button" className="issue-link-open" onClick={() => onOpen(relation.other.id)} title={relation.other.statusLabel}>
                   <span className="issue-row-key">{relation.other.key}</span>
                   <span className="issue-row-title">{relation.other.title}</span>
                 </button>
@@ -781,14 +1087,19 @@ function Relations({ detail, item, spaceOf }: { detail: TaskDetailModel; item: W
   )
 }
 
-function Children({ detail, item }: { detail: TaskDetailModel; item: WorkItem }): React.JSX.Element | null {
+function Children({ detail, item, onOpen, onCreateChild }: { detail: TaskDetailModel; item: WorkItem; onOpen: (itemId: string) => void; onCreateChild?: (input: { parentId: string; kindKey: string }) => void }): React.JSX.Element | null {
   const [adding, setAdding] = useState(false)
+  const childKinds = item.kind.childKinds
+  /** 자식 추가의 종류(C11) — 받는 종류가 둘 이상이면 고른다, 기본 첫 종류. 고른 종류가 목록에 없으면(종류 정의가 바뀜) 첫 종류. */
+  const [picked, setPicked] = useState<string | null>(null)
+  const kindKey = picked !== null && childKinds.includes(picked) ? picked : childKinds[0]
+  const kindLabel = (key: string): string => detail.spaceData?.kinds.find((kind) => kind.key === key)?.label ?? key
   const [title, setTitle] = useState('')
   const titleRef = useRef(title)
   titleRef.current = title
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
-  useEffect(() => { setAdding(false); setTitle(''); setError(null); setSending(false) }, [detail.uid])
+  useEffect(() => { setAdding(false); setTitle(''); setError(null); setSending(false); setPicked(null) }, [detail.uid])
   useEffect(() => { setSending(false) }, [detail.session])
   const children = detail.children
   const canAdd = item.kind.childKinds.length > 0
@@ -798,7 +1109,6 @@ function Children({ detail, item }: { detail: TaskDetailModel; item: WorkItem })
 
   const submit = async (): Promise<void> => {
     const value = title.trim()
-    const kindKey = item.kind.childKinds[0]
     if (value.length === 0 || kindKey === undefined) return
     setSending(true)
     setError(null)
@@ -812,6 +1122,7 @@ function Children({ detail, item }: { detail: TaskDetailModel; item: WorkItem })
       return
     }
     if (final.kind === 'failed') setError(final.error.message)
+    else if (final.kind === 'dropped') setError(final.message)
     else if (final.kind === 'busy') setError('앞 변경을 출처가 확인하는 중입니다.')
     else if (final.kind === 'stale') setError(NOT_READY)
   }
@@ -821,10 +1132,16 @@ function Children({ detail, item }: { detail: TaskDetailModel; item: WorkItem })
       <div className="issue-section-head">
         <span>자식</span>
         {children.state === 'ready' ? <span className="issue-count" data-children-count="">{done}/{rows.length}</span> : null}
+        <SlotNote state={detail.slots.get('child')} />
+        <span className="issue-detail-head-spacer" />
+        {/* 이 작업의 자식으로 만들기(C12) — 만들기 창을 부모·첫 자식 종류로 채워 연다. */}
+        {!canAdd || onCreateChild === undefined || kindKey === undefined ? null : (
+          <button type="button" className="issue-link-btn" data-child-create="" title="만들기 창에서 이 작업의 자식으로 만듭니다" onClick={() => onCreateChild({ parentId: item.id, kindKey: childKinds[0] ?? kindKey })}>이 작업의 자식으로 만들기</button>
+        )}
       </div>
       {children.state === 'error' ? <div className="issue-inline-error">자식을 불러오지 못했습니다 — {children.message}</div> : null}
       {rows.map((child) => (
-        <button key={child.id} type="button" className="issue-child-row" data-child-row={child.key} onClick={() => detail.openItem(child.id)}>
+        <button key={child.id} type="button" className="issue-child-row" data-child-row={child.key} onClick={() => onOpen(child.id)}>
           <StatusCircle category={child.category} fill={0.5} />
           <span className="issue-row-key">{child.key}</span>
           <span className="issue-row-title">{child.title}</span>
@@ -832,6 +1149,13 @@ function Children({ detail, item }: { detail: TaskDetailModel; item: WorkItem })
       ))}
       {!canAdd ? null : adding ? (
         <div className="issue-child-form" data-child-form="">
+          {childKinds.length > 1 ? (
+            <div className="issue-segment" role="radiogroup" aria-label="자식 종류" data-child-kinds="">
+              {childKinds.map((key) => (
+                <button key={key} type="button" role="radio" aria-checked={kindKey === key} className={kindKey === key ? 'is-on' : ''} data-child-kind={key} onClick={() => setPicked(key)}>{kindLabel(key)}</button>
+              ))}
+            </div>
+          ) : null}
           <input
             className="issue-inline-input"
             data-child-title=""
@@ -854,12 +1178,14 @@ function Children({ detail, item }: { detail: TaskDetailModel; item: WorkItem })
   )
 }
 
-function Activity({ detail, statuses, sourceName, now, keyPattern }: { detail: TaskDetailModel; statuses: WorkStatus[]; sourceName: string; now: number; keyPattern: string | null }): React.JSX.Element {
+function Activity({ detail, statuses, sourceName, now, keyPattern, onOpenKey }: { detail: TaskDetailModel; statuses: WorkStatus[]; sourceName: string; now: number; keyPattern: string | null; onOpenKey: (key: string) => void }): React.JSX.Element {
   const [filter, setFilter] = useState<ActivityFilter>('all')
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
-  useEffect(() => { setDraft(''); setError(null); setSending(false) }, [detail.uid])
+  /** 코멘트 행의 수정·삭제 문구(CORR-20) — 코멘트 id 별. 행이 사라져도(이미 지워진 코멘트 — D9) 활동 머리에 남긴다. */
+  const [notes, setNotes] = useState<ReadonlyMap<string, string>>(new Map())
+  useEffect(() => { setDraft(''); setError(null); setSending(false); setNotes(new Map()) }, [detail.uid])
   useEffect(() => { setSending(false) }, [detail.session])
   const history = detail.history.state === 'ready' ? detail.history.value : []
   const comments = detail.comments.state === 'ready' ? detail.comments.value : []
@@ -867,7 +1193,16 @@ function Activity({ detail, statuses, sourceName, now, keyPattern }: { detail: T
   const counts = activityCounts(rows)
   const shown = rows.filter((row) => passesActivity({ row, filter }))
   const gate = detail.commentsGate
+  const editGate = detail.commentEditGate
   const item = detail.item
+  const noteOf = (commentId: string) => (message: string | null): void => setNotes((current) => {
+    const next = new Map(current)
+    if (message === null) next.delete(commentId)
+    else next.set(commentId, message)
+    return next
+  })
+  // 사라짐은 목록을 읽었을 때만 판정한다 — 읽는 중·실패면 빈 목록이라 남은 메모가 전부 사라진 것처럼 보인다.
+  const gone = detail.comments.state === 'ready' ? [...notes].filter(([id]) => !comments.some((comment) => comment.id === id)) : []
 
   const submit = async (): Promise<void> => {
     if (item === null || draft.trim().length === 0) return
@@ -885,13 +1220,14 @@ function Activity({ detail, statuses, sourceName, now, keyPattern }: { detail: T
       return
     }
     if (final.kind === 'failed') setError(`남기지 못했습니다 — ${final.error.message}`)
+    else if (final.kind === 'dropped') setError(`남기지 않았습니다 — ${final.message}`)
     else if (final.kind === 'busy') setError('앞 변경을 출처가 확인하는 중입니다.')
     else if (final.kind === 'stale') setError(NOT_READY)
   }
 
   return (
     <section className="issue-section issue-activity" data-issue-activity="">
-      <div className="issue-section-head"><span>활동</span></div>
+      <div className="issue-section-head"><span>활동</span><SlotNote state={detail.slots.get('comment')} /></div>
       <div className="issue-segment issue-activity-filters" role="tablist">
         {ACTIVITY_FILTERS.map((entry) => (
           <button key={entry} type="button" role="tab" aria-selected={filter === entry} className={filter === entry ? 'is-on' : ''} data-activity-filter={entry} onClick={() => setFilter(entry)}>
@@ -917,6 +1253,8 @@ function Activity({ detail, statuses, sourceName, now, keyPattern }: { detail: T
       ) : gate.state === 'off' && gate.reason !== null ? (
         <div className="issue-muted issue-reason" data-comment-off="">{gate.reason}</div>
       ) : null}
+      {gate === null && editGate !== null && editGate.state === 'off' && editGate.reason !== null && comments.length > 0 ? <div className="issue-muted issue-reason" data-comment-edit-off="">{editGate.reason}</div> : null}
+      {gone.map(([id, message]) => <div key={id} className="issue-inline-error" data-comment-gone={id} role="status">{message}</div>)}
       {shown.length === 0 && (filter === 'agent' || filter === 'run') ? <div className="issue-muted issue-empty" data-activity-empty={filter}>아직 없습니다 — 작업을 시작하거나 worktree 가 연결되면 채워집니다.</div> : null}
       {shown.length === 0 && (filter === 'all' || filter === 'change' || filter === 'comment') ? <div className="issue-muted issue-empty">아직 활동이 없습니다.</div> : null}
       <ol className="issue-activity-list">
@@ -924,12 +1262,106 @@ function Activity({ detail, statuses, sourceName, now, keyPattern }: { detail: T
           <li key={row.id} className={`issue-activity-row is-${row.kind}`} data-activity-row={row.kind} data-activity-origin={row.kind === 'change' ? row.origin : row.kind === 'comment' ? 'comment' : 'corral'}>
             <div className="issue-activity-meta"><span className="issue-activity-who">{row.who}</span> · <span title={new Date(row.at).toLocaleString()}>{relativeTime({ at: row.at, now })}</span></div>
             {row.kind === 'comment'
-              ? <div className="issue-activity-comment"><MarkdownView source={row.body} keyPattern={keyPattern} onOpenKey={(key) => void detail.openKey(key)} /></div>
+              ? <CommentBody detail={detail} row={row} keyPattern={keyPattern} onOpenKey={onOpenKey} note={notes.get(row.commentId) ?? null} setNote={noteOf(row.commentId)} />
               : <div className="issue-activity-text">{row.text}</div>}
             {(row.kind === 'agent' || row.kind === 'run') && row.quote !== null ? <div className="issue-activity-quote" data-activity-quote="">{row.quote}</div> : null}
           </li>
         ))}
       </ol>
     </section>
+  )
+}
+
+/** 코멘트 쓰기 결과 → 그 행의 문구. 성공·떠남은 문구 없음. */
+function commentFailText({ final, verb }: { final: DetailFinal; verb: '저장' | '삭제' }): string | null {
+  switch (final.kind) {
+    case 'failed': return `${verb}하지 못했습니다 — ${final.error.message}`
+    case 'dropped': return `${verb}하지 않았습니다 — ${final.message}`
+    case 'busy': return '앞 변경을 출처가 확인하는 중입니다.'
+    case 'stale': return NOT_READY
+    case 'ok':
+    case 'left':
+      return null
+  }
+}
+
+/**
+ * 코멘트 행 본문 + 수정·삭제(CORR-20). 능력 `commentEdit` — 켜짐이면 단추, 흐림이면 흐린 단추(이유는 title·활동 머리 한 줄), 숨김이면 단추 없음.
+ * - 수정: 행 안 편집기(본문 편집기와 같은 Esc 규칙 — 바뀐 초안이면 첫 Esc 경고). 연 값 그대로면 쓰기 0 으로 닫고, 공백뿐이면 쓰기 0 + 문구.
+ * - 삭제: 행 안 두 단계(「삭제」 → 「삭제 확인 / 취소」, Esc = 취소). 네이티브 대화상자를 쓰지 않는다.
+ * - 쓰기 칸은 코멘트마다(`commentSlot`) — 「저장 중」 인 동안 그 행의 단추는 다시 누를 수 없다(Q8). 「대기」 중 다시 고르면 나중 값이 대신한다(Q4·Q5).
+ */
+function CommentBody({ detail, row, keyPattern, onOpenKey, note, setNote }: {
+  detail: TaskDetailModel
+  row: Extract<ActivityRow, { kind: 'comment' }>
+  keyPattern: string | null
+  onOpenKey: (key: string) => void
+  note: string | null
+  setNote: (message: string | null) => void
+}): React.JSX.Element {
+  /** 편집 중이면 연 때 본문. */
+  const [editing, setEditing] = useState<{ opened: string } | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const draft = useRef('')
+  const confirmRef = useRef<HTMLButtonElement | null>(null)
+  useEffect(() => { if (confirming) confirmRef.current?.focus() }, [confirming])
+  const gate = detail.commentEditGate
+  const item = detail.item
+  const slot = detail.slots.get(commentSlot(row.commentId))
+  const saving = slot?.state === 'saving'
+  const hidden = gate !== null && gate.state === 'off' && gate.reason === null
+  const reason = (gate?.state === 'off' ? gate.reason : null) ?? detail.blocked ?? (saving ? '저장 중…' : null)
+
+  const save = async (text: string): Promise<void> => {
+    if (item === null || editing === null) return
+    if (text.trim().length === 0) { setNote('코멘트 본문이 비었습니다 — 지우려면 「삭제」 를 쓰세요.'); return }
+    if (text === editing.opened) { setEditing(null); setNote(null); return }
+    setNote(null)
+    const final = await detail.finalOf(await detail.write({ call: { op: 'updateComment', itemId: item.id, commentId: row.commentId, body: text }, optimistic: null, label: null, undo: null, quiet: true }))
+    // 떠난 회차·같은 코멘트의 나중 쓰기에 밀림 — 이 결과로는 아무것도 하지 않는다.
+    if (final.kind === 'left') return
+    if (final.kind === 'ok') {
+      // 보낸 값 그대로일 때만 닫는다 — 저장 중 더 고친 초안은 둔다(본문 편집기와 같은 규칙).
+      if (draft.current === text) setEditing(null)
+      else setNote('보낸 내용은 저장했습니다 — 그 뒤 고친 내용은 아직 저장하지 않았습니다.')
+      return
+    }
+    setNote(commentFailText({ final, verb: '저장' }))
+  }
+
+  const remove = async (): Promise<void> => {
+    if (item === null) return
+    setConfirming(false)
+    setNote(null)
+    const final = await detail.finalOf(await detail.write({ call: { op: 'deleteComment', itemId: item.id, commentId: row.commentId }, optimistic: null, label: null, undo: null, quiet: true }))
+    if (final.kind === 'left' || final.kind === 'ok') return
+    setNote(commentFailText({ final, verb: '삭제' }))
+  }
+
+  return (
+    <div className="issue-comment" data-comment-id={row.commentId}>
+      {hidden ? null : (
+        <div className="issue-comment-actions">
+          <SlotNote state={slot} />
+          {editing === null ? <button type="button" className="issue-link-btn" data-comment-edit="" disabled={reason !== null} title={reason ?? undefined} onClick={() => { draft.current = row.body; setEditing({ opened: row.body }); setNote(null) }}>수정</button> : null}
+          {confirming ? null : <button type="button" className="issue-link-btn" data-comment-delete="" disabled={reason !== null} title={reason ?? undefined} onClick={() => { setConfirming(true); setNote(null) }}>삭제</button>}
+        </div>
+      )}
+      {confirming ? (
+        <div className="issue-comment-confirm" data-comment-confirm="" onKeyDown={(event) => { if (event.key === 'Escape' && !imeComposing(event.nativeEvent)) { event.preventDefault(); event.stopPropagation(); setConfirming(false) } }}>
+          <span>이 코멘트를 지울까요? 되돌릴 수 없습니다.</span>
+          <button ref={confirmRef} type="button" className="issue-link-btn is-danger" data-comment-delete-confirm="" disabled={reason !== null} onClick={() => void remove()}>삭제</button>
+          <button type="button" className="issue-link-btn" data-comment-delete-cancel="" onClick={() => setConfirming(false)}>취소</button>
+        </div>
+      ) : null}
+      {editing !== null ? (
+        <MarkdownEditor initial={editing.opened} keyPattern={keyPattern} saving={saving} label="코멘트" draftRef={draft}
+          error={note ?? (slot?.state === 'waiting' ? '대기 — 앞 변경을 출처가 확인한 뒤 저장합니다' : null)}
+          onSave={(text) => void save(text)} onCancel={() => { setEditing(null); setNote(null) }} />
+      ) : (
+        <div className="issue-activity-comment"><MarkdownView source={row.body} keyPattern={keyPattern} onOpenKey={onOpenKey} /></div>
+      )}
+      {note !== null && editing === null ? <div className="issue-inline-error" data-comment-row-error="" role="status">{note}</div> : null}
+    </div>
   )
 }

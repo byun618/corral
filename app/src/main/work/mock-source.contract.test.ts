@@ -28,7 +28,11 @@ workContractSuite({
       },
       workLinkStore: 'on',
       spaceCreate: 'off',
-      archiveDelete: 'off',
+      archiveDelete: 'off', kindChange: 'off',
+      // CORR-33 — 모의 출처는 서버 필터가 막힘(흐림 + 이유).
+      serverFilter: { declared: { bodySearch: 'off', subtreeFilter: 'off' } },
+      // CORR-20 — 코멘트 수정·삭제는 로컬만.
+      commentEdit: 'off',
       sourceRequests: () => calls,
       declared: { cursorPaging: 'on', comments: 'on', history: 'on' },
       // LIFE-635 — 다른 machine 의 링크를 상태에 직접(모의 출처의 판별 규칙 = LA 와 같은 축).

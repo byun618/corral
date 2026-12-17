@@ -266,6 +266,10 @@ describe('C5 본문 편집기', () => {
     const area = el('[data-md-editor] textarea')
     if (!(area instanceof HTMLTextAreaElement)) throw new Error('편집기 없음')
     setValue(area, '첫 줄\n- [ ] 할 일\n\t탭 · 한글 😀  ')
+    // CORR-18 C6 — 바뀐 초안은 Esc 두 번에 버린다(원 기대: 한 번).
+    key(area, { key: 'Escape' })
+    await settle()
+    expect(q('[data-md-editor]')).not.toBeNull()
     key(area, { key: 'Escape' })
     await settle()
     expect(q('[data-md-editor]')).toBeNull()
@@ -490,16 +494,18 @@ describe('C12 같은 잠금', () => {
     click('[data-field="priority"]')
     click('[data-priority-row="high"]')
     await wait(50)
-    expect(q('[data-issue-busy]')).not.toBeNull()
+    // CORR-18 C5 — 확인 중 표시는 그 칸에(원 기대: 머리의 「확인하는 중」 + 상태 칸 막힘). 다른 칸은 막지 않는다.
+    expect(q('[data-side-row="priority"] [data-slot-state="saving"]')).not.toBeNull()
     expect(q('[data-tasks-board] [data-issue-card="CORE-2"].is-locked')).not.toBeNull()
-    expect(el('[data-issue-status]').getAttribute('aria-disabled')).toBe('true')
+    expect(el('[data-issue-status]').getAttribute('aria-disabled')).toBeNull()
     await wait(600)
-    expect(q('[data-issue-busy]')).toBeNull()
+    expect(q('[data-slot-state]')).toBeNull()
     expect(q('[data-tasks-board] [data-issue-card="CORE-2"].is-locked')).toBeNull()
     expect(r.state.items.find((entry) => entry.id === 'm-2')?.priority).toBe('high') // 수정 3 시험 감사: 확인이 끝난 뒤 서버 값
   })
 
-  it('확인 중에 같은 작업을 상세에서 다시 저장 = 요청 0 · 화면은 앞 값 유지', async () => {
+  // CORR-18 C5 S1 — 확인 중의 다른 칸 저장은 줄에 서서 확인 뒤 새 판으로 나간다(원 기대: 요청 0 · 버림).
+  it('확인 중에 같은 작업을 상세에서 다시 저장 = 확인 중 요청 0 · 확인 뒤 줄에서 저장', async () => {
     const r = await rig({ token: 'mock_l602_delay-200' })
     await wait(800)
     await openCard('CORE-2')
@@ -511,16 +517,18 @@ describe('C12 같은 잠금', () => {
     click('[data-placement="backlog"]')
     await wait(50)
     expect(writes(r.calls)).toHaveLength(sent)
-    await wait(700)
-    expect(writes(r.calls)).toEqual([expect.objectContaining({ op: 'updateItem', fields: { priority: 'high' } })])
+    expect(q('[data-side-row="placement"] [data-slot-state="waiting"]')).not.toBeNull()
+    await wait(1200)
+    expect(writes(r.calls)).toEqual([expect.objectContaining({ op: 'updateItem', fields: { priority: 'high' } }), expect.objectContaining({ op: 'setPlacement', placement: 'backlog' })])
     expect(el('[data-field="priority"]').textContent).toContain('높음')
-    expect(q('[data-placement="board"].is-on')).not.toBeNull()
-    // 수정 3 시험 감사: 막힌 두 번째 저장은 서버에도 없다.
+    expect(q('[data-placement="backlog"].is-on')).not.toBeNull()
     expect(r.state.items.find((entry) => entry.id === 'm-2')?.priority).toBe('high')
-    expect(r.state.items.find((entry) => entry.id === 'm-2')?.placement).toBe('board')
+    expect(r.state.items.find((entry) => entry.id === 'm-2')?.placement).toBe('backlog')
+    expect(q('[data-issue-conflict]')).toBeNull()
   })
 
-  it('반대 — 보드에서 끈 쓰기를 확인하는 동안 상세가 막히고, 확인 뒤 새 상태를 그린다', async () => {
+  // CORR-18 C5 S6 — 보드 쓰기 확인 중 상세는 막히지 않고 고른 값은 줄에 선다(원 기대: 상태 칸 막힘·메뉴 안 열림·요청 1).
+  it('반대 — 보드에서 끈 쓰기를 확인하는 동안 상세 저장은 줄에 서고, 확인 뒤 새 상태를 그리고 저장한다', async () => {
     const r = await rig({ token: 'mock_l602_delay-200' })
     await wait(800)
     await openCard('CORE-2')
@@ -538,13 +546,17 @@ describe('C12 같은 잠금', () => {
     mouse(document, 'mouseup', 52, 502)
     await wait(50)
     expect(writes(r.calls)).toEqual([expect.objectContaining({ op: 'changeStatus', statusKey: 'core-doing' })])
-    expect(el('[data-issue-status]').getAttribute('aria-disabled')).toBe('true')
-    expect(q('[data-issue-busy]')).not.toBeNull()
+    expect(el('[data-issue-status]').getAttribute('aria-disabled')).toBeNull()
     click('[data-field="priority"]')
-    expect(q('[data-tasks-menu="priority-field"]')).toBeNull()
-    await wait(1200)
+    expect(q('[data-tasks-menu="priority-field"]')).not.toBeNull()
+    click('[data-priority-row="high"]')
+    await wait(50)
     expect(writes(r.calls)).toHaveLength(1)
-    expect(q('[data-issue-busy]')).toBeNull()
+    expect(q('[data-side-row="priority"] [data-slot-state="waiting"]')).not.toBeNull()
+    await wait(1200)
+    expect(writes(r.calls)).toEqual([expect.objectContaining({ op: 'changeStatus', statusKey: 'core-doing' }), expect.objectContaining({ op: 'updateItem', fields: { priority: 'high' } })])
     expect(el('[data-issue-status]').dataset.issueStatus).toBe('core-doing')
+    expect(r.state.items.find((entry) => entry.id === 'm-2')?.priority).toBe('high')
+    expect(q('[data-issue-conflict]')).toBeNull()
   })
 })

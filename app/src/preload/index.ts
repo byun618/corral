@@ -43,6 +43,7 @@ import type { ResourceCloseResult, ResourceCloseRoute, ResourceOrphanCloseResult
 import type { UsageSnapshot } from '../shared/usage.js'
 import { AGENT_DETECTION_CHANNEL, type AgentDetectionSnapshot } from '../shared/agent-detection.js'
 import type { WorkSettingsState } from '../shared/work.js'
+import { WORK_CHANGE_CHANNEL, type LocalWorkChange } from '../shared/local-work.js'
 import type { ExplorerActionInput, ExplorerActionResult, ExplorerListResult, ExplorerPush } from '../shared/explorer.js'
 import type { ExplorerDrop, ExplorerDropRegistration, ExplorerOpInput, ExplorerOpResult } from '../shared/explorer-ops.js'
 import type { FileListInput, FileListResult } from '../shared/file-list.js'
@@ -165,6 +166,7 @@ const EXPOSED = [
   'syncWindowZoom',
   'getWorkSettings',
   'onWorkSettings',
+  'onWorkChange',
   'addWorkConnection',
   'testWorkConnection',
   'removeWorkConnection',
@@ -560,6 +562,14 @@ const api: CorralApi = {
     ipcRenderer.on('corral:workSettings', handler)
     return () => {
       ipcRenderer.removeListener('corral:workSettings', handler)
+    }
+  },
+  // 로컬 저장소 변경 신호(CORR-32) — 성공한 쓰기 1건당 하나. 자기·바깥은 `origin` 으로 렌더러가 가른다.
+  onWorkChange: (listener: (change: LocalWorkChange) => void) => {
+    const handler = (_event: unknown, change: LocalWorkChange): void => listener(change)
+    ipcRenderer.on(WORK_CHANGE_CHANNEL, handler)
+    return () => {
+      ipcRenderer.removeListener(WORK_CHANGE_CHANNEL, handler)
     }
   },
   addWorkConnection: (input) => ipcRenderer.invoke('corral:addWorkConnection', input),

@@ -93,7 +93,14 @@
 .tasks-clear { height: 24px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-dim); cursor: pointer; font-size: 11.5px; }
 .tasks-clear:hover { color: var(--fg); }
 .tasks-refreshing { color: var(--fg-dim); font-size: 11px; }
+.tasks-shelf { height: 24px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-dim); cursor: pointer; font-size: 11.5px; white-space: nowrap; }
+.tasks-shelf:hover { color: var(--fg); }
+.tasks-empty-action.is-disabled { opacity: 0.5; cursor: default; }
 .tasks-search-note { max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: 11px; }
+/* CORR-33 — 부모 갈래(직계 · 아래 전체)와 서버 필터 안내. 막힌 갈래는 흐림 + 이유 글. */
+.tasks-scope { display: inline-flex; align-items: center; gap: 4px; }
+.tasks-filter.is-disabled { opacity: 0.5; cursor: default; }
+.tasks-search-note.is-error { color: var(--fg-muted); }
 
 /* --- 배너 36 --- */
 .tasks-banner { flex: 0 0 auto; min-height: 36px; display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: 12px; border-bottom: 1px solid var(--line); }
@@ -108,7 +115,7 @@
 /* --- 본문 --- */
 .tasks-body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .tasks-scroll { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
-.tasks-loading { display: flex; gap: 12px; padding: 16px 12px; }
+.tasks-loading { display: flex; gap: 12px; padding: 16px 12px; justify-content: safe center; }
 .tasks-skeleton-col { width: var(--w-board-col); display: flex; flex-direction: column; gap: 8px; }
 .tasks-skeleton-col span { height: 64px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 5%, transparent); animation: tasks-skel 1.4s ease-in-out infinite; }
 @keyframes tasks-skel { 0%, 100% { opacity: .5 } 50% { opacity: .9 } }
@@ -156,7 +163,11 @@
 .tasks-status-circle.cat-in_progress { color: var(--cat-doing); }
 .tasks-status-circle.cat-done { color: var(--cat-done); }
 .tasks-kind { flex: 0 0 auto; color: var(--fg-muted); }
-.tasks-kind.kind-diamond { color: var(--cat-doing); }
+/* 종류별 모양·색(CORR-29 C5) — 다섯 갈래가 서로 다른 토큰. */
+.tasks-kind.kind-square { color: var(--fg-muted); }
+.tasks-kind.kind-epic { color: var(--st-behind); }
+.tasks-kind.kind-checkpoint { color: var(--cat-doing); }
+.tasks-kind.kind-project { color: var(--st-dirty); }
 .tasks-kind.kind-bug { color: var(--st-error); }
 .tasks-prio { font-size: 11px; line-height: 1; }
 .tasks-prio.prio-highest { color: var(--prio-highest); }
@@ -204,7 +215,7 @@
 /* --- 백로그 --- */
 /* min-width: min-content — 행이 보기보다 넓으면(제목 최소 120 + 고정 열) 백로그 전체가 .tasks-scroll 가로 스크롤로 닿고, 구획 머리·행 배경이 그 폭을 채운다
    (LIFE-670 r2 L-B — r1 의 구획 overflow-x:auto 는 스크롤하면 머리·행이 구획 폭에서 끊겼다). 제목은 contain 으로 내재 폭이 120 이라 긴 제목이 폭을 키우지 않는다. */
-.tasks-backlog { display: flex; flex-direction: column; gap: 12px; max-width: 980px; min-width: min-content; }
+.tasks-backlog { display: flex; flex-direction: column; gap: 12px; max-width: 980px; min-width: min-content; margin-inline: auto; }
 /* overflow: clip — 모서리는 그대로 자르되 스크롤 그릇이 되지 않아, 머리의 구획 이름이 .tasks-scroll 기준으로 sticky 된다(LIFE-670 r2 L-B). */
 .tasks-backlog-section { border: 1px solid var(--line); border-radius: 10px; overflow: clip; }
 .tasks-backlog-section.drag-target.is-over { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
@@ -226,32 +237,91 @@
 .tasks-grip { width: 12px; color: var(--fg-faint); cursor: grab; font-size: 10px; letter-spacing: -2px; user-select: none; }
 .tasks-grip.is-locked { cursor: not-allowed; opacity: .4; }
 .tasks-row-key { width: 72px; flex: 0 0 auto; font-family: var(--font-mono); font-size: 10.5px; color: var(--fg-dim); }
-/* LIFE-670 r2 M-A — 제목은 120 아래로 눌리지 않는다(넘치는 분은 그릇 가로 스크롤). contain: inline-size = 내재 폭을 min-width 로 묶어 긴 제목이 그릇 폭을 키우지 않게. */
+/* LIFE-670 r2 M-A — 제목은 120 아래로 눌리지 않는다(넘치는 분은 그릇 가로 스크롤). contain: inline-size = 내재 폭을 min-width 로 묶어 긴 제목이 그릇 폭을 키우지 않게.
+   리스트(열 있는 행)는 CORR-34 LS-08 이 하한을 64 로 낮춘다(아래 리스트 규칙). */
 .tasks-row-title { flex: 1; min-width: var(--w-row-title-min); contain: inline-size; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tasks-row > :not(.tasks-row-title) { flex-shrink: 0; }
 .tasks-row-title.is-missing { color: var(--fg-dim); }
 .tasks-row-space { width: 110px; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; color: var(--fg-dim); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .tasks-row-status { width: 96px; flex: 0 0 auto; color: var(--fg-muted); font-size: 11px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.tasks-row-prio { width: 14px; flex: 0 0 auto; text-align: center; }
+.tasks-row-prio { width: 52px; flex: 0 0 auto; text-align: center; }
 .tasks-row-due { width: 52px; flex: 0 0 auto; text-align: right; }
+/* --- CORR-30 리스트 열·칸 편집·시작 버튼 --- */
+.tasks-row-parent, .tasks-list-row > .tasks-parent-chip { width: 180px; max-width: 180px; flex: 0 0 auto; }
+.tasks-row-parent { display: inline-flex; align-items: center; overflow: hidden; }
+.tasks-row-badges { width: 180px; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; }
+.tasks-row-work { width: 56px; flex: 0 0 auto; display: inline-flex; justify-content: flex-end; }
+.tasks-row-hit-space { color: var(--fg-dim); font-size: 11px; flex: 0 0 auto; }
+.tasks-cell-edit { height: 24px; padding: 0 4px; border: 0; border-radius: var(--radius); background: transparent; font: inherit; font-size: 11px; color: var(--fg-muted); cursor: pointer; }
+.tasks-cell-edit:hover:not(.is-disabled) { background: color-mix(in srgb, var(--fg) 6%, transparent); color: var(--fg); }
+.tasks-cell-edit.is-disabled { opacity: .45; cursor: not-allowed; }
+.tasks-list-head { position: sticky; top: 0; z-index: 3; height: 28px; background: var(--bg-surface); color: var(--fg-dim); font-size: 10.5px; }
+.tasks-list-head:hover { background: var(--bg-surface); }
+.tasks-list-head ~ .tasks-list-group { top: 28px; }
+.tasks-list-head-lead { width: 10px; flex: 0 0 auto; }
+.tasks-list-head-kind { width: 12px; flex: 0 0 auto; }
+.tasks-list-head-cell { font-size: 10.5px; color: var(--fg-dim); font-family: inherit; }
+button.tasks-list-head-cell { height: 22px; padding: 0; border: 0; background: transparent; cursor: pointer; text-align: inherit; }
+button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: var(--fg); }
+/* CORR-34 LS-04 — 리스트 열 머리와 값 칸(편집 단추·읽기 전용 span)은 같은 정렬·같은 가로 안쪽 여백. 단추 기본(가운데)·머리 단추의 `text-align: inherit` 보다 세게 —
+   키·상태 = 왼쪽, 우선순위 = 가운데, 마감 = 오른쪽(값 칸의 기존 정렬 그대로), 고치는 칸 열(상태·우선순위·마감)은 머리·span 도 편집 단추와 같은 4px 안쪽 여백. */
+:is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-key, .tasks-row-status) { text-align: left; }
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-prio { text-align: center; }
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-due { text-align: right; }
+:is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-status, .tasks-row-prio, .tasks-row-due) { padding: 0 4px; }
+/* CORR-34 LS-08 — 리스트(행·머리 같은 규칙)에서 줄어도 되는 칸은 부모·배지·스페이스뿐 — 제목이 하한에 닿은 뒤에 준다(제목은 기본 폭 0 에서 남는 폭만 받는다).
+   기본 폭은 그대로(180·180·110)라 넉넉한 폭에서는 base 와 같다. 키·상태·우선순위·마감·「▶ 시작」 은 줄지 않는다(learnings ui.md). */
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-title { min-width: 64px; }
+/* CORR-35 LS-08 — 안쪽 래퍼(.tasks-list-inner)의 min-content 하한에 명시 width 가 아니라 하한(min-width)으로 기여하게: width 대신 같은 기본 폭을 flex-basis 로,
+   contain: inline-size 로 내용 폭 0 → 기여 = min-width. 명시 width 면 래퍼가 그 합(「전체」 988)으로 넓어져 줄임이 일어나지 않았다. */
+:is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-parent, .tasks-parent-chip, .tasks-row-badges) { width: auto; flex: 0 1 180px; contain: inline-size; }
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-space { width: auto; flex: 0 1 110px; contain: inline-size; }
+/* CORR-35 r1 B — 줄임 분배는 안쪽 기본 폭(기본 폭 − 좌우 안쪽 여백) 비례라, 부모 칩(<button> padding 0 6px)만 여백이 있으면 칩 있는 행과 머리·빈 칸 행의
+   열이 1~1.6px 어긋난다. 부모 열 머리·빈 칸에도 같은 좌우 여백 6 — 넉넉한 폭의 열 폭은 그대로(180, border-box), 머리 「부모」 글자는 칩 안 글자와 같은 6 안쪽. */
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-parent { padding-inline: 6px; }
+:is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-parent, .tasks-parent-chip) { min-width: 120px; }
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-badges { min-width: 96px; }
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-space { min-width: 72px; }
+.tasks-list-head-dir { margin-left: 3px; font-size: 9px; }
+.tasks-list-add { padding: 2px 12px 6px; border-bottom: 1px solid var(--line); }
+.tasks-columns-menu { right: 0; left: auto; }
+.tasks-work-btn { height: 20px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--fg-muted); font-size: 10.5px; cursor: pointer; white-space: nowrap; flex: 0 0 auto; }
+.tasks-work-btn:hover { color: var(--fg); background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.tasks-work-btn.is-open { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.tasks-card:focus-visible, .tasks-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tasks-due-picker { display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+.tasks-due-input { height: 26px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-raised); color: var(--fg); font: inherit; font-size: 12px; padding: 0 6px; }
+.tasks-due-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.tasks-due-btn { height: 24px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--fg); font-size: 11.5px; cursor: pointer; }
+.tasks-due-btn.is-primary { background: var(--bg-accent); }
+.tasks-due-btn:disabled { opacity: .4; cursor: not-allowed; }
 .tasks-key-hit { height: 16px; padding: 0 5px; border-radius: 3px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font-size: 10px; display: inline-flex; align-items: center; flex: 0 0 auto; }
 .tasks-key-hits { display: flex; flex-direction: column; margin-bottom: 12px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 8px; overflow: hidden; }
 .tasks-key-hit-row { height: var(--h-issue-row); display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; background: transparent; color: var(--fg); text-align: left; cursor: pointer; font-size: 12.5px; }
 
+/* CORR-37 — 백로그·작업 중의 키 일치 묶음·「더 불러오기」 줄은 그 보기 덩어리(상한 980, 가운데)와 같은 왼쪽 끝·같은 폭. */
+:is([data-tasks-scroll="backlog"], [data-tasks-scroll="working"]) > :is(.tasks-key-hits, .tasks-list-more) { max-width: 980px; margin-inline: auto; }
+
 /* --- 리스트 --- */
 .tasks-list { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .tasks-list-tools { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--fg-muted); flex-wrap: wrap; }
+/* CORR-37 — 넓은 창에서 툴바 내용(정렬 … 「열 ▾」)이 목록 덩어리(.tasks-list-inner, 상한 1280)와 같은 가로 범위에 온다 — 행 첫 칸·끝 칸과 같은 12 안쪽.
+   목록 폭이 1280 이하면 12 그대로(base 와 같다). % 는 리스트 폭(스크롤 그릇 바깥 폭) 기준이라 세로 스크롤바 폭의 절반만큼 차이가 날 수 있다. */
+.tasks-list-tools { padding-inline: max(12px, calc((100% - 1280px) / 2 + 12px)); }
 .tasks-select { display: inline-flex; align-items: center; gap: 6px; }
 .tasks-select select { height: 24px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-raised); color: var(--fg); font: inherit; font-size: 11.5px; padding: 0 4px; }
 .tasks-list-sep { width: 1px; height: 14px; background: rgba(255, 255, 255, .1); }
 .tasks-list-presets-label { color: var(--fg-dim); font-size: 11px; }
 .tasks-preset { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 5px; border: 0; background: transparent; color: var(--fg-muted); cursor: pointer; font-size: 11.5px; }
 .tasks-preset.is-on { background: var(--bg-accent); color: var(--fg); }
-.tasks-preset-default { width: 4px; height: 4px; border-radius: 50%; background: var(--accent); }
+.tasks-preset-default { padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); font-size: 10px; line-height: 14px; }
+.tasks-preset-set-default { height: 22px; padding: 0 6px; border: 0; background: transparent; color: var(--fg-dim); cursor: pointer; font-size: 11px; }
+.tasks-preset-set-default:hover { color: var(--fg); }
 .tasks-list-scroll { flex: 1; min-height: 0; overflow: auto; }
 /* 행이 보기보다 넓으면 묶음 머리·행·푸터가 같은 폭으로 스크롤 폭을 채운다 — 형제 각각이 아니라 안쪽 래퍼 하나가 min-content(LIFE-670 r3 L-F).
-   묶음 이름·개수는 가로 스크롤해도 왼쪽에 남고(sticky), 머리·푸터 글자는 줄바꿈하지 않는다(r3 L-G — 덮기 폴백의 좁은 그릇). */
-.tasks-list-inner { min-width: min-content; }
+   묶음 이름·개수는 가로 스크롤해도 왼쪽에 남고(sticky), 머리·푸터 글자는 줄바꿈하지 않는다(r3 L-G — 덮기 폴백의 좁은 그릇).
+   CORR-37 — 넓은 창에서는 상한 1280 으로 가운데. 넘치면(min-content > 보기) auto 여백이 0 으로 풀려 왼쪽부터 시작한다(블록 auto 여백 — 넘친 왼쪽이 잘리지 않는다). */
+.tasks-list-inner { min-width: min-content; max-width: 1280px; margin-inline: auto; }
 .tasks-list-group-title { position: sticky; left: 12px; display: inline-flex; align-items: center; gap: 8px; }
 .tasks-list-group, .tasks-list-more { white-space: nowrap; }
 .tasks-list-group {
@@ -265,7 +335,7 @@
 .tasks-more-reason { color: var(--fg-dim); font-size: 10.5px; }
 
 /* --- 작업 중 --- */
-.tasks-working { display: flex; flex-direction: column; gap: 10px; max-width: 980px; }
+.tasks-working { display: flex; flex-direction: column; gap: 10px; max-width: 980px; margin-inline: auto; }
 .tasks-working-item { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .tasks-working-head { height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: color-mix(in srgb, var(--fg) 2%, transparent); font-size: 12.5px; min-width: 0; }
 .tasks-working-tree {
@@ -306,12 +376,26 @@
 .tasks-row .tasks-parent-chip { align-self: center; max-width: 240px; }
 .tasks-working-head .tasks-parent-chip { align-self: center; max-width: 240px; }
 .tasks-key-hit-line { display: flex; align-items: center; gap: 8px; padding-right: 12px; }
-.tasks-key-hit-line > .tasks-key-hit-row { flex: 1; min-width: 0; }
+/* CORR-37 r4 R4-1 — 줄이 좁을 때(좁은 덩어리의 480 하한 등) 부모 칩이 행 몫을 깎아 행 글자(스페이스 라벨)가 칩과 겹쳤다. 행은 최소 내용(약 377 — 배지·키 72·제목 하한 120·
+   스페이스 110·간격·안쪽 24)에 여유를 둔 390 아래로 줄지 않고 칩이 먼저 줄어든다. 줄 자체가 그보다 좁으면(100%) 지금처럼 줄 폭까지 — 좁은 폭은 base 와 같다. */
+.tasks-key-hit-line > .tasks-key-hit-row { flex: 1; min-width: min(390px, 100%); }
+/* 행 안 칩(.tasks-row)과 같은 상한 240 — 긴 부모 제목 칩이 줄의 내용 폭을 끝없이 키우지 않는다. */
+.tasks-key-hit-line > .tasks-parent-chip { max-width: 240px; }
 .tasks-list-group .tasks-parent-chip { align-self: center; max-width: 360px; }
 .tasks-swimlane select { min-width: 64px; }
 /* 레인 머리는 sticky 라 레인(section) 오른쪽 끝을 넘지 못한다 — 머리가 보이는 폭보다 넓으면 가로 스크롤 끝에서 왼쪽이 잘렸다(LIFE-746 게이트 ① 수정 1).
    보드 스크롤 그릇을 크기 그릇으로 두고 머리 폭을 보이는 폭(100cqi)으로 묶는다 — 넘치는 머리는 부모 칩이 줄임표로 줄어든다. */
-[data-tasks-scroll="board"] { container-type: inline-size; }
+/* CORR-37 — 보드 덩어리(칸 묶음·레인) 가운데: 그릇을 격자 한 열(auto — 덩어리 max-content)로 두고 safe center. 넘치면 start 로 떨어져 왼쪽부터 가로 스크롤
+   (safe 없는 center 는 넘친 왼쪽을 스크롤로 못 간다). 키 일치·「더 불러오기」 줄은 contain 으로 열 폭에 기여하지 않고 그 열(= 보드 폭)을 채운다. */
+[data-tasks-scroll="board"] { container-type: inline-size; display: grid; justify-content: safe center; align-content: start; }
+/* 보드가 그릇보다 넓으면(넘침) 열 = 보드 폭이라 줄이 화면 밖까지 늘어난다 — 상한을 보이는 폭(100cqi = 그릇 내용 폭)으로 두어 base 처럼 보이는 폭 안에서 닫힌다(r2 R2-1).
+   덩어리가 좁으면(모든 레인 접힘·상태 1개 — r3 R3-1) 줄이 그 폭으로 좁아져 키 일치 행 글자가 잘린다 — 줄은 읽을 수 있는 하한 480(키 일치 행 최소 내용 약 390 + 여유,
+   보이는 폭이 더 좁으면 그 폭)을 열 폭에 기여하고, 덩어리(칸 묶음·레인)는 justify-self: center 로 그 열 가운데에 남는다. 덩어리가 480 이상이면 열 = 덩어리 폭 그대로. */
+[data-tasks-scroll="board"] > :is(.tasks-key-hits, .tasks-list-more) { contain: inline-size; max-width: 100cqi; min-width: min(480px, 100cqi); }
+[data-tasks-scroll="board"] > :is(.tasks-board, .tasks-lanes) { justify-self: center; }
+/* CORR-37 r1 H1 — 덩어리가 비면(묶기=부모의 레인 0개 = 빈 .tasks-lanes · 묶기 없음의 밴드 0개 = 빈 .tasks-board — r2 R2-4) 열 폭을 정할 것이 없어
+   위 줄들이 열 폭 0 으로 접힌다. 그때만 그 줄들이 백로그와 같은 min(980, 그릇 안쪽) 폭(100cqi = 그릇 내용 폭)으로 열을 정하고 가운데에 온다. */
+[data-tasks-scroll="board"]:has(> :is(.tasks-lanes, .tasks-board):empty) > :is(.tasks-key-hits, .tasks-list-more) { width: min(980px, 100cqi); }
 .tasks-lanes { display: flex; flex-direction: column; gap: 14px; min-width: min-content; }
 .tasks-lane { display: flex; flex-direction: column; gap: 8px; }
 .tasks-lane-head {
@@ -327,10 +411,36 @@
 .tasks-lane.is-collapsed { gap: 0; }
 
 /* LIFE-862 — 「보관된 작업」 보기 */
-.tasks-archived-list { display: flex; flex-direction: column; padding: 8px 16px; gap: 2px; }
+/* CORR-37 — 행 폭 상한 980(백로그·작업 중과 같은 값, 좌우 안쪽 16 은 상한 밖)으로 가운데. */
+.tasks-archived-list { display: flex; flex-direction: column; padding: 8px 16px; gap: 2px; max-width: calc(980px + 32px); margin-inline: auto; }
 .tasks-archived-row { display: flex; align-items: center; gap: 8px; height: var(--h-issue-row); padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; color: var(--fg); cursor: pointer; font-size: 12.5px; }
 .tasks-archived-row:hover { background: var(--bg-row-hover); }
 .tasks-archived-row.is-selected { background: var(--bg-selected); }
+/* CORR-37 r3 R3-3 — 받는 중·없음·오류 줄도 보관 행과 같은 가로 범위(상한 980, 가운데). 행 목록 안의 오류 줄은 이미 그 범위라 그대로. */
 .tasks-archived-note { padding: 16px; color: var(--fg-muted); }
+/* 그릇 직속(받는 중·없음·오류)만 — 목록 안 「다음 쪽 받지 못함」 줄은 flex 열에서 auto 여백이 stretch 를 꺼 글자 폭으로 줄어들므로 base 처럼 행 범위를 채운다(r4 R4-2). */
+[data-tasks-scroll="archived"] > .tasks-archived-note { max-width: 980px; margin-inline: auto; }
 .tasks-archived-note.is-error { color: var(--st-error); }
 .tasks-archived-more { align-self: flex-start; margin: 8px 8px 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted); cursor: pointer; font-size: 12px; }
+
+/* --- 다중 선택 · 일괄 막대 · 키 안내 (CORR-31 C5·C6·C9) --- */
+/* 선택 표지는 상세 선택(is-selected 바탕)과 구별되는 강조 테두리 + 체크. 체크는 겹쳐 그려 리스트 열(머리·칸 x)을 밀지 않는다. */
+.tasks-card.is-multi-selected, .tasks-row.is-multi-selected { position: relative; box-shadow: inset 0 0 0 1px var(--accent); }
+.tasks-row.is-selected.is-multi-selected { box-shadow: inset 2px 0 0 var(--line-card-selected), inset 0 0 0 1px var(--accent); }
+.tasks-multi-check {
+  position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 3px; pointer-events: none;
+  background: var(--accent); color: var(--bg-surface); font-size: 9px; line-height: 12px; text-align: center;
+}
+.tasks-row .tasks-multi-check { top: 50%; left: 1px; transform: translateY(-50%); }
+.tasks-bulk { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 6px 12px; border-top: 1px solid var(--line); background: var(--bg-raised); }
+.tasks-bulk-line { display: flex; align-items: center; gap: 6px; }
+.tasks-bulk-count { margin-right: 6px; font-size: 12px; font-weight: 600; }
+.tasks-bulk-btn { height: 24px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: transparent; color: var(--fg); font: inherit; font-size: 12px; cursor: pointer; }
+.tasks-bulk-btn:hover { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.tasks-bulk-btn.is-disabled { opacity: .45; cursor: not-allowed; }
+.tasks-bulk-reasons { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--fg-dim); font-size: 11px; }
+.tasks-keys { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 4px 12px; border-top: 1px solid var(--line); color: var(--fg-dim); font-size: 11px; }
+.tasks-keys kbd { margin-right: 4px; padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; font-family: var(--font-mono); font-size: 10px; }
+.tasks-keys-context { color: var(--fg); font-weight: 600; }
+.tasks-parent-picker-at { position: fixed; z-index: 60; }
+.tasks-parent-picker-at > .tasks-menu.work-parent-picker { position: relative; top: 0; }

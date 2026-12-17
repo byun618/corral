@@ -59,6 +59,11 @@ export type ContractTarget = {
    */
   workLinkStore: 'on' | 'off'
   /**
+   * 이 출처가 코멘트를 고치고 지우는가(CORR-20 D1 — 로컬만). 묶음은 능력 표가 이 선언과 같은지 먼저 본다.
+   * 꺼진 출처는 `sourceRequests` 가 있어야 한다 — 두 연산마다 `unsupported` + 사유와 출처 요청 0 을 센다.
+   */
+  commentEdit: 'on' | 'off'
+  /**
    * 이 출처가 켠 커서·코멘트·이력 능력(LIFE-638 D9) — 묶음은 능력 표가 이 선언과 같은지 먼저 본다. 세 시험은 꺼진 출처를 「거절」 갈래로 통과시키므로,
    * 켜짐 출처가 실수로 능력을 끄면(옛 동작으로 돌아가면) 여기서 실패한다(635 `workLinkStore` 꼴).
    */
@@ -75,6 +80,40 @@ export type ContractTarget = {
    * 꺼진 출처는 `sourceRequests` 가 있어야 한다 — 새 연산마다 `unsupported` + 사유와 출처 요청 0 을 센다.
    */
   archiveDelete: 'on' | 'off'
+  /**
+   * 이 출처가 종류를 바꾸는가(CORR-19 — 로컬만). 묶음은 능력 표가 이 선언과 같은지 먼저 본다.
+   * 꺼진 출처는 `sourceRequests` 가 있어야 한다 — 종류 바꾸기가 출처에 닿지 않았음(요청 0)을 센다.
+   */
+  kindChange: 'on' | 'off'
+  /**
+   * 서버 필터(CORR-33) — 이 출처가 켠 두 능력 선언과(묶음은 능력 표가 이 선언과 같은지 먼저 본다) 켜진 능력의 시험 재료.
+   * 꺼진 출처는 `sourceRequests` 가 있어야 한다 — 필터를 실은 목록이 출처에 닿지 않았음(요청 0)을 센다.
+   */
+  serverFilter: { declared: { bodySearch: 'on' | 'off'; subtreeFilter: 'on' | 'off' }; plan?: ServerFilterPlan }
+}
+
+/**
+ * 서버 필터 시험 재료(CORR-33) — 한 스페이스 안. `textKeys` = `word` 로 찾을 때 나와야 할 키 전부(제목·본문 일치, 대소문자 무시) ·
+ * `bodyOnlyKey` = 그중 제목에 낱말이 없는(본문에만 있는) 작업 · `absentKeys` = 낱말이 있지만 나오면 안 되는 작업(다른 스페이스·보관) ·
+ * `titleWord`/`titleKey` = 제목 일치 · `keyQuery`/`keyHit` = 키 일치 · `rootId`/`descendantKeys` = 그 작업의 자손 전부(루트 제외, 손자 포함) ·
+ * `visibleParent` = 아래 전체 결과의 표시 부모(보관된 중간 노드 아래 작업 — 스페이스 목록 규칙과 같아야 한다).
+ */
+export type ServerFilterPlan = {
+  spaceKey: string
+  word: string
+  textKeys: string[]
+  bodyOnlyKey: string
+  absentKeys: string[]
+  titleWord: string
+  titleKey: string
+  keyQuery: string
+  keyHit: string
+  /** 루트의 스페이스 — 없으면 `spaceKey`. */
+  rootSpaceKey?: string
+  rootId: string
+  rootKey: string
+  descendantKeys: string[]
+  visibleParent?: { key: string; parentId: string | null }
 }
 
 /** LIFE-862 새 능력 다섯 — 묶음이 한꺼번에 본다. */
@@ -83,7 +122,7 @@ const ARCHIVE_CAPABILITIES = ['itemArchive', 'itemDelete', 'spaceUpdate', 'space
 /** 정규형 본문(지원 표 안) — 출처 서식으로 바꿔 두는 출처도 바이트로 되돌려야 하는 꼴. */
 const CANONICAL_BODY = '# 제목\n\n- [ ] 한글 체크\n- [x] 끝\n\n```\n<b>raw</b>\n```\n\n끝 줄'
 
-const CAPABILITY_NAMES: WorkCapabilityName[] = ['placement', 'relations', 'parentChange', 'order', 'cursorPaging', 'conflictCheck', 'comments', 'history', 'workLinkStore', 'spaceCreate', ...ARCHIVE_CAPABILITIES]
+const CAPABILITY_NAMES: WorkCapabilityName[] = ['placement', 'relations', 'parentChange', 'order', 'cursorPaging', 'conflictCheck', 'comments', 'commentEdit', 'history', 'workLinkStore', 'spaceCreate', ...ARCHIVE_CAPABILITIES, 'kindChange']
 
 export function workContractSuite({ name, setup }: { name: string; setup: () => Promise<ContractTarget> }): void {
   describe(`작업 계약 묶음 — ${name}`, () => {
@@ -394,6 +433,45 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       expect((await getItem(child.id)).parentId).toBe(original)
     })
 
+    it('종류 바꾸기 — 켜져 있으면 바꾸고 되돌림·같은 종류는 판 그대로·부모가 받지 않는 종류는 거절(저장 0), 꺼져 있으면 닿기 전 이유와 함께 거절(출처 요청 0)', async () => {
+      const { space, items, capabilities } = await stage()
+      expect(capabilities.kindChange.state === 'on' ? 'on' : 'off').toBe(target.kindChange)
+      const child = items.find((entry) => entry.parentId !== null)
+      if (child === undefined || child.parentId === null) throw new Error('부모 있는 작업이 없다 — 픽스처를 확인')
+      if (capabilities.kindChange.state !== 'on') {
+        if (target.sourceRequests === undefined) throw new Error('꺼진 출처는 sourceRequests 가 있어야 한다')
+        const before = target.sourceRequests()
+        await expectClosed({ capability: capabilities.kindChange, call: { op: 'changeKind', itemId: child.id, kindKey: child.kind.key, ifVersion: null } })
+        expect(target.sourceRequests()).toBe(before)
+        return
+      }
+      const listed = await okResult({ op: 'listStatuses', spaceKey: space.key })
+      if (listed.op !== 'listStatuses') throw new Error(listed.op)
+      const parent = await getItem(child.parentId)
+      const parentKind = listed.kinds.find((kind) => kind.key === parent.kind.key)
+      if (parentKind === undefined) throw new Error('부모 종류가 종류 표에 없다')
+      const start = await getItem(child.id)
+      // 같은 종류 — 성공, 판 그대로.
+      const same = await okResult({ op: 'changeKind', itemId: child.id, kindKey: start.kind.key, ifVersion: null })
+      if (same.op === 'changeKind') expect(same).toMatchObject({ changed: false, item: { kind: { key: start.kind.key }, version: start.version } })
+      // 부모가 받지 않는 종류 — 거절, 판 그대로.
+      const refusedKind = listed.kinds.find((kind) => !parentKind.childKinds.includes(kind.key))
+      if (refusedKind !== undefined) {
+        expect(await send({ op: 'changeKind', itemId: child.id, kindKey: refusedKind.key, ifVersion: null })).toMatchObject({ ok: false, error: { kind: 'rejected' } })
+        expect((await getItem(child.id)).version).toBe(start.version)
+      }
+      // 부모가 받는 다른 종류 — 바뀌고 되돌린다(자식이 없는 작업이라 자식 규칙은 걸리지 않는다).
+      const childrenOf = await okResult({ op: 'listChildren', itemId: child.id })
+      const kids = childrenOf.op === 'listChildren' ? childrenOf.items : []
+      const other = listed.kinds.find((kind) => kind.key !== start.kind.key && parentKind.childKinds.includes(kind.key) && kids.every((kid) => kind.childKinds.includes(kid.kind.key)))
+      if (other === undefined) throw new Error('바꿀 수 있는 다른 종류가 없다 — 픽스처를 확인')
+      const changed = await okResult({ op: 'changeKind', itemId: child.id, kindKey: other.key, ifVersion: start.version })
+      if (changed.op === 'changeKind') expect(changed).toMatchObject({ changed: true, item: { id: child.id, key: start.key, parentId: start.parentId, kind: { key: other.key } } })
+      expect((await getItem(child.id)).kind.key).toBe(other.key)
+      await okResult({ op: 'changeKind', itemId: child.id, kindKey: start.kind.key, ifVersion: null })
+      expect((await getItem(child.id)).kind.key).toBe(start.kind.key)
+    })
+
     it('순서 — 켜져 있으면 옮긴 자리가 목록에 보이고, 꺼져 있으면 이유와 함께 거절', async () => {
       const { space, items, capabilities } = await stage()
       const [first, second] = items
@@ -454,6 +532,7 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       if (capabilities.conflictCheck.state !== 'on') {
         await expectClosed({ capability: capabilities.conflictCheck, call: { op: 'changeStatus', itemId: item.id, statusKey: item.statusKey, ifVersion: 'stale' } })
         if (capabilities.parentChange.state === 'on' && child !== undefined) await expectClosed({ capability: capabilities.conflictCheck, call: { op: 'setParent', itemId: child.id, spaceKey: space.key, parentId: null, ifVersion: 'stale' } })
+        if (capabilities.kindChange.state === 'on' && child !== undefined) await expectClosed({ capability: capabilities.conflictCheck, call: { op: 'changeKind', itemId: child.id, kindKey: child.kind.key, ifVersion: 'stale' } })
         return
       }
       // F7 — 쓰기가 없는 같은 상태 요청도 낡은 판이면 성공으로 지나가지 않는다. 맞는 판이면 그대로 성공.
@@ -470,6 +549,14 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
         expect(stale).toMatchObject({ ok: false, error: { kind: 'conflict' } })
         if (!stale.ok) expect(stale.error.conflict?.current).toMatchObject({ id: child.id, parentId: fresh.parentId, version: fresh.version })
         expect((await getItem(child.id)).parentId).toBe(fresh.parentId)
+      }
+      // 종류 바꾸기(CORR-19 · 리뷰 r1 E) — 같은 종류 요청도 낡은 판이면 conflict(저장 0).
+      if (capabilities.kindChange.state === 'on' && child !== undefined) {
+        const fresh = await getItem(child.id)
+        const stale = await send({ op: 'changeKind', itemId: child.id, kindKey: fresh.kind.key, ifVersion: `${fresh.version}-old` })
+        expect(stale).toMatchObject({ ok: false, error: { kind: 'conflict' } })
+        if (!stale.ok) expect(stale.error.conflict?.current).toMatchObject({ id: child.id, kind: { key: fresh.kind.key }, version: fresh.version })
+        expect((await getItem(child.id)).version).toBe(fresh.version)
       }
     })
 
@@ -545,6 +632,7 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
           if (other !== undefined) writes.push({ call: { op: 'reorder', itemId: item.id, afterId: other.id }, itemId: item.id })
         }
         if (capabilities.parentChange.state === 'on' && child !== undefined) writes.push({ call: { op: 'setParent', itemId: child.id, spaceKey: space.key, parentId: child.parentId, ifVersion: null }, itemId: child.id })
+        if (capabilities.kindChange.state === 'on' && child !== undefined) writes.push({ call: { op: 'changeKind', itemId: child.id, kindKey: child.kind.key, ifVersion: null }, itemId: child.id })
         for (const write of writes) await expectCanonical(write)
         // 완료 갈래 전이(R1-B) — 완료 바로 앞까지 간 뒤 완료로(갈래 능력이 켜졌으면 「취소함」 을 실어). 결과 본문·연결 = 직후 단건.
         const done = statuses.find((status) => status.category === 'done')
@@ -858,6 +946,93 @@ export function workContractSuite({ name, setup }: { name: string; setup: () => 
       await okResult({ op: 'addComment', itemId: item.id, body: '계약 묶음' })
       const listed = await okResult({ op: 'listComments', itemId: item.id })
       if (listed.op === 'listComments') expect(listed.comments.some((comment) => comment.body === '계약 묶음')).toBe(true)
+    })
+
+    it('코멘트 수정·삭제(CORR-20) — 꺼져 있으면 두 연산 모두 사유와 함께 거절 · 출처 요청 0, 켜져 있으면 본문만 바꾸고(id·작성 시각 그대로) 그 행만 지운다', async () => {
+      const { items, capabilities } = await stage()
+      expect(capabilities.commentEdit.state === 'on' ? 'on' : 'off').toBe(target.commentEdit)
+      const [item, other] = items
+      if (item === undefined || other === undefined) throw new Error('no item')
+      if (target.commentEdit === 'off') {
+        const counter = target.sourceRequests
+        if (counter === undefined) throw new Error('코멘트 수정·삭제가 꺼진 출처는 sourceRequests 가 있어야 한다')
+        const before = counter()
+        await expectClosed({ capability: capabilities.commentEdit, call: { op: 'updateComment', itemId: item.id, commentId: 'c-any', body: '계약 묶음 수정' } })
+        await expectClosed({ capability: capabilities.commentEdit, call: { op: 'deleteComment', itemId: item.id, commentId: 'c-any' } })
+        expect(counter()).toBe(before)
+        return
+      }
+      const first = await okResult({ op: 'addComment', itemId: item.id, body: '계약 묶음 A' })
+      const second = await okResult({ op: 'addComment', itemId: item.id, body: '계약 묶음 B' })
+      if (first.op !== 'addComment' || second.op !== 'addComment') throw new Error('addComment')
+      const updated = await okResult({ op: 'updateComment', itemId: item.id, commentId: first.comment.id, body: '계약 묶음 A2' })
+      expect(updated).toEqual({ op: 'updateComment', comment: { ...first.comment, body: '계약 묶음 A2' } })
+      // 다른 작업의 코멘트 id 로는 고치지도 지우지도 못한다.
+      expect(await send({ op: 'updateComment', itemId: other.id, commentId: first.comment.id, body: 'x' })).toMatchObject({ ok: false, error: { kind: 'rejected' } })
+      expect(await send({ op: 'deleteComment', itemId: other.id, commentId: first.comment.id })).toMatchObject({ ok: false, error: { kind: 'rejected' } })
+      expect(await okResult({ op: 'deleteComment', itemId: item.id, commentId: second.comment.id })).toEqual({ op: 'deleteComment', itemId: item.id, commentId: second.comment.id })
+      expect(await send({ op: 'deleteComment', itemId: item.id, commentId: second.comment.id })).toMatchObject({ ok: false, error: { kind: 'rejected' } })
+      const listed = await okResult({ op: 'listComments', itemId: item.id })
+      const mine = listed.op === 'listComments' ? listed.comments.filter((comment) => comment.id === first.comment.id || comment.id === second.comment.id) : null
+      expect(mine).toEqual([{ ...first.comment, body: '계약 묶음 A2' }])
+    })
+
+    it('서버 필터(CORR-33) — 켜져 있으면 본문에만 있는 낱말·제목·키로 찾고(대소문자 무시, 다른 스페이스·보관 제외, 커서는 같은 필터로 이어짐) 자손 전부를 준다 · 꺼져 있으면 사유와 함께 거절 · 출처 요청 0', async () => {
+      const { capabilities } = await listSpaces()
+      const { declared, plan } = target.serverFilter
+      expect({ bodySearch: capabilities.bodySearch.state === 'on' ? 'on' : 'off', subtreeFilter: capabilities.subtreeFilter.state === 'on' ? 'on' : 'off' }).toEqual(declared)
+      const { spaces } = await listSpaces()
+      const anySpace = plan?.spaceKey ?? spaces[0]?.key ?? 'X'
+      /** 필터 목록을 끝까지 — 쪽마다 같은 필터 + 커서. 겹친 행이 없어야 한다. */
+      const filtered = async (filter: NonNullable<Extract<WorkCall, { op: 'listItems' }>['filter']>, spaceKey = anySpace): Promise<{ items: WorkItem[]; pages: number }> => {
+        const items: WorkItem[] = []
+        let cursor: string | null = null
+        for (let page = 1; page <= 20; page += 1) {
+          const result = await okResult({ op: 'listItems', spaceKey, cursor, filter })
+          if (result.op !== 'listItems') throw new Error(result.op)
+          items.push(...result.items)
+          cursor = result.nextCursor
+          if (cursor === null) {
+            expect(new Set(items.map((item) => item.id)).size).toBe(items.length)
+            return { items, pages: page }
+          }
+        }
+        throw new Error('필터 커서가 끝나지 않는다')
+      }
+      const keysOf = (items: WorkItem[]): string[] => items.map((item) => item.key).sort()
+      const closedWith = async ({ capability, filter }: { capability: WorkCapability; filter: NonNullable<Extract<WorkCall, { op: 'listItems' }>['filter']> }): Promise<void> => {
+        const counter = target.sourceRequests
+        if (counter === undefined) throw new Error('서버 필터가 꺼진 출처는 sourceRequests 를 줘야 한다')
+        const before = counter()
+        await expectClosed({ capability, call: { op: 'listItems', spaceKey: anySpace, cursor: null, filter } })
+        expect(counter()).toBe(before)
+      }
+      if (declared.bodySearch === 'off') await closedWith({ capability: capabilities.bodySearch, filter: { text: 'x' } })
+      if (declared.subtreeFilter === 'off') await closedWith({ capability: capabilities.subtreeFilter, filter: { rootId: 'x' } })
+      if (declared.bodySearch === 'off' && declared.subtreeFilter === 'off') return
+      if (plan === undefined) throw new Error('서버 필터가 켜진 출처는 시험 재료를 줘야 한다 — ContractTarget.serverFilter.plan')
+      if (declared.bodySearch === 'on') {
+        const found = await filtered({ text: plan.word })
+        expect(keysOf(found.items)).toEqual([...plan.textKeys].sort())
+        for (const item of found.items) expect(item.spaceKey).toBe(plan.spaceKey)
+        for (const key of plan.absentKeys) expect(found.items.map((item) => item.key)).not.toContain(key)
+        // 본문에만 있는 낱말 — 그 작업의 제목에는 낱말이 없다(제목 거르기로는 못 찾는 작업).
+        const bodyOnly = found.items.find((item) => item.key === plan.bodyOnlyKey)
+        expect(bodyOnly?.title.toLowerCase().includes(plan.word.toLowerCase())).toBe(false)
+        // 재료가 쪽보다 크면 커서가 같은 필터로 이어진다(여러 쪽을 이어 붙여도 같은 집합).
+        if (plan.textKeys.length > 3) expect(found.pages).toBeGreaterThan(1)
+        expect(keysOf((await filtered({ text: plan.word.toUpperCase() })).items)).toEqual([...plan.textKeys].sort())
+        expect((await filtered({ text: plan.titleWord })).items.map((item) => item.key)).toContain(plan.titleKey)
+        expect((await filtered({ text: plan.keyQuery })).items.map((item) => item.key)).toContain(plan.keyHit)
+      }
+      if (declared.subtreeFilter === 'on') {
+        const tree = await filtered({ rootId: plan.rootId }, plan.rootSpaceKey ?? plan.spaceKey)
+        expect(keysOf(tree.items)).toEqual([...plan.descendantKeys].sort())
+        expect(tree.items.map((item) => item.key)).not.toContain(plan.rootKey)
+        if (plan.visibleParent !== undefined) expect(tree.items.find((item) => item.key === plan.visibleParent?.key)?.parentId).toBe(plan.visibleParent.parentId)
+      }
+      // 잘못된 모양은 손검증이 거절한다(출처에 닿기 전).
+      expect(await send({ op: 'listItems', spaceKey: anySpace, cursor: null, filter: { text: '   ' } })).toMatchObject({ ok: false, error: { kind: 'invalid_request' } })
     })
 
     it('질의 검색(LIFE-605 C5) — 켜져 있으면 질의로 찾고, 거부된 질의는 텍스트로 다시 찾아 사유를 준다 · 꺼져 있으면 이유와 함께 거절', async () => {

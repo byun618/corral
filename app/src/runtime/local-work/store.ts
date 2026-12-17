@@ -40,7 +40,7 @@ import {
   type WorkSpace,
   type WorkStatus,
 } from '../../shared/work.js'
-import { LOCAL_CAPABILITIES, LOCAL_SPACE_DESCRIPTION_MAX, localNameProblem, localSpaceProblem, normalizeLocalPrefix, readWorkLinkValue, takenMessage, workLinkIdentity } from '../../shared/local-work.js'
+import { LOCAL_CAPABILITIES, LOCAL_SPACE_DESCRIPTION_MAX, type LocalReach, localNameProblem, localSpaceProblem, normalizeLocalPrefix, readWorkLinkValue, takenMessage, workLinkIdentity } from '../../shared/local-work.js'
 import { isBusy, transaction } from './db.js'
 import { isRank, rankBetween } from './rank.js'
 
@@ -91,6 +91,10 @@ class Refusal extends Error {
 function fail({ kind, message }: { kind: WorkErrorKind; message: string }): WorkError {
   return { kind, message, status: null }
 }
+
+/** 코멘트 수정·삭제 거절 사유(CORR-20) — 그 작업에 없는 코멘트(이미 지워졌거나 다른 작업의 것) · 공백뿐인 본문. */
+export const COMMENT_MISSING = '이 작업에 없는 코멘트입니다 — 이미 지워졌을 수 있습니다.'
+export const COMMENT_BLANK = '코멘트 본문이 비었습니다.'
 
 function rejected(message: string): LocalOutcome {
   return { ok: false, error: fail({ kind: 'rejected', message }) }
@@ -212,9 +216,74 @@ export class LocalWorkStore {
     }
   }
 
+  /** 이 연결이 지금까지 바꾼 행 수(SQLite `total_changes()`) — 쓰기 앞뒤로 견줘 「실제로 바뀐 것이 있었나」 를 안다(CORR-32 r1 I). 메모리 값이다. */
+  changeCount(): number {
+    const row = this.db.prepare('SELECT total_changes() AS n').get()
+    return row === undefined ? 0 : integer({ row, column: 'n' })
+  }
+
+  /**
+   * 쓰기가 닿는 곳(CORR-32 변경 신호) — 쓰기 **전에** 읽는다: 지울 작업의 키·스페이스, 목록이 바뀔 다른 작업(옛·새 부모 · 관계 상대).
+   * 없는 작업·스페이스면 그 칸이 비고, 읽기 연산은 빈 값이다. 읽기만 한다 — 실패해도 쓰기를 막지 않게 부르는 쪽이 감싼다.
+   */
+  reach(call: WorkCall): LocalReach {
+    const none: LocalReach = { spaceKey: null, item: null, related: [] }
+    const of = ({ itemId, related = () => [] }: { itemId: string; related?: (item: ItemRow) => (string | null | undefined)[] }): LocalReach => {
+      const item = this.item(itemId)
+      if (item === null) return none
+      return { spaceKey: item.spaceId, item: { id: item.id, key: this.keyOf(item) }, related: [...new Set(related(item).filter((id): id is string => typeof id === 'string' && id !== item.id))] }
+    }
+    switch (call.op) {
+      // 칸·상태·종류·배치·순서 — 그 작업의 부모도 닿는다(부모 상세의 자식 목록·진행 수, CORR-32 r1 A).
+      case 'changeStatus':
+      case 'updateItem':
+      case 'setPlacement':
+      case 'changeKind':
+      case 'reorder':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId] })
+      case 'addComment':
+      case 'updateComment':
+      case 'deleteComment':
+      case 'saveWorkLink':
+      case 'removeWorkLink':
+        return of({ itemId: call.itemId })
+      case 'setParent':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId, call.parentId] })
+      case 'addRelation':
+        return of({ itemId: call.itemId, related: () => [this.itemByKey(call.otherKey)?.id] })
+      case 'removeRelation':
+        return of({ itemId: call.itemId, related: (item) => [this.relationsOf(item).find((relation) => relation.id === call.relationId)?.other.id] })
+      case 'archiveItem':
+      case 'unarchiveItem':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId] })
+      case 'deleteItem':
+        return of({ itemId: call.itemId, related: (item) => [item.parentId, ...this.relationsOf(item).map((relation) => relation.other.id)] })
+      case 'createItem':
+        return { spaceKey: this.spaceOf(call.spaceKey)?.id ?? call.spaceKey, item: null, related: call.parentId === null ? [] : [call.parentId] }
+      case 'updateSpace':
+      case 'archiveSpace':
+      case 'unarchiveSpace':
+      case 'deleteSpace':
+        return { ...none, spaceKey: call.spaceKey }
+      case 'createSpace':
+      case 'listSpaces':
+      case 'listStatuses':
+      case 'listItems':
+      case 'getItem':
+      case 'findByKey':
+      case 'listTransitions':
+      case 'listChildren':
+      case 'getCreateMeta':
+      case 'listHistory':
+      case 'searchItems':
+      case 'listComments':
+        return none
+    }
+  }
+
   /**
    * 거른 목록(LIFE-901) — 계약 연산 `searchItems`(능력 `querySearch`)와 별개다: 그 연산은 로컬에서 닫힌 채 두고(계약 묶음·화면 검색 경로 그대로)
-   * CLI·MCP 만 이 읽기를 쓴다. 커서는 `listItems` 와 같은 (rank, id) — 커서 뒤 행을 읽어 걸러 한 쪽을 자른다(거른 결과 위에서 이어진다).
+   * CLI·MCP 가 이 읽기를 쓰고, 화면의 서버 필터(`listItems` 의 `filter`, CORR-33)도 같은 판정(`filtered`)을 지난다. 커서는 `listItems` 와 같은 (rank, id) — 커서 뒤 행을 읽어 걸러 한 쪽을 자른다(거른 결과 위에서 이어진다).
    * `rootId` = 그 일감의 자손 전부(깊이 무관, 루트 제외). `query` = 제목·본문·키, 대소문자 무시 부분 일치.
    */
   filterItems(filter: LocalFilter): LocalOutcome {
@@ -273,6 +342,8 @@ export class LocalWorkStore {
         return { ok: true, result: { op: 'listStatuses', statuses: this.statuses(space.id), kinds: this.kinds(space.id) } }
       }
       case 'listItems':
+        // 서버 필터(CORR-33) — CLI·MCP 와 같은 거른 목록(`filterItems`) 판정 그대로. 커서도 그 결과 위에서 이어진다.
+        if (call.filter !== undefined) return this.filtered({ spaceKey: call.spaceKey, cursor: call.cursor, query: call.filter.text, rootId: call.filter.rootId, archived: call.archived })
         return this.listItems({ spaceKey: call.spaceKey, cursor: call.cursor, archived: call.archived })
       case 'getItem': {
         const item = this.item(call.itemId)
@@ -319,6 +390,8 @@ export class LocalWorkStore {
       }
       case 'setParent':
         return this.setParent({ call, writeId })
+      case 'changeKind':
+        return this.changeKind({ call, writeId })
       case 'reorder':
         return this.reorder({ itemId: call.itemId, afterId: call.afterId })
       case 'addRelation':
@@ -339,6 +412,10 @@ export class LocalWorkStore {
         } })
         return { ok: true, result: { op: 'addComment', comment } }
       }
+      case 'updateComment':
+        return this.updateComment(call)
+      case 'deleteComment':
+        return this.deleteComment(call)
       case 'saveWorkLink':
       case 'removeWorkLink':
         return this.storeWorkLink({ call })
@@ -535,6 +612,12 @@ export class LocalWorkStore {
 
   /** 낡은 판이면 충돌(지금 값을 싣는다, 저장 0). 맞으면 `apply` 를 한 트랜잭션에서 하고 단건을 다시 읽어 답한다. */
   private write({ itemId, ifVersion, op, apply }: { itemId: string; ifVersion: string | null; op: 'changeStatus' | 'setPlacement' | 'setParent' | 'updateItem'; apply: (item: ItemRow) => void }): LocalOutcome {
+    const item = this.writeItem({ itemId, ifVersion, apply })
+    return item === null ? rejected('없는 작업입니다.') : { ok: true, result: { op, item } }
+  }
+
+  /** `write` 의 몸 — 적용 뒤 단건(다시 못 읽으면 null). 거절·충돌은 `Refusal` 로 던진다. */
+  private writeItem({ itemId, ifVersion, apply }: { itemId: string; ifVersion: string | null; apply: (item: ItemRow) => void }): WorkItem | null {
     transaction({ db: this.db, run: () => {
       const item = this.item(itemId)
       if (item === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 작업입니다.' }))
@@ -544,8 +627,7 @@ export class LocalWorkStore {
       apply(item)
     } })
     const after = this.item(itemId)
-    if (after === null) return rejected('없는 작업입니다.')
-    return { ok: true, result: { op, item: this.view({ item: after, withRelations: true }) } }
+    return after === null ? null : this.view({ item: after, withRelations: true })
   }
 
   /** 판을 올리고 시각을 새로 하고 변경 기록을 남긴다 — 부르는 쪽 트랜잭션 안에서. */
@@ -659,6 +741,34 @@ export class LocalWorkStore {
     } })
   }
 
+  /**
+   * 종류 바꾸기(CORR-19) — 번호·부모·자식은 그대로, 종류만. 규칙은 이 저장소가 권위다(화면의 후보 흐림은 편의):
+   * 스페이스에 있는 종류 · 부모 종류의 `childKinds` 안 · 자식(보관 포함 — 꺼내면 규칙이 깨지므로)마다 새 종류의 `childKinds` 안.
+   * 자식 위반은 자동 재배치 없이 위반 자식 키 목록과 함께 거절한다. 같은 종류면 저장 0(판·변경 기록 그대로).
+   */
+  private changeKind({ call, writeId }: { call: Extract<WorkCall, { op: 'changeKind' }>; writeId: string | null }): LocalOutcome {
+    let changed = false
+    const item = this.writeItem({ itemId: call.itemId, ifVersion: call.ifVersion, apply: (item) => {
+      const kinds = this.kinds(item.spaceId)
+      const target = kinds.find((kind) => kind.key === call.kindKey)
+      if (target === undefined) throw new Refusal(fail({ kind: 'rejected', message: '이 스페이스에 없는 종류입니다.' }))
+      if (call.kindKey === item.kindKey) return
+      const label = (key: string): string => kinds.find((kind) => kind.key === key)?.label ?? key
+      const parent = item.parentId === null ? null : this.item(item.parentId)
+      if (parent !== null && !(kinds.find((kind) => kind.key === parent.kindKey)?.childKinds ?? []).includes(target.key)) {
+        throw new Refusal(fail({ kind: 'rejected', message: `「${target.label}」 종류는 부모 ${this.keyOf(parent)}(${label(parent.kindKey)}) 아래에 둘 수 없습니다 — 먼저 부모를 떼거나 바꾼 뒤 종류를 바꾸세요.` }))
+      }
+      const blocked = this.items({ where: 'items.parent_id = ?', params: [item.id] }).filter((child) => !target.childKinds.includes(child.kindKey))
+      if (blocked.length > 0) {
+        throw new Refusal(fail({ kind: 'rejected', message: `「${target.label}」 종류 아래에 둘 수 없는 자식이 있습니다: ${blocked.map((child) => this.keyOf(child)).join(', ')} — 먼저 그 자식의 부모를 바꾸세요.` }))
+      }
+      this.db.prepare('UPDATE items SET kind_key = ? WHERE id = ?').run(target.key, item.id)
+      this.touch({ item, writeId, changes: [{ itemId: item.id, field: 'kind', from: label(item.kindKey), to: target.label }] })
+      changed = true
+    } })
+    return item === null ? rejected('없는 작업입니다.') : { ok: true, result: { op: 'changeKind', item, changed } }
+  }
+
   /** `itemId` 가 `ancestorId` 의 자손인가 — 부모 사슬을 거슬러 올라간다(사슬이 깨져 돌아도 멈춘다). */
   private isDescendant({ ancestorId, itemId }: { ancestorId: string; itemId: string }): boolean {
     const seen = new Set<string>()
@@ -724,6 +834,37 @@ export class LocalWorkStore {
     return { ok: true, result: { op: 'removeRelation', relationId } }
   }
 
+  // --- 코멘트 수정·삭제 (CORR-20) — 변경 기록·일감 판을 건드리지 않는다(D7, `addComment` 와 같다). ---
+
+  /** 그 일감의 코멘트 한 행 — 다른 일감의 코멘트 id 는 없는 것과 같다. */
+  private commentOf({ itemId, commentId }: { itemId: string; commentId: string }): WorkComment | null {
+    const row = this.db.prepare('SELECT id, author, body, created_at FROM comments WHERE id = ? AND item_id = ?').get(commentId, itemId)
+    return row === undefined ? null : { id: text({ row, column: 'id' }), author: nullableText({ row, column: 'author' }), body: text({ row, column: 'body' }), createdAt: text({ row, column: 'created_at' }) }
+  }
+
+  /** 본문만 바꾼다 — id·작성자·작성 시각은 그대로(목록 순서도 그대로). 공백뿐인 본문은 거절. */
+  private updateComment({ itemId, commentId, body }: { itemId: string; commentId: string; body: string }): LocalOutcome {
+    if (body.trim().length === 0) return rejected(COMMENT_BLANK)
+    if (this.item(itemId) === null) return rejected('없는 작업입니다.')
+    transaction({ db: this.db, run: () => {
+      if (this.commentOf({ itemId, commentId }) === null) throw new Refusal(fail({ kind: 'rejected', message: COMMENT_MISSING }))
+      // 같은 본문이면 행을 건드리지 않는다 — 값은 같고 `total_changes()` 가 세지 않아 변경 신호가 `changed: false`(CORR-32 r2 S).
+      this.db.prepare('UPDATE comments SET body = ? WHERE id = ? AND item_id = ? AND body IS NOT ?').run(body, commentId, itemId, body)
+    } })
+    const updated = this.commentOf({ itemId, commentId })
+    return updated === null ? rejected(COMMENT_MISSING) : { ok: true, result: { op: 'updateComment', comment: updated } }
+  }
+
+  /** 그 행만 지운다 — 되돌릴 수 없다. */
+  private deleteComment({ itemId, commentId }: { itemId: string; commentId: string }): LocalOutcome {
+    if (this.item(itemId) === null) return rejected('없는 작업입니다.')
+    transaction({ db: this.db, run: () => {
+      if (this.commentOf({ itemId, commentId }) === null) throw new Refusal(fail({ kind: 'rejected', message: COMMENT_MISSING }))
+      this.db.prepare('DELETE FROM comments WHERE id = ? AND item_id = ?').run(commentId, itemId)
+    } })
+    return { ok: true, result: { op: 'deleteComment', itemId, commentId } }
+  }
+
   private storeWorkLink({ call }: { call: Extract<WorkCall, { op: 'saveWorkLink' | 'removeWorkLink' }> }): LocalOutcome {
     const item = this.item(call.itemId)
     if (item === null) return rejected('없는 작업입니다.')
@@ -733,9 +874,10 @@ export class LocalWorkStore {
         this.db.prepare('DELETE FROM work_links WHERE item_id = ? AND identity = ?').run(item.id, identity)
         return
       }
-      // 같은 링크 재저장 = 한 행(링크·repo 를 덮고 처음 저장 시각은 둔다).
+      // 같은 링크 재저장 = 한 행(링크·repo 를 덮고 처음 저장 시각은 둔다). 링크·repo 가 같으면 행을 건드리지 않는다(CORR-32 r2 S).
       this.db.prepare(`INSERT INTO work_links (id, item_id, identity, link, machine, repo, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (item_id, identity) DO UPDATE SET link = excluded.link, repo = excluded.repo`)
+        ON CONFLICT (item_id, identity) DO UPDATE SET link = excluded.link, repo = excluded.repo
+        WHERE work_links.link IS NOT excluded.link OR work_links.repo IS NOT excluded.repo`)
         .run(randomUUID(), item.id, identity, JSON.stringify(call.link), call.machine.trim(), call.repo, this.now())
     } })
     return { ok: true, result: { op: call.op, workLinks: this.workLinksOf(item.id) } }
@@ -802,8 +944,10 @@ export class LocalWorkStore {
     transaction({ db: this.db, run: () => {
       const space = this.spaceOf(call.spaceKey)
       if (space === null) throw new Refusal(fail({ kind: 'rejected', message: '없는 스페이스입니다.' }))
-      if (name !== undefined) this.db.prepare('UPDATE spaces SET name = ? WHERE id = ?').run(name, space.id)
-      if (description !== undefined) this.db.prepare('UPDATE spaces SET description = ? WHERE id = ?').run(description === '' ? null : description, space.id)
+      // 같은 값이면 행을 건드리지 않는다(CORR-32 r2 S — 위 `updateComment` 와 같은 까닭).
+      if (name !== undefined) this.db.prepare('UPDATE spaces SET name = ? WHERE id = ? AND name IS NOT ?').run(name, space.id, name)
+      const stored = description === '' ? null : description
+      if (stored !== undefined) this.db.prepare('UPDATE spaces SET description = ? WHERE id = ? AND description IS NOT ?').run(stored, space.id, stored)
     } })
     const after = this.spaceOf(call.spaceKey)
     return after === null ? rejected('없는 스페이스입니다.') : { ok: true, result: { op: 'updateSpace', space: this.workSpace(after) } }

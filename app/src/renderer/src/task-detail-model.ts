@@ -75,7 +75,7 @@ export function statusFill({ statuses, statusKey }: { statuses: WorkStatus[]; st
 
 // --- 충돌 (C8) ---
 
-export const CONFLICT_FIELD_LABEL = { title: '제목', body: '본문', status: '상태', priority: '우선순위', dueAt: '마감', placement: '배치', parent: '부모' } as const
+export const CONFLICT_FIELD_LABEL = { title: '제목', body: '본문', status: '상태', priority: '우선순위', dueAt: '마감', placement: '배치', parent: '부모', kind: '종류' } as const
 export type ConflictField = keyof typeof CONFLICT_FIELD_LABEL
 
 /** 연 시점 값과 서버 현재 값이 다른 칸 — 칸 값 비교. 같은 값이면 충돌 칸이 아니다. */
@@ -88,6 +88,7 @@ export function conflictFields({ base, current }: { base: WorkItem; current: Wor
   if (dueMs(base.dueAt) !== dueMs(current.dueAt)) fields.push('dueAt')
   if (base.placement !== current.placement) fields.push('placement')
   if (base.parentId !== current.parentId) fields.push('parent')
+  if (base.kind.key !== current.kind.key) fields.push('kind')
   return fields
 }
 
@@ -157,11 +158,12 @@ export const ACTIVITY_FILTER_LABEL: Record<ActivityFilter, string> = { all: '전
 
 export type ActivityRow =
   | { kind: 'change'; id: string; at: number; who: string; text: string; origin: 'corral' | 'source' }
-  | { kind: 'comment'; id: string; at: number; who: string; body: string }
+  /** `commentId` = 출처 코멘트 id — 행의 수정·삭제가 쓴다(CORR-20). */
+  | { kind: 'comment'; id: string; at: number; who: string; body: string; commentId: string }
   /** LIFE-603 C13 — 에이전트 · 실행 갈래(main 이 링크된 worktree 를 보고 남긴 기록). `quote` = 질문 본문(있을 때만). */
   | { kind: 'agent' | 'run'; id: string; at: number; who: string; text: string; quote: string | null }
 
-const HISTORY_FIELD_LABEL: Record<WorkHistoryField, string> = { status: '상태', title: '제목', body: '본문', priority: '우선순위', dueAt: '마감', placement: '배치', parent: '부모', relation: '연결', child: '자식', archive: '보관' }
+const HISTORY_FIELD_LABEL: Record<WorkHistoryField, string> = { status: '상태', title: '제목', body: '본문', priority: '우선순위', dueAt: '마감', placement: '배치', parent: '부모', relation: '연결', child: '자식', archive: '보관', kind: '종류' }
 
 function priorityText(priority: WorkPriority | null): string {
   return priority === null ? '없음' : PRIORITY_LABEL[priority]
@@ -193,6 +195,7 @@ export function describeChange({ change, statuses }: { change: WorkActivityChang
     case 'dueAt': return `마감 → ${dueText(change.to)}`
     case 'placement': return `배치 → ${placementText(change.to)}`
     case 'parent': return change.parentId === null ? '부모를 뗐습니다' : '부모를 바꿨습니다'
+    case 'kind': return `종류 → ${change.kindLabel}`
     case 'relation': {
       const what = `${change.kind === null ? '' : `${RELATION_LABEL[change.kind]} `}${change.otherKey ?? ''}`.trim()
       return change.action === 'add' ? `연결 추가 · ${what}` : `연결 뗌${what === '' ? '' : ` · ${what}`}`
@@ -268,7 +271,7 @@ export function activityRows({ records, history, comments, statuses, sourceName 
     ...history
       .filter((entry) => entry.writeId === null || !ours.has(entry.writeId))
       .map((entry): ActivityRow => ({ kind: 'change', id: `h:${entry.id}`, at: Date.parse(entry.at) || 0, who: `${entry.author ?? '다른 곳'} · ${sourceName}`, text: describeHistory(entry), origin: 'source' })),
-    ...comments.map((comment): ActivityRow => ({ kind: 'comment', id: `c:${comment.id}`, at: Date.parse(comment.createdAt) || 0, who: `${comment.author ?? '알 수 없음'} · ${sourceName}`, body: comment.body })),
+    ...comments.map((comment): ActivityRow => ({ kind: 'comment', id: `c:${comment.id}`, at: Date.parse(comment.createdAt) || 0, who: `${comment.author ?? '알 수 없음'} · ${sourceName}`, body: comment.body, commentId: comment.id })),
   ]
   return rows.sort((a, b) => b.at - a.at)
 }

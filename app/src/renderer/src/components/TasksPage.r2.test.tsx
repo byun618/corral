@@ -13,7 +13,7 @@ import { compareRank, moveAfter } from '../tasks-model.js'
 import { TasksPageInPanel } from './TasksPage.harness.js'
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
-const BASE_CAPS: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, itemArchive: { state: 'hidden' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' }, 
+const BASE_CAPS: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, itemArchive: { state: 'hidden' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' }, commentEdit: { state: 'hidden' }, kindChange: { state: 'hidden' }, bodySearch: { state: 'hidden' }, subtreeFilter: { state: 'hidden' }, 
   transition: { mode: 'any' }, placement: { state: 'on' }, relations: { state: 'on' }, parentChange: { state: 'on' },
   order: { state: 'on' }, cursorPaging: { state: 'disabled', reason: '커서 없음' },
   conflictCheck: { state: 'disabled', reason: 'x' }, comments: { state: 'disabled', reason: 'x' }, history: { state: 'disabled', reason: 'x' }, workLinkStore: { state: 'disabled', reason: 'x' },
@@ -505,6 +505,9 @@ describe('R2-J 완료 분류를 넘나들면 막힌 작업의 막힘 자료를 �
     expect(q('[data-issue-card="K-2"] [data-issue-blocked]')).not.toBeNull()
     const lists = ops('listItems').length
     await dragTo({ handle: q('[data-issue-card="K-1"]'), zone: 'col:st:done' })
+    // CORR-30 C12 — 완료 칸 놓기 뒤 갈래 고르기 한 단계(원 기대값 그대로)
+    click(document.querySelector('[data-drop-resolution] [data-menu-action="completed"]'))
+    await settle()
     expect(ops('listItems').length).toBeGreaterThan(lists)
     expect(q('[data-issue-card="K-2"] [data-issue-blocked]')).toBeNull()
     expect(view(items.find((entry) => entry.id === 'i2') ?? item({ id: 'x', key: 'X' })).openBlockerCount).toBe(0)

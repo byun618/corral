@@ -12,6 +12,7 @@ import { terminalModule, type TerminalDesktop } from './terminal/index.js'
 import { paneRecovery } from './terminal/agent.js'
 import { orchestrationModule, orchestrationStartupSweep } from './orchestration/index.js'
 import { localWorkModule, type LocalWorkOptions } from './local-work/index.js'
+import type { LocalWorkChange } from '../shared/local-work.js'
 import { workModule } from './work/index.js'
 import { isRecord } from '../shared/json.js'
 import { memorySnapshot } from './memory.js'
@@ -42,6 +43,8 @@ export async function startRuntime(options: {
   bundledBackend?: () => { socket: string; session: string } | null
   /** 로컬 일감 모듈 설정(LIFE-859) — 시험만 쪽 크기·busy timeout 을 준다. */
   localWork?: LocalWorkOptions
+  /** 로컬 저장소 쓰기가 성공할 때마다(CORR-32) — 듣는 쪽이 던져도 쓰기 결과는 그대로다. 데스크톱 main 이 창으로 보낸다. */
+  onLocalWorkChange?: (change: LocalWorkChange) => void
 }) {
   const directory = path.join(options.userData, 'runtime')
   privateDirectory(directory)
@@ -67,7 +70,7 @@ export async function startRuntime(options: {
   fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, instanceId })); fs.closeSync(fd)
   let stopSocket: (() => Promise<void>) | undefined
   // 로컬 일감 DB 는 이 서버 프로세스만 연다(LIFE-859 C1) — 잠금을 풀기 전에 닫아 다음 주인(serve → 앱 넘김)과 겹치지 않게.
-  const localWork = localWorkModule(options.userData, options.localWork)
+  const localWork = localWorkModule(options.userData, { ...options.localWork, onChange: options.onLocalWorkChange })
   const controller = new AbortController()
   const cleanup = async () => {
     controller.abort()
@@ -122,11 +125,13 @@ export async function startRuntime(options: {
     registry.register(localWork)
     // LIFE-861: 사람·에이전트용 `work …` 명령 — `work local` 과 같은 모듈의 저장소(DB 를 한 번 연 그 인스턴스)·같은 lane(`local-work`).
     // LIFE-901: 목록 거르기·검색은 계약 밖 저장소 읽기(`filterItems`) — 같은 인스턴스·같은 lane.
-    registry.register(workModule({ answer: (request) => localWork.store().answer(request), filter: (filter) => localWork.store().filterItems(filter) }))
+    // CORR-32: `work …` 는 사람·에이전트 표면(CLI·MCP)이라 그 쓰기는 늘 바깥 쓰기다 — 데스크톱은 `work local` 만 부른다.
+    registry.register(workModule({ answer: (request) => localWork.answer({ ...request, origin: 'outside' }), filter: (filter) => localWork.store().filterItems(filter) }))
     const lanes = new Map<string, Promise<unknown>>()
     // One dispatcher for the socket and for in-process GUI calls (LIFE-478 K1ⓑ·K7ⓒ): same validation,
     // same serial lanes, same command bodies — the GUI never reimplements `worktree set`/`worktree rm`.
-    const dispatch = async (req: RpcRequest, cancelled: AbortSignal): Promise<RpcResponse> => {
+    // 길(transport)만 다른 같은 디스패처 — 소켓 요청과 in-process `invoke` 를 가른다(CORR-32 자기·바깥 쓰기 표시).
+    const dispatchVia = (transport: 'socket' | 'process') => async (req: RpcRequest, cancelled: AbortSignal): Promise<RpcResponse> => {
       const signal = AbortSignal.any([controller.signal, cancelled, AbortSignal.timeout(req.timeoutMs ?? 10000)])
       const meta = { runtimeId, instanceId }
       let effectsStarted = false
@@ -144,7 +149,7 @@ export async function startRuntime(options: {
         const execute = async () => {
           signal.throwIfAborted()
           effectsStarted = (req.invocation.command === 'open' && !!options.ui) || (!module.tracksEffects && !!module.isMutation?.(req.invocation))
-          return module.execute(req.invocation, { ...meta, userData: options.userData, signal, remote: false, deadlineAt, onEffect: () => { effectsStarted = true } })
+          return module.execute(req.invocation, { ...meta, userData: options.userData, signal, remote: false, transport, deadlineAt, onEffect: () => { effectsStarted = true } })
         }
         const key = module.serialKey?.(req.invocation)
         const pending = key ? (lanes.get(key) ?? Promise.resolve()).catch(() => {}).then(execute) : execute()
@@ -163,7 +168,7 @@ export async function startRuntime(options: {
         return { id: req.id, ok: false, error: { code: waitTimeout ? 'wait_timeout' : signal.aborted ? 'request_cancelled' : error instanceof RuntimeError ? error.code : 'operation_failed', message: error instanceof Error ? error.message : String(error), resources, stage }, _meta: { ...meta, outcome: error instanceof RuntimeError && error.outcome ? error.outcome : effectsStarted ? 'unknown' : 'not_started' } }
       }
     }
-    stopSocket = await serveSocket(endpoint, dispatch, (req, response) => { if (req.invocation.command === 'open' && response.ok && !options.ui) options.requestDesktop?.() })
+    stopSocket = await serveSocket(endpoint, dispatchVia('socket'), (req, response) => { if (req.invocation.command === 'open' && response.ok && !options.ui) options.requestDesktop?.() })
     atomicWrite(lock, { pid: process.pid, instanceId, socket: endpoint, socketInode: fs.lstatSync(endpoint).ino })
     // LIFE-409 §4.5: reconcile the open attempts once as this runtime becomes ready, so a pane that
     // died while corral was not running is `unknown` on disk without waiting for a command. It runs
@@ -172,7 +177,7 @@ export async function startRuntime(options: {
     lanes.set('orchestration', orchestrationStartupSweep(options.userData, { instanceId, signal: controller.signal }))
     /** In-process call for the desktop UI — the same dispatcher the socket uses, without a client. */
     const invoke = (invocation: Invocation, timeoutMs = 60000): Promise<RpcResponse> =>
-      dispatch({ version: 1, id: randomUUID(), invocation, timeoutMs }, new AbortController().signal)
+      dispatchVia('process')({ version: 1, id: randomUUID(), invocation, timeoutMs }, new AbortController().signal)
     return { runtimeId, status, close: cleanup, invoke, localWorkOpens: () => localWork.opens() }
   } catch (error) { await cleanup(); throw error }
 }

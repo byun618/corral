@@ -12,7 +12,7 @@ import { compareRank, moveAfter } from '../tasks-model.js'
 import { TasksPageInPanel } from './TasksPage.harness.js'
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
-const BASE_CAPS: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, itemArchive: { state: 'hidden' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' }, 
+const BASE_CAPS: WorkCapabilities = { resolution: { state: 'on' }, querySearch: { state: 'hidden' }, spaceCreate: { state: 'hidden' }, itemArchive: { state: 'hidden' }, itemDelete: { state: 'hidden' }, spaceUpdate: { state: 'hidden' }, spaceArchive: { state: 'hidden' }, spaceDelete: { state: 'hidden' }, commentEdit: { state: 'hidden' }, kindChange: { state: 'hidden' }, bodySearch: { state: 'hidden' }, subtreeFilter: { state: 'hidden' }, 
   transition: { mode: 'any' }, placement: { state: 'on' }, relations: { state: 'on' }, parentChange: { state: 'on' },
   order: { state: 'on' }, cursorPaging: { state: 'disabled', reason: '커서 없음' },
   conflictCheck: { state: 'disabled', reason: 'x' }, comments: { state: 'disabled', reason: 'x' }, history: { state: 'disabled', reason: 'x' }, workLinkStore: { state: 'disabled', reason: 'x' },
@@ -295,6 +295,9 @@ describe('R3-C 막은 쪽 완료 뒤 작업 중·키 조회의 막힘도 서버 
     click(q('[data-tasks-view-tab="board"]'))
     await settle()
     await dragTo({ handle: q('[data-issue-card="K-1"]'), zone: 'col:st:done' })
+    // CORR-30 C12 — 완료 칸 놓기 뒤 갈래 고르기 한 단계(원 기대값 그대로)
+    click(document.querySelector('[data-drop-resolution] [data-menu-action="completed"]'))
+    await settle()
     expect(view(items.find((entry) => entry.id === 'i2') ?? item({ id: 'x', key: 'X' })).openBlockerCount).toBe(0)
     click(q('[data-tasks-view-tab="working"]'))
     click(q('[data-filter="blocked"]'))

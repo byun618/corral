@@ -17,11 +17,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { toast } from 'sonner'
 import type { RepoRow } from '../../../shared/types.js'
-import type { WorkCall, WorkCapabilities, WorkItem, WorkPriority, WorkStatus } from '../../../shared/work.js'
+import type { WorkCall, WorkCapabilities, WorkCategory, WorkItem, WorkListFilter, WorkPriority, WorkStatus } from '../../../shared/work.js'
+import { partialData, SERVER_PARTIAL, spaceUid, subtreeBlocked } from '../server-filter-model.js'
 import { spaceCapabilities, WORK_PRIORITIES } from '../../../shared/work.js'
 import { useTaskDrag, type TaskDrop } from '../hooks/useTaskDrag.js'
 import { DETAIL_READING, request, useTasksPage, type MoveNotice } from '../hooks/useTasksPage.js'
-import { useTaskDetail } from '../hooks/useTaskDetail.js'
+import { useTaskDetail, type DetailTarget } from '../hooks/useTaskDetail.js'
+import { anchorAboveOf, anchorOf, targetOfRow, useItemOps, type OpTarget } from '../hooks/useItemOps.js'
+import { useDetailHistory } from '../hooks/useDetailHistory.js'
 import { usePrStatus } from '../hooks/usePrStatus.js'
 import {
   CATEGORY_LABEL,
@@ -50,6 +53,9 @@ import {
   imeComposing,
   parseUid,
   isHiddenOnBoard,
+  listEntryPreset,
+  listPrefsOf,
+  TASKS_COLUMNS,
   passesFilters,
   passesText,
   rowUid,
@@ -62,8 +68,14 @@ import {
   type BoardColumn,
   type DragIntent,
   type EmptyCause,
+  type GroupSeed,
   type ParentInfo,
+  type TasksColumn,
+  type TasksPrefs,
+  type TasksSort,
   type TasksFilters,
+  parentScopeOf,
+  withParentScope,
   type TasksGroup,
   type TasksRow,
   type TasksSpace,
@@ -73,7 +85,7 @@ import {
 import './tasks.css'
 import './task-detail.css'
 import './work-links.css'
-import { TaskDetail, type DetailManage } from './TaskDetail.js'
+import { TaskDetail, type DetailLeave, type DetailManage } from './TaskDetail.js'
 import { ArchivedTasks } from './ArchivedTasks.js'
 import { StartWorkModal } from './StartWorkModal.js'
 import { WorkLinksContext, type DetailWorkActions, type WorkLinksView } from './WorkLinkChips.js'
@@ -81,9 +93,16 @@ import { useStartWork } from '../hooks/useStartWork.js'
 import { prTargets, treesFor } from '../work-links-model.js'
 import type { WorkRepoDefault } from '../../../shared/work.js'
 import { InlineAddSlot, QuickCreateModal } from './QuickCreate.js'
-import { useQuickCreate } from '../hooks/useQuickCreate.js'
+import { useQuickCreate, type InlineLane, type ParentSeed } from '../hooks/useQuickCreate.js'
+import { ItemOpsLayer } from './ItemOps.js'
 import { useParentLookup } from '../hooks/useParentLookup.js'
 import { SpaceCreateForm, takenPrefixes } from './SpaceCreateForm.js'
+import { useTaskSelection } from '../hooks/useTaskSelection.js'
+import { useTaskBulk, type ArchiveOne, type ArchivedNow } from '../hooks/useTaskBulk.js'
+import { undoVerdict } from '../undo-rule.js'
+import { bulkGate, bulkMenu, type BulkTarget } from '../bulk-model.js'
+import { navTarget, rangeBetween, readingOrder, taskKeyOf, type NavLayout } from '../task-nav-model.js'
+import { TaskBulkBar, TaskKeyHints } from './TaskBulkBar.js'
 
 /** 사이드바 작업 줄이 여는 작업 — `itemId` 를 모르면(자동 링크) 키로 찾는다. */
 export type TasksFocus = { seq: number; connectionId: string; itemId: string | null; key: string }
@@ -103,15 +122,16 @@ export type DetailPanel = {
 }
 
 const NO_DEFAULTS: WorkRepoDefault[] = []
-import { Backlog, Board, ListView, MoreBar, ParentChipOf, ParentsContext, SpaceDot, WorkingList, capabilityGate, type BoardLane, type CardProps, type ColumnDragView, type MoreState, type ParentsView, type WorkingView } from './TasksViews.js'
+import { Backlog, Board, ItemActionsContext, ListView, MoreBar, MultiSelectContext, ParentChipOf, ParentsContext, SpaceDot, WorkingList, capabilityGate, type BoardLane, type CardProps, type ColumnDragView, type ItemActions, type MoreState, type ParentsView, type WorkingView } from './TasksViews.js'
 
 type BacklogSection = { id: 'board' | 'backlog'; label: string; rows: TasksRow[] }
 
 const IDLE: ColumnDragView = { mode: 'idle', reason: null }
 const NO_TRANSITION = '워크플로에 이 전이가 없습니다'
-/** 묶기=부모 에서 다른 레인으로 놓기 — 부모 바꾸기는 이번 범위 밖이다(LIFE-745 C6, 쓰기 0). */
-const LANE_LOCKED = '부모 바꾸기는 상세에서 — 다른 부모 줄로는 옮길 수 없습니다'
+/** 묶기=부모 에서 다른 레인으로 놓기 — 끌어서 부모를 바꾸지 않는다(LIFE-745 C6, 쓰기 0). 부모는 상세 「부모」 칸에서 바꾼다(CORR-18 C4). */
+const LANE_LOCKED = '부모 바꾸기는 상세 「부모」 칸에서 — 다른 부모 줄로는 옮길 수 없습니다'
 const BUSY = '앞 변경을 출처가 확인하는 중…'
+const DIFFERENT_SPACE_PARENT = '다른 스페이스의 부모입니다 — 부모 상세에서 자식을 만드세요'
 
 /** 첫 실행 빈 화면(LIFE-860 C7ⓐ) — 비개발자 문(C8). */
 const FIRST_SPACE_COPY = {
@@ -123,11 +143,14 @@ const FIRST_SPACE_COPY = {
 const NO_CONNECTION_BODY = '설정 › 연결에서 작업 출처를 연결하면 작업을 볼 수 있습니다.'
 
 const EMPTY_COPY: Record<EmptyCause, { title: string; body: string }> = {
-  space: { title: '이 스페이스는 비어 있습니다', body: '출처에서 작업을 만들면 여기에 나타납니다.' },
+  space: { title: '이 스페이스는 비어 있습니다', body: '연결한 출처에서 만든 작업이 여기에 나타납니다.' },
   search: { title: '검색 결과 없음', body: '다른 낱말이나 키로 찾아보세요.' },
   filter: { title: '필터에 맞는 작업이 없습니다', body: '필터를 지우면 다시 보입니다.' },
   working: { title: '작업 중인 worktree 가 없습니다', body: '브랜치 이름에 작업 키가 들어간 worktree 를 열면 여기에 모입니다.' },
 }
+/** 빈 스페이스(CORR-29 C4) — 로컬(자격 없는 출처)이면 만들기를 권한다. 다른 출처는 그 이름을 넣은 문구(`spaceEmptyBody`). */
+const LOCAL_EMPTY_BODY = '첫 작업을 만들어 보세요.'
+const LOCAL_EMPTY_ACTION = '작업 만들기'
 
 export type TasksPageProps = {
   open: boolean
@@ -186,10 +209,16 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       case 'final':
         toast(<div className="tasks-toast" data-toast="final">{notice.label}</div>, { duration: 6000 })
         return
+      case 'outside':
+        // 한 자리(id)를 다시 쓴다 — 바깥 변경 줄은 늘 하나, 다른 토스트(되돌리기)는 그대로(CORR-32 C10).
+        toast(<div className="tasks-toast" data-toast="outside">{notice.label}</div>, { id: 'tasks-outside', duration: 5000 })
+        return
     }
   }
   const page = useTasksPage({ open, detailShown: detailPanel.shown, repos, activeRepoRoot, notify, unreadPanes })
-  const { prefs, setPrefs, space, settings, groups, load, rows, banner, query, setQuery, selectedId, setSelectedId } = page
+  const { prefs, setPrefs, space, settings, groups, load, rows: receivedRows, banner, query, setQuery, selectedId, setSelectedId } = page
+  // 화면 행(CORR-33) — 서버 필터 결과가 있는 스페이스는 그 결과(`page.shownRows`). 받아 둔 행(`receivedRows`)은 부모 필터 선택지에만 쓴다(R2 · C14).
+  const rows = page.shownRows
   const all = space?.kind === 'all'
 
   // --- 상세 (LIFE-602 · LIFE-682) ---
@@ -200,6 +229,14 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const detailTarget = useMemo(() => (selectedId === null ? null : parseUid(selectedId)), [selectedId])
   const detail = useTaskDetail({ open: detailMounted, target: detailTarget, page, notify })
   const detailEscape = useRef<(() => boolean) | null>(null)
+  /** 상세의 이동 확인(CORR-18 C7) — 본문 초안이 바뀐 채 카드·검색·닫기로 상세를 바꾸려 하면 상세가 묻는다. */
+  const detailLeave = useRef<DetailLeave | null>(null)
+  const leaveDetail = (action: () => void): void => {
+    if (detailMounted && detailLeave.current?.(action) === true) return
+    action()
+  }
+  // 상세 이동 이력(CORR-18 C8) — 상세가 보이는 동안 고른 작업의 바뀜을 쌓는다(상세 밖 이동 포함 — H6).
+  const detailHistory = useDetailHistory({ selectedId, shown: detailMounted, select: setSelectedId })
   const openDetail = (uid: string): void => {
     setSelectedId(uid)
     detailPanel.show()
@@ -262,11 +299,15 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const archiveCap = space?.kind === 'space' ? settings?.connections.find((connection) => connection.id === space.connectionId)?.capabilities?.itemArchive ?? null : null
   const archivedSpace = space?.kind === 'space' && archiveCap !== null && archiveCap.state !== 'hidden' ? space : null
   const showArchived = archivedOpen && archivedSpace !== null
+  const { setArchivedView } = page
+  useEffect(() => { setArchivedView(showArchived) }, [showArchived, setArchivedView])
   // 상세의 ⋯ 메뉴가 보낸다 — 성공하면 목록·보관 목록을 다시 읽고, 지웠으면 선택을 비운다(지운 작업의 상세를 남기지 않는다). 상세는 단건을 다시 받는다.
   const manageTarget = useRef(detailTarget)
   manageTarget.current = detailTarget
   const reloadDetail = useRef(detail.reloadFromServer)
   reloadDetail.current = detail.reloadFromServer
+  /** 보관 성공 토스트(되돌리기 포함 — 아래 `notifyArchived`) — 상세 ⋯ 메뉴(memo)가 최신 것을 부르게. */
+  const archivedRef = useRef<(input: { target: { connectionId: string; itemId: string }; key: string }) => void>(() => {})
   const manage = useMemo((): DetailManage => ({
     send: async (call: WorkCall): Promise<string | null> => {
       const target = manageTarget.current
@@ -279,24 +320,52 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       if (result.op === 'deleteItem') {
         if (manageTarget.current === target) setSelectedId(null)
         notify({ kind: 'final', label: `${result.key} 을(를) 지웠습니다` })
-      } else if (result.op === 'archiveItem' || result.op === 'unarchiveItem') {
+      } else if (result.op === 'archiveItem') {
         if (manageTarget.current === target) reloadDetail.current()
-        notify({ kind: 'final', label: `${result.item.key} 을(를) ${result.op === 'archiveItem' ? '보관했습니다' : '보관에서 꺼냈습니다'}` })
+        archivedRef.current({ target, key: result.item.key })
+      } else if (result.op === 'unarchiveItem') {
+        if (manageTarget.current === target) reloadDetail.current()
+        notify({ kind: 'final', label: `${result.item.key} 을(를) 보관에서 꺼냈습니다` })
       }
       return null
     },
   }), [page.reload, setSelectedId])
   const workActions = useMemo((): DetailWorkActions => ({ start: (mode) => starter.begin(mode), reveal: (paneId) => onRevealPane?.(paneId) }), [starter.begin, onRevealPane])
+  // --- 카드·행 「▶ 시작」(CORR-30 C6) — 상세를 열지 않고 그 작업으로 시작 창. 상세와 같은 시작 경로(`useStartWork`)에 그 작업만 읽는 상세 모델을 따로 둔다
+  // (선택·패널은 그대로 — R3). 그 작업을 읽으면 시작 창을 열고, 창이 닫히면 내린다. 보이는 상세의 작업이면 상세의 시작을 그대로 쓴다.
+  const [cardStart, setCardStart] = useState<{ target: DetailTarget; begun: boolean } | null>(null)
+  const cardDetail = useTaskDetail({ open: cardStart !== null, target: cardStart?.target ?? null, page, notify })
+  const cardTrees = cardDetail.item === null || cardStart === null ? [] : treesFor({ trees: page.linked, connectionId: cardStart.target.connectionId, itemId: cardDetail.item.id, key: cardDetail.item.key })
+  const cardStarter = useStartWork({ detail: cardDetail, repos, repoDefaults: settings?.repoDefaults ?? NO_DEFAULTS, activeRepoRoot, sourceName: cardDetail.descriptor?.name ?? cardDetail.connection?.name ?? '출처', notifyFailure: (message) => notify({ kind: 'failed', message }) })
+  const cardItemId = cardDetail.item?.id ?? null
+  const cardFailed = cardStart !== null && cardDetail.item === null && cardDetail.phase.state === 'error' ? (cardDetail.phase.message ?? '작업을 받지 못했습니다') : null
+  useEffect(() => {
+    if (cardStart === null || cardStart.begun || cardItemId !== cardStart.target.itemId) return
+    cardStarter.begin('first')
+    setCardStart({ ...cardStart, begun: true })
+  }, [cardStart, cardItemId])
+  useEffect(() => { if (cardStart?.begun === true && !cardStarter.open) setCardStart(null) }, [cardStart, cardStarter.open])
+  useEffect(() => {
+    if (cardFailed === null) return
+    notify({ kind: 'failed', message: `시작 창을 열지 못했습니다 — ${cardFailed}` })
+    setCardStart(null)
+  }, [cardFailed])
+  const startFromCard = (target: OpTarget): void => {
+    if (detailMounted && selectedId === target.uid && detail.item !== null) { starter.begin('first'); return }
+    if (cardStarter.open || cardStarter.running) return
+    setCardStart({ target: { connectionId: target.connectionId, itemId: target.item.id }, begun: false })
+  }
   // 사이드바 작업 줄 → 패널 상세 보기 + 그 작업(A4). 작업 id 를 모르면(자동 링크) 키로 한 번 찾는다. 페이지가 앱 시작부터 마운트돼 있어 페이지 열림을 기다리지 않는다 —
   // 작업 줄은 페이지를 열지 않는다(LIFE-755, 본문 그대로).
   const focusSeq = focus?.seq ?? 0
   useEffect(() => {
     if (focus == null) return
-    if (focus.itemId !== null) { openDetail(itemUid({ connectionId: focus.connectionId, itemId: focus.itemId })); return }
+    // 사용자 조작이다 — 본문 초안이 바뀐 상세면 먼저 묻는다(C7, r1 D).
+    if (focus.itemId !== null) { focusRef.current(itemUid({ connectionId: focus.connectionId, itemId: focus.itemId })); return }
     let live = true
     void window.corral.workRequest({ requestId: `focus-${focus.seq}-${Date.now()}`, connectionId: focus.connectionId, call: { op: 'findByKey', key: focus.key } }).then((response) => {
       if (!live || !response.ok || response.result.op !== 'findByKey' || response.result.item === null) return
-      openDetail(itemUid({ connectionId: focus.connectionId, itemId: response.result.item.id }))
+      focusRef.current(itemUid({ connectionId: focus.connectionId, itemId: response.result.item.id }))
     })
     return () => { live = false }
   }, [focusSeq])
@@ -332,21 +401,36 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const view: TasksView = views.includes(prefs.view) && viewReason(prefs.view) === null ? prefs.view : 'board'
 
   // --- 거르기 ---
-  const passes = (item: WorkItem, connectionId: string): boolean => passesFilters({ item, connectionId, filters: prefs.filters, workingKeys: page.workingKeys, now })
+  const passes = (item: WorkItem, connectionId: string, filters: TasksFilters = prefs.filters): boolean => passesFilters({ item, connectionId, filters, workingKeys: page.workingKeys, now })
+  /**
+   * 행 하나의 칩 거르기(R3) — 서버 필터 결과 행은 출처가 이미 맞춘 조건(아래 전체 → 부모)을 다시 보지 않는다. 나머지 칩은 같은 함수 그대로.
+   * 찾는 중·실패한 스페이스는 받아 둔 행에 base 거르기(직계 부모·키·제목) 그대로(R4).
+   */
+  const appliedOf = (row: TasksRow): WorkListFilter | undefined => page.server.applied.get(spaceUid(row.space))
+  const passesChips = (row: TasksRow): boolean => passes(row.item, row.space.connectionId, appliedOf(row)?.rootId === undefined ? prefs.filters : { ...prefs.filters, parent: null })
+  const passesQuery = (row: TasksRow): boolean => appliedOf(row)?.text !== undefined || passesText({ item: row.item, query })
   // 키 일치(E2) — 필터를 우회하지 않고(R1-I), 정확히 그 키인 작업은 맨 앞 영역으로 옮기고 나머지 목록에서 뺀다(R1-J).
-  const hits = page.hits.filter((hit) => passes(hit.item, hit.connectionId))
+  // 「아래 전체」 가 걸린 스페이스의 키 일치는 부모 칩 대신 그 결과(자손 전부)에 드는지로 본다 — 갈래를 따른다(리뷰 r2 SC2-4).
+  const subtreeUids = new Set(rows.filter((row) => appliedOf(row)?.rootId !== undefined).map(rowUid))
+  const hits = page.hits.filter((hit) => {
+    if (page.server.applied.get(spaceUid({ connectionId: hit.connectionId, spaceKey: hit.item.spaceKey }))?.rootId === undefined) return passes(hit.item, hit.connectionId)
+    return passes(hit.item, hit.connectionId, { ...prefs.filters, parent: null }) && subtreeUids.has(itemUid({ connectionId: hit.connectionId, itemId: hit.item.id }))
+  })
   const hitUids = new Set(hits.map((hit) => itemUid({ connectionId: hit.connectionId, itemId: hit.item.id })))
   const filtered = useMemo(
-    () => rows.filter((row) => passes(row.item, row.space.connectionId) && passesText({ item: row.item, query }) && !hitUids.has(rowUid(row))),
-    [rows, prefs.filters, page.workingKeys, now, query, page.hits],
+    () => rows.filter((row) => passesChips(row) && passesQuery(row) && !hitUids.has(rowUid(row))),
+    [rows, prefs.filters, page.workingKeys, now, query, page.hits, page.server],
   )
-  // 오래된 완료 숨김(LIFE-702) — 보드·백로그 보기에서 검색어가 없을 때만. 필터·프리셋은 풀지 않는다. 숨긴 건수 안내는 그리지 않는다.
-  const shelving = (view === 'board' || view === 'backlog') && query.trim().length === 0
+  // 오래된 완료 숨김(LIFE-702) — 보드·백로그 보기에서 검색어가 없을 때만. 필터·프리셋은 풀지 않는다.
+  // 숨긴 건수 안내 「N건 숨김 · 보이기」(CORR-29 C3) — 「보이기」 는 이 실행 안의 화면 토글이다(영속하지 않는다). 켜면 숨기지 않는다.
+  const [shelfOpen, setShelfOpen] = useState(false)
+  const shelfApplies = (view === 'board' || view === 'backlog') && query.trim().length === 0
+  const shelving = shelfApplies && !shelfOpen
   const onShelf = (item: WorkItem): boolean => !shelving || !isHiddenOnBoard({ item, now })
   // `now` 는 `filtered` 도 이미 의존하지만, 이 계산이 직접 쓰는 값이라 의존 목록에 둔다(LIFE-702 G4).
   const shelved = useMemo(() => (shelving ? filtered.filter((row) => onShelf(row.item)) : filtered), [filtered, shelving, now])
   // 숨긴 행은 세지 않는다 — 필터를 통과한 숨긴 행만 남은 빈 상태가 「검색 결과 없음」 으로 꾸며지지 않게(LIFE-702 H4 — G4 에서 뺀 것을 되살림).
-  const afterFilter = useMemo(() => rows.filter((row) => passes(row.item, row.space.connectionId) && onShelf(row.item)).length, [rows, prefs.filters, page.workingKeys, now, shelving])
+  const afterFilter = useMemo(() => rows.filter((row) => passesChips(row) && onShelf(row.item)).length, [rows, prefs.filters, page.workingKeys, now, shelving, page.server])
   const statuses: WorkStatus[] = load.data.length === 1 ? (load.data[0]?.statuses ?? []) : []
   const kinds = useMemo(() => {
     const map = new Map<string, string>()
@@ -388,27 +472,48 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
 
   // --- 부모 (LIFE-745) ---
   // 받은 행에 없는 부모만 단건으로 보충한다 — 보드·백로그·리스트 행, 키 일치 결과, 작업 중 머리의 부모. 스페이스 자료를 다시 읽으면 다시 받는다.
+  // 부모를 찾을 행 — 받아 둔 행 + 서버 결과에만 있는 행(결과의 부모가 받아 둔 쪽에 있으면 단건으로 다시 묻지 않는다).
+  const knownRows = useMemo(() => {
+    const seen = new Set(receivedRows.map(rowUid))
+    return [...receivedRows, ...rows.filter((row) => !seen.has(rowUid(row)))]
+  }, [receivedRows, rows])
   const parentNeeds = missingParents({
     entries: [
       ...rows.map((row) => ({ connectionId: row.space.connectionId, item: row.item })),
       ...page.hits.map((hit) => ({ connectionId: hit.connectionId, item: hit.item })),
       ...workingInSpace.flatMap(({ entry, lookup }) => (lookup.state === 'found' ? [{ connectionId: entry.connectionId, item: lookup.item }] : [])),
     ],
-    rows,
+    rows: knownRows,
   })
   const fetchedParents = useParentLookup({ needs: parentNeeds, epoch: `${load.spaceId ?? ''}#${page.readSeq}`, active: open })
-  const parentOfRow = (row: TasksRow): ParentInfo | null => parentInfo({ connectionId: row.space.connectionId, item: row.item, rows, fetched: fetchedParents })
+  const parentOfRow = (row: TasksRow): ParentInfo | null => parentInfo({ connectionId: row.space.connectionId, item: row.item, rows: knownRows, fetched: fetchedParents })
   const parents = useMemo((): ParentsView => ({
-    parentOf: ({ connectionId, item }) => parentInfo({ connectionId, item, rows, fetched: fetchedParents }),
-    open: (uid) => setSelectedId(uid),
+    parentOf: ({ connectionId, item }) => parentInfo({ connectionId, item, rows: knownRows, fetched: fetchedParents }),
+    open: (uid) => leaveRef.current(() => setSelectedId(uid)),
     statusLabel: (parent) => {
       if (parent.lookup.state !== 'found') return null
       const { item } = parent.lookup
       const statuses = load.data.find((entry) => entry.connectionId === parent.connectionId && entry.spaceKey === item.spaceKey)?.statuses ?? []
       return statuses.find((status) => status.key === item.statusKey)?.label ?? CATEGORY_LABEL[item.category]
     },
-  }), [rows, fetchedParents, load.data, setSelectedId])
-  const parentChoices = useMemo(() => parentOptions({ rows, fetched: fetchedParents }), [rows, fetchedParents])
+  }), [knownRows, fetchedParents, load.data, setSelectedId])
+  const leaveRef = useRef(leaveDetail)
+  leaveRef.current = leaveDetail
+  /** 사이드바 작업 줄 진입 — 지금 보는 작업이면 확인 없이 패널만 보인다(r2 R2-C), 다른 작업이면 초안 확인(C7). */
+  const focusDetail = (uid: string): void => {
+    if (uid === selectedId) openDetail(uid)
+    else leaveDetail(() => openDetail(uid))
+  }
+  const focusRef = useRef(focusDetail)
+  focusRef.current = focusDetail
+  // 받아 둔 목록 기준(R2 · C14) — 서버 필터로 선택지가 줄거나 늘지 않는다.
+  const parentChoices = useMemo(() => parentOptions({ rows: receivedRows, fetched: fetchedParents }), [receivedRows, fetchedParents])
+  /** 「아래 전체」 갈래를 못 쓰는 이유 — 고른 부모 연결의 능력(CORR-33). */
+  const scopeBlocked = subtreeBlocked({ settings, parentUid: prefs.filters.parent })
+  // 막힌 출처의 부모면 갈래는 직계로 그린다(저장된 갈래가 아래 전체여도 동작은 직계다 — SC3-6).
+  const parentScope = scopeBlocked === null ? parentScopeOf(prefs.filters) : 'direct'
+  /** 수가 받은 것만의 집계인가(CORR-33 C10) — 보드 칸·띠·레인·백로그 수에 「받은 것」. */
+  const countPartial = partialData(page.shown)
 
   // --- 끌기 (C7·C8) ---
   const writeBlockOf = (connectionId: string): string | null => {
@@ -421,14 +526,16 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     page,
     space,
     writeBlockOf,
-    openItem: (target) => openDetail(itemUid(target)),
+    openItem: (target) => leaveDetail(() => openDetail(itemUid(target))),
     notifyFailure: (message) => notify({ kind: 'failed', message }),
     onCreated: ({ connectionId, item }) => {
       const uid = itemUid({ connectionId, itemId: item.id })
+      // 열린 상세의 자식으로 만들었으면(C12) 상세 자식 목록을 다시 읽는다.
+      if (detailTarget !== null && detailTarget.connectionId === connectionId && item.parentId === detailTarget.itemId) detail.reloadChildren()
       const id = toast(
         <div className="tasks-toast" data-toast="created">
           <span className="tasks-toast-label">{item.key} 를 만들었습니다</span>
-          <button type="button" className="tasks-toast-undo" data-toast-open="" onClick={() => { openDetail(uid); toast.dismiss(id) }}>열기</button>
+          <button type="button" className="tasks-toast-undo" data-toast-open="" onClick={() => { leaveDetail(() => openDetail(uid)); toast.dismiss(id) }}>열기</button>
         </div>,
         { duration: 6000 },
       )
@@ -486,6 +593,100 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     blocked: lockOf(row),
     onMouseDown: (event) => onMouseDown(rowUid(row), event, lockOf(row)),
   })
+  // --- 카드·행 조작 (CORR-30) — 메뉴·칸 편집·시작 버튼·완료 칸 갈래. 잠금 이유는 끌기 손잡이와 같다(R2). ---
+  const lockFor = ({ connectionId, uid }: { connectionId: string; uid: string }): string | null => writeBlockOf(connectionId) ?? (page.busy.has(uid) ? BUSY : null) ?? (page.reading.has(uid) ? `${DETAIL_READING}…` : null)
+  /**
+   * 보관·꺼내기 한 건(토스트 없이) — 상세 ⋯ 메뉴·우클릭 「보관」·일괄 보관(CORR-31)과 그 되돌리기가 같은 요청을 쓴다. 열린 상세가 그 작업이면 상세가 단건을 다시 받는다.
+   * 목록·보관 목록 다시 읽기는 부르는 쪽이 한 번(`afterArchive`).
+   */
+  const archiveCall = (op: 'archiveItem' | 'unarchiveItem'): ArchiveOne => async (target) => {
+    const response = await request({ requestId: `manage:${op}:${target.itemId}:${Date.now()}`, connectionId: target.connectionId, call: { op, itemId: target.itemId } })
+    if (!response.ok) return { ok: false, message: response.error.message }
+    if (response.result.op !== op) return { ok: false, message: '출처 응답 모양이 다릅니다.' }
+    const shown = manageTarget.current
+    if (shown !== null && itemUid(shown) === itemUid(target)) reloadDetail.current()
+    return { ok: true, key: response.result.item.key }
+  }
+  const archiveOne = archiveCall('archiveItem')
+  const unarchiveOne = archiveCall('unarchiveItem')
+  /** 보관 되돌리기의 값 검사(CORR-34 R2 보관 행) — 누를 때 단건 읽기 1회(그 전 바깥 신호를 다 본다 — R1 ②). */
+  const archivedNow: ArchivedNow = async (target) => {
+    const response = await request({ requestId: `undo-archive:${target.itemId}:${Date.now()}`, connectionId: target.connectionId, call: { op: 'getItem', itemId: target.itemId } })
+    if (!response.ok) return { state: 'failed', message: response.error.message }
+    if (response.result.op !== 'getItem') return { state: 'failed', message: '출처 응답 모양이 다릅니다.' }
+    return response.result.item.archived === true ? { state: 'archived' } : { state: 'changed' }
+  }
+  const afterArchive = (): void => {
+    setArchivedSeq((value) => value + 1)
+    void page.reload({ quiet: true })
+  }
+  /**
+   * 단건 보관 성공 토스트 — 「되돌리기」 = `unarchiveItem` 1회(CORR-31 C11, 묶음 코디 결정 — 일괄 보관과 같은 되돌리기). 보관한 작업은 목록에서 빠지는 것이 정상이라
+   * 「목록에 있나」 는 보지 않는다. R1 한 규칙(CORR-34): ① 쓰기 잠금(연결 막힘)이면 보내지 않고 단추를 남긴다. ②·③ = 누를 때 단건 읽기 1회 —
+   * 보관된 채가 아니면(그 뒤 꺼내짐) 보내지 않고 단추를 거둔다, 읽기 실패면 보내지 않고 단추를 남긴다(R2 — 쓰기 0). 읽는 동안 다시 누르면 받지 않는다.
+   */
+  const notifyArchived = ({ target, key }: { target: { connectionId: string; itemId: string }; key: string }): void => {
+    let dismiss: () => void = () => {}
+    let checking = false
+    notify({
+      kind: 'moved',
+      label: `${key} 을(를) 보관했습니다`,
+      bind: (close) => { dismiss = close },
+      undo: () => {
+        if (checking) return false
+        const verdict = undoVerdict({ lock: writeBlockOf(target.connectionId), outside: null, holds: () => true })
+        if (verdict.kind === 'skip') { notify({ kind: 'failed', message: `${key} — ${verdict.reason}` }); return !verdict.keep }
+        checking = true
+        void archivedNow(target).then(async (read) => {
+          checking = false
+          if (read.state === 'failed') { notify({ kind: 'failed', message: `${key} — 보관 상태를 확인하지 못해 되돌리지 않았습니다(${read.message}). 다시 되돌리세요.` }); return }
+          const settled = undoVerdict({ lock: null, outside: null, holds: () => read.state === 'archived' })
+          dismiss()
+          if (settled.kind === 'skip') { notify({ kind: 'failed', message: `${key} — ${settled.reason}` }); return }
+          const result = await unarchiveOne(target)
+          if (!result.ok) { notify({ kind: 'failed', message: `${key} — ${result.message}` }); return }
+          afterArchive()
+          notify({ kind: 'undone', label: `${key} 을(를) 보관에서 꺼냈습니다` })
+        })
+        return false
+      },
+    })
+  }
+  archivedRef.current = notifyArchived
+  /** 우클릭 「보관」 — 상세 ⋯ 메뉴의 보관과 같은 경로(CORR-30 C4) · 같은 토스트(되돌리기 포함). */
+  const archiveFromMenu = async (target: { connectionId: string; itemId: string }): Promise<string | null> => {
+    const result = await archiveOne(target)
+    if (!result.ok) return result.message
+    afterArchive()
+    notifyArchived({ target, key: result.key })
+    return null
+  }
+  const ops = useItemOps({
+    // 메뉴·편집기 대상 찾기는 화면 행으로 — 서버 결과에만 있는 행도 메뉴가 열려 있다(CORR-33 C13).
+    page: { ...page, rows }, open,
+    spaceCapsOf: ({ connectionId, spaceKey }) => {
+      const connection = settings?.connections.find((entry) => entry.id === connectionId)
+      if (connection === undefined || connection.capabilities === null) return null
+      return spaceCapabilities({ capabilities: connection.capabilities, space: connection.spaces?.find((entry) => entry.key === spaceKey) ?? null })
+    },
+    lockOf: lockFor, notify, archive: archiveFromMenu, start: startFromCard, openTree: onOpenWorktree,
+  })
+  const itemActions: ItemActions = {
+    menu: ({ event, target }) => ops.openMenu({ target, anchor: event.type === 'contextmenu' && 'clientX' in event ? { x: event.clientX, y: event.clientY, opener: event.currentTarget } : anchorOf(event.currentTarget) }),
+    cell: ({ event, target, field }) => ops.openCell({ target, field, anchor: anchorOf(event.currentTarget) }),
+    cellBlock: ops.cellBlock,
+    trees: (target) => ops.treesOf(target),
+    start: startFromCard,
+    open: onOpenWorktree,
+    openTrees: ({ event, target }) => ops.openTrees({ target, anchor: anchorOf(event.currentTarget) }),
+  }
+  /** 마지막 포인터 자리 — 완료 칸 놓기의 갈래 고르기를 놓은 자리에 띄운다(C12). */
+  const pointer = useRef({ x: 0, y: 0 })
+  /** 완료 칸에 놓기 — 갈래를 고를 수 있는 출처(능력 `resolution` on)면 고른 뒤 보낸다(C12). Jira 등 꺼진 출처·완료 아닌 칸은 지금처럼 즉시. */
+  const asksResolution = ({ row, statusKey }: { row: TasksRow; statusKey: string }): boolean => {
+    if (spaceCapsOf(row)?.resolution.state !== 'on') return false
+    return row.space.statuses.find((status) => status.key === statusKey)?.category === 'done'
+  }
   /** 상태 전이 막힘 이유 — 허용 전이만인 출처는 그 작업의 허용 전이를 **받은 뒤에만** 연다(받는 중·실패 = 흐림, fail-closed). */
   const transitionBlock = (row: TasksRow, statusKey: string): string | null => {
     if (capsOf(row.space.connectionId)?.transition.mode !== 'allowed' || statusKey === row.item.statusKey) return null
@@ -550,6 +751,14 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       const afterId = afterIdFor({ row, laneRows: column.rows, index: drop.index })
       intent = boardDropIntent({ row, column, afterId, statusesOf })
       if (intent.kind === 'reorder' && unchangedPosition({ row, laneRows: column.rows, index: drop.index })) return
+      // 완료 칸(C12) — 카드는 원래 칸에 남고(낙관 이동 없음) 놓은 자리에 「완료함 / 취소함」. 고르기 전에는 쓰기 0(R3).
+      if (intent.kind === 'status' && asksResolution({ row, statusKey: intent.statusKey })) {
+        // 닫힌 뒤 포커스 자리 = 끌던 카드(R3 — 카드는 원래 칸에 남아 있다).
+        const uid = rowUid(row)
+        const opener = [...document.querySelectorAll<HTMLElement>('[data-tasks-board] [data-drag-item]')].find((element) => element.getAttribute('data-drag-item') === uid) ?? null
+        ops.askResolution({ uid, key: row.item.key, statusKey: intent.statusKey, anchor: { x: pointer.current.x, y: pointer.current.y, opener } })
+        return
+      }
     } else if (drop.zone.startsWith('sec:')) {
       const id = drop.zone === 'sec:backlog' ? 'backlog' : 'board'
       if (sectionViewFor({ row, id }).mode !== 'target') return
@@ -563,6 +772,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
 
   // --- 보기 자료 ---
   const placementHidden = shownCaps.length > 0 && shownCaps.every((caps) => caps.placement.state === 'hidden')
+  // 숨긴 건수(C3ⓐ) — 필터를 통과하고 이 보기에 들어갈(보드는 백로그 배치 제외) 오래된 완료. 받아 둔 행 기준.
+  const inView = (row: TasksRow): boolean => view !== 'board' || placementHidden || row.item.placement !== 'backlog'
+  const shelfCount = shelfApplies ? filtered.filter((row) => inView(row) && isHiddenOnBoard({ item: row.item, now })).length : 0
   const boardRows = placementHidden ? shelved : shelved.filter((row) => row.item.placement !== 'backlog')
   const bands = useMemo(() => boardBands({ rows: boardRows, statuses, all }), [boardRows, statuses, all])
   // 묶기=부모(LIFE-745 C5) — 레인마다 묶기 없음과 같은 칸 구성, 칸마다 그 레인의 카드만.
@@ -571,10 +783,10 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     // 완료 레인은 진행 레인 뒤·「부모 없음」 앞(LIFE-746) — 완료 판정은 레인 머리 진행과 같은 행(`rows`)으로.
     // 검색 중(레인 = 일치 카드만)이거나 상세가 열린 카드가 든 레인은 완료여도 기본 펼침(r1 지적 1).
     const searching = query.trim().length > 0
-    return boardLaneOrder({ lanes: parentLanes({ rows: boardRows, parentOf: parentOfRow }), rows }).map(({ lane, complete }) => ({
+    return boardLaneOrder({ lanes: parentLanes({ rows: boardRows, parentOf: parentOfRow }), rows: page.progressRows }).map(({ lane, complete }) => ({
       lane, complete, reveal: searching || (detailMounted && lane.rows.some((row) => rowUid(row) === selectedId)), bands: laneBands({ bands, lane }),
     }))
-  }, [prefs.swimlane, boardRows, bands, rows, fetchedParents, query, detailMounted, selectedId])
+  }, [prefs.swimlane, boardRows, bands, rows, page.progressRows, fetchedParents, query, detailMounted, selectedId])
   // 레인 토글 기록(LIFE-746 C1 ⓒ) — 보드가 빠지는 보기 전환·빈 상태를 넘어 이 페이지가 살아 있는 동안 남는다. 영속하지 않는다.
   // 부모 레인 id(부모 uid)는 연결·부모로 이미 유일하다. 「부모 없음」 은 스페이스·「전체」 마다 다른 레인이라 지금 보는 범위로 가른다(r2 지적 1).
   const [laneToggles, setLaneToggles] = useState<ReadonlyMap<string, boolean>>(new Map())
@@ -590,11 +802,225 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       { id: 'backlog', label: '백로그', rows: sorted.filter((row) => row.item.placement === 'backlog') },
     ]
   }, [shelved])
-  const listGroups = useMemo(() => groupRows({ rows: sortRows({ rows: filtered, sort: prefs.sort }), group: prefs.group, statuses, all, parentOf: parentOfRow }), [filtered, prefs.sort, prefs.group, statuses, all, rows, fetchedParents])
+  const listPrefs = listPrefsOf(prefs)
+  const listGroups = useMemo(() => groupRows({ rows: sortRows({ rows: filtered, sort: prefs.sort, dir: listPrefs.sortDir }), group: prefs.group, statuses, all, parentOf: parentOfRow }), [filtered, prefs.sort, listPrefs.sortDir, prefs.group, statuses, all, rows, fetchedParents])
+  // 리스트 열(C14) — 고를 수 있는 열(스페이스는 「전체」 에서만) 중 끄지 않은 것, 정한 순서대로.
+  const listColumns: TasksColumn[] = TASKS_COLUMNS.filter((column) => (column !== 'space' || all) && !listPrefs.hidden.includes(column))
+
+  // --- 키 이동 · 다중 선택 · 일괄 (CORR-31) ---
+  // 지금 그려진 배치 — 렌더마다 보기 자료로 새로 만든다(R4 「키 이동」 — 캐시하지 않는다). 접힌 레인·숨긴 완료·필터로 빠진 작업은 없다.
+  // 「작업 중」 보기·보관함은 범위 밖(이동·다중 선택 없음).
+  const columnsOf = (laneBands: { columns: BoardColumn[] }[]): string[][] => laneBands.flatMap((band) => band.columns.map((column) => column.rows.map(rowUid)))
+  const navLayout = ((): NavLayout | null => {
+    if (showArchived) return null
+    switch (view) {
+      case 'board':
+        if (boardLanes === null) return { kind: 'board', lanes: [columnsOf(bands)] }
+        return { kind: 'board', lanes: boardLanes.filter(({ lane, complete, reveal }) => !(shownToggles.get(lane.id) ?? (complete && !reveal))).map((entry) => columnsOf(entry.bands)) }
+      case 'backlog': return { kind: 'flat', order: backlogSections.flatMap((section) => section.rows.map(rowUid)) }
+      case 'list': return { kind: 'flat', order: listGroups.flatMap((group) => group.rows.map(rowUid)) }
+      case 'working': return null
+    }
+  })()
+  const navOrder = navLayout === null ? [] : readingOrder(navLayout)
+  const selector = useTaskSelection({ rows, scope: spaceKeyOfPage, open })
+  const { selection } = selector
+  // 일괄 대상 = 선택 ∩ 지금 그려진 항목(R4) — 막대 수 = 대상 수. 그려진 순서대로.
+  const rowByUid = new Map(rows.map((row) => [rowUid(row), row]))
+  const bulkTargets: BulkTarget[] = navOrder.flatMap((uid) => {
+    const row = rowByUid.get(uid)
+    if (row === undefined || !selection.uids.has(uid)) return []
+    // 일괄 부모 후보는 받아 둔 목록에서(CORR-31 인계 3 · CORR-33 C14) — 서버 결과 행이어도 그 스페이스의 받아 둔 자료를 싣는다.
+    const received = load.data.find((entry) => entry.connectionId === row.space.connectionId && entry.spaceKey === row.space.spaceKey) ?? row.space
+    return [{ row: { ...row, space: received }, caps: spaceCapsOf(row), lock: lockOf(row) }]
+  })
+  const bulk = useTaskBulk({ page: { ...page, rows }, notify, targetsNow: () => bulkTargets, lockOf, archiveOne, unarchiveOne, archivedNow, afterArchive })
+  /** 카드·행 요소 — 키 이동 대상(`data-nav-uid`). */
+  const navElement = (uid: string): HTMLElement | null => [...(rootRef.current?.querySelectorAll<HTMLElement>('[data-nav-uid]') ?? [])].find((element) => element.getAttribute('data-nav-uid') === uid) ?? null
+  const focusNav = (uid: string): void => {
+    const element = navElement(uid)
+    if (element === null) return
+    element.focus({ preventScroll: true })
+    if (typeof element.scrollIntoView === 'function') element.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+  /** 눌린 자리의 카드·행 — 안의 버튼·입력(▶ 시작·열기·부모 칩·칸 편집)은 그쪽 몫이라 null. */
+  const navHit = (target: EventTarget | null): { uid: string; element: HTMLElement } | null => {
+    if (!(target instanceof Element)) return null
+    const element = target.closest<HTMLElement>('[data-nav-uid]')
+    const uid = element?.getAttribute('data-nav-uid') ?? null
+    if (element === null || uid === null) return null
+    const control = target.closest('button, input, select, textarea, a')
+    return control !== null && element.contains(control) && control !== element ? null : { uid, element }
+  }
+  /** ⌘·Shift 누른 채 누름 — 상세를 열지 않고 끌기를 시작하지 않는다(C6). 일반 누름 = 다중 선택 비움 + 기존 동작(결정 1). */
+  const onNavMouseDown = (event: React.MouseEvent): void => {
+    if (!(event.metaKey || event.shiftKey) || navHit(event.target) === null) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  const onNavClick = (event: React.MouseEvent): void => {
+    const hit = navHit(event.target)
+    if (hit === null) return
+    if (!event.metaKey && !event.shiftKey) { selector.clear(hit.uid); return }
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.metaKey) selector.toggle(hit.uid)
+    else selector.add({ uids: rangeBetween({ order: navOrder, from: selection.anchor, to: hit.uid }), anchor: hit.uid })
+    hit.element.focus({ preventScroll: true })
+  }
+  /** Enter 열기(C3) — 일반 클릭과 같은 상세 열기, 단 이미 그 작업 상세가 보이면 닫지 않는다. 상세는 J/K 를 따라가지 않는다(결정 11). */
+  const openFromKey = (uid: string): void => {
+    if (selectedId === uid && detailShown) return
+    if (selectedId === uid) { openDetail(uid); return }
+    leaveDetail(() => openDetail(uid))
+  }
+  /** 다중 선택 중 S·P(C4·C9) — 막대의 그 고르기. 막혔으면 이유만(쓰기 0). 닫힌 뒤 포커스는 연 카드(없으면 막대 단추)로. */
+  const openBulkFromKey = ({ action, from }: { action: 'status' | 'priority'; from: HTMLElement | null }): void => {
+    const gate = bulkGate({ targets: bulkTargets, action })
+    if (gate.state === 'off') { notify({ kind: 'failed', message: gate.reason }); return }
+    const button = rootRef.current?.querySelector<HTMLElement>(`[data-bulk-action="${action}"]`) ?? null
+    if (button === null) return
+    const anchor = anchorAboveOf(button)
+    bulk.open({ action, anchor: { x: anchor.x, y: anchor.y, opener: from ?? button } })
+  }
+  /**
+   * 페이지 새 키(C1~C4·C6) — 페이지 키 처리기가 양보 조건(위층·모달·입력·수정키)을 거른 뒤 부른다. 여기서 더 양보한다(R3):
+   * 전체 화면 상세 · IME 조합 · 필터·스페이스 메뉴 · 떠 있는 표면(메뉴·칸 편집기·날짜·피커·완료 갈래) · 막대 고르기 · 상세 host 안 · 「작업 중」 보기·보관함 ·
+   * 포커스가 카드·행·페이지 몸통이 아닌 곳(머리 버튼 등). 처리했으면 true.
+   */
+  const onTaskKey = (event: KeyboardEvent): boolean => {
+    // 전체 화면 상세(⤢)가 보기를 덮은 동안은 가려진 카드를 움직이거나 고르지 않는다(r1 B — 기준 R3 정정).
+    if (navLayout === null || fullActive || imeComposing(event) || menu !== null || ops.surface !== null || bulk.picker !== null) return false
+    const target = event.target
+    if (target instanceof Node && detailHost.contains(target)) return false
+    const key = taskKeyOf(event)
+    if (key === null) return false
+    const hit = target instanceof Element ? target.closest<HTMLElement>('[data-nav-uid]') : null
+    const current = hit === null ? null : hit.getAttribute('data-nav-uid')
+    const onBody = target === document.body || target === document.documentElement || target === rootRef.current
+    if (current === null && !onBody) return false
+    switch (key.kind) {
+      case 'move': {
+        event.preventDefault()
+        const next = navTarget({ layout: navLayout, from: current, move: key.move })
+        if (next === null) return true
+        if (key.extend) selector.add({ uids: current === null ? [next] : [current, next], anchor: current ?? next })
+        focusNav(next)
+        return true
+      }
+      case 'open':
+        // 카드·행 안 버튼(▶ 시작·열기·부모 칩)에 포커스가 있으면 Enter 는 그 버튼 몫이다.
+        if (current === null || hit !== target) return false
+        event.preventDefault()
+        selector.clear(current)
+        openFromKey(current)
+        return true
+      case 'toggle':
+        if (current === null) return false
+        event.preventDefault()
+        selector.toggle(current)
+        return true
+      case 'menu': {
+        if (bulkTargets.length > 0) {
+          event.preventDefault()
+          // 막대에 마감이 없어 다중 선택 중 D 는 아무 일 없음(결정 9).
+          if (key.field !== 'due') openBulkFromKey({ action: key.field, from: hit })
+          return true
+        }
+        const row = current === null ? undefined : rowByUid.get(current)
+        if (row === undefined || hit === null) return false
+        event.preventDefault()
+        ops.openMenu({ target: targetOfRow(row), anchor: anchorOf(hit), sub: `menu:${key.field}` })
+        return true
+      }
+    }
+  }
+  /**
+   * 열 머리가 아닌 경로(정렬 select·프리셋·리스트 들어가기·앱 시작)가 정렬을 바꾸면 방향은 오름(C13 — r2 F 코디 결정) — 앞 열의 내림이 새 열에 따라가지 않는다.
+   * 정렬이 그대로면 방향도 그대로.
+   */
+  const sortReset = (sort: TasksSort): Partial<TasksPrefs> => (sort !== prefs.sort && listPrefs.sortDir === 'desc' ? { list: { ...listPrefs, sortDir: 'asc' } } : {})
+  /** 열 머리 정렬(C13) — 같은 열이면 방향만 뒤집고, 다른 열이면 그 열 + 오름. */
+  const headSort = (sort: TasksSort): void => {
+    page.invalidateMore()
+    if (prefs.sort === sort) setPrefs({ list: { ...listPrefs, sortDir: listPrefs.sortDir === 'asc' ? 'desc' : 'asc' } })
+    else setPrefs({ sort, list: { ...listPrefs, sortDir: 'asc' } })
+  }
+
+  // --- 빠른 추가 진입점 (C7–C10) ---
+  /**
+   * 레인·그룹 자리의 부모 시드(C8·C10) — 부모를 받았고 같은 스페이스 종류 중 그 부모가 받는 자식 종류가 있어야 한다. 없으면 이유.
+   * 시드는 종류 = 받는 첫 자식 종류, 고를 수 있는 종류 = 받는 자식 종류(만들기 창이 좁힌다). 보드 레인 분류 칸 · 리스트 부모 그룹 · 레인 인라인이 이 시드를 쓴다.
+   */
+  const parentSeed = (parent: ParentInfo): { ok: true; seed: ParentSeed & { childKinds: string[] } } | { ok: false; reason: string } => {
+    const { lookup } = parent
+    if (lookup.state === 'loading') return { ok: false, reason: '부모를 받는 중…' }
+    if (lookup.state === 'error') return { ok: false, reason: `부모를 불러오지 못함 — ${lookup.message}` }
+    // 단일 스페이스 보기에서 다른 스페이스 부모 — 종류보다 먼저 이 이유(r4 C).
+    if (space?.kind === 'space' && lookup.item.spaceKey !== space.spaceKey) return { ok: false, reason: DIFFERENT_SPACE_PARENT }
+    const kinds = load.data.find((entry) => entry.connectionId === parent.connectionId && entry.spaceKey === lookup.item.spaceKey)?.kinds ?? []
+    const childKinds = lookup.item.kind.childKinds.filter((key) => kinds.some((kind) => kind.key === key))
+    if (childKinds.length === 0) return { ok: false, reason: `${lookup.item.key}(${lookup.item.kind.label})는 자식 종류를 받지 않습니다` }
+    return { ok: true, seed: { target: { connectionId: parent.connectionId, spaceKey: lookup.item.spaceKey }, parentId: lookup.item.id, kindKey: childKinds[0] ?? '', childKinds } }
+  }
+  /** 묶기=부모 레인의 인라인 추가(C8) — 「부모 없음」 레인은 부모 없이. */
+  const laneOf = (laneId: string): InlineLane => {
+    if (laneId === 'none') return { parentId: null, childKinds: null, reason: null }
+    const parent = boardLanes?.find((entry) => entry.lane.id === laneId)?.lane.parent ?? null
+    if (parent === null) return { parentId: null, childKinds: null, reason: '부모를 찾지 못했습니다' }
+    const found = parentSeed(parent)
+    if (!found.ok) return { parentId: parent.itemId, childKinds: [], reason: found.reason }
+    return { parentId: found.seed.parentId, childKinds: found.seed.childKinds, reason: null }
+  }
+  /** 만들기 창으로 여는 추가 버튼(「전체」 분류 칸 C9 · 리스트 그룹 끝 C10) — 쓰기가 막혔으면 흐림 + 이유. */
+  const addButton = ({ attrs, reason, onOpen }: { attrs: Record<string, string>; reason: string | null; onOpen: () => void }): React.JSX.Element => (
+    <button
+      type="button"
+      className={`qc-inline-open${reason === null ? '' : ' is-disabled'}`}
+      {...attrs}
+      aria-disabled={reason === null ? undefined : true}
+      title={reason ?? '새 작업'}
+      onClick={(event) => { event.stopPropagation(); if (reason === null) onOpen() }}
+    >+ 추가</button>
+  )
+  /**
+   * 「전체」 보드 분류 칸 추가(C9) — 묶기=부모 의 부모 레인 안이면 그 레인 부모(와 그 부모의 스페이스)를 채워 연다(C8):
+   * 종류 = 부모가 받는 첫 자식 종류(리스트 부모 그룹 끝 추가와 같다), 상태 = 그 스페이스의 그 분류 첫 상태. 「부모 없음」 레인·레인 없음은 분류만.
+   */
+  const categoryAdd = ({ category, lane }: { category: WorkCategory; lane: string | null }): React.JSX.Element => {
+    const attrs = { 'data-category-add': category }
+    if (lane === null || lane === 'none') return addButton({ attrs, reason: createBlocked, onOpen: () => creator.openModal({ category }) })
+    const parent = boardLanes?.find((entry) => entry.lane.id === lane)?.lane.parent ?? null
+    if (parent === null) return addButton({ attrs, reason: '부모를 찾지 못했습니다', onOpen: () => {} })
+    const found = parentSeed(parent)
+    if (!found.ok) return addButton({ attrs, reason: found.reason, onOpen: () => {} })
+    const { seed } = found
+    return addButton({ attrs, reason: writeBlockOf(seed.target.connectionId), onOpen: () => creator.openModal({ category, parent: seed }) })
+  }
+  /** 리스트 그룹 끝 추가(C10) — 그룹 값(상태·분류·우선순위·부모)으로 채운 만들기 창. 칸 없는 상태 그룹은 채울 값이 없어 없다. */
+  const groupAdd = ({ seed, id }: { seed: GroupSeed; id: string }): React.ReactNode => {
+    const attrs = { 'data-group-add': id }
+    switch (seed.kind) {
+      case 'unmapped': return null
+      case 'status': return addButton({ attrs, reason: createBlocked, onOpen: () => creator.openModal({ statusKey: seed.statusKey }) })
+      case 'category': return addButton({ attrs, reason: createBlocked, onOpen: () => creator.openModal({ category: seed.category }) })
+      case 'priority': return addButton({ attrs, reason: createBlocked, onOpen: () => creator.openModal({ priority: seed.priority }) })
+      case 'none': return addButton({ attrs, reason: createBlocked, onOpen: () => creator.openModal() })
+      case 'parent': {
+        const parent = seed.lane.parent
+        if (parent === null) return addButton({ attrs, reason: createBlocked, onOpen: () => creator.openModal({ placement: 'board' }) })
+        const found = parentSeed(parent)
+        if (!found.ok) return addButton({ attrs, reason: found.reason, onOpen: () => {} })
+        return addButton({ attrs, reason: writeBlockOf(found.seed.target.connectionId), onOpen: () => creator.openModal({ parent: found.seed }) })
+      }
+    }
+  }
   const more = ((): MoreState => {
-    if (load.data.some((entry) => entry.nextCursor !== null)) return { kind: 'cursor', loaded: rows.length, loading: load.loadingMore }
-    const capped = load.data.find((entry) => entry.truncated)
+    if (page.shown.some((entry) => entry.nextCursor !== null)) return { kind: 'cursor', loaded: rows.length, loading: load.loadingMore }
+    const capped = page.shown.find((entry) => entry.truncated)
     if (capped === undefined) return null
+    // 서버 필터 결과가 상한·출처에서 잘렸다(CORR-33 C10ⓑ) — 더 받는 길은 없다(검색어를 좁힌다).
+    if (page.server.applied.has(spaceUid(capped))) return { kind: 'capped', loaded: capped.items.length, reason: SERVER_PARTIAL }
     const paging = capsOf(capped.connectionId)?.cursorPaging
     return { kind: 'capped', loaded: capped.items.length, reason: paging?.state === 'disabled' ? paging.reason : null }
   })()
@@ -602,7 +1028,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   // --- 키 (C4) ---
   const viewsRef = useRef(views)
   viewsRef.current = views
-  const overlay = creator.modal !== null || starter.open || spaceCreate !== null
+  const overlay = creator.modal !== null || starter.open || cardStarter.open || spaceCreate !== null
   // 상세는 **선택이 있는 한 마운트를 유지**한다(r1 지적 1 — 패널 숨기기·보기 전환에 코멘트·본문 초안을 잃지 않게). 보이지 않는 동안은 host 를 hidden + inert 로
   // 두어 포커스·Tab·읽기 대상이 되지 않는다(읽기는 `detailMounted` 가 막는다, A5). 만들기·시작 모달이 열린 동안도 host 는 inert(r1 지적 4 — 옛 aside 는 `.tasks-main` 안이라 inert 였다).
   const detailHidden = selectedId !== null && !detailMounted
@@ -620,12 +1046,29 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     seenWritten.current = written
     for (const [connectionId, seq] of written) if (before.get(connectionId) !== seq) onItemWritten?.(connectionId)
   }, [written])
+  // 보기 바꾸기(탭·숫자키) — 다른 보기에서 리스트로 들어갈 때 기본 프리셋을 적용한다(CORR-29 C1ⓐ). 걸린 필터가 있으면 덮지 않는다(C1ⓓ).
+  const enterView = (next: TasksView): void => {
+    const preset = next === 'list' && view !== 'list' ? listEntryPreset({ filters: prefs.filters, sort: prefs.sort, defaultPreset: prefs.defaultPreset }) : null
+    if (preset === null) { setPrefs({ view: next }); return }
+    page.invalidateMore()
+    setPrefs({ view: next, ...preset, ...sortReset(preset.sort) })
+  }
+  // 앱 시작 뒤 처음 그리는 보기가 리스트면(저장된 보기 복원) 한 번 적용한다(C1ⓑ). 그 뒤 페이지 닫았다 열기·스페이스 바꾸기에는 다시 적용하지 않는다(C1ⓒ).
+  const startupPreset = useRef(false)
+  useEffect(() => {
+    if (!page.prefsReady || startupPreset.current) return
+    startupPreset.current = true
+    if (prefs.view !== 'list') return
+    const preset = listEntryPreset({ filters: prefs.filters, sort: prefs.sort, defaultPreset: prefs.defaultPreset })
+    if (preset !== null) setPrefs({ ...preset, ...sortReset(preset.sort) })
+  }, [page.prefsReady])
   const leaveFull = (): void => {
     setPrefs({ detailFull: false })
     detailPanel.show()
   }
-  const latest = useRef({ menu, onClose, setPrefs, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel: detailPanel.hide })
-  latest.current = { menu, onClose, setPrefs, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel: detailPanel.hide }
+  const hidePanel = (): void => leaveDetail(detailPanel.hide)
+  const latest = useRef({ menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel, onTaskKey, selected: bulkTargets.length, clearSelection: selector.clear })
+  latest.current = { menu, onClose, enterView, yieldKeys, viewReason, overlay, openCreate: creator.openModal, fullActive, detailVisible: detailShown && selectedId !== null, detailMounted, leaveFull, hidePanel, onTaskKey, selected: bulkTargets.length, clearSelection: selector.clear }
   useEffect(() => {
     if (!open) return
     const onKey = (event: KeyboardEvent): void => {
@@ -644,6 +1087,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         // 숨긴 상세의 메뉴·팝오버는 Esc 를 받지 않는다 — 보이지 않는 메뉴를 닫느라 Esc 를 삼키지 않게(r1 지적 2).
         if (latest.current.detailMounted && detailEscape.current?.() === true) return
         if (typing && target instanceof HTMLElement) { target.blur(); return }
+        // 다중 선택 해제(CORR-31 C8 — 결정 10 자리) — 지금 그려진 선택 대상이 있으면 Esc 한 번은 선택 전체 해제만(상세 패널·페이지 그대로).
+        // 그려진 대상이 0 이면(다른 보기·필터로 가려짐) 이 단계를 건너뛴다(r1 G — 기준 C8 정정).
+        if (latest.current.selected > 0) { latest.current.clearSelection(); return }
         if (latest.current.fullActive) { latest.current.leaveFull(); return }
         // 옛 「상세 닫기(선택 해제)」 단계 자리 — 고른 작업의 상세가 패널에 보이면 패널을 숨긴다(선택 유지, Q2). 빈 상세 보기는 이 단계를 거치지 않는다.
         if (latest.current.detailVisible) { latest.current.hidePanel(); return }
@@ -651,6 +1097,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         return
       }
       if (typing || event.metaKey || event.ctrlKey || event.altKey) return
+      // 키 이동·Enter 열기·X 선택·S·P·D 메뉴(CORR-31) — 처리했으면 끝.
+      if (latest.current.onTaskKey(event)) return
       // `C` = 만들기(LIFE-604). 수정키·입력 중·IME 조합·열린 메뉴·위층이면 무시, 쓰기가 막혀 있으면 열리지 않는다(openCreate 가 거절).
       // 자판 배열과 무관하게 물리 키(`KeyC`)도 받는다 — 한글 자판이면 `key` 가 `ㅊ` 다(R1-E, keybindings.ts 관례).
       // 조합은 `isComposing` 만 본다(R3-A) — 입력 칸 밖(`typing` 은 위에서 걸렀다)이라 조합 중일 수 없고, 한글 자판 keydown 은 `keyCode 229` 로 올 수 있다.
@@ -670,7 +1118,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         const next = TASKS_VIEWS[digit]
         if (next !== undefined && viewsRef.current.includes(next) && latest.current.viewReason(next) === null) {
           event.preventDefault()
-          latest.current.setPrefs({ view: next })
+          latest.current.enterView(next)
         }
       }
     }
@@ -713,8 +1161,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
 
   // Q1 — 상세에 보이는 그 카드를 다시 누르면 패널 숨기기(선택 유지), 아니면 패널 열고 상세 보기 + 그 작업.
   const toggleSelect = (uid: string): void => {
-    if (selectedId === uid && detailShown) { detailPanel.hide(); return }
-    openDetail(uid)
+    if (selectedId === uid && detailShown) { hidePanel(); return }
+    if (selectedId === uid) { openDetail(uid); return }
+    leaveDetail(() => openDetail(uid))
   }
   // ⤢ — 페이지에서는 전체 모드 ↔ 패널(돌아오면 패널 상세). 터미널 화면에서는 페이지를 열고 그 위 전체 모드(Q3).
   const toggleFull = (): void => {
@@ -730,6 +1179,15 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const closeDetail = (): void => {
     if (fullActive) leaveFull()
     else detailPanel.hide()
+  }
+  // 「이 작업의 자식으로 만들기」(CORR-18 C12) — 만들기 창을 이 작업의 스페이스·부모·첫 자식 종류로 연다.
+  const createChild = ({ parentId, kindKey }: { parentId: string; kindKey: string }): void => {
+    const current = detail.item
+    if (detailTarget === null || current === null) return
+    // 종류 목록은 좁히지 않는다(childKinds null) — 종류를 바꿔 부모가 안 맞으면 기존 안내(CORR-18 C12).
+    const opened = creator.openModal({ parent: { target: { connectionId: detailTarget.connectionId, spaceKey: current.spaceKey }, parentId, kindKey, childKinds: null } })
+    // 열리지 않았으면(쓰기 막힘·창이 이미 열림) 그 사유를 알린다(r1 L).
+    if (!opened) notify({ kind: 'failed', message: `${current.key} — 만들기 창을 열지 못했습니다: ${writeBlockOf(detailTarget.connectionId) ?? '만들기 창이 이미 열려 있습니다.'}` })
   }
   // LIFE-682 — 상세가 앱 오른쪽 패널(가운데 영역의 flex 형제)로 나가 보기 영역은 레이아웃이 자연히 남은 폭을 준다. LIFE-670 밀기 장치는 없앴다.
   const mainRef = useRef<HTMLDivElement | null>(null)
@@ -761,16 +1219,23 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const firstSpace = noSpaces && settings !== null ? settings.connections.find((connection) => connection.capabilities?.spaceCreate.state === 'on') ?? null : null
   const noConnection = noSpaces && firstSpace === null
   const loading = (load.phase === 'loading' && load.data.length === 0) || page.choosing
-  const total = view === 'working' ? workingInSpace.length : rows.length
+  // 「스페이스가 비었다」 는 받아 둔 목록으로 가른다 — 서버 필터 결과가 비면 검색·필터 원인이다(CORR-33).
+  const total = view === 'working' ? workingInSpace.length : receivedRows.length
   // 백로그는 화면에 그리는 `shelved` 를 센다 — `filtered` 를 세도 결과는 같지만(숨김뿐인 0 은 `shelvedOnly` 가 가린다) 보이는 것을 센다는 뜻을 지킨다(LIFE-702 G4).
   const shown = view === 'working' ? workingViews.length : view === 'board' ? boardRows.length : view === 'backlog' ? shelved.length : filtered.length
   // 숨김이 걸린 0 은 필터를 지웠을 때 이 보기(보드는 백로그 배치 제외)에 보일 카드가 없으면 빈 상태 대신 보기를 그대로 그린다 —
-  // 「검색 결과 없음」·「필터를 지우면 다시 보입니다」 가 거짓이 되지 않게(LIFE-702 D6 · H4: F4·G3·리뷰 r3 Grok 장면을 한 원칙으로). 숨긴 건수 안내는 없다.
-  const inView = (row: TasksRow): boolean => view !== 'board' || placementHidden || row.item.placement !== 'backlog'
+  // 「검색 결과 없음」·「필터를 지우면 다시 보입니다」 가 거짓이 되지 않게(LIFE-702 D6 · H4: F4·G3·리뷰 r3 Grok 장면을 한 원칙으로). 숨긴 건수 안내(C3)가 꺼낼 길이다.
   const shelvedOnly = shelving && shown === 0 && rows.some((row) => isHiddenOnBoard({ item: row.item, now }))
     && !rows.some((row) => inView(row) && !isHiddenOnBoard({ item: row.item, now }))
   // 다음 쪽이 있으면 거른 결과가 0 이어도 빈 상태로 갈아 끼우지 않는다 — 「더 불러오기」·목록 도구가 남아야 한다(R2-M).
   const empty = !noSpaces && banner === null && !loading && load.phase !== 'idle' && shown === 0 && !shelvedOnly && hits.length === 0 && (view === 'working' || more?.kind !== 'cursor')
+  // 빈 스페이스의 출처(C4) — 스페이스 하나를 볼 때만 정한다(「전체」 는 출처 하나로 정할 수 없다). 갈래는 `credential`, 이름은 표시에만(K3).
+  const emptySpaceSource = ((): { local: boolean; name: string } | null => {
+    if (space?.kind !== 'space') return null
+    const sourceId = settings?.connections.find((connection) => connection.id === space.connectionId)?.sourceId
+    const source = settings?.sources.find((entry) => entry.id === sourceId)
+    return source === undefined ? null : { local: source.credential === 'none', name: source.name }
+  })()
   const cause = emptyCause({ total, afterFilter: view === 'working' ? workingAfterFilter : afterFilter, query, view })
 
   const body = ((): React.ReactNode => {
@@ -806,10 +1271,21 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
     if (banner !== null && rows.length === 0 && view !== 'working') return null
     if (empty) {
       const copy = EMPTY_COPY[cause]
+      const spaceSource = cause === 'space' ? emptySpaceSource : null
       return (
         <div className="tasks-empty" data-tasks-empty={cause}>
           <div className="tasks-empty-title">{copy.title}</div>
-          <div className="tasks-empty-body">{copy.body}</div>
+          <div className="tasks-empty-body">{spaceSource === null ? copy.body : spaceSource.local ? LOCAL_EMPTY_BODY : `${spaceSource.name}에서 만든 작업이 여기에 나타납니다.`}</div>
+          {spaceSource?.local === true ? (
+            <button
+              type="button"
+              className={`tasks-empty-action${createBlocked === null ? '' : ' is-disabled'}`}
+              data-tasks-empty-create-item=""
+              aria-disabled={createBlocked === null ? undefined : true}
+              title={createBlocked ?? undefined}
+              onClick={() => { if (createBlocked === null) creator.openModal() }}
+            >{LOCAL_EMPTY_ACTION}</button>
+          ) : null}
           {cause === 'filter' ? <button type="button" className="tasks-empty-action" onClick={() => setFilters(NO_FILTERS)}>필터 지우기</button> : null}
           {cause === 'search' ? <button type="button" className="tasks-empty-action" onClick={() => setQuery('')}>검색어 지우기</button> : null}
         </div>
@@ -821,8 +1297,16 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
           <div className="tasks-scroll" data-tasks-scroll="board">
             {hits.length > 0 ? <KeyHits hits={hits} selectedId={shownId} onSelect={toggleSelect} /> : null}
             <Board
-              bands={bands} lanes={boardLanes} laneToggles={shownToggles} onLaneToggle={({ id, folded }) => setLaneToggles((current) => new Map(current).set(toggleKey(id), folded))} rows={rows} all={all} density={prefs.density} selectedId={shownId} drag={drag} now={now} columnView={columnView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))}
-              columnFooter={(column) => (column.statusKey === null || column.lane !== null ? null : <InlineAddSlot view={creator.inlineView({ statusKey: column.statusKey, columnId: column.id, unmapped: column.unmapped })} model={creator} statusKey={column.statusKey} columnId={column.id} />)}
+              bands={bands} lanes={boardLanes} laneToggles={shownToggles} onLaneToggle={({ id, folded }) => setLaneToggles((current) => new Map(current).set(toggleKey(id), folded))} rows={page.progressRows} all={all} density={prefs.density} selectedId={shownId} drag={drag} now={now} columnView={columnView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))} partial={countPartial}
+              columnFooter={(column) => {
+                if (column.unmapped) return null
+                // 「전체」 분류 칸(C9) — 만들기 창(스페이스는 창 머리에서), 고른 스페이스의 그 분류 첫 상태로. 부모 레인 안이면 그 레인 부모의 자식으로(C8).
+                if (column.statusKey === null) return categoryAdd({ category: column.category, lane: column.lane })
+                // 묶기=부모 레인(C8) — 그 레인 부모의 자식으로. 칸 id 는 레인마다 갈린다(놓기 영역 id).
+                const lane = column.lane === null ? null : laneOf(column.lane)
+                const columnId = column.lane === null ? column.id : columnZone(column)
+                return <InlineAddSlot view={creator.inlineView({ statusKey: column.statusKey, columnId, unmapped: column.unmapped, lane })} model={creator} statusKey={column.statusKey} columnId={columnId} lane={lane} />
+              }}
             />
             <MoreBar more={more} onLoadMore={() => void page.loadMore()} />
           </div>
@@ -832,7 +1316,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
           <div className="tasks-scroll" data-tasks-scroll="backlog">
             {hits.length > 0 ? <KeyHits hits={hits} selectedId={shownId} onSelect={toggleSelect} /> : null}
             <Backlog
-              sections={backlogSections} all={all} selectedId={shownId} drag={drag} now={now} sectionView={sectionView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))}
+              sections={backlogSections} all={all} selectedId={shownId} drag={drag} now={now} sectionView={sectionView} handleOf={handleOf} onSelect={(row) => toggleSelect(rowUid(row))} partial={countPartial}
               sectionAdd={(id) => (
                 <button
                   type="button"
@@ -851,7 +1335,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         return (
           <ListView
             groups={listGroups}
-            allRows={rows}
+            allRows={page.progressRows}
             all={all}
             now={now}
             selectedId={shownId}
@@ -862,12 +1346,18 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
             groupLabel={(group: TasksGroup) => (group === 'status' ? (all ? '분류' : '상태') : group === 'priority' ? '우선순위' : group === 'parent' ? '부모' : '없음')}
             hits={hits}
             more={more}
-            onSort={(sort) => { page.invalidateMore(); setPrefs({ sort }) }}
+            onSort={(sort) => { page.invalidateMore(); setPrefs({ sort, ...sortReset(sort) }) }}
             onGroup={(group) => setPrefs({ group })}
-            onPreset={(preset) => { page.invalidateMore(); setPrefs(applyPreset({ preset, sort: prefs.sort })) }}
+            onPreset={(preset) => { page.invalidateMore(); const next = applyPreset({ preset, sort: prefs.sort }); setPrefs({ ...next, ...sortReset(next.sort) }) }}
             onDefaultPreset={(preset) => { setPrefs({ defaultPreset: preset }); toast(<div className="tasks-toast" data-toast="preset">리스트 기본 프리셋을 정했습니다</div>, { duration: 3000 }) }}
             onSelect={toggleSelect}
             onLoadMore={() => void page.loadMore()}
+            sortDir={listPrefs.sortDir}
+            columns={listColumns}
+            hidden={listPrefs.hidden}
+            onHeadSort={headSort}
+            onColumns={(hidden) => setPrefs({ list: { ...listPrefs, hidden } })}
+            groupAdd={(group) => groupAdd({ seed: group.seed, id: group.id })}
           />
         )
       case 'working':
@@ -891,6 +1381,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       inert={!open}
       tabIndex={-1}
       onMouseDown={(event) => { if (menu !== null && !(event.target instanceof Element && event.target.closest('[data-tasks-menu]'))) setMenu(null) }}
+      onMouseMoveCapture={(event) => { pointer.current = { x: event.clientX, y: event.clientY } }}
+      onMouseUpCapture={(event) => { pointer.current = { x: event.clientX, y: event.clientY } }}
     >
       <div className="tasks-drag-strip" aria-hidden />
       {/* 모달이 열린 동안 뒤 페이지(머리·본문)는 inert — Tab 이 scrim 뒤 카드·「+ 추가」 에 닿지 않는다(R4-G). 모달은 그 바깥 형제. */}
@@ -951,7 +1443,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
                 title={reason ?? undefined}
                 className={`tasks-view-tab${view === entry ? ' is-on' : ''}${reason === null ? '' : ' is-disabled'}`}
                 data-tasks-view-tab={entry}
-                onClick={() => { if (reason === null) setPrefs({ view: entry }) }}
+                onClick={() => { if (reason === null) enterView(entry) }}
               >
                 {TASKS_VIEW_LABEL[entry]}
               </button>
@@ -1023,14 +1515,43 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
           onToggle={() => setMenu(menu === 'parent' ? null : 'parent')}
           options={parentChoices.map((choice) => ({ key: choice.uid, label: `${choice.item.key} ${choice.item.title}` }))}
           selected={prefs.filters.parent === null ? [] : [prefs.filters.parent]}
-          onPick={(uid) => setFilters({ ...prefs.filters, parent: prefs.filters.parent === uid ? null : uid })}
+          onPick={(uid) => setFilters(prefs.filters.parent === uid
+            ? withParentScope({ filters: { ...prefs.filters, parent: null }, scope: 'direct' })
+            // 다른 부모로 바꾸면 갈래는 이어 가되, 그 부모의 출처가 「아래 전체」 를 못 하면 직계로(리뷰 r3 SC3-6 — 두 칩 모두 안 눌린 모양을 만들지 않는다).
+            : withParentScope({ filters: { ...prefs.filters, parent: uid }, scope: subtreeBlocked({ settings, parentUid: uid }) === null ? parentScope : 'direct' }))}
         />
+        {prefs.filters.parent === null ? null : (
+          // 부모 갈래(CORR-33) — 직계 · 아래 전체. 막힌 출처는 흐림 + 이유(요청 없음 — 직계로 거른다).
+          <span className="tasks-scope" data-parent-scope={parentScope}>
+            <button type="button" className={`tasks-filter${parentScope === 'direct' ? ' is-on' : ''}`} data-scope="direct" aria-pressed={parentScope === 'direct'} onClick={() => setFilters(withParentScope({ filters: prefs.filters, scope: 'direct' }))}>직계</button>
+            <button
+              type="button"
+              className={`tasks-filter${parentScope === 'subtree' && scopeBlocked === null ? ' is-on' : ''}${scopeBlocked === null ? '' : ' is-disabled'}`}
+              data-scope="subtree"
+              aria-pressed={parentScope === 'subtree' && scopeBlocked === null}
+              aria-disabled={scopeBlocked === null ? undefined : true}
+              title={scopeBlocked ?? '고른 부모의 자손 전부(깊이 무관)'}
+              onClick={() => { if (scopeBlocked === null) setFilters(withParentScope({ filters: prefs.filters, scope: 'subtree' })) }}
+            >아래 전체</button>
+            {scopeBlocked === null ? null : <span className="tasks-search-note" data-scope-blocked="" title={scopeBlocked}>{scopeBlocked}</span>}
+          </span>
+        )}
         <button type="button" className={`tasks-filter${prefs.filters.blocked ? ' is-on' : ''}`} data-filter="blocked" aria-pressed={prefs.filters.blocked} onClick={() => setFilters({ ...prefs.filters, blocked: !prefs.filters.blocked })}>막힘</button>
         <button type="button" className={`tasks-filter${prefs.filters.working ? ' is-on' : ''}`} data-filter="working" aria-pressed={prefs.filters.working} onClick={() => setFilters({ ...prefs.filters, working: !prefs.filters.working })}>작업 중</button>
         {prefs.filters.dueWeek ? <span className="tasks-filter is-on is-static" data-filter="due-week">이번 주 마감</span> : null}
         {filtersActive(prefs.filters) ? <button type="button" className="tasks-clear" data-clear-filters="" onClick={() => setFilters(NO_FILTERS)}>필터 지우기</button> : null}
         {/* 출처 질의 검색의 안내(LIFE-605 C5 — 질의를 거부해 텍스트로 찾은 사유 등). 출처가 준 글 그대로. */}
         {page.searchNotes.map((note) => <span key={`${note.connectionId}:${note.text}`} className="tasks-search-note" data-search-note={note.connectionId} title={note.text}>{note.text}</span>)}
+        {/* 서버 필터(CORR-33) — 찾는 중 · 실패(「결과 없음」 이 아니다 — 받아 둔 작업만 거른다) · 잘린 결과 · 본문 검색이 막힌 출처의 이유. */}
+        {page.server.searching.length > 0 ? <span className="tasks-search-note" data-server-searching="">찾는 중…</span> : null}
+        {page.server.errors.map((entry) => <span key={entry.uid} className="tasks-search-note is-error" data-server-error={entry.uid} title={entry.message}>서버에서 찾지 못했습니다 — 받아 둔 작업만 거릅니다 ({entry.message})</span>)}
+        {page.server.partial.map((entry) => <span key={entry.uid} className="tasks-search-note" data-server-partial={entry.uid} title={SERVER_PARTIAL}>결과가 많아 앞 {entry.count}건만 보입니다</span>)}
+        {page.server.blocks.map((entry) => <span key={entry.connectionId} className="tasks-search-note" data-server-blocked={entry.connectionId} title={entry.text}>{entry.text}</span>)}
+        {shelfCount > 0 ? (
+          <button type="button" className="tasks-shelf" data-tasks-shelf={shelfOpen ? 'shown' : 'hidden'} onClick={() => setShelfOpen(!shelfOpen)}>
+            {shelfOpen ? `오래된 완료 ${shelfCount}건 보임 · 숨기기` : `${shelfCount}건 숨김 · 보이기`}
+          </button>
+        ) : null}
         <span className="tasks-head-spacer" />
         {archivedSpace === null ? null : (
           <button type="button" className={`tasks-filter${showArchived ? ' is-on' : ''}`} data-archived-open="" aria-pressed={showArchived} onClick={() => { setArchivedOpen(!showArchived); setArchivedSeq((value) => value + 1) }}>보관된 작업</button>
@@ -1053,9 +1574,24 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
       {/* 카드·행의 worktree 칩도 같은 링크 문맥을 읽는다(상세는 아래 portal 이 따로 감싼다). */}
       <WorkLinksContext.Provider value={links}>
       <ParentsContext.Provider value={parents}>
-      <div className="tasks-body">{body}</div>
+      <ItemActionsContext.Provider value={itemActions}>
+      <MultiSelectContext.Provider value={selection.uids}>
+      <div className="tasks-body" onMouseDownCapture={onNavMouseDown} onClickCapture={onNavClick}>{body}</div>
+      </MultiSelectContext.Provider>
+      </ItemActionsContext.Provider>
       </ParentsContext.Provider>
       </WorkLinksContext.Provider>
+      {bulkTargets.length > 0 ? (
+        <TaskBulkBar
+          count={bulkTargets.length}
+          gateOf={(action) => bulkGate({ targets: bulkTargets, action })}
+          menuOf={(action) => bulkMenu({ targets: bulkTargets, action })}
+          bulk={bulk}
+          onBlocked={(reason) => notify({ kind: 'failed', message: reason })}
+          onClear={() => selector.clear()}
+        />
+      ) : null}
+      {showArchived ? null : <TaskKeyHints selected={bulkTargets.length} navigable={navOrder.length > 0} board={view === 'board'} />}
       {/* 전체 모드(⤢) 자리 — 상세 host 가 여기로 옮겨 와 보기 영역 위를 덮는다(머리 줄은 덮지 않는다). */}
       <div ref={fullSlotRef} className="tasks-detail-full-slot" data-detail-full-slot="" />
       </div>
@@ -1090,6 +1626,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
               onToggleFull={toggleFull}
               onClose={closeDetail}
               spaceOf={spaceOf}
+              history={detailHistory}
+              leaveRef={detailLeave}
+              onCreateChild={createChild}
             />
           ) : selectedId === null ? (
             <div className="right-panel-empty" data-detail-empty="">작업을 고르면 여기에 상세가 보입니다</div>
@@ -1103,6 +1642,12 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         <StartWorkModal model={starter} itemKey={detail.item.key} itemTitle={detail.item.title} repos={repos} trees={detailTrees} onOpen={onOpenWorktree} />,
         document.body,
       )}
+      {/* 카드·행 「▶ 시작」 의 시작 창(C6) — 상세와 같은 모달, 그 작업만 읽은 모델로. */}
+      {cardDetail.item === null ? null : createPortal(
+        <StartWorkModal model={cardStarter} itemKey={cardDetail.item.key} itemTitle={cardDetail.item.title} repos={repos} trees={cardTrees} onOpen={onOpenWorktree} />,
+        document.body,
+      )}
+      <ItemOpsLayer ops={ops} />
     </div>
   )
 }

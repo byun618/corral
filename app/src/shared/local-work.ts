@@ -1,7 +1,7 @@
 // 로컬 출처 상수 (LIFE-859 ③⑤) — main 의 출처 클라이언트와 런타임 로컬 모듈이 같이 본다. `node:sqlite` 를 끌고 오지 않는다.
 
 import { isRecord } from './json.js'
-import type { WorkCapabilities, WorkLink } from './work.js'
+import type { WorkCapabilities, WorkLink, WorkOp } from './work.js'
 
 export const LOCAL_SOURCE_ID = 'local'
 
@@ -15,6 +15,7 @@ export const LOCAL_CAPABILITIES: WorkCapabilities = {
   cursorPaging: { state: 'on' },
   conflictCheck: { state: 'on' },
   comments: { state: 'on' },
+  commentEdit: { state: 'on' },
   history: { state: 'on' },
   workLinkStore: { state: 'on' },
   resolution: { state: 'on' },
@@ -25,6 +26,10 @@ export const LOCAL_CAPABILITIES: WorkCapabilities = {
   spaceUpdate: { state: 'on' },
   spaceArchive: { state: 'on' },
   spaceDelete: { state: 'on' },
+  kindChange: { state: 'on' },
+  // CORR-33 — 런타임 `filterItems`(CLI `work list`·MCP `issue_list` 와 같은 판정)로 찾는다.
+  bodySearch: { state: 'on' },
+  subtreeFilter: { state: 'on' },
 }
 
 /** LA 가 쓰는 접두사 — 로컬 스페이스는 이 접두사를 가질 수 없다(LA 키 `LIFE-n` 과 섞이지 않게). 대소문자 무시. */
@@ -103,6 +108,33 @@ export function localKeyPattern(prefixes: readonly string[]): string | null {
   const kept = [...new Set(prefixes.filter((prefix) => PREFIX.test(prefix)))].sort((a, b) => b.length - a.length || (a < b ? -1 : 1))
   return kept.length === 0 ? null : `(?<![A-Za-z0-9_])(?:${kept.join('|')})-\\d+`
 }
+
+/**
+ * 로컬 저장소 변경 신호(CORR-32) — 런타임이 쓰기 연산이 **성공**한 뒤 쓰기 1건당 하나 낸다(메모리 안 알림, DB 형식 무관). main 이 창에 그대로 보낸다(`corral:workChange`).
+ * - `origin` — 그 쓰기가 지난 경로의 표시: `app` = 이 앱 프로세스 안에서 `work local` 로 낸 쓰기(렌더러 `workRequest`·main 내부 — 작업 링크 등),
+ *   `outside` = 그 밖(소켓으로 온 `work …` CLI·MCP, 소켓으로 온 `work local`). 시각으로 가르지 않는다.
+ * - `spaceKey` — 그 쓰기가 닿은 스페이스(id). 스페이스 만들기 전 등 모르면 null. `item` — 연산이 가리키는 작업(지운 작업은 지우기 전 키).
+ * - `related` — 목록이 바뀐 다른 작업 id(옛·새 부모 · 관계 상대 · 지운 작업의 관계 상대). 열린 상세가 자기 자식·관계 목록을 다시 읽을지 본다.
+ * - `statusKey` — 상태 바꾸기의 새 상태 키. `fields` — 칸 바꾸기(`updateItem`)에서 바꾼 칸 이름.
+ * - `changed` — 저장소가 실제로 바꾼 행이 있었나(같은 값·없는 링크 삭제 등은 false). 신호는 그래도 난다(성공한 쓰기 1건당 1번).
+ */
+export type LocalWorkChange = {
+  op: WorkOp
+  origin: LocalWorkOrigin
+  spaceKey: string | null
+  item: { id: string; key: string } | null
+  related: string[]
+  statusKey: string | null
+  fields: string[]
+  changed: boolean
+}
+export type LocalWorkOrigin = 'app' | 'outside'
+/** 스페이스 연산 — 바깥에서 나면 목록 다시 읽기가 아니라 설정의 스페이스 목록을 새로 받는다(CORR-32 r1 B). */
+export const LOCAL_SPACE_OPS: ReadonlySet<WorkOp> = new Set<WorkOp>(['createSpace', 'updateSpace', 'archiveSpace', 'unarchiveSpace', 'deleteSpace'])
+/** main → 렌더러 push 채널(CORR-32). */
+export const WORK_CHANGE_CHANNEL = 'corral:workChange'
+/** 쓰기 전에 읽는 닿는 곳 — 저장소가 정한다(`LocalWorkStore.reach`). */
+export type LocalReach = { spaceKey: string | null; item: { id: string; key: string } | null; related: string[] }
 
 /** 런타임 명령 이름 — main 만 부른다(CLI 에 등록하지 않는다 — 사람·에이전트 표면은 LIFE-861). */
 export const LOCAL_WORK_COMMAND = 'work local'

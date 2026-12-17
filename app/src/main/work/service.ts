@@ -603,6 +603,15 @@ export class WorkService {
     return this.deps.activity?.refresh({ eventKey, change }) ?? false
   }
 
+  /**
+   * 그 출처 연결들의 스페이스 목록을 다시 받는다(CORR-32 r1 B — 바깥 CLI·MCP 가 로컬 스페이스를 만들거나 바꾸거나 보관·지웠을 때).
+   * 받은 목록은 일반 요청과 같은 `settle` 로 들어가 설정 push 가 난다. 끝날 때까지 기다리는 약속을 준다(시험·호출자 순서용).
+   */
+  async refreshSpaces(sourceId: string): Promise<void> {
+    const ids = this.deps.store.get().connections.filter((row) => row.sourceId === sourceId).map((row) => row.id)
+    await Promise.all(ids.map((connectionId) => this.run({ connectionId, call: { op: 'listSpaces' }, announce: false })))
+  }
+
   /** 작업 하나의 corral 활동 기록(LIFE-602) — 오래된 것부터. 없는 연결이면 not_connected. */
   activity(input: unknown): WorkActivityResult {
     const query = readWorkActivityQuery(input)
@@ -970,10 +979,13 @@ function isWrite(call: WorkCall): boolean {
     case 'changeStatus':
     case 'setPlacement':
     case 'setParent':
+    case 'changeKind':
     case 'reorder':
     case 'addRelation':
     case 'removeRelation':
     case 'addComment':
+    case 'updateComment':
+    case 'deleteComment':
     case 'updateItem':
     case 'createItem':
     case 'saveWorkLink':
@@ -1023,6 +1035,11 @@ function checkWriteShape(outcome: WorkOutcome): WorkOutcome {
   if (!outcome.ok) return outcome
   const { result } = outcome
   switch (result.op) {
+    case 'changeKind':
+      // 저장 여부 칸(리뷰 r1 A)이 없거나 글이 아니면 활동을 정할 수 없다 — 단건 모양 어긋남과 같이 다룬다.
+      if (typeof Reflect.get(result, 'changed') !== 'boolean') return { ok: false, error: { ...workError({ kind: 'invalid_response', message: '적용됐는지 모릅니다 — 출처의 종류 바꾸기 결과에 저장 여부(changed)가 없습니다. 다시 보내지 말고 새로 읽으세요.' }), maybeApplied: true } }
+      if (result.item.relations !== null) return outcome
+      return { ok: false, error: { ...workError({ kind: 'invalid_response', message: '적용됐는지 모릅니다 — 출처의 결과가 단건 모양이 아닙니다(본문·연결을 싣지 않음). 다시 보내지 말고 새로 읽으세요.' }), maybeApplied: true } }
     case 'changeStatus':
     case 'setPlacement':
     case 'setParent':
@@ -1069,6 +1086,9 @@ export function changesOf({ call, result, statusLabel, seen }: {
       return [{ itemId: call.itemId, change: { field: 'placement', to: call.placement } }]
     case 'setParent':
       return [{ itemId: call.itemId, change: { field: 'parent', parentId: call.parentId } }]
+    case 'changeKind':
+      // 출처가 실제로 바꿨을 때만(CORR-19 C4·C5 · 리뷰 r1 A) — 같은 종류(저장 0)는 화면이 본 값이 없거나 낡아도 남기지 않는다.
+      return result.op === 'changeKind' && result.changed ? [{ itemId: call.itemId, change: { field: 'kind', kindKey: result.item.kind.key, kindLabel: result.item.kind.label } }] : []
     case 'addRelation':
       return result.op === 'addRelation' ? [{ itemId: call.itemId, change: { field: 'relation', action: 'add', kind: result.relation.kind, otherKey: result.relation.other.key } }] : []
     case 'removeRelation': {
@@ -1083,8 +1103,11 @@ export function changesOf({ call, result, statusLabel, seen }: {
     }
     // 스페이스 만들기(createSpace)는 일감 활동이 아니다(활동 기록은 일감 단위 — LIFE-860 H4).
     // 보관·꺼내기는 출처 이력에 한 줄이 남는다(LIFE-862) — 활동에 따로 남기지 않는다. 삭제·스페이스 쓰기는 남길 일감이 없다.
+    // 코멘트 수정·삭제도 활동을 남기지 않는다(CORR-20 D7 — 남기기와 같다).
     case 'reorder':
     case 'addComment':
+    case 'updateComment':
+    case 'deleteComment':
     case 'saveWorkLink':
     case 'removeWorkLink':
     case 'createSpace':

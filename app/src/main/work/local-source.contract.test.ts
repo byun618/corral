@@ -10,11 +10,11 @@ import { startRuntime } from '../../runtime/server.js'
 import { LOCAL_DB_FILE, openLocalDb } from '../../runtime/local-work/db.js'
 import { LocalWorkStore, workLinkRow } from '../../runtime/local-work/store.js'
 import type { WorkCall, WorkItem } from '../../shared/work.js'
-import { workContractSuite } from './contract-suite.js'
+import { type ServerFilterPlan, workContractSuite } from './contract-suite.js'
 import { localSourceEntry } from './local-source.js'
 import { workHarness } from './test-kit.js'
 
-function seed(file: string): { ids: string[]; demo: string; alt: string; epic: string; done: string } {
+function seed(file: string): { ids: string[]; demo: string; alt: string; epic: string; done: string; filter: ServerFilterPlan } {
   const opened = openLocalDb({ file })
   try {
     const store = new LocalWorkStore({ db: opened.db, deviceId: opened.deviceId })
@@ -37,7 +37,21 @@ function seed(file: string): { ids: string[]; demo: string; alt: string; epic: s
     const finished = write({ op: 'createItem', spaceKey: demo, parentId: null, kindKey: 'task', title: '끝난 일' })
     write({ op: 'changeStatus', itemId: finished.id, statusKey: 'done', ifVersion: null })
     const other = write({ op: 'createItem', spaceKey: alt, parentId: null, kindKey: 'task', title: '랜딩 문구' })
-    return { ids: [epic.id, story.id, bug.id, child.id, finished.id, other.id], demo, alt, epic: epic.id, done: finished.id }
+    // CORR-33 서버 필터 재료 — 따로 둔 스페이스(다른 시험의 무대를 바꾸지 않는다). 에픽 → 체크포인트 → 작업(손자) 사슬 · 본문에만 있는 낱말 · 보관된 일치 · 다른 스페이스 일치.
+    const zoo = space('ZOO', 'Demo Zoo')
+    const root = write({ op: 'createItem', spaceKey: zoo, parentId: null, kindKey: 'epic', title: 'Zebra 정리', body: '루트' })
+    const mid = write({ op: 'createItem', spaceKey: zoo, parentId: root.id, kindKey: 'checkpoint', title: '검토', body: '여기 zebra 노트' })
+    const leaf = write({ op: 'createItem', spaceKey: zoo, parentId: mid.id, kindKey: 'task', title: '마감', body: 'ZEBRA 끝' })
+    const loose = write({ op: 'createItem', spaceKey: zoo, parentId: null, kindKey: 'task', title: '떨어진 zebra' })
+    const shelved = write({ op: 'createItem', spaceKey: zoo, parentId: null, kindKey: 'task', title: 'zebra 보관' })
+    const archived = store.answer({ call: { op: 'archiveItem', itemId: shelved.id }, writeId: null })
+    if (!archived.ok) throw new Error('seed archive')
+    const outside = write({ op: 'createItem', spaceKey: alt, parentId: null, kindKey: 'task', title: 'zebra 바깥' })
+    const filter: ServerFilterPlan = {
+      spaceKey: zoo, word: 'zebra', textKeys: [root.key, mid.key, leaf.key, loose.key], bodyOnlyKey: mid.key, absentKeys: [shelved.key, outside.key],
+      titleWord: '정리', titleKey: root.key, keyQuery: leaf.key.toLowerCase(), keyHit: leaf.key, rootId: root.id, rootKey: root.key, descendantKeys: [mid.key, leaf.key],
+    }
+    return { ids: [epic.id, story.id, bug.id, child.id, finished.id, other.id], demo, alt, epic: epic.id, done: finished.id, filter }
   } finally {
     opened.db.close()
   }
@@ -112,7 +126,10 @@ workContractSuite({
       },
       doneItem: seeded.done,
       spaceCreate: 'on',
-      archiveDelete: 'on',
+      archiveDelete: 'on', kindChange: 'on',
+      serverFilter: { declared: { bodySearch: 'on', subtreeFilter: 'on' }, plan: seeded.filter },
+      // CORR-20 — 코멘트 수정·삭제는 로컬만.
+      commentEdit: 'on',
     }
   },
 })

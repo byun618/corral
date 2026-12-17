@@ -132,7 +132,7 @@ function alignOf(element: Element): 'left' | 'center' | 'right' {
  * 있으면 그 width(줄임 하한 min-width 가 아니다)를, width 가 없고 contain: inline-size 면 min-width 를 쓴다. 래퍼가 이 폭으로 넓어지면 행은 넘침이 없다고 보고
  * 줄지 않는다(CORR-34 C7 이 `min` 만 봐서 통과·실창 미달로 갈린 칸).
  */
-function minRowWidth(row: Element): { min: number; minContent: number; cells: { name: string; shrink: number; basis: number; min: number; contribution: number }[] } {
+function minRowWidth(row: Element): { min: number; minContent: number; cells: { name: string; shrink: number; basis: number; min: number; contribution: number; inner: number }[] } {
   const style = getComputedStyle(row)
   const children = [...row.children].filter((child) => getComputedStyle(child).position !== 'absolute')
   const definite = (value: string): boolean => value !== '' && value !== 'auto' && !value.includes('%')
@@ -147,7 +147,10 @@ function minRowWidth(row: Element): { min: number; minContent: number; cells: { 
     const contained = cell.contain.split(/\s+/).some((token) => token === 'inline-size' || token === 'size' || token === 'strict')
     const contribution = definite(cell.width) ? px(cell.width) : contained ? min : attribute !== null ? Number(attribute) : Number.NaN
     if (Number.isNaN(contribution)) throw new Error(`래퍼 기여 폭을 모르는 칸 ${name}`)
-    return { name, shrink, basis, min, contribution }
+    // 안쪽 기본 폭(basis − 좌우 안쪽 여백, border-box) — flex 줄임 분배는 이 값에 비례한다(CORR-35 r2 F). happy-dom 은 padding-inline 을 좌우로 풀지 않아 직접 읽는다.
+    const inline = cell.getPropertyValue('padding-inline').trim().split(/\s+/).filter((value) => value !== '')
+    const [start, end] = inline.length > 0 ? [px(inline[0] ?? ''), px(inline[1] ?? inline[0] ?? '')] : [px(cell.paddingLeft), px(cell.paddingRight)]
+    return { name, shrink, basis, min, contribution, inner: basis - start - end }
   })
   const gap = px(style.columnGap === '' ? style.gap : style.columnGap)
   const around = gap * Math.max(0, cells.length - 1) + px(style.paddingLeft) + px(style.paddingRight)
@@ -220,6 +223,14 @@ describe('C7 사이드바 연 기본 창(목록 899)에서 리스트가 넘치�
       expect(row.cells.filter((cell) => cell.shrink > 0).length).toBe(all ? 4 : 3)
       expect(offMin(row.cells), '행').toEqual([])
       expect(offMin(header.cells), '머리').toEqual([])
+      // 같은 열의 안쪽 기본 폭이 머리·칩 행(K-4)·빈 부모 칸 행(K-1)에서 같다 — 다르면 줄어드는 폭에서 줄임 분배가 달라 열이 어긋난다(CORR-35 r1 B, 칩 padding 0 6px).
+      const innerOf = (cells: typeof row.cells, column: string): number | undefined => cells.find((cell) => (column === 'parent' ? /^(tasks-row-parent|tasks-parent-chip)\b/ : new RegExp(`^${column}\\b`)).test(cell.name))?.inner
+      const empty = minRowWidth(listRow('K-1'))
+      expect(q('.tasks-list-row[data-issue-row="K-1"] > .tasks-row-parent')).not.toBeNull()
+      for (const column of ['parent', 'tasks-row-badges', ...(all ? ['tasks-row-space'] : [])]) {
+        const inners = [innerOf(header.cells, column), innerOf(row.cells, column), innerOf(empty.cells, column)]
+        expect(inners.every((value) => value !== undefined && value === inners[0]), `${column} 안쪽 기본 폭 머리·칩·빈 칸 ${JSON.stringify(inners)}`).toBe(true)
+      }
       for (const className of FIXED) {
         expect(getComputedStyle(cellIn(listRow('K-4'), className)).flexShrink, className).toBe('0')
         expect(getComputedStyle(cellIn(head(), className)).flexShrink, `머리 ${className}`).toBe('0')

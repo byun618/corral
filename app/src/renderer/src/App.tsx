@@ -71,7 +71,7 @@ import { usePrComments } from './hooks/usePrComments.js'
 import { useSessionHistory } from './hooks/useSessionHistory.js'
 import { useFileOps } from './hooks/useFileOps.js'
 import { createWatchHold, forgetMissing, type WatchPush } from './watch-hold.js'
-import { RightPanel, RightPanelToggle } from './components/RightPanel.js'
+import { NO_SIGNAL, RightPanel, RightPanelToggle, scmSignal } from './components/RightPanel.js'
 import { RIGHT_PANEL_VIEWS } from './components/right-panel-views.js'
 import { Explorer } from './components/Explorer.js'
 import { ScmView } from './components/ScmView.js'
@@ -731,7 +731,8 @@ export function App(): React.JSX.Element {
   activeWorktreeRowRef.current = activeWorktreeRow
 
   const explorer = useExplorer({ root: activeWorktreeRow?.path ?? null, active: explorerVisible })
-  const scm = useScm({ root: activeWorktreeRow?.path ?? null, active: scmVisible })
+  // CORR-39 — 패널이 열려 있으면 보기와 무관하게 감시를 건다(머리 소스 제어 배지가 지금 git 상태를 따르게). 닫히면 푼다.
+  const scm = useScm({ root: activeWorktreeRow?.path ?? null, active: scmVisible, watch: rightPanel.open })
   // LIFE-803 — 내용 전체 검색 세션. 패널을 숨겨도 질의·결과가 남고, 활성 worktree 가 바뀌면 그 루트로(C6).
   const contentSearch = useContentSearch({ root: activeWorktreeRow?.path ?? null, visible: rightPanel.open && rightPanel.view === 'search' })
   const prComments = usePrComments({ path: activeWorktreeRow?.path ?? null, branch: activeWorktreeRow?.branch ?? null, active: prVisible })
@@ -3143,6 +3144,9 @@ export function App(): React.JSX.Element {
             return binding == null ? null : formatBinding(binding)
           }}
           onSelectView={rightPanel.select}
+          order={rightPanel.order}
+          onReorder={rightPanel.setOrder}
+          signalOf={(view) => (view === 'scm' ? scmSignal({ count: scm.headCount, remote: scm.remote }) : NO_SIGNAL)}
           panelRef={rightPanelRef}
           toggleShortcut={rightPanelToggleShortcut}
           onToggle={rightPanel.toggle}

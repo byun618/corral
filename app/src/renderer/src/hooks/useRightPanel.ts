@@ -8,6 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { RightPanelView } from '../../../shared/types.js'
 import { RIGHT_PANEL_VIEWS } from '../components/right-panel-views.js'
 import { panelDragMax, panelRenderWidth } from '../right-panel-width.js'
+import { arrangeRightPanelOrder, DEFAULT_RIGHT_PANEL_ORDER, storedRightPanelOrder } from '../../../shared/right-panel-order.js'
 
 const TOKEN_FALLBACK = { min: 220, max: 640, mainMin: 400 } as const
 
@@ -68,6 +69,9 @@ export function useRightPanel({ panelRef, sidebarWidth }: {
   hide: () => void
   /** activity bar 단추 — 그 보기로 바꾼다. 활성 단추를 다시 눌러도 닫지 않는다(Orca, A2). */
   select: (view: RightPanelView) => void
+  /** 머리 보기 순서(CORR-39) — 늘 보기 전부. ui-prefs `rightPanelOrder` 에 영속(기본 순서면 빈 목록). */
+  order: RightPanelView[]
+  setOrder: (order: readonly RightPanelView[]) => void
   onHandleMouseDown: (event: React.MouseEvent) => void
 } {
   const [open, setOpen] = useState(false)
@@ -76,6 +80,7 @@ export function useRightPanel({ panelRef, sidebarWidth }: {
   const [view, setViewState] = useState<RightPanelView>('explorer')
   const viewRef = useRef<RightPanelView>('explorer')
   const [widths, setWidths] = useState<Widths>(defaultWidths)
+  const [order, setOrderState] = useState<RightPanelView[]>(() => [...DEFAULT_RIGHT_PANEL_ORDER])
   const [windowWidth, setWindowWidth] = useState(() => (typeof window === 'undefined' ? 1280 : window.innerWidth))
   const [resizing, setResizing] = useState(false)
   const isResizingRef = useRef(false)
@@ -108,6 +113,7 @@ export function useRightPanel({ panelRef, sidebarWidth }: {
         const restored = RIGHT_PANEL_VIEWS.some((entry) => entry.id === prefs.rightPanelView) ? prefs.rightPanelView : 'explorer'
         viewRef.current = restored
         setViewState(restored)
+        setOrderState(arrangeRightPanelOrder(prefs.rightPanelOrder))
         setWidths((current) => ({
           explorer: prefs.rightPanelWidth === null ? current.explorer : clampRightPanelWidth(prefs.rightPanelWidth),
           detail: prefs.rightPanelDetailWidth === null ? current.detail : clampRightPanelWidth(prefs.rightPanelDetailWidth),
@@ -143,6 +149,11 @@ export function useRightPanel({ panelRef, sidebarWidth }: {
   }, [setOpenPersisted, setViewPersisted])
   const hide = useCallback(() => setOpenPersisted(false), [setOpenPersisted])
   const select = useCallback((next: RightPanelView) => setViewPersisted(next), [setViewPersisted])
+  const setOrder = useCallback((next: readonly RightPanelView[]) => {
+    const arranged = arrangeRightPanelOrder(next)
+    setOrderState(arranged)
+    window.corral.setUiPrefs({ rightPanelOrder: storedRightPanelOrder(arranged) })
+  }, [])
 
   const applyRenderedWidth = useCallback(
     (next: number) => {
@@ -244,5 +255,5 @@ export function useRightPanel({ panelRef, sidebarWidth }: {
     [width, sidebarWidth, mainMin, min],
   )
 
-  return { open, ready, view, width, resizing, toggle, show, hide, select, onHandleMouseDown }
+  return { open, ready, view, width, resizing, toggle, show, hide, select, order, setOrder, onHandleMouseDown }
 }

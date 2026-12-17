@@ -150,17 +150,22 @@ export function RightPanel({
       const style = getComputedStyle(element)
       const inner = element.getBoundingClientRect().width - (Number.parseFloat(style.paddingLeft) || 0) - (Number.parseFloat(style.paddingRight) || 0)
       // 내림 — 소수 폭에서 「다 들어간다」 로 올려 판정해 끝 단추가 잘리지 않게(리뷰 r1 E).
-      const width = inner > 0 ? Math.floor(inner) : null
+      const measured = inner > 0 ? Math.floor(inner) : null
       const button = cssPx({ style, name: '--right-panel-activity-btn', fallback: BUTTON_FALLBACK })
       const more = cssPx({ style, name: '--right-panel-activity-more', fallback: MORE_FALLBACK })
-      setMetrics((current) => (current.width === width && current.button === button && current.more === more ? current : { width, button, more }))
+      setMetrics((current) => {
+        // 닫혀 폭이 0 이면 마지막 잰 폭을 둔다 — 다시 열린 첫 프레임부터 그 폭의 배치(CORR-39 B5). 연 커밋의 이 layout effect 가 그리기 전에 다시 잰다.
+        const width = measured ?? current.width
+        return current.width === width && current.button === button && current.more === more ? current : { width, button, more }
+      })
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)
     observer.observe(element)
     return () => observer.disconnect()
-  }, [])
+    // 열림이 바뀌는 커밋마다 그리기 전에 잰다 — ResizeObserver 의 setState 는 다음 프레임에 그려진다(B5).
+  }, [open])
 
   const layout = layoutActivity({ width: metrics.width, order, active: view, button: metrics.button, more: metrics.more })
   const strip = preview === null ? layout.strip : preview.strip
@@ -389,6 +394,8 @@ export function RightPanel({
                 <Tooltip
                   key={entry.id}
                   label={label}
+                  // 문턱을 넘긴 끌기 동안은 머리 툴팁을 띄우지 않는다(CORR-39 N).
+                  suppressed={preview !== null}
                   render={(trigger) => (
                     <button
                       {...trigger}
@@ -432,6 +439,7 @@ export function RightPanel({
             {layout.overflow.length === 0 ? null : (
               <Tooltip
                 label="더보기"
+                suppressed={preview !== null}
                 render={(trigger) => (
                   <button
                     {...trigger}

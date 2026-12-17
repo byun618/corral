@@ -341,6 +341,23 @@ describe('C6ⓐ 순서 — 끌기(pointer 이벤트)', () => {
     expect(reorders).toEqual([])
     expect(selected).toEqual([])
   })
+  it('r4 N 문턱을 넘긴 끌기 동안 머리 툴팁 0 — 떠 있던 것은 닫히고 다른 단추에 들어가도 안 뜬다, 끝나면 평소대로', () => {
+    mount()
+    const tips = (): number => document.querySelectorAll('[data-tooltip]').length
+    const target = btn('explorer')
+    act(() => void target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
+    expect(tips()).toBe(1)
+    pointer(target, 'pointerdown', { x: centerX(0) })
+    pointer(window, 'pointermove', { x: centerX(2) + 5 })
+    expect(tips()).toBe(0)
+    for (const id of ['scm', 'search', 'explorer'] as const) {
+      act(() => void btn(id).dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
+      expect(tips()).toBe(0)
+    }
+    pointer(window, 'pointerup', { x: centerX(2) + 5 })
+    act(() => void btn('pr').dispatchEvent(new MouseEvent('mouseover', { bubbles: true })))
+    expect(tips()).toBe(1)
+  })
   it('오른쪽 단추(button 2)는 끌기를 시작하지 않는다 · 끌기 뒤에도 키보드 click(detail 0)은 막지 않는다', () => {
     mount()
     act(() => void btn('scm').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, button: 2, clientX: centerX(1), clientY: 18 })))
@@ -419,6 +436,20 @@ describe('C8 키보드 메뉴', () => {
       expect(q('[data-context-menu]')).toBeNull()
       expect(q('[data-right-panel]')?.getAttribute('data-right-panel')).toBe('closed')
     }
+  })
+  it('r4 B5 패널을 다시 여는 커밋에서 줄 폭을 다시 잰다 — 닫힌 동안 폭이 바뀌어도 열린 첫 렌더부터 그 폭의 배치', () => {
+    mount({ width: 176 })
+    expect(strip()).toEqual(['explorer', 'scm', 'search', 'pr'])
+    // 닫히면 줄 폭 0 — 마지막 잰 배치를 둔다(더보기 유지).
+    stripInner = 0
+    act(() => external?.setOpen(false))
+    expect(more()).not.toBeNull()
+    expect(strip()).toEqual(['explorer', 'scm', 'search', 'pr'])
+    // 닫힌 동안 패널 폭이 바뀌었다(안쪽 215) — 여는 커밋에서 다시 재 5칸.
+    stripInner = 215
+    act(() => external?.setOpen(true))
+    expect(strip()).toEqual(['explorer', 'scm', 'search', 'pr', 'sessions'])
+    expect(more()).not.toBeNull()
   })
   it('B3 ⓑ 포커스가 다른 곳(입력란)으로 옮겨 갔으면 닫힌 뒤 뺏지 않는다', async () => {
     mount()

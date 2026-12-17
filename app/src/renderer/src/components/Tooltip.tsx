@@ -37,7 +37,12 @@ function focusVisible(element: HTMLElement): boolean {
   }
 }
 
-export function Tooltip({ label, render }: { label: string; render: (trigger: TooltipTriggerProps) => React.JSX.Element }): React.JSX.Element {
+export function Tooltip({ label, render, suppressed = false }: {
+  label: string
+  render: (trigger: TooltipTriggerProps) => React.JSX.Element
+  /** 띄우지 않는다 — 떠 있으면 닫는다(오른쪽 패널 머리 끌기 중, CORR-39 N). 풀리면 다음 진입·포커스부터 평소대로. */
+  suppressed?: boolean
+}): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [position, setPosition] = useState<{ left: number; top: number; arrow: number; side: 'bottom' | 'top' } | null>(null)
   const [id] = useState(() => `tooltip-${++nextId}`)
@@ -46,6 +51,7 @@ export function Tooltip({ label, render }: { label: string; render: (trigger: To
 
   const close = useCallback((): void => setOpen(false), [])
   const show = (): void => {
+    if (suppressed) return
     if (closeOpen !== close) closeOpen?.()
     closeOpen = close
     setOpen(true)
@@ -75,6 +81,9 @@ export function Tooltip({ label, render }: { label: string; render: (trigger: To
   useEffect(() => () => {
     if (closeOpen === close) closeOpen = null
   }, [close])
+  useEffect(() => {
+    if (suppressed && open) close()
+  }, [suppressed, open, close])
 
   useLayoutEffect(() => {
     if (!open) {

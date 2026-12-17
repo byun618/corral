@@ -73,6 +73,8 @@ type MoveAction = 'left' | 'right' | 'reset'
 type HeadMenu = { kind: 'view'; view: RightPanelView; x: number; y: number } | { kind: 'more'; x: number; y: number }
 /** 메뉴가 닫힌 뒤 포커스를 돌려줄 단추. */
 type FocusTarget = { kind: 'view'; view: RightPanelView } | { kind: 'more' }
+/** 메뉴 하나의 포커스 복귀 — 열 때 만들고 그 메뉴의 닫힘 처리만 읽는다(뒤에 열린 메뉴의 것을 지우지 않는다 — 리뷰 r1 F). `target` 은 선택이 덮는다. */
+type FocusReturn = { target: FocusTarget; before: Element | null }
 type DragSession = {
   view: RightPanelView
   pointerId: number
@@ -132,12 +134,11 @@ export function RightPanel({
   bodies: Record<RightPanelView, React.ReactNode>
 }): React.JSX.Element {
   const stripRef = useRef<HTMLDivElement | null>(null)
-  const headRef = useRef<HTMLDivElement | null>(null)
   const [metrics, setMetrics] = useState<Metrics>({ width: null, button: BUTTON_FALLBACK, more: MORE_FALLBACK })
   const [menu, setMenu] = useState<HeadMenu | null>(null)
   const [preview, setPreview] = useState<{ view: RightPanelView; strip: RightPanelView[] } | null>(null)
-  const focusTargetRef = useRef<FocusTarget | null>(null)
-  const focusBeforeRef = useRef<Element | null>(null)
+  /** 지금 열린 메뉴의 포커스 복귀 — 닫힘 처리가 떼어 간다. */
+  const focusReturnRef = useRef<FocusReturn | null>(null)
   const dragRef = useRef<DragSession | null>(null)
   /** 끌기를 끝낸 단추 — 바로 뒤따르는 마우스 click 은 보기 선택이 아니다(키보드 click 은 `detail === 0` 이라 막지 않는다). */
   const suppressClickRef = useRef<RightPanelView | null>(null)
@@ -148,7 +149,8 @@ export function RightPanel({
     const measure = (): void => {
       const style = getComputedStyle(element)
       const inner = element.getBoundingClientRect().width - (Number.parseFloat(style.paddingLeft) || 0) - (Number.parseFloat(style.paddingRight) || 0)
-      const width = inner > 0 ? Math.round(inner) : null
+      // 내림 — 소수 폭에서 「다 들어간다」 로 올려 판정해 끝 단추가 잘리지 않게(리뷰 r1 E).
+      const width = inner > 0 ? Math.floor(inner) : null
       const button = cssPx({ style, name: '--right-panel-activity-btn', fallback: BUTTON_FALLBACK })
       const more = cssPx({ style, name: '--right-panel-activity-more', fallback: MORE_FALLBACK })
       setMetrics((current) => (current.width === width && current.button === button && current.more === more ? current : { width, button, more }))
@@ -162,6 +164,8 @@ export function RightPanel({
 
   const layout = layoutActivity({ width: metrics.width, order, active: view, button: metrics.button, more: metrics.more })
   const strip = preview === null ? layout.strip : preview.strip
+  const latestLayoutRef = useRef(layout)
+  latestLayoutRef.current = layout
 
   const buttonOf = useCallback((target: FocusTarget): HTMLElement | null => {
     const selector = target.kind === 'more' ? '[data-right-panel-more]' : `[data-right-panel-view-btn="${target.view}"]`
@@ -169,23 +173,21 @@ export function RightPanel({
   }, [])
 
   const openMenu = (next: HeadMenu): void => {
-    focusBeforeRef.current = document.activeElement
-    focusTargetRef.current = next.kind === 'more' ? { kind: 'more' } : { kind: 'view', view: next.view }
+    focusReturnRef.current = { target: next.kind === 'more' ? { kind: 'more' } : { kind: 'view', view: next.view }, before: document.activeElement }
     window.corral.activateWindow()
     setMenu(next)
   }
   const closeMenu = useCallback((): void => {
     setMenu(null)
-    const before = focusBeforeRef.current
-    // 선택이면 `onAction` 이 같은 틱에 목적지를 바꾼다 — 목적지는 적용 시점에 읽는다.
+    // 이 메뉴의 복귀만 떼어 간다. 선택이면 `onAction` 이 같은 틱에 이 객체의 목적지를 바꾼다 — 목적지는 적용 시점에 읽는다.
+    const entry = focusReturnRef.current
+    if (entry === null) return
     setTimeout(() => {
-      const target = focusTargetRef.current
-      focusTargetRef.current = null
-      if (target === null) return
-      const button = buttonOf(target)
+      if (focusReturnRef.current === entry) focusReturnRef.current = null
+      const button = buttonOf(entry.target)
       if (button === null || !button.isConnected || button.closest('[inert]') !== null) return
       const active = document.activeElement
-      if (active === null || active === document.body || active === before) button.focus({ preventScroll: true })
+      if (active === null || active === document.body || active === entry.before) button.focus({ preventScroll: true })
     }, 0)
   }, [buttonOf])
 
@@ -195,7 +197,7 @@ export function RightPanel({
   }
 
   const onViewMenuAction = ({ target, action }: { target: RightPanelView; action: MoveAction }): void => {
-    focusTargetRef.current = { kind: 'view', view: target }
+    if (focusReturnRef.current !== null) focusReturnRef.current.target = { kind: 'view', view: target }
     switch (action) {
       case 'left':
       case 'right': {
@@ -283,12 +285,11 @@ export function RightPanel({
         setTimeout(() => {
           if (suppressClickRef.current === session.view) suppressClickRef.current = null
         }, 0)
-        const head = headRef.current?.getBoundingClientRect()
-        const inside = head !== undefined && up.clientX >= head.left && up.clientX <= head.right && up.clientY >= head.top && up.clientY <= head.bottom
-        if (!session.cancelled && inside) {
-          const next = moveStripView({ layout: session.layout, view: session.view, to: session.to })
-          if (next.some((id, index) => id !== order[index])) onReorder(next)
-        }
+        // 창 안에서 놓으면 마지막 칸으로 확정(머리 아래여도 — 기준 C6ⓑ·r1 C), 창 밖이면 그대로. 제자리면 저장하지 않는다(줄 + 넘침을 순서로 굳히지 않게 — r1 D).
+        // 확정 때 그 보기가 아직 줄에 있어야 한다(끌기 중 폭·활성이 바뀌었을 수 있다 — B3).
+        const inWindow = up.clientX >= 0 && up.clientY >= 0 && up.clientX <= window.innerWidth && up.clientY <= window.innerHeight
+        const moved = session.to !== session.layout.strip.indexOf(session.view)
+        if (!session.cancelled && inWindow && moved && latestLayoutRef.current.strip.includes(session.view)) onReorder(moveStripView({ layout: session.layout, view: session.view, to: session.to }))
       }
       endDrag()
     }
@@ -357,7 +358,7 @@ export function RightPanel({
         </div>
       ) : null}
       <div className="right-panel" ref={panelRef}>
-        <div className="right-panel-head" data-right-panel-head="" ref={headRef}>
+        <div className="right-panel-head" data-right-panel-head="">
           <div className="right-panel-activity" data-right-panel-activity="" role="toolbar" aria-label="오른쪽 패널 보기" ref={stripRef}>
             {strip.map((id) => {
               const entry = viewDef(id)
@@ -465,7 +466,7 @@ export function RightPanel({
           attrs={{ 'data-right-panel-menu': 'more' }}
           toggleSelector="[data-right-panel-more]"
           onAction={(id) => {
-            focusTargetRef.current = { kind: 'view', view: id }
+            if (focusReturnRef.current !== null) focusReturnRef.current.target = { kind: 'view', view: id }
             onSelectView(id)
           }}
           onClose={closeMenu}

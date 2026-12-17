@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // CORR-39 C2(구조)·C3·C5·C6ⓐ·C8 — 머리 더보기·신호·순서 메뉴·끌기·키보드 메뉴. 치수·실제 레이아웃·실제 좌표 입력은 실제 Chromium 하네스(최종 관문)가 본다.
 // happy-dom 은 레이아웃이 없다 — 줄·단추·머리의 getBoundingClientRect 만 스텁해 「줄 안쪽 폭」 과 단추 자리를 준다(단추 36 · 줄 왼쪽 여백 8).
+// 줄 안쪽 폭 = 패널 폭 − 45(줄 여백 8 · 닫기 32 · 머리 오른쪽 여백 4 · 패널 border-left 1 — 01-criteria B1). 안쪽 216 = 패널 261, 패널 220 = 안쪽 175.
 import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -12,7 +13,8 @@ Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
 const PAD = 8
 const BTN = 36
-const HEAD = { left: 1000, top: 0, height: 36 }
+// 머리는 창(happy-dom 1024×768) 안 — 창 밖 놓기 판정이 창 크기를 본다.
+const HEAD = { left: 600, top: 0, height: 36 }
 
 let host: HTMLDivElement
 let root: Root
@@ -116,13 +118,13 @@ const rightClick = (target: HTMLElement): void =>
   act(() => void target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 1010, clientY: 20 })))
 
 describe('C1·C2 더보기 — 실제 줄 폭으로', () => {
-  it('넉넉하면(안쪽 216 = 260px 패널) 더보기 없음, 줄 = 기본 순서, 닫기는 머리 끝', () => {
+  it('넉넉하면(안쪽 216 = 패널 261px) 더보기 없음, 줄 = 기본 순서, 닫기는 머리 끝', () => {
     mount({ width: 216 })
     expect(strip()).toEqual([...DEFAULT_RIGHT_PANEL_ORDER])
     expect(more()).toBeNull()
     expect(q('[data-right-panel-head]')?.lastElementChild?.getAttribute('data-right-panel-toggle')).toBe('head')
   })
-  it('1px 모자라면 더보기 단추가 줄 끝에 서고, 줄 ∪ 메뉴 = 보기 전부(겹침 0)', () => {
+  it('1px 모자라면(안쪽 215 = 패널 260px) 더보기 단추가 줄 끝에 서고, 줄 ∪ 메뉴 = 보기 전부(겹침 0)', () => {
     mount({ width: 215 })
     expect(strip()).toEqual(['explorer', 'scm', 'search', 'pr', 'sessions'])
     expect(more()?.parentElement?.lastElementChild).toBe(more())
@@ -130,7 +132,7 @@ describe('C1·C2 더보기 — 실제 줄 폭으로', () => {
     act(() => more()?.click())
     expect(menuItems()).toEqual(['작업 상세'])
   })
-  it('220px 패널(안쪽 176) — 줄 4 + 더보기, 메뉴에서 고르면 그 보기가 활성이 되고 줄에 선다(사용자 순서대로)', () => {
+  it('안쪽 176(패널 221px) — 줄 4 + 더보기, 메뉴에서 고르면 그 보기가 활성이 되고 줄에 선다(사용자 순서대로)', () => {
     mount({ width: 176 })
     expect(strip()).toEqual(['explorer', 'scm', 'search', 'pr'])
     act(() => more()?.click())
@@ -140,6 +142,12 @@ describe('C1·C2 더보기 — 실제 줄 폭으로', () => {
     expect(strip()).toEqual(['explorer', 'scm', 'search', 'detail'])
     expect(btn('detail').getAttribute('aria-pressed')).toBe('true')
     expect(q('[data-context-menu]')).toBeNull()
+  })
+  it('패널 220px(안쪽 175) — 줄 3 + 더보기, 줄 ∪ 메뉴 = 보기 전부', () => {
+    mount({ width: 175 })
+    expect(strip()).toEqual(['explorer', 'scm', 'search'])
+    act(() => more()?.click())
+    expect(menuItems()).toEqual(['PR', '세션', '작업 상세'])
   })
   it('더보기 단추를 다시 누르면 닫힌다(토글)', () => {
     mount({ width: 176 })
@@ -267,16 +275,41 @@ describe('C6ⓐ 순서 — 끌기(pointer 이벤트)', () => {
     expect(selected).toEqual([])
     expect(btn('explorer').classList.contains('is-dragging')).toBe(false)
   })
-  it('끌기 중 Esc·창 blur 로 접거나 머리 밖에서 놓으면 순서 그대로(선택도 없음)', () => {
-    for (const end of ['escape', 'blur', 'outside'] as const) {
+  it('B3 ⓓ 머리 아래(창 안)에 놓아도 마지막 칸으로 확정 — 재정렬', () => {
+    mount()
+    const target = btn('explorer')
+    pointer(target, 'pointerdown', { x: centerX(0) })
+    pointer(window, 'pointermove', { x: centerX(3) + 5, y: 300 })
+    pointer(window, 'pointerup', { x: centerX(3) + 5, y: 300 })
+    clickAfter(target)
+    expect(reorders).toEqual([['scm', 'search', 'pr', 'explorer', 'sessions', 'detail']])
+    expect(selected).toEqual([])
+  })
+  it('B3 ⓒ 활성이 넘침 자리인 순서에서 제자리 끌기(문턱 넘김 → 원래 칸에 놓기) → 저장 0', () => {
+    // 줄 explorer·scm·search·detail(활성 고정) + 넘침 pr·sessions — 줄 + 넘침은 저장 순서와 다르다.
+    mount({ width: 176, view: 'detail' })
+    const target = btn('scm')
+    pointer(target, 'pointerdown', { x: centerX(1) })
+    pointer(window, 'pointermove', { x: centerX(2) + 5 })
+    expect(strip()).toEqual(['explorer', 'search', 'scm', 'detail'])
+    pointer(window, 'pointermove', { x: centerX(1) })
+    pointer(window, 'pointerup', { x: centerX(1) })
+    clickAfter(target)
+    expect(reorders).toEqual([])
+    expect(selected).toEqual([])
+    expect(strip()).toEqual(['explorer', 'scm', 'search', 'detail'])
+  })
+  it('B3 ⓔ 끌기 중 Esc·창 blur 로 접거나 창 밖에서 놓으면 순서 그대로(선택도 없음)', () => {
+    for (const end of ['escape', 'blur', 'outside-x', 'outside-y'] as const) {
       mount()
       const target = btn('explorer')
       pointer(target, 'pointerdown', { x: centerX(0) })
       pointer(window, 'pointermove', { x: centerX(3) })
       if (end === 'escape') key(window, { key: 'Escape' })
       if (end === 'blur') act(() => void window.dispatchEvent(new Event('blur')))
-      expect(strip()[0]).toBe(end === 'outside' ? 'scm' : 'explorer')
-      pointer(window, 'pointerup', end === 'outside' ? { x: centerX(3), y: 200 } : { x: centerX(3) })
+      expect(strip()[0]).toBe(end === 'escape' || end === 'blur' ? 'explorer' : 'scm')
+      const at = end === 'outside-x' ? { x: window.innerWidth + 20 } : end === 'outside-y' ? { x: centerX(3), y: -10 } : { x: centerX(3) }
+      pointer(window, 'pointerup', at)
       clickAfter(target)
       expect(reorders).toEqual([])
       expect(selected).toEqual([])
@@ -290,7 +323,7 @@ describe('C6ⓐ 순서 — 끌기(pointer 이벤트)', () => {
     expect(strip()).toEqual([...DEFAULT_RIGHT_PANEL_ORDER])
     pointer(btn('scm'), 'pointerdown', { x: centerX(1) })
     pointer(window, 'pointermove', { x: centerX(4) })
-    pointer(window, 'pointerup', { x: centerX(4), y: 200 })
+    pointer(window, 'pointerup', { x: centerX(4), y: -10 })
     act(() => btn('scm').click())
     expect(selected).toEqual(['scm'])
   })
@@ -332,7 +365,26 @@ describe('C8 키보드 메뉴', () => {
     expect(document.activeElement).toBe(btn('scm'))
     expect(strip().indexOf('scm')).toBe(2)
   })
-  it('포커스가 다른 곳(입력란)으로 옮겨 갔으면 닫힌 뒤 뺏지 않는다', async () => {
+  it('B3 ⓐ 메뉴 A 가 열린 채 단추 B 우클릭으로 갈아타고 Esc → 포커스 B(앞 메뉴의 닫힘이 B 의 목적지를 지우지 않는다)', async () => {
+    mount()
+    act(() => btn('search').focus())
+    key(btn('search'), { key: 'F10', shiftKey: true })
+    expect(q('[data-right-panel-menu-view]')?.getAttribute('data-right-panel-menu-view')).toBe('search')
+    // 같은 입력의 mousedown(메뉴 A 바깥 닫기) → contextmenu(메뉴 B 열기).
+    act(() => void btn('pr').dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 })))
+    rightClick(btn('pr'))
+    expect(q('[data-right-panel-menu-view]')?.getAttribute('data-right-panel-menu-view')).toBe('pr')
+    // 앞 메뉴의 닫힘 타이머가 돈 뒤, 포커스가 body 로 떨어진 상태에서 B 를 닫는다.
+    await flush()
+    act(() => {
+      btn('search').blur()
+      btn('pr').blur()
+    })
+    key(window, { key: 'Escape' })
+    await flush()
+    expect(document.activeElement).toBe(btn('pr'))
+  })
+  it('B3 ⓑ 포커스가 다른 곳(입력란)으로 옮겨 갔으면 닫힌 뒤 뺏지 않는다', async () => {
     mount()
     const input = document.createElement('input')
     document.body.append(input)

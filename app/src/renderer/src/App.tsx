@@ -347,7 +347,7 @@ export function App(): React.JSX.Element {
   const [detailSlot, setDetailSlot] = useState<HTMLDivElement | null>(null)
   // 탐색기가 보일 때 = 패널 열림 + 탐색기 보기. 감시·auto reveal·필터는 이것으로 켠다(A11 — 상세 보기 동안 감시 0).
   const explorerVisible = rightPanel.open && rightPanel.view === 'explorer'
-  // LIFE-683 — 소스 제어 보기. 감시·git 은 이 보기가 보일 때만(탐색기와 같은 루트면 한 벌 — S8).
+  // LIFE-683 — 소스 제어 보기 몸통이 보일 때(base 대비 모드 켜기 등). 감시는 CORR-39 부터 패널이 열려 있으면 보기와 무관하게 건다(`useScm` `watch`, 탐색기와 같은 루트면 한 벌 — S8).
   const scmVisible = rightPanel.open && rightPanel.view === 'scm'
   const prVisible = rightPanel.open && rightPanel.view === 'pr'
   const sessionsVisible = rightPanel.open && rightPanel.view === 'sessions'

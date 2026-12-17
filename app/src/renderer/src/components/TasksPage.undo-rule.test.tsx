@@ -14,7 +14,10 @@ import type { WorkCall } from '../../../shared/work.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
-const { toastCalls } = vi.hoisted(() => ({ toastCalls: [] as string[] }))
+const { toastCalls } = vi.hoisted(() => {
+  const calls: string[] = []
+  return { toastCalls: calls }
+})
 vi.mock('sonner', async (importOriginal) => {
   const mod = await importOriginal<typeof import('sonner')>()
   const { isValidElement } = await import('react')

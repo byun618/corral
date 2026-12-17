@@ -237,7 +237,8 @@
 .tasks-grip { width: 12px; color: var(--fg-faint); cursor: grab; font-size: 10px; letter-spacing: -2px; user-select: none; }
 .tasks-grip.is-locked { cursor: not-allowed; opacity: .4; }
 .tasks-row-key { width: 72px; flex: 0 0 auto; font-family: var(--font-mono); font-size: 10.5px; color: var(--fg-dim); }
-/* LIFE-670 r2 M-A — 제목은 120 아래로 눌리지 않는다(넘치는 분은 그릇 가로 스크롤). contain: inline-size = 내재 폭을 min-width 로 묶어 긴 제목이 그릇 폭을 키우지 않게. */
+/* LIFE-670 r2 M-A — 제목은 120 아래로 눌리지 않는다(넘치는 분은 그릇 가로 스크롤). contain: inline-size = 내재 폭을 min-width 로 묶어 긴 제목이 그릇 폭을 키우지 않게.
+   리스트(열 있는 행)는 CORR-34 LS-08 이 하한을 64 로 낮춘다(아래 리스트 규칙). */
 .tasks-row-title { flex: 1; min-width: var(--w-row-title-min); contain: inline-size; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tasks-row > :not(.tasks-row-title) { flex-shrink: 0; }
 .tasks-row-title.is-missing { color: var(--fg-dim); }
@@ -262,6 +263,19 @@
 .tasks-list-head-cell { font-size: 10.5px; color: var(--fg-dim); font-family: inherit; }
 button.tasks-list-head-cell { height: 22px; padding: 0; border: 0; background: transparent; cursor: pointer; text-align: inherit; }
 button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: var(--fg); }
+/* CORR-34 LS-04 — 리스트 열 머리와 값 칸(편집 단추·읽기 전용 span)은 같은 정렬·같은 가로 안쪽 여백. 단추 기본(가운데)·머리 단추의 `text-align: inherit` 보다 세게 —
+   키·상태 = 왼쪽, 우선순위 = 가운데, 마감 = 오른쪽(값 칸의 기존 정렬 그대로), 고치는 칸 열(상태·우선순위·마감)은 머리·span 도 편집 단추와 같은 4px 안쪽 여백. */
+:is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-key, .tasks-row-status) { text-align: left; }
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-prio { text-align: center; }
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-due { text-align: right; }
+:is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-status, .tasks-row-prio, .tasks-row-due) { padding: 0 4px; }
+/* CORR-34 LS-08 — 리스트(행·머리 같은 규칙)에서 줄어도 되는 칸은 부모·배지·스페이스뿐 — 제목이 하한에 닿은 뒤에 준다(제목은 기본 폭 0 에서 남는 폭만 받는다).
+   기본 폭은 그대로(180·180·110)라 넉넉한 폭에서는 base 와 같다. 키·상태·우선순위·마감·「▶ 시작」 은 줄지 않는다(learnings ui.md). */
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-title { min-width: 64px; }
+:is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-parent, .tasks-parent-chip, .tasks-row-badges, .tasks-row-space) { flex-shrink: 1; }
+:is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-parent, .tasks-parent-chip) { min-width: 120px; }
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-badges { min-width: 96px; }
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-space { min-width: 72px; }
 .tasks-list-head-dir { margin-left: 3px; font-size: 9px; }
 .tasks-list-add { padding: 2px 12px 6px; border-bottom: 1px solid var(--line); }
 .tasks-columns-menu { right: 0; left: auto; }

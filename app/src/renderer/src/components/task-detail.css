@@ -229,11 +229,20 @@
 .issue-detail.is-full .issue-detail-cols { display: grid; grid-template-columns: minmax(0, 1fr) 280px; column-gap: 32px; align-items: start; }
 .issue-detail.is-full .issue-detail-main { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .issue-detail.is-full .issue-detail-side { position: sticky; top: 0; max-height: calc(100vh - 140px); overflow-y: auto; padding-left: 20px; border-left: 1px solid var(--line); }
+/* CORR-34 DT-01 — 연결 행(`.issue-link-row`)은 hover 배경을 글자 양옆 6px 내밀려고 `margin: 0 -6px` 를 쓴다. 스크롤 그릇인 넓은 사이드는 오른쪽 6px 가 내용 폭 밖이라
+   가로 스크롤이 생겼다 — 그만큼 오른쪽 안쪽 여백을 둬 내민 배경이 여백 안에 든다(행 모양은 가운데 열·좁은 패널과 같다). */
+.issue-detail.is-full .issue-detail-side { padding-right: 6px; }
 .issue-detail.is-full .issue-fields { grid-template-columns: 72px minmax(0, 1fr); }
 .issue-title-box { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .issue-side-value { gap: 6px; flex-wrap: wrap; min-width: 0; }
 .issue-side-work .issue-section-head { flex-wrap: wrap; }
 .issue-kind-value { display: inline-flex; align-items: center; gap: 4px; }
+/* CORR-34 DT-16 — 종류 「바꾸기」 메뉴는 부모 피커와 같은 폭 규칙: 연 칸(값 칸 전체 폭 — 앵커를 칸 폭으로 늘린다) 왼쪽 기준, 폭 상한 min(100%, 창 − 32).
+   흐린 행의 이유는 말줄임 없이 이름 아래 줄로 감긴다. 좁은 패널·넓은 모드 같은 규칙. */
+.issue-kind-field { flex: 1 1 auto; min-width: 0; }
+.tasks-menu.issue-kind-menu { top: 28px; left: 0; width: 300px; min-width: 0; max-width: min(100%, calc(100vw - 32px)); }
+.issue-kind-menu .tasks-menu-row { flex-wrap: wrap; height: auto; min-height: 28px; padding-block: 4px; }
+.issue-kind-menu .issue-status-blocked-reason { flex: 1 0 100%; max-width: none; margin-left: 20px; overflow: visible; text-overflow: clip; white-space: normal; }
 
 /* 칸별 쓰기 상태(C5) — 저장 중 · 대기 · 보내지 않음. */
 .issue-slot-note { font-size: 10.5px; color: var(--fg-dim); white-space: nowrap; }

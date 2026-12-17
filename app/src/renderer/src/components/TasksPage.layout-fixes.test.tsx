@@ -143,7 +143,8 @@ function minRowWidth(row: Element): { min: number; minContent: number; cells: { 
     const attribute = child.getAttribute('width')
     const basis = definite(cell.width) ? px(cell.width) : definite(cell.flexBasis) ? px(cell.flexBasis) : Number(attribute ?? '0')
     const min = cell.minWidth === '' || cell.minWidth === 'auto' ? 0 : px(cell.minWidth)
-    const contained = /\b(inline-size|size|strict)\b/.test(cell.contain)
+    // 인라인 크기 봉쇄 = 토큰 `inline-size`·`size`·`strict` 중 하나(`block-size`·`content`·`layout` 은 아니다 — 정규식 \b 는 `block-size` 의 size 에 맞는다).
+    const contained = cell.contain.split(/\s+/).some((token) => token === 'inline-size' || token === 'size' || token === 'strict')
     const contribution = definite(cell.width) ? px(cell.width) : contained ? min : attribute !== null ? Number(attribute) : Number.NaN
     if (Number.isNaN(contribution)) throw new Error(`래퍼 기여 폭을 모르는 칸 ${name}`)
     return { name, shrink, basis, min, contribution }
@@ -214,6 +215,11 @@ describe('C7 사이드바 연 기본 창(목록 899)에서 리스트가 넘치�
       // CORR-35 — 래퍼 min-content 하한(명시 폭 기여)도 목록 clientWidth 890 안. 넘으면 래퍼가 넓어져 줄임 규칙이 발동하지 않는다(「전체」 base 988).
       expect(row.minContent, JSON.stringify(row.cells)).toBeLessThanOrEqual(890)
       expect(header.minContent, JSON.stringify(header.cells)).toBeLessThanOrEqual(890)
+      // 칸마다 — 줄어드는 칸(제목·부모·배지·스페이스)의 래퍼 기여 = 하한(min-width). 합만 보면 한 칸이 명시 폭으로 돌아가도 890 안이면 통과한다(CORR-35 r1 C).
+      const offMin = (cells: typeof row.cells): string[] => cells.filter((cell) => cell.shrink > 0 && cell.contribution !== cell.min).map((cell) => `${cell.name} ${cell.contribution}≠${cell.min}`)
+      expect(row.cells.filter((cell) => cell.shrink > 0).length).toBe(all ? 4 : 3)
+      expect(offMin(row.cells), '행').toEqual([])
+      expect(offMin(header.cells), '머리').toEqual([])
       for (const className of FIXED) {
         expect(getComputedStyle(cellIn(listRow('K-4'), className)).flexShrink, className).toBe('0')
         expect(getComputedStyle(cellIn(head(), className)).flexShrink, `머리 ${className}`).toBe('0')

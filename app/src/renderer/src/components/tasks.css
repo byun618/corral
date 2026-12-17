@@ -276,6 +276,9 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
    contain: inline-size 로 내용 폭 0 → 기여 = min-width. 명시 width 면 래퍼가 그 합(「전체」 988)으로 넓어져 줄임이 일어나지 않았다. */
 :is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-parent, .tasks-parent-chip, .tasks-row-badges) { width: auto; flex: 0 1 180px; contain: inline-size; }
 :is(.tasks-list-row, .tasks-list-head) > .tasks-row-space { width: auto; flex: 0 1 110px; contain: inline-size; }
+/* CORR-35 r1 B — 줄임 분배는 안쪽 기본 폭(기본 폭 − 좌우 안쪽 여백) 비례라, 부모 칩(<button> padding 0 6px)만 여백이 있으면 칩 있는 행과 머리·빈 칸 행의
+   열이 1~1.6px 어긋난다. 부모 열 머리·빈 칸에도 같은 좌우 여백 6 — 넉넉한 폭의 열 폭은 그대로(180, border-box), 머리 「부모」 글자는 칩 안 글자와 같은 6 안쪽. */
+:is(.tasks-list-row, .tasks-list-head) > .tasks-row-parent { padding-inline: 6px; }
 :is(.tasks-list-row, .tasks-list-head) > :is(.tasks-row-parent, .tasks-parent-chip) { min-width: 120px; }
 :is(.tasks-list-row, .tasks-list-head) > .tasks-row-badges { min-width: 96px; }
 :is(.tasks-list-row, .tasks-list-head) > .tasks-row-space { min-width: 72px; }

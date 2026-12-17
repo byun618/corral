@@ -115,7 +115,7 @@
 /* --- 본문 --- */
 .tasks-body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .tasks-scroll { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
-.tasks-loading { display: flex; gap: 12px; padding: 16px 12px; }
+.tasks-loading { display: flex; gap: 12px; padding: 16px 12px; justify-content: safe center; }
 .tasks-skeleton-col { width: var(--w-board-col); display: flex; flex-direction: column; gap: 8px; }
 .tasks-skeleton-col span { height: 64px; border-radius: 8px; background: color-mix(in srgb, var(--fg) 5%, transparent); animation: tasks-skel 1.4s ease-in-out infinite; }
 @keyframes tasks-skel { 0%, 100% { opacity: .5 } 50% { opacity: .9 } }
@@ -215,7 +215,7 @@
 /* --- 백로그 --- */
 /* min-width: min-content — 행이 보기보다 넓으면(제목 최소 120 + 고정 열) 백로그 전체가 .tasks-scroll 가로 스크롤로 닿고, 구획 머리·행 배경이 그 폭을 채운다
    (LIFE-670 r2 L-B — r1 의 구획 overflow-x:auto 는 스크롤하면 머리·행이 구획 폭에서 끊겼다). 제목은 contain 으로 내재 폭이 120 이라 긴 제목이 폭을 키우지 않는다. */
-.tasks-backlog { display: flex; flex-direction: column; gap: 12px; max-width: 980px; min-width: min-content; }
+.tasks-backlog { display: flex; flex-direction: column; gap: 12px; max-width: 980px; min-width: min-content; margin-inline: auto; }
 /* overflow: clip — 모서리는 그대로 자르되 스크롤 그릇이 되지 않아, 머리의 구획 이름이 .tasks-scroll 기준으로 sticky 된다(LIFE-670 r2 L-B). */
 .tasks-backlog-section { border: 1px solid var(--line); border-radius: 10px; overflow: clip; }
 .tasks-backlog-section.drag-target.is-over { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
@@ -299,9 +299,15 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 .tasks-key-hits { display: flex; flex-direction: column; margin-bottom: 12px; border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 8px; overflow: hidden; }
 .tasks-key-hit-row { height: var(--h-issue-row); display: flex; align-items: center; gap: 8px; padding: 0 12px; border: 0; background: transparent; color: var(--fg); text-align: left; cursor: pointer; font-size: 12.5px; }
 
+/* CORR-37 — 백로그·작업 중의 키 일치 묶음·「더 불러오기」 줄은 그 보기 덩어리(상한 980, 가운데)와 같은 왼쪽 끝·같은 폭. */
+:is([data-tasks-scroll="backlog"], [data-tasks-scroll="working"]) > :is(.tasks-key-hits, .tasks-list-more) { max-width: 980px; margin-inline: auto; }
+
 /* --- 리스트 --- */
 .tasks-list { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .tasks-list-tools { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 11.5px; color: var(--fg-muted); flex-wrap: wrap; }
+/* CORR-37 — 넓은 창에서 툴바 내용(정렬 … 「열 ▾」)이 목록 덩어리(.tasks-list-inner, 상한 1280)와 같은 가로 범위에 온다 — 행 첫 칸·끝 칸과 같은 12 안쪽.
+   목록 폭이 1280 이하면 12 그대로(base 와 같다). % 는 리스트 폭(스크롤 그릇 바깥 폭) 기준이라 세로 스크롤바 폭의 절반만큼 차이가 날 수 있다. */
+.tasks-list-tools { padding-inline: max(12px, calc((100% - 1280px) / 2 + 12px)); }
 .tasks-select { display: inline-flex; align-items: center; gap: 6px; }
 .tasks-select select { height: 24px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--bg-raised); color: var(--fg); font: inherit; font-size: 11.5px; padding: 0 4px; }
 .tasks-list-sep { width: 1px; height: 14px; background: rgba(255, 255, 255, .1); }
@@ -313,8 +319,9 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 .tasks-preset-set-default:hover { color: var(--fg); }
 .tasks-list-scroll { flex: 1; min-height: 0; overflow: auto; }
 /* 행이 보기보다 넓으면 묶음 머리·행·푸터가 같은 폭으로 스크롤 폭을 채운다 — 형제 각각이 아니라 안쪽 래퍼 하나가 min-content(LIFE-670 r3 L-F).
-   묶음 이름·개수는 가로 스크롤해도 왼쪽에 남고(sticky), 머리·푸터 글자는 줄바꿈하지 않는다(r3 L-G — 덮기 폴백의 좁은 그릇). */
-.tasks-list-inner { min-width: min-content; }
+   묶음 이름·개수는 가로 스크롤해도 왼쪽에 남고(sticky), 머리·푸터 글자는 줄바꿈하지 않는다(r3 L-G — 덮기 폴백의 좁은 그릇).
+   CORR-37 — 넓은 창에서는 상한 1280 으로 가운데. 넘치면(min-content > 보기) auto 여백이 0 으로 풀려 왼쪽부터 시작한다(블록 auto 여백 — 넘친 왼쪽이 잘리지 않는다). */
+.tasks-list-inner { min-width: min-content; max-width: 1280px; margin-inline: auto; }
 .tasks-list-group-title { position: sticky; left: 12px; display: inline-flex; align-items: center; gap: 8px; }
 .tasks-list-group, .tasks-list-more { white-space: nowrap; }
 .tasks-list-group {
@@ -328,7 +335,7 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 .tasks-more-reason { color: var(--fg-dim); font-size: 10.5px; }
 
 /* --- 작업 중 --- */
-.tasks-working { display: flex; flex-direction: column; gap: 10px; max-width: 980px; }
+.tasks-working { display: flex; flex-direction: column; gap: 10px; max-width: 980px; margin-inline: auto; }
 .tasks-working-item { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .tasks-working-head { height: 38px; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: color-mix(in srgb, var(--fg) 2%, transparent); font-size: 12.5px; min-width: 0; }
 .tasks-working-tree {
@@ -369,12 +376,26 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 .tasks-row .tasks-parent-chip { align-self: center; max-width: 240px; }
 .tasks-working-head .tasks-parent-chip { align-self: center; max-width: 240px; }
 .tasks-key-hit-line { display: flex; align-items: center; gap: 8px; padding-right: 12px; }
-.tasks-key-hit-line > .tasks-key-hit-row { flex: 1; min-width: 0; }
+/* CORR-37 r4 R4-1 — 줄이 좁을 때(좁은 덩어리의 480 하한 등) 부모 칩이 행 몫을 깎아 행 글자(스페이스 라벨)가 칩과 겹쳤다. 행은 최소 내용(약 377 — 배지·키 72·제목 하한 120·
+   스페이스 110·간격·안쪽 24)에 여유를 둔 390 아래로 줄지 않고 칩이 먼저 줄어든다. 줄 자체가 그보다 좁으면(100%) 지금처럼 줄 폭까지 — 좁은 폭은 base 와 같다. */
+.tasks-key-hit-line > .tasks-key-hit-row { flex: 1; min-width: min(390px, 100%); }
+/* 행 안 칩(.tasks-row)과 같은 상한 240 — 긴 부모 제목 칩이 줄의 내용 폭을 끝없이 키우지 않는다. */
+.tasks-key-hit-line > .tasks-parent-chip { max-width: 240px; }
 .tasks-list-group .tasks-parent-chip { align-self: center; max-width: 360px; }
 .tasks-swimlane select { min-width: 64px; }
 /* 레인 머리는 sticky 라 레인(section) 오른쪽 끝을 넘지 못한다 — 머리가 보이는 폭보다 넓으면 가로 스크롤 끝에서 왼쪽이 잘렸다(LIFE-746 게이트 ① 수정 1).
    보드 스크롤 그릇을 크기 그릇으로 두고 머리 폭을 보이는 폭(100cqi)으로 묶는다 — 넘치는 머리는 부모 칩이 줄임표로 줄어든다. */
-[data-tasks-scroll="board"] { container-type: inline-size; }
+/* CORR-37 — 보드 덩어리(칸 묶음·레인) 가운데: 그릇을 격자 한 열(auto — 덩어리 max-content)로 두고 safe center. 넘치면 start 로 떨어져 왼쪽부터 가로 스크롤
+   (safe 없는 center 는 넘친 왼쪽을 스크롤로 못 간다). 키 일치·「더 불러오기」 줄은 contain 으로 열 폭에 기여하지 않고 그 열(= 보드 폭)을 채운다. */
+[data-tasks-scroll="board"] { container-type: inline-size; display: grid; justify-content: safe center; align-content: start; }
+/* 보드가 그릇보다 넓으면(넘침) 열 = 보드 폭이라 줄이 화면 밖까지 늘어난다 — 상한을 보이는 폭(100cqi = 그릇 내용 폭)으로 두어 base 처럼 보이는 폭 안에서 닫힌다(r2 R2-1).
+   덩어리가 좁으면(모든 레인 접힘·상태 1개 — r3 R3-1) 줄이 그 폭으로 좁아져 키 일치 행 글자가 잘린다 — 줄은 읽을 수 있는 하한 480(키 일치 행 최소 내용 약 390 + 여유,
+   보이는 폭이 더 좁으면 그 폭)을 열 폭에 기여하고, 덩어리(칸 묶음·레인)는 justify-self: center 로 그 열 가운데에 남는다. 덩어리가 480 이상이면 열 = 덩어리 폭 그대로. */
+[data-tasks-scroll="board"] > :is(.tasks-key-hits, .tasks-list-more) { contain: inline-size; max-width: 100cqi; min-width: min(480px, 100cqi); }
+[data-tasks-scroll="board"] > :is(.tasks-board, .tasks-lanes) { justify-self: center; }
+/* CORR-37 r1 H1 — 덩어리가 비면(묶기=부모의 레인 0개 = 빈 .tasks-lanes · 묶기 없음의 밴드 0개 = 빈 .tasks-board — r2 R2-4) 열 폭을 정할 것이 없어
+   위 줄들이 열 폭 0 으로 접힌다. 그때만 그 줄들이 백로그와 같은 min(980, 그릇 안쪽) 폭(100cqi = 그릇 내용 폭)으로 열을 정하고 가운데에 온다. */
+[data-tasks-scroll="board"]:has(> :is(.tasks-lanes, .tasks-board):empty) > :is(.tasks-key-hits, .tasks-list-more) { width: min(980px, 100cqi); }
 .tasks-lanes { display: flex; flex-direction: column; gap: 14px; min-width: min-content; }
 .tasks-lane { display: flex; flex-direction: column; gap: 8px; }
 .tasks-lane-head {
@@ -390,11 +411,15 @@ button.tasks-list-head-cell:hover, button.tasks-list-head-cell.is-on { color: va
 .tasks-lane.is-collapsed { gap: 0; }
 
 /* LIFE-862 — 「보관된 작업」 보기 */
-.tasks-archived-list { display: flex; flex-direction: column; padding: 8px 16px; gap: 2px; }
+/* CORR-37 — 행 폭 상한 980(백로그·작업 중과 같은 값, 좌우 안쪽 16 은 상한 밖)으로 가운데. */
+.tasks-archived-list { display: flex; flex-direction: column; padding: 8px 16px; gap: 2px; max-width: calc(980px + 32px); margin-inline: auto; }
 .tasks-archived-row { display: flex; align-items: center; gap: 8px; height: var(--h-issue-row); padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; color: var(--fg); cursor: pointer; font-size: 12.5px; }
 .tasks-archived-row:hover { background: var(--bg-row-hover); }
 .tasks-archived-row.is-selected { background: var(--bg-selected); }
+/* CORR-37 r3 R3-3 — 받는 중·없음·오류 줄도 보관 행과 같은 가로 범위(상한 980, 가운데). 행 목록 안의 오류 줄은 이미 그 범위라 그대로. */
 .tasks-archived-note { padding: 16px; color: var(--fg-muted); }
+/* 그릇 직속(받는 중·없음·오류)만 — 목록 안 「다음 쪽 받지 못함」 줄은 flex 열에서 auto 여백이 stretch 를 꺼 글자 폭으로 줄어들므로 base 처럼 행 범위를 채운다(r4 R4-2). */
+[data-tasks-scroll="archived"] > .tasks-archived-note { max-width: 980px; margin-inline: auto; }
 .tasks-archived-note.is-error { color: var(--st-error); }
 .tasks-archived-more { align-self: flex-start; margin: 8px 8px 0; padding: 4px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: transparent; color: var(--fg-muted); cursor: pointer; font-size: 12px; }
 

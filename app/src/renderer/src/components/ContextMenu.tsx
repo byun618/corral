@@ -26,6 +26,8 @@ export type MenuEntry<A extends string> =
       /** 글자 뒤 개수 배지·상태 점(CORR-39) — 그 보기 단추와 같은 신호. */
       badge?: string | null
       dot?: boolean
+      /** 접근 이름 — 글자에 없는 신호(상태 점)를 싣는다(CORR-39). 없으면 글자. */
+      ariaLabel?: string
     }
   | { kind: 'sep'; key: string }
   | { kind: 'label'; key: string; label: string }
@@ -238,6 +240,7 @@ export function ContextMenu<A extends string>({
               role="menuitem"
               aria-disabled={disabled || undefined}
               aria-haspopup={entry.submenu === undefined ? undefined : 'menu'}
+              aria-label={entry.ariaLabel}
               title={entry.title}
               data-menu-action={entry.action}
               data-menu-index={level === 'root' ? index : undefined}

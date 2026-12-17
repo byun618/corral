@@ -235,6 +235,8 @@ export function RightPanel({
       icon: <Icon className="right-panel-activity-icon" />,
       badge: signal.count !== null && signal.count > 0 ? badgeText(signal.count) : null,
       dot: signal.dot !== null,
+      // 단추 aria-label 과 같은 문구(리뷰 r2 M) — 단축키는 메뉴 항목에 따로 보인다.
+      ariaLabel: signalLabel({ label: entry.title, signal }),
     }]
   })
 
@@ -252,6 +254,21 @@ export function RightPanel({
     setPreview(null)
   }, [])
   useEffect(() => endDrag, [endDrag])
+
+  // 패널이 닫히면 머리 메뉴를 닫는다(리뷰 r2 K) — inert 칼럼 밖에 fixed 로 떠 남아 누를 수 없는 메뉴가 되지 않게. 포커스 복귀는 inert 단추라 하지 않는다.
+  useEffect(() => {
+    if (!open && menu !== null) closeMenu()
+  }, [open, menu, closeMenu])
+
+  // 끌기 중 줄 배치(줄·넘침)가 시작 때와 달라지면(활성·폭이 바뀜) 끌기를 접는다 — 순서 그대로, 미리보기 해제(리뷰 r2 L, B3 끌기 세션).
+  useEffect(() => {
+    const session = dragRef.current
+    if (session === null || !session.dragging || session.cancelled) return
+    const same = (left: readonly RightPanelView[], right: readonly RightPanelView[]): boolean => left.length === right.length && left.every((id, index) => id === right[index])
+    if (same(session.layout.strip, layout.strip) && same(session.layout.overflow, layout.overflow)) return
+    session.cancelled = true
+    setPreview(null)
+  })
 
   const startPointer = ({ event, target }: { event: React.PointerEvent<HTMLElement>; target: RightPanelView }): void => {
     if (event.button !== 0) return

@@ -68,11 +68,16 @@ afterEach(() => {
 
 const BODIES = { explorer: null, scm: null, search: null, pr: null, sessions: null, detail: null }
 
+let external: { setOpen: (open: boolean) => void; setView: (view: RightPanelView) => void } | null = null
+
 function Harness({ initialView, initialOrder, signals }: { initialView: RightPanelView; initialOrder: RightPanelView[]; signals: Partial<Record<RightPanelView, ViewSignal>> }): React.JSX.Element {
   const [view, setView] = useState(initialView)
   const [order, setOrder] = useState(initialOrder)
+  const [open, setOpen] = useState(true)
+  // 바깥 상태 변화(토글 단축키·보기 단축키 — 요청 없이 상태가 오감)를 시험이 일으킨다.
+  external = { setOpen, setView }
   return createElement(RightPanel, {
-    open: true,
+    open,
     view,
     order,
     shortcutOf: (id) => (id === 'explorer' ? '⌘⇧E' : null),
@@ -191,6 +196,9 @@ describe('C3 신호', () => {
     act(() => more()?.click())
     expect(menuItem('scm')?.querySelector('[data-menu-badge]')?.textContent).toBe('12')
     expect(menuItem('scm')?.querySelector('[data-menu-dot]')).not.toBeNull()
+    // r2 M — 메뉴 항목 접근 이름 = 단추 aria-label 과 같은 문구(점은 글자가 없어 여기서만 읽힌다).
+    expect(menuItem('scm')?.getAttribute('aria-label')).toBe('소스 제어 — 변경 12개, 가져오기 진행 중')
+    expect(menuItem('detail')?.getAttribute('aria-label')).toBe('작업 상세')
     expect(menuItem('detail')?.querySelector('[data-menu-badge]')).toBeNull()
     mount({ width: 176, signals: { scm: { count: 12, dot: '가져오기 진행 중' } } })
     expect(strip()).toContain('scm')
@@ -316,6 +324,23 @@ describe('C6ⓐ 순서 — 끌기(pointer 이벤트)', () => {
       expect(strip()).toEqual([...DEFAULT_RIGHT_PANEL_ORDER])
     }
   })
+  it('r2 L 끌기 중 줄 배치가 바뀌면(활성 보기가 넘침에서 줄로) 끌기를 접는다 — 미리보기 해제, 놓아도 순서 그대로', () => {
+    mount({ width: 176 })
+    const target = btn('explorer')
+    pointer(target, 'pointerdown', { x: centerX(0) })
+    pointer(window, 'pointermove', { x: centerX(2) + 5 })
+    expect(strip()).toEqual(['scm', 'search', 'explorer', 'pr'])
+    // 단축키로 넘친 보기(세션)가 활성이 된다 — 줄 explorer·scm·search·sessions.
+    act(() => external?.setView('sessions'))
+    expect(strip()).toEqual(['explorer', 'scm', 'search', 'sessions'])
+    expect(btn('explorer').classList.contains('is-dragging')).toBe(false)
+    pointer(window, 'pointermove', { x: centerX(3) + 5 })
+    expect(strip()).toEqual(['explorer', 'scm', 'search', 'sessions'])
+    pointer(window, 'pointerup', { x: centerX(3) + 5 })
+    clickAfter(target)
+    expect(reorders).toEqual([])
+    expect(selected).toEqual([])
+  })
   it('오른쪽 단추(button 2)는 끌기를 시작하지 않는다 · 끌기 뒤에도 키보드 click(detail 0)은 막지 않는다', () => {
     mount()
     act(() => void btn('scm').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1, button: 2, clientX: centerX(1), clientY: 18 })))
@@ -383,6 +408,17 @@ describe('C8 키보드 메뉴', () => {
     key(window, { key: 'Escape' })
     await flush()
     expect(document.activeElement).toBe(btn('pr'))
+  })
+  it('r2 K 메뉴(우클릭·더보기)를 연 채 패널이 닫히면 메뉴가 닫힌다', () => {
+    for (const kind of ['view', 'more'] as const) {
+      mount({ width: 176 })
+      if (kind === 'view') rightClick(btn('scm'))
+      else act(() => more()?.click())
+      expect(q(`[data-right-panel-menu="${kind}"]`)).not.toBeNull()
+      act(() => external?.setOpen(false))
+      expect(q('[data-context-menu]')).toBeNull()
+      expect(q('[data-right-panel]')?.getAttribute('data-right-panel')).toBe('closed')
+    }
   })
   it('B3 ⓑ 포커스가 다른 곳(입력란)으로 옮겨 갔으면 닫힌 뒤 뺏지 않는다', async () => {
     mount()

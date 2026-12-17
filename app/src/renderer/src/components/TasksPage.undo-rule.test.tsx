@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act } from 'react'
 import {
   EPIC, action, bulkMenuItem, bumpGeneration, card, click, columnOf, count, dragTo, el, emit, failNext, fx, holdNext, install, outside, pick, q, render, rightClick,
-  settle, statusByMenu, subItem, teardown, type, undoButtons, undoLast, wait, writes,
+  releaseTogether, settle, statusByMenu, subItem, teardown, type, undoButtons, undoLast, wait, writes,
 } from './TasksPage.local-fixture.js'
 import { SEARCH_DEBOUNCE_MS } from '../hooks/useTasksPage.js'
 import { readSettles } from '../undo-rule.js'
@@ -795,5 +795,77 @@ describe('r2 M — related 작업의 표지는 그 작업이 있는 스페이스
     undoLast()
     await settle()
     expect(count('changeStatus')).toBe(2)
+  })
+})
+
+describe('r3 N·O — 서버 필터 해제 · 같은 틱 두 읽기 · 결과 읽기 끝 후속 읽기', () => {
+  const isFilter = (call: WorkCall): boolean => call.op === 'listItems' && call.filter !== undefined
+  const RECEIVING = 'K-4 — 바깥 변경을 받는 중입니다. 받은 뒤 다시 되돌리세요.'
+  async function filtered({ pageSize }: { pageSize: number | null }): Promise<void> {
+    fx.caps = { ...fx.caps, bodySearch: { state: 'on' } }
+    fx.pageSize = pageSize
+    fx.items = fx.items.map((entry) => (entry.id === 'i4' ? { ...entry, title: 'far away' } : entry))
+    await render()
+    type(el('[data-tasks-search]'), 'far')
+    await wait(SEARCH_DEBOUNCE_MS + 50)
+    await settle()
+    rightClick(card('K-4'))
+    click(action('menu:priority'))
+    click(subItem('높음'))
+    await settle()
+  }
+  it('결과에만 있는 작업의 결과 읽기를 붙든 채 검색어를 지움 → 받는 중으로 남지 않는다(필터 해제 뒤 목록 읽기가 맡음, N)', async () => {
+    await filtered({ pageSize: 2 })
+    const result = holdNext('listItems', { match: isFilter })
+    outside({ id: 'i4', patch: { priority: 'low' }, op: 'updateItem' })
+    await settle()
+    expect(result.sent()).toBe(true)
+    type(el('[data-tasks-search]'), '')
+    await wait(SEARCH_DEBOUNCE_MS + 50)
+    await settle()
+    await result.release()
+    undoLast()
+    await settle()
+    expect(count('updateItem')).toBe(1)
+    expect(lastToast()).not.toBe(RECEIVING)
+    expect(lastToast()).toBe('K-4 — 그 뒤 바뀐 것이 있어 되돌리지 않습니다.')
+  })
+  it('목록 읽기·결과 읽기가 같은 틱에 끝남(목록 먼저) — 둘 다에서 빠진 작업을 결과 읽기가 받는 자리의 목록 id 로 맡는다(m10)', async () => {
+    await filtered({ pageSize: null })
+    const list = holdNext('listItems', { match: (call) => !isFilter(call) })
+    const result = holdNext('listItems', { match: isFilter })
+    const found = fx.items.find((entry) => entry.id === 'i4')
+    if (found === undefined) throw new Error('K-4 없음')
+    fx.items = fx.items.filter((entry) => entry.id !== 'i4')
+    fx.archived = [...fx.archived, found]
+    emit({ op: 'archiveItem', item: { id: 'i4', key: 'K-4' }, fields: ['archived'] })
+    await settle()
+    expect([list.sent(), result.sent()]).toEqual([true, true])
+    await releaseTogether([list, result])
+    undoLast()
+    await settle()
+    expect(count('updateItem')).toBe(1)
+    expect(lastToast()).toBe('K-4 — 그 뒤 바뀐 것이 있어 되돌리지 않습니다.')
+  })
+  it('결과 읽기 동안 내 쓰기가 시작·답함 → 결과 읽기 끝에 후속 읽기가 나간다(m13)', async () => {
+    await filtered({ pageSize: 2 })
+    const result = holdNext('listItems', { match: isFilter })
+    outside({ id: 'i4', patch: { priority: 'low' }, op: 'updateItem' })
+    await settle()
+    rightClick(card('K-4'))
+    click(action('menu:priority'))
+    click(subItem('낮음'))
+    await settle()
+    const after = holdNext('listItems', { match: isFilter })
+    await result.release()
+    expect(after.sent()).toBe(true)
+    undoLast()
+    await settle()
+    expect(count('updateItem')).toBe(2)
+    expect(lastToast()).toBe(RECEIVING)
+    await after.release()
+    undoLast()
+    await settle()
+    expect(lastToast()).not.toBe(RECEIVING)
   })
 })

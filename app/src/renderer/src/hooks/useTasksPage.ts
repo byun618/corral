@@ -433,7 +433,8 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
       for (const id of ids) {
         const uid = itemUid({ connectionId: entry.connectionId, itemId: id })
         const space = own(id)
-        const kind: OutsideMark['kind'] = space === null || !shownRef.current.has(space) ? 'unknown' : outstanding.current.has(uid) ? 'waiting-write' : 'receiving'
+        // 그 작업에 답 없는 내 쓰기가 있어도 `receiving` 으로 세운다 — 신호 뒤 읽기의 끝(`settleOutside`)이 그때 쓰기 상태로 `waiting-write`·후속 읽기를 가른다(r3 O · m07).
+        const kind: OutsideMark['kind'] = space === null || !shownRef.current.has(space) ? 'unknown' : 'receiving'
         outsideMarks.current.set(uid, { itemId: id, space: space ?? `${entry.connectionId}::${entry.change.spaceKey}`, at, kind })
         if (kind === 'receiving' && space !== null && space !== `${entry.connectionId}::${entry.change.spaceKey}`) elsewhere.add(space)
       }
@@ -820,6 +821,12 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   useEffect(() => {
     const wanted = new Map(specs.map((spec) => [spec.uid, spec]))
     for (const uid of serverRef.current.keys()) if (wanted.get(uid)?.key !== serverRef.current.get(uid)?.key) gate.invalidate(`filter:${uid}`)
+    // 필터가 꺼진 스페이스 — 그 결과 읽기가 맡기로 한 표지(받아 둔 목록에 없는 작업)는 버려진 결과 읽기로 맡을 쪽이 없어진다. 그 스페이스 목록을 한 번 읽어
+    // (이제 필터가 없어 목록 읽기가 전부 맡는다) 「받는 중」 으로 남지 않게 한다(r3 N).
+    for (const uid of serverRef.current.keys()) {
+      if (wanted.has(uid)) continue
+      if ([...outsideMarks.current.values()].some((mark) => mark.space === uid && mark.kind === 'receiving')) readAgain(uid)
+    }
     setServer((current) => {
       const next = new Map<string, ServerResult>()
       for (const spec of specs) {

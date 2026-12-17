@@ -272,10 +272,28 @@ export function emit({ op, item: target, statusKey = null, fields = [], spaceKey
   act(() => { for (const listener of [...fx.listeners]) listener(change) })
 }
 /** 다음 `op` 요청 하나(·`match` 가 참인 것)를 붙든다 — 놓기 함수. */
-export function holdNext(op: WorkCall['op'], { at = 'release', match = () => true }: { at?: 'request' | 'release'; match?: (call: WorkCall) => boolean } = {}): { release: () => Promise<void>; sent: () => boolean } {
+type Held = { release: () => Promise<void>; sent: () => boolean; answer: () => void }
+export function holdNext(op: WorkCall['op'], { at = 'release', match = () => true }: { at?: 'request' | 'release'; match?: (call: WorkCall) => boolean } = {}): Held {
   const entry: Intercept = { op, match, mode: 'hold', at, release: () => {}, armed: true }
   fx.intercepts.push(entry)
-  return { sent: () => !entry.armed, release: async () => { act(() => entry.release()); await settle() } }
+  return { sent: () => !entry.armed, answer: () => entry.release(), release: async () => { act(() => entry.release()); await settle() } }
+}
+/**
+ * 붙든 요청 여럿을 렌더 없이 차례로 답한다 — 앞 요청의 이어지는 일(마이크로태스크)을 다 흘린 뒤 다음을 답하고, 렌더는 끝에 한 번(같은 틱에 끝난 읽기들이
+ * 서로를 렌더된 상태로 모르는 장면). act 밖에서 답하므로 React 의 act 경고가 날 수 있다(시험 전용).
+ */
+export async function releaseTogether(held: readonly Held[]): Promise<void> {
+  const drain = async (): Promise<void> => { for (let index = 0; index < 50; index += 1) await Promise.resolve() }
+  Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', false)
+  try {
+    for (const entry of held) {
+      entry.answer()
+      await drain()
+    }
+  } finally {
+    Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+  }
+  await settle()
 }
 export function failNext(op: WorkCall['op'], { match = () => true }: { match?: (call: WorkCall) => boolean } = {}): void {
   fx.intercepts.push({ op, match, mode: 'fail', at: 'release', release: () => {}, armed: true })

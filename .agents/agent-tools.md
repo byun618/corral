@@ -1,7 +1,7 @@
 <!-- paddock:fixed -->
 # 에이전트 도구 — 가용성 확인과 첫 사용 화면
 
-역할을 맡는 **에이전트 도구**(Codex·Grok·Claude …)마다 「쓸 수 있나」를 확인하는 명령과, 처음 쓸 때 사람이 치워야 하는 화면이다.
+역할을 맡는 **에이전트 도구**(Codex·Grok·opencode·Claude …)마다 「쓸 수 있나」를 확인하는 명령과, 처음 쓸 때 사람이 치워야 하는 화면이다.
 harness(세션을 띄우고 화면을 읽는 도구) 와 무관하다 — 화면을 읽어야 하는 확인은 능력 이름(『세션 기동』·『화면 관측』·『회수·정리』)으로 적었고,
 그 명령은 선택한 harness 매핑에 있다.
 
@@ -100,6 +100,44 @@ else echo "$f"; grep -o '"rate_limits":{.*"plan_type"[^}]*}' "$f" | tail -1 || t
 ### 첫 사용 화면
 
 - **trust** — 처음 여는 디렉터리(새 레포·새 worktree)에서 신뢰 여부를 묻고 입력을 막는다. 사람이 치운다
+
+## opencode (DeepSeek 등)
+
+확인한 버전: opencode 1.19.6. 모델 식별자는 `<provider>/<id>` 형식이다(예: OpenCode Zen 무료 모델 `opencode/deepseek-v4.1-flash-free`).
+
+### 카탈로그 확인
+
+`opencode models <provider>` 가 그 provider 에서 지금 쓸 수 있는 모델을 한 줄에 하나씩 낸다. 없는 provider 는 exit 0 에 stdout 이 빈다.
+
+```bash
+id='<defaults.md 의 식별자>'
+if ! command -v opencode >/dev/null 2>&1; then echo '확인 실패 (opencode 없음)'
+else
+  ids=$(opencode models "${id%%/*}" 2>/dev/null </dev/null) || ids=''
+  if [ -z "$ids" ]; then echo '확인 실패 (출력 없음)'
+  elif printf '%s\n' "$ids" | grep -qxF "$id"; then echo '있음'
+  else echo '없음'; fi
+  printf '%s\n' "$ids"                                                      # 판정에 쓴 목록 원문
+fi
+```
+
+- **무료 모델은 이름이 바뀐다** — 판이 오르면 식별자가 바뀌고 예전 것은 목록에서 빠진다. 「없음」이면 목록 원문에서 같은 계열 모델을 찾아 보고에 적되, 바꿔 쓰는 것은 사용자 승인 뒤다
+- 「있음」은 띄워도 된다는 보장이 아니다 — 거절은 규칙의 기동 확인에서 잡는다
+
+### 사용량 확인
+
+무료 모델의 남은 사용량을 내는 명령을 확인하지 못했다 — 「확인 실패」. 소진은 호출 응답의 오류(`Free usage exceeded` 류)로만 보인다.
+
+### 기동 확인에서 보이는 것
+
+- **headless(`opencode run`)는 stdin 을 닫아야 한다** — 터미널이 아닌 stdin 이 열려 있으면 입력을 기다리며 멈춘다(세션도 만들지 않고 시간 초과까지 갔다). `</dev/null` 을 붙인다
+- headless 에서 승인이 필요한 권한은 자동 거절된다 — 작업 폴더 밖 쓰기(`external_directory`)가 거절되면 결과 파일 없이 끝날 수 있다. 결과는 `--format json` 이벤트의 텍스트로 받거나, 쓸 경로를 에이전트 권한에 연다
+- 대화형(TUI)은 trust 화면 없이 입력 대기로 떴다. 새 판 안내 줄은 입력을 막지 않았다
+
+### 첫 사용 화면
+
+- 확인한 것 없음. OpenCode Zen 무료 모델은 로그인 없이 호출됐다
+- 무료 모델은 입력을 모델 개선에 쓰는 조건이다 — 비공개 코드·일감 본문을 보내지 않는 것은 사용하는 쪽의 규칙으로 둔다
 
 ## Claude (Claude Code)
 

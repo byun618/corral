@@ -23,7 +23,8 @@ import { UiPrefsStore, type UiPrefs } from './ui-prefs.js'
 // LIFE-682: 오른쪽 패널 보기·상세 폭 칸도 옛 파일에서는 탐색기 보기·기본 폭으로 선다.
 // LIFE-683: 소스 제어 보기 모드 칸(`scmViewMode`)도 옛 파일에서는 목록으로 선다.
 // LIFE-808: 세션 히스토리 칸(빈 세션 숨김 켬 · 에이전트 둘 다 켬)도 옛 파일에서는 기본값으로 선다.
-const L589_DEFAULTS = { rightPanelOpen: false, rightPanelWidth: null, rightPanelView: 'explorer', rightPanelDetailWidth: null, explorerShowDotfiles: true, explorerShowIgnored: true, scmViewMode: 'list', sessionHistoryHideEmpty: true, sessionHistoryAgents: { claude: true, codex: true }, recentFiles: {} }
+// CORR-39: 머리 순서 칸(`rightPanelOrder`)도 옛 파일에서는 빈 목록(= 기본 순서)으로 선다.
+const L589_DEFAULTS = { rightPanelOpen: false, rightPanelWidth: null, rightPanelView: 'explorer', rightPanelDetailWidth: null, rightPanelOrder: [], explorerShowDotfiles: true, explorerShowIgnored: true, scmViewMode: 'list', sessionHistoryHideEmpty: true, sessionHistoryAgents: { claude: true, codex: true }, recentFiles: {} }
 const L470_DEFAULTS = { manualFlatOrder: [], pinnedWorktrees: [], collapsedLineage: [], unreadWorktrees: [], tabMarks: [], ...sidebarViewToPrefs(DEFAULT_SIDEBAR_VIEW), ...L589_DEFAULTS }
 
 let dir = ''
@@ -528,6 +529,43 @@ describe('오른쪽 패널·탐색기 영속 (LIFE-589 E1ⓒ·E2ⓓⓔ)', () => 
     const store = new UiPrefsStore(dir)
     store.load()
     expect(store.get()).toMatchObject({ rightPanelOpen: false, rightPanelWidth: null, explorerShowDotfiles: true, explorerShowIgnored: false, sidebarWidth: 300 })
+  })
+})
+
+describe('오른쪽 패널 머리 순서 영속 (CORR-39 C7)', () => {
+  it('ⓐ 칸 없음(옛 파일)·배열 아님 → 빈 목록(기본), 다른 오른쪽 패널 칸은 그대로(ⓓ)', () => {
+    for (const order of [undefined, 'scm', { a: 1 }, 42]) {
+      fs.writeFileSync(file, JSON.stringify({ version: 1, rightPanelOpen: true, rightPanelView: 'scm', rightPanelWidth: 330, rightPanelDetailWidth: 600, ...(order === undefined ? {} : { rightPanelOrder: order }) }))
+      const store = new UiPrefsStore(dir)
+      store.load()
+      expect(store.get()).toMatchObject({ rightPanelOrder: [], rightPanelOpen: true, rightPanelView: 'scm', rightPanelWidth: 330, rightPanelDetailWidth: 600 })
+    }
+  })
+  it('ⓐ 모르는 이름·중복은 버리고 빠진 보기는 기본 자리에 끼운다', () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, rightPanelOrder: ['detail', 'terminal', 'detail', 3, 'pr', 'search', 'scm', 'explorer'] }))
+    const store = new UiPrefsStore(dir)
+    store.load()
+    expect(store.get().rightPanelOrder).toEqual(['detail', 'pr', 'sessions', 'search', 'scm', 'explorer'])
+  })
+  it('ⓐ 정규화해 기본 순서가 되면 빈 목록', () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, rightPanelOrder: ['explorer', 'scm', 'search', 'pr', 'sessions', 'detail', 'detail'] }))
+    const store = new UiPrefsStore(dir)
+    store.load()
+    expect(store.get().rightPanelOrder).toEqual([])
+  })
+  it('쓰고 새 스토어로 읽으면 같은 순서(재시작), 초기화(빈 목록)도 그대로 · get 은 사본', () => {
+    const first = new UiPrefsStore(dir)
+    first.load()
+    first.update({ rightPanelOrder: ['scm', 'explorer', 'search', 'pr', 'sessions', 'detail'] })
+    const second = new UiPrefsStore(dir)
+    second.load()
+    expect(second.get().rightPanelOrder).toEqual(['scm', 'explorer', 'search', 'pr', 'sessions', 'detail'])
+    second.get().rightPanelOrder.push('detail')
+    expect(second.get().rightPanelOrder).toHaveLength(6)
+    second.update({ rightPanelOrder: [] })
+    const third = new UiPrefsStore(dir)
+    third.load()
+    expect(third.get().rightPanelOrder).toEqual([])
   })
 })
 

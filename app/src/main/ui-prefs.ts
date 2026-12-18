@@ -17,6 +17,7 @@ import { DEFAULT_SIDEBAR_VIEW, readSidebarView, sidebarViewToPrefs, type Sidebar
 import { log } from './log.js'
 import { readRecentFiles, type RecentFiles } from '../shared/recent-files.js'
 import type { RightPanelView } from '../shared/types.js'
+import { arrangeRightPanelOrder, storedRightPanelOrder } from '../shared/right-panel-order.js'
 import { DEFAULT_HISTORY_AGENTS, readHistoryAgents, type HistoryAgents } from '../shared/session-history.js'
 
 /** 폴백 번호 배정 한 칸 (LIFE-366 C13) — `shared/types.ts` 의 `TabOrdinal` 과 같은 모양이다. */
@@ -85,6 +86,8 @@ export type UiPrefs = {
   /** 오른쪽 패널 보기·상세 폭 (LIFE-682) — `shared/types.ts` 의 같은 칸 주석. */
   rightPanelView: RightPanelView
   rightPanelDetailWidth: number | null
+  /** 오른쪽 패널 머리 순서 (CORR-39) — `shared/types.ts` 의 같은 칸 주석. */
+  rightPanelOrder: RightPanelView[]
   explorerShowDotfiles: boolean
   explorerShowIgnored: boolean
   /** 소스 제어 보기 모드 (LIFE-683) — `shared/types.ts` 의 같은 칸 주석. */
@@ -116,6 +119,7 @@ const DEFAULT_PREFS: UiPrefs = {
   rightPanelWidth: null,
   rightPanelView: 'explorer',
   rightPanelDetailWidth: null,
+  rightPanelOrder: [],
   explorerShowDotfiles: true,
   explorerShowIgnored: true,
   scmViewMode: 'list',
@@ -206,6 +210,8 @@ export class UiPrefsStore {
         // LIFE-683 — `'scm'`(소스 제어)도 안다. LIFE-811 — `'pr'` 도. LIFE-803 — `'search'`(내용 검색)도. LIFE-808 — `'sessions'`(세션 히스토리)도. 그 밖의 값은 여전히 탐색기.
         rightPanelView: rightPanelViewOf(parsed['rightPanelView']),
         rightPanelDetailWidth: typeof parsed['rightPanelDetailWidth'] === 'number' && Number.isFinite(parsed['rightPanelDetailWidth']) ? parsed['rightPanelDetailWidth'] : null,
+        // CORR-39 — 모르는 이름·중복은 버리고 빠진 보기는 기본 자리에 끼운다. 칸이 없거나(옛 파일) 배열이 아니거나 기본 순서면 빈 목록(= 기본).
+        rightPanelOrder: storedRightPanelOrder(arrangeRightPanelOrder(parsed['rightPanelOrder'])),
         explorerShowDotfiles: parsed['explorerShowDotfiles'] !== false,
         explorerShowIgnored: parsed['explorerShowIgnored'] !== false,
         scmViewMode: parsed['scmViewMode'] === 'tree' ? 'tree' : 'list',
@@ -243,6 +249,7 @@ export class UiPrefsStore {
       sidebarRepoFilter: [...this.prefs.sidebarRepoFilter],
       sidebarCardProperties: [...this.prefs.sidebarCardProperties],
       sessionHistoryAgents: { ...this.prefs.sessionHistoryAgents },
+      rightPanelOrder: [...this.prefs.rightPanelOrder],
     }
   }
 

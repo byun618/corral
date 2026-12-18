@@ -63,6 +63,27 @@
 .right-panel-activity-icon { width: var(--right-panel-activity-icon); height: var(--right-panel-activity-icon); }
 /* 활성 막대 — 아래 2px, 가로 25%~75%(`absolute bottom-0 left-[25%] right-[25%] h-[2px] bg-foreground rounded-t`). */
 .right-panel-activity-bar { position: absolute; bottom: 0; left: 25%; right: 25%; height: var(--right-panel-activity-bar); background: var(--fg); border-radius: 2px 2px 0 0; }
+/* CORR-39 — 더보기 단추(32 폭, 줄지 않는 칸)·개수 배지(오른쪽 위, 활성이면 숨김)·상태 점(오른쪽 위)·끌기 중 단추. */
+.right-panel-activity-more { width: var(--right-panel-activity-more); }
+.right-panel-activity-icon.is-more::before { content: '\ea7c'; }
+.right-panel-activity-badge {
+  position: absolute; top: 3px; right: 1px; min-width: var(--right-panel-activity-badge); height: var(--right-panel-activity-badge); padding: 0 3px;
+  box-sizing: border-box; border-radius: calc(var(--right-panel-activity-badge) / 2); background: var(--accent); color: var(--fg-on-accent);
+  font-size: 9px; font-weight: 600; line-height: var(--right-panel-activity-badge); text-align: center; white-space: nowrap; pointer-events: none;
+}
+.right-panel-activity-dot {
+  position: absolute; top: 6px; right: 6px; width: var(--right-panel-activity-dot); height: var(--right-panel-activity-dot);
+  border-radius: 50%; background: var(--accent); pointer-events: none;
+}
+.right-panel-activity-badge + .right-panel-activity-dot { top: auto; bottom: 6px; }
+.right-panel-activity-btn.is-dragging { opacity: 0.6; }
+.right-panel-more-menu .ctx-menu-icon { flex: 0 0 auto; display: inline-flex; align-items: center; color: var(--fg-muted); }
+.ctx-menu-badge {
+  flex: 0 0 auto; min-width: var(--right-panel-activity-badge); height: var(--right-panel-activity-badge); padding: 0 3px; box-sizing: border-box;
+  border-radius: calc(var(--right-panel-activity-badge) / 2); background: var(--accent); color: var(--fg-on-accent); font-size: 9px; font-weight: 600;
+  line-height: var(--right-panel-activity-badge); text-align: center;
+}
+.ctx-menu-dot { flex: 0 0 auto; width: var(--right-panel-activity-dot); height: var(--right-panel-activity-dot); border-radius: 50%; background: var(--accent); }
 .right-panel-body { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .right-panel-body[hidden] { display: none; }
 .right-panel-toggle {
@@ -73,6 +94,7 @@
 .right-panel-toggle:hover { background: var(--bg-accent); color: var(--fg); }
 .right-panel-toggle.is-tabbar { margin: 0 4px 0 2px; align-self: center; }
 .right-panel-toggle.is-tasks { flex: 0 0 auto; }
+.right-panel-toggle.is-head { flex: 0 0 auto; }
 
 /* --- 탐색기 -------------------------------------------------------------------------------- */
 .explorer { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; font-family: var(--font-ui); font-size: 13px; color: var(--fg); }

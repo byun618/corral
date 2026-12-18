@@ -1,6 +1,6 @@
 // 소스 제어 데이터 (LIFE-683) — 탐색기 허브가 미는 git push(`changes`)를 루트마다 메모리에 든다. 새 조회·폴링은 없다(S8).
 //
-// · 구독은 「패널 열림 + 소스 제어 보기 + 활성 worktree」 일 때만 건다 — 탐색기와 같은 루트면 참조 셈으로 한 벌(`explorer-watch-refs.ts`).
+// · 구독은 「패널 열림 + 소스 제어 보기 + 활성 worktree」 일 때만 건다 — CORR-39: 머리 배지(`headCount`)를 위해 패널이 열려 있으면 보기와 무관하게 건다(`watch`) — 탐색기와 같은 루트면 참조 셈으로 한 벌(`explorer-watch-refs.ts`).
 // · push 는 보이든 아니든 받아 둔다(탐색기가 구독 중일 때 온 것도) — 보기로 돌아오면 바로 마지막 목록을 그린다. 구독이 시작되면 허브가 한 번 다시 읽어 민다.
 // · `stamps` — 루트별 git push 차례. 열린 diff 탭이 이 값이 바뀔 때 양쪽 내용을 다시 읽는다(S6 — 탭 갱신도 같은 push 경로).
 // · 비교 기준(LIFE-830) — 루트별 「작업 트리」(기본) / 「base 대비」. 메모리에만 든다(재시작 복원 없음). base 대비이고 보기가 활성일 때만
@@ -51,9 +51,19 @@ export type ScmApi = {
   runRemote: (input: ScmRemoteInput) => Promise<void>
   /** 지금 루트의 진행 중 원격 동작 취소. */
   cancelRemote: () => void
+  /**
+   * 머리 배지 개수(CORR-39) — 감시를 건 뒤 이 루트에 온 git push 의 전체 변경 수. 감시 전·그 뒤 push 전·git 오류면 null
+   * (앞서 받아 둔 낡은 개수를 신호로 쓰지 않는다 — 루트를 바꾸면 새 push 가 올 때까지 없음).
+   */
+  headCount: number | null
 }
 
-export function useScm({ root, active }: { root: string | null; active: boolean }): ScmApi {
+export function useScm({ root, active, watch = false }: {
+  root: string | null
+  active: boolean
+  /** 보기와 무관하게 감시를 건다(CORR-39 — 패널이 열려 있는 동안 머리 배지가 지금 git 상태를 따르게). */
+  watch?: boolean
+}): ScmApi {
   const stores = useRef(new Map<string, ScmRootState>())
   const remotes = useRef(new Map<string, ScmRemoteAction>())
   /** 진행 항목을 세운 요청(`runRemote` 의 표지) — 다른 요청·main 알림이 다시 세우면 바뀐다. */
@@ -130,10 +140,18 @@ export function useScm({ root, active }: { root: string | null; active: boolean 
     [],
   )
 
+  /** 감시를 건 루트 → 걸 때의 stamp. 그보다 큰 stamp 의 push 만 머리 배지에 쓴다(CORR-39). */
+  const watchedFrom = useRef(new Map<string, number>())
+  const watching = active || watch
   useEffect(() => {
-    if (!active || root === null) return
-    return acquireExplorerWatch(root)
-  }, [active, root])
+    if (!watching || root === null) return
+    watchedFrom.current.set(root, stores.current.get(root)?.stamp ?? 0)
+    const release = acquireExplorerWatch(root)
+    return () => {
+      watchedFrom.current.delete(root)
+      release()
+    }
+  }, [watching, root])
 
   // 원격 진행 상태(수정 r1 C6) — main 이 시작·끝을 민다. 렌더러가 다시 그려졌거나(reload·창 재생성) 루트를 바꿨으면 main 에 물어 되살린다.
   useEffect(
@@ -274,5 +292,11 @@ export function useScm({ root, active }: { root: string | null; active: boolean 
     cancelRemote,
     compare,
     setCompare,
+    headCount: root === null ? null : headCountOf({ state: stores.current.get(root), from: watchedFrom.current.get(root) }),
   }
+}
+
+function headCountOf({ state, from }: { state: ScmRootState | undefined; from: number | undefined }): number | null {
+  if (state === undefined || from === undefined || state.stamp <= from || state.error !== null) return null
+  return state.total
 }

@@ -181,8 +181,16 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
   const [messages, setMessages] = useState<Readonly<Record<string, string>>>({})
   /** 성공 글(재개 시작·복사)을 지우는 한 번짜리 타이머 — 세션별. 실패 글은 다음 동작까지 남는다(r1 리뷰 E). */
   const messageTimers = useRef(new Map<string, number>())
-  const setMessage = useCallback(({ key, text, transient = false }: { key: SessionKey; text: string | null; transient?: boolean }) => {
+  /** 안내가 붙은 글(다른 worktree·Codex 폴더 — B5-1)의 세션 — 시간으로 지우지 않고 다른 행을 고르면 지운다(r3 I1). */
+  const guidanceKeys = useRef(new Set<string>())
+  /**
+   * 결과 글 — `until` 은 언제 지우나: `next` = 그 세션의 다음 동작까지(실패 글 등) · `time` = 성공 글, `SUCCESS_NOTE_MS` 뒤(r1 E) ·
+   * `selection` = 안내가 붙은 글, 다른 행을 고를 때(r2 K1·r3 I1). 어느 경우든 그 세션의 다음 글이 덮는다.
+   */
+  const setMessage = useCallback(({ key, text, until = 'next' }: { key: SessionKey; text: string | null; until?: 'next' | 'time' | 'selection' }) => {
     const id = countKey(key)
+    if (until === 'selection' && text !== null) guidanceKeys.current.add(id)
+    else guidanceKeys.current.delete(id)
     const drop = (): void => setMessages((current) => Object.fromEntries(Object.entries(current).filter(([entry]) => entry !== id)))
     const timer = messageTimers.current.get(id)
     if (timer !== undefined) {
@@ -191,7 +199,7 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
     }
     if (text === null) return drop()
     setMessages((current) => ({ ...current, [id]: text }))
-    if (transient)
+    if (until === 'time')
       messageTimers.current.set(id, window.setTimeout(() => {
         messageTimers.current.delete(id)
         drop()
@@ -203,6 +211,14 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
       for (const timer of timers.values()) window.clearTimeout(timer)
     }
   }, [])
+  // 다른 행을 고르면(선택이 그 세션이 아닌 것으로 바뀌면) 안내 글을 지운다 — 고른 행 자신의 안내는 상세에서 이어 보인다.
+  const selectedId = api.selected === null ? null : countKey(api.selected)
+  useEffect(() => {
+    const stale = [...guidanceKeys.current].filter((id) => id !== selectedId)
+    if (stale.length === 0) return
+    for (const id of stale) guidanceKeys.current.delete(id)
+    setMessages((current) => Object.fromEntries(Object.entries(current).filter(([entry]) => !stale.includes(entry))))
+  }, [selectedId])
   /** 재개 진행 중(R1-2) — 세션별. 동기 표지(ref)로 같은 렌더 안의 두 번째 누름도 막는다. main 도 같은 세션의 진행 중 재개를 막는다. */
   const resumingRef = useRef(new Set<string>())
   const [resumingKeys, setResumingKeys] = useState<ReadonlySet<string>>(new Set())
@@ -228,7 +244,7 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
               adopt({ paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId })
               const folderNote = key.provider === 'codex' && result.fallback ? CODEX_FOLDER_NOTE : null
               // 안내(다른 worktree·Codex 폴더 선택)가 붙은 글은 시간으로 지우지 않는다(r2 K1 — 안내는 새 탭의 질문보다 늦게 쓰일 수 있다).
-              return setMessage({ key, text: [note === null ? '새 탭에서 재개했습니다' : `새 탭에서 재개했습니다 — ${ELSEWHERE_NOTE}`, ...(folderNote === null ? [] : [folderNote])].join(' · '), transient: note === null && folderNote === null })
+              return setMessage({ key, text: [note === null ? '새 탭에서 재개했습니다' : `새 탭에서 재개했습니다 — ${ELSEWHERE_NOTE}`, ...(folderNote === null ? [] : [folderNote])].join(' · '), until: note === null && folderNote === null ? 'time' : 'selection' })
             }
             case 'pending':
               return setMessage({ key, text: '이 세션의 재개가 이미 진행 중입니다' })
@@ -249,7 +265,7 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
     copy: ({ key, text, label }) => {
       void Promise.resolve()
         .then(() => navigator.clipboard.writeText(text))
-        .then(() => setMessage({ key, text: `${label} 복사했습니다`, transient: true }))
+        .then(() => setMessage({ key, text: `${label} 복사했습니다`, until: 'time' }))
         .catch(() => setMessage({ key, text: `${label} 복사하지 못했습니다` }))
     },
     // 행 메뉴의 첫 프롬프트(전문)·재개 명령 — 상세와 같은 값. 그 세션의 상세가 이미 있으면 그것을, 없으면 그 세션만 묻는다(C8ⓔ — 요청한 세션의 값).
@@ -266,7 +282,7 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
           const text = pick(detail)
           if (text === null) return setMessage({ key, text: missing })
           await navigator.clipboard.writeText(text)
-          setMessage({ key, text: `${label} 복사했습니다`, transient: true })
+          setMessage({ key, text: `${label} 복사했습니다`, until: 'time' })
         })
         .catch((error: unknown) => setMessage({ key, text: `${label} 복사하지 못했습니다 — ${error instanceof Error ? error.message : String(error).slice(0, 200)}` }))
     },

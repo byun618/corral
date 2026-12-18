@@ -110,13 +110,19 @@ describe('CORR-41 r2 K2 stampAtLeast — 같은 파일이 같거나 자란 정�
     expect(stampAtLeast({ a: '100:6', b: '100:5' })).toBe(true)
     expect(stampAtLeast({ a: '120:5', b: '100:5' })).toBe(true)
   })
+  it('(r3 L1) 실제 mtimeMs 는 소수다 — 소수 mtime 끼리도 참이 나와야 한다', () => {
+    expect(stampAtLeast({ a: '100:5.75', b: '100:5.5' })).toBe(true)
+    expect(stampAtLeast({ a: '100:5.5', b: '100:5.5' })).toBe(true)
+    expect(stampAtLeast({ a: '2565:1797598025802.151', b: '2565:1797598025802.151' })).toBe(true)
+    expect(stampAtLeast({ a: '2600:1797598025900.2', b: '2565:1797598025802.151' })).toBe(true)
+  })
   it('크기만 줄거나 mtime 만 줄면 거짓', () => {
     expect(stampAtLeast({ a: '90:6', b: '100:5' })).toBe(false)
     expect(stampAtLeast({ a: '120:4', b: '100:5' })).toBe(false)
     expect(stampAtLeast({ a: '100:5.5', b: '100:5.75' })).toBe(false)
   })
   it('모양이 틀리면 거짓', () => {
-    for (const bad of ['', 'x', '100', '100:', ':5', 'a:b', '100:5:x'.replace(':x', ':NaN')]) {
+    for (const bad of ['', 'x', '100', '100:', ':5', 'a:b', '100:5:x'.replace(':x', ':NaN'), 'x100:5', '100:5x', ' 100:5']) {
       expect(stampAtLeast({ a: bad, b: '100:5' })).toBe(false)
       expect(stampAtLeast({ a: '100:5', b: bad })).toBe(false)
     }

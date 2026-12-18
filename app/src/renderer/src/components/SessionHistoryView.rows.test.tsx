@@ -643,6 +643,18 @@ describe('r1 수정 — ⋯ 토글(B) · 성공 글 지움(E) · 빠진 행의 �
     expect(top).toBeGreaterThanOrEqual(rowPad)
     expect(top + button).toBeLessThanOrEqual(rowPad + line)
   })
+  it('(r3 L4) 제목 줄 padding-right ≥ 단추 폭 합 + gap + 단추 right − 행 padding (단추가 제목·시각과 가로로 안 겹친다)', () => {
+    const css = readFileSync(path.join(import.meta.dirname, 'session-history.css'), 'utf8')
+    const px = (pattern: RegExp): number => Number(pattern.exec(css)?.[1] ?? NaN)
+    const width = px(/\.history-row-act \{[^}]*width: (\d+)px/)
+    const gap = px(/\.history-row-actions \{[^}]*gap: (\d+)px/)
+    const right = px(/\.history-row-actions \{[^}]*right: (\d+)px/)
+    const rowPadRight = px(/\.history-row \{[^}]*padding: \d+px (\d+)px/)
+    const reserve = px(/\.history-row > \.history-row-line:first-child \{[^}]*padding-right: (\d+)px/)
+    expect([width, gap, right, rowPadRight, reserve].every(Number.isFinite)).toBe(true)
+    // 단추 둘의 왼쪽 끝은 행 오른쪽 끝에서 right + 2·width + gap, 제목 줄 안쪽 오른쪽 끝은 rowPadRight + reserve
+    expect(rowPadRight + reserve).toBeGreaterThanOrEqual(right + 2 * width + gap)
+  })
 })
 
 describe('r2 수정 — 안내 글 유지(K1) · 늦은 응답 가드(K2) · 다시 세는 동안 직전 값(K4)', () => {
@@ -701,5 +713,56 @@ describe('r2 수정 — 안내 글 유지(K1) · 늦은 응답 가드(K2) · 다
     expect(count(keyG).textContent).toBe('메시지 …')
     await settle(countCalls.filter((call) => call.input.id === ID.alpha)[1], { kind: 'ok', count: 12, stamp: '500:9' })
     expect([count(keyA).textContent, count(keyA).dataset['historyRowCount']]).toEqual(['메시지 12개', 'ok'])
+  })
+})
+
+describe('r3 수정 — 늦은 오류가 그린 값을 안 지움(L2) · 다시 세는 중 이어받기(L3) · 안내 글은 다른 행 선택 때 지움(I1)', () => {
+  it('L2 요청 1 이 usable 로 먼저 그린 뒤 마지막 요청(2) 오류 → 그린 값 유지', async () => {
+    await shown()
+    await showRows([keyA])
+    await click(q('[data-history-refresh]'))
+    await settle(lists.at(-1), ok(ROWS.map((entry) => (entry.id === ID.alpha ? { ...entry, stamp: '300:4' } : entry))))
+    expect(countCalls.map((call) => call.input.id)).toEqual([ID.alpha, ID.alpha])
+    await settle(countCalls[0], { kind: 'ok', count: 7, stamp: '300:4' })
+    const count = (): HTMLElement => need(`[data-history-row-item="${keyA}"] [data-history-row-count]`)
+    expect(count().textContent).toBe('메시지 7개')
+    await settle(countCalls[1], { kind: 'error', message: 'EMFILE' })
+    expect([count().textContent, count().dataset['historyRowCount']]).toEqual(['메시지 7개', 'ok'])
+  })
+  it('L3 응답 전 새로고침 두 번(세는 중 → 세는 중) 뒤에도 직전 실제 값을 보인다', async () => {
+    await shown()
+    await showRows([keyA])
+    await settle(countCalls[0], { kind: 'ok', count: 9, stamp: '100:4' })
+    for (const stamp of ['500:9', '600:10']) {
+      await click(q('[data-history-refresh]'))
+      await settle(lists.at(-1), ok(ROWS.map((entry) => (entry.id === ID.alpha ? { ...entry, stamp } : entry))))
+    }
+    const count = need(`[data-history-row-item="${keyA}"] [data-history-row-count]`)
+    expect(countCalls).toHaveLength(3)
+    expect([count.textContent, count.dataset['historyRowCount']]).toEqual(['메시지 9개', 'loading'])
+    await settle(countCalls[2], { kind: 'ok', count: 14, stamp: '600:10' })
+    expect(count.textContent).toBe('메시지 14개')
+  })
+  it('I1 안내가 붙은 재개 글은 다른 행을 고르면 지워진다 · 실패 글·안내 없는 다른 세션 글은 선택 변경에 남는다', async () => {
+    await shown()
+    const message = (key: string): string | null => q(`[data-history-row-item="${key}"] [data-history-row-message]`)?.textContent ?? null
+    await hover(item(keyG), true)
+    await click(q(`[data-history-row-item="${keyG}"] [data-history-row-resume]`))
+    await settle(resumes[0], { kind: 'started', paneId: 'w1:p5', tabId: 'w1:t5', workspaceId: 'w1', fallback: false })
+    await hover(item(keyA), true)
+    await click(q(`[data-history-row-item="${keyA}"] [data-history-row-resume]`))
+    await settle(resumes[1], { kind: 'error', message: '실패' })
+    expect([message(keyG), message(keyA)]).toEqual([`새 탭에서 재개했습니다 — ${ELSEWHERE_NOTE}`, '재개하지 못했습니다 — 실패'])
+    // 안내가 붙은 그 행 자신을 고르면 상세에서 이어 보인다
+    await click(q(`[data-history-row="${keyG}"]`))
+    await settle(details.at(-1), { kind: 'ok', detail: detailOf({ provider: 'claude', id: ID.gamma }) })
+    expect(q('[data-history-message]')?.textContent).toBe(`새 탭에서 재개했습니다 — ${ELSEWHERE_NOTE}`)
+    // 다른 행을 고르면 안내 글은 지워지고, 실패 글은 남는다
+    await click(q(`[data-history-row="${keyB}"]`))
+    expect(message(keyG)).toBeNull()
+    expect(message(keyA)).toBe('재개하지 못했습니다 — 실패')
+    await click(q(`[data-history-row="${keyG}"]`))
+    await settle(details.at(-1), { kind: 'ok', detail: detailOf({ provider: 'claude', id: ID.gamma }) })
+    expect(q('[data-history-message]')).toBeNull()
   })
 })

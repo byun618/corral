@@ -52,8 +52,12 @@ description: >-
    웹 검색·페이지 열기 도구) + 코드 읽기 + 짧은 실측을 수 분 하고 나서 외부 서치 도구
    기동을 정한다. 시작과 동시에 띄우지 않는다. 지정한 외부 서치 도구가 없으면(아래 슬롯이 「없음」) 코디 자체 서치로 닫고 생략 기록만 남긴다.
    <!-- paddock:design D13 -->
-   - 도구 = Grok (전역 grok-search 스킬에서 리서치 규칙만 가져온다). 한도 확인 = 기동 배너의 `Weekly limit left: N%` — `grok_status` 는 인증만 보여 준다.
-     띄우는 조건의 이 프로젝트 예: git·herdr·provider CLI 동작, upstream 수정 여부. 결과 파일은 `00-analysis-search.md`.
+   - 도구 = **Grok + opencode `opencode/deepseek-v4.1-flash-free`** — 띄우면 둘을 같은 질문으로 병렬로 띄운다(2026-12-18 사용자 결정).
+     Grok 은 전역 grok-search 스킬에서 리서치 규칙만 가져오고, 한도 확인 = 기동 배너의 `Weekly limit left: N%` — `grok_status` 는 인증만 보여 준다.
+     opencode 는 headless `opencode run -m opencode/deepseek-v4.1-flash-free --format json "<질문>" </dev/null`(stdin 을 닫는다), 사용량은 「확인 실패」 — 소진은 응답 오류(`Free usage exceeded` 류)로 본다. 모델 확인·주의는 `.agents/agent-tools.md` opencode 절.
+     **opencode 무료 모델은 입력을 모델 개선에 쓴다 — 질문은 공개 사실(공개 도구·라이브러리 동작, upstream 이슈, 공개 레포 코드)만 담는다.** corral-specs 내용·일감 본문·사용자 데이터는 보내지 않는다.
+     한쪽이 한도 소진·실패면 다른 쪽만으로 진행하고 서치 표에 적는다. 둘 다 소진이면 `defaults.rules.md` 「외부 서치 한도 소진 시 생략」.
+     띄우는 조건의 이 프로젝트 예: git·herdr·provider CLI 동작, upstream 수정 여부. 결과 파일은 `00-analysis-search.md`(도구별 절).
    <!-- /paddock:design -->
    - **띄우는 조건** (하나라도 해당하면 기동): ① 판정 기준·범위가 외부 도구의 동작·버전·이슈 트래커에 걸려 있다
      (사용하는 CLI·라이브러리·외부 서비스의 동작, upstream 수정 여부 등) ② 자체 웹 검색이 빈약한데 그 사실이 기준·범위를 바꿀 수 있다

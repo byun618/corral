@@ -1,5 +1,5 @@
-# paddock 0.14.0 manifest — 경로	종류	해시
-.agents/agent-tools.md	fixed	1a1fe655917d852f1a1d46b99abac755a989cc6188f9d16167a76cd004fe1346
+# paddock 0.15.0 manifest — 경로	종류	해시
+.agents/agent-tools.md	fixed	1adca153831be0dbf749762a52cbc6157c37634ae564d0eec119a5f6fb14db8a
 .agents/agents	dir	-
 .agents/agents/reviewer.md	managed	f37b69c879d2734357503181c98e6c8e87de4213dae6bf2fd5e7904a73ab1dcd
 .agents/defaults.md	seed	decbf9fb3510f22ff87dabb5eb3aaed832947f3075e8d72b6afa49ae0ead1b2a
@@ -30,7 +30,7 @@
 .agents/skills/task-coordinate/SKILL.md	managed	9301c8f077ecf2506278c1b6fd139f71fefaf20bbaeb49e5564042ec2c175c41
 .agents/skills/task-coordinate/references/bundle.md	fixed	1aee4c6ffc4f835d7f01101a22d00fe0e16834bf5e0a3ed57a9fc40608539317
 .agents/skills/task-coordinate/references/implementation.md	managed	f04b90828a28e32fec3f838f2822101d89cd60ae60d87fbf7e05ea3f1c5f4f90
-.agents/skills/task-start/SKILL.md	managed	2b1f2d23a5cbb58421e4e46e84a6fe305662ad05db5e689dd8566f7f37401a52
+.agents/skills/task-start/SKILL.md	managed	e5cf07bf89dd21127bc89f039b569ccaf4da801ac9d8d1b9d55aae5110cf05aa
 .claude/agents	link	../.agents/agents
 .claude/rules	link	../.agents/rules
 .claude/skills	link	../.agents/skills

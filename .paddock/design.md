@@ -1,6 +1,6 @@
 # paddock 설계 — corral
 
-- paddock: 0.14.0 · 판정: 기존 · 날짜: 2026-11-24
+- paddock: 0.15.0 · 판정: 기존 · 날짜: 2026-11-24
 - 모듈: l1 l2 specs-repo bundle · harness: corral
 
 ## 분석
@@ -99,6 +99,7 @@
 | 2026-11-24 | 시험 fixture 에 설정 추가 | scripts/task-finish-test.sh | 새 task-finish.sh 가 값을 `.paddock/config.sh` 에서 읽는다. 56/56 통과 |
 | 2026-11-25 | sync 0.11.0 → 0.12.1 | AGENTS.md · task-coordinate(SKILL·bundle·implementation) · task-start · harness/corral/supervised-worker.md | 채택 전 명세 확인(spec-check.md) 단계, 구현·리뷰 worktree 상위 지정 필수·리뷰 worktree 라운드 뒤 정리. 충돌·새 슬롯 없음 |
 | 2026-12-16 | sync 0.12.1 → 0.14.0 | task-start · task-coordinate(SKILL·bundle) · task-close · defaults.rules.md · learnings/README.md | 고정 문구의 트래커 상태 이름을 단계 이름으로(실제 상태는 D3 대응표), 전이 전 현재 상태 읽기, learnings `Observed` 칸·모델 교체 재검토. D3 대응표 왼쪽 칸을 단계 이름으로 고치고 상태 순서 추가. 기존 learnings 의 `Observed` 는 비워 둠 — 다음 회고에서 본다 |
+| 2026-12-18 | sync 0.14.0 → 0.15.0 | agent-tools.md · task-start · (D13) task-coordinate §1-2 · defaults.md | agent-tools opencode 절, task-start 기동 전 확인에 외부 서치 도구(D13) 추가. 재감사: D13 외부 서치를 Grok + opencode `opencode/deepseek-v4.1-flash-free` 병렬로(사용자 결정 — 공개 사실만 질의). 충돌·새 슬롯 없음 |
 
 ## 덩어리 전수
 

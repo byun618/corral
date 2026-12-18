@@ -227,7 +227,8 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
             case 'started': {
               adopt({ paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId })
               const folderNote = key.provider === 'codex' && result.fallback ? CODEX_FOLDER_NOTE : null
-              return setMessage({ key, text: [note === null ? '새 탭에서 재개했습니다' : `새 탭에서 재개했습니다 — ${ELSEWHERE_NOTE}`, ...(folderNote === null ? [] : [folderNote])].join(' · '), transient: true })
+              // 안내(다른 worktree·Codex 폴더 선택)가 붙은 글은 시간으로 지우지 않는다(r2 K1 — 안내는 새 탭의 질문보다 늦게 쓰일 수 있다).
+              return setMessage({ key, text: [note === null ? '새 탭에서 재개했습니다' : `새 탭에서 재개했습니다 — ${ELSEWHERE_NOTE}`, ...(folderNote === null ? [] : [folderNote])].join(' · '), transient: note === null && folderNote === null })
             }
             case 'pending':
               return setMessage({ key, text: '이 세션의 재개가 이미 진행 중입니다' })
@@ -473,7 +474,9 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
 
 /** 메시지 수 칸 — 아직 모르면 0 을 그리지 않는다(C6ⓕ). */
 function countLabel(count: MessageCount | undefined): { text: string; state: string; title: string | undefined } {
-  if (count === undefined || count.state === 'loading') return { text: '메시지 …', state: count === undefined ? 'none' : 'loading', title: '메시지 수를 세는 중입니다' }
+  if (count === undefined) return { text: '메시지 …', state: 'none', title: '메시지 수를 세는 중입니다' }
+  // 다시 세는 동안은 직전에 센 실제 값을 그대로 보인다(r2 K4) — 처음 세는 중이면 「…」.
+  if (count.state === 'loading') return { text: count.previous === null ? '메시지 …' : `메시지 ${count.previous}개`, state: 'loading', title: '메시지 수를 세는 중입니다' }
   if (count.state === 'unknown') return { text: '메시지 ?', state: 'unknown', title: '메시지 수를 세지 못했습니다 — 새로고침하면 다시 셉니다' }
   return { text: `메시지 ${count.count}개`, state: 'ok', title: undefined }
 }

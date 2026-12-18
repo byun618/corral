@@ -632,4 +632,74 @@ describe('r1 수정 — ⋯ 토글(B) · 성공 글 지움(E) · 빠진 행의 �
     expect(css).not.toMatch(/\.history-row-item\s*\{[^}]*grid-template-columns/)
     expect(rule('.history-row > .history-row-line:first-child')).toContain('padding-right')
   })
+  it('K3 단추 사각형은 제목 줄 높이 안 — 단추 18px·top 4px(= 행 윗 padding) ≤ 제목 줄 최소 높이 18px(실측은 C7ⓒ B5-2)', () => {
+    const css = readFileSync(path.join(import.meta.dirname, 'session-history.css'), 'utf8')
+    const px = (pattern: RegExp): number => Number(pattern.exec(css)?.[1] ?? NaN)
+    const top = px(/\.history-row-actions \{[^}]*top: (\d+)px/)
+    const button = px(/\.history-row-act \{[^}]*height: (\d+)px/)
+    const rowPad = px(/\.history-row \{[^}]*padding: (\d+)px/)
+    const line = px(/\.history-row > \.history-row-line:first-child \{[^}]*min-height: (\d+)px/)
+    expect([top, button, rowPad, line].every(Number.isFinite)).toBe(true)
+    expect(top).toBeGreaterThanOrEqual(rowPad)
+    expect(top + button).toBeLessThanOrEqual(rowPad + line)
+  })
+})
+
+describe('r2 수정 — 안내 글 유지(K1) · 늦은 응답 가드(K2) · 다시 세는 동안 직전 값(K4)', () => {
+  it('K1 Codex 폴더 안내·다른 worktree 안내가 붙은 재개 글은 SUCCESS_NOTE_MS 뒤에도 남는다 · 안내 없는 글은 지워진다', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const codex = row({ id: ID.alpha, provider: 'codex', title: 'Gone', cwd: '/w/a/gone', at: 9 })
+      const plain = row({ id: ID.beta, provider: 'claude', title: 'Plain', cwd: '/w/a', at: 8 })
+      const away = row({ id: ID.gamma, provider: 'claude', title: 'Away', cwd: '/w/b', at: 7 })
+      await shown({}, [codex, plain, away])
+      const keys = [`codex:${ID.alpha}`, `claude:${ID.beta}`, `claude:${ID.gamma}`]
+      for (const key of keys) {
+        await hover(item(key), true)
+        await click(q(`[data-history-row-item="${key}"] [data-history-row-resume]`))
+      }
+      await settle(resumes[0], { kind: 'started', paneId: 'w1:p5', tabId: 'w1:t5', workspaceId: 'w1', fallback: true })
+      await settle(resumes[1], { kind: 'started', paneId: 'w1:p6', tabId: 'w1:t6', workspaceId: 'w1', fallback: false })
+      await settle(resumes[2], { kind: 'started', paneId: 'w1:p7', tabId: 'w1:t7', workspaceId: 'w1', fallback: false })
+      const message = (key: string): string | null => q(`[data-history-row-item="${key}"] [data-history-row-message]`)?.textContent ?? null
+      await act(async () => { vi.advanceTimersByTime(SUCCESS_NOTE_MS * 3) })
+      expect(keys.map(message)).toEqual([`새 탭에서 재개했습니다 · ${CODEX_FOLDER_NOTE}`, null, `새 탭에서 재개했습니다 — ${ELSEWHERE_NOTE}`])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('K2 ① 요청 2 응답이 먼저 와 그린 뒤, 행 정체 이상이지만 그보다 옛 정체의 요청 1 응답 → 값 유지', async () => {
+    await shown()
+    await showRows([keyA])
+    await click(q('[data-history-refresh]'))
+    await settle(lists.at(-1), ok(ROWS.map((entry) => (entry.id === ID.alpha ? { ...entry, stamp: '300:4' } : entry))))
+    expect(countCalls.map((call) => call.input.id)).toEqual([ID.alpha, ID.alpha])
+    await settle(countCalls[1], { kind: 'ok', count: 9, stamp: '400:5' })
+    await settle(countCalls[0], { kind: 'ok', count: 7, stamp: '300:4' })
+    expect(need(`[data-history-row-item="${keyA}"] [data-history-row-count]`).textContent).toBe('메시지 9개')
+  })
+  it('K2 ② 요청 2 진행 중 요청 1 오류 → 「…」 유지(모름으로 바꾸지 않는다), 요청 2 응답이 그린다', async () => {
+    await shown()
+    await showRows([keyA])
+    await click(q('[data-history-refresh]'))
+    await settle(lists.at(-1), ok(ROWS.map((entry) => (entry.id === ID.alpha ? { ...entry, stamp: '300:4' } : entry))))
+    const count = (): HTMLElement => need(`[data-history-row-item="${keyA}"] [data-history-row-count]`)
+    await settle(countCalls[0], { kind: 'error', message: 'EMFILE' })
+    expect([count().textContent, count().dataset['historyRowCount']]).toEqual(['메시지 …', 'loading'])
+    await settle(countCalls[1], { kind: 'ok', count: 6, stamp: '300:4' })
+    expect(count().textContent).toBe('메시지 6개')
+  })
+  it('K4 이미 센 행의 정체가 그 값보다 자라 다시 셀 때 — 응답 전엔 직전 실제 값, 응답 뒤 새 값(처음 세는 행은 「…」)', async () => {
+    await shown()
+    await showRows([keyA, keyG])
+    await settle(countCalls.find((call) => call.input.id === ID.alpha), { kind: 'ok', count: 9, stamp: '100:4' })
+    await click(q('[data-history-refresh]'))
+    await settle(lists.at(-1), ok(ROWS.map((entry) => (entry.id === ID.alpha ? { ...entry, stamp: '500:9' } : entry))))
+    const count = (key: string): HTMLElement => need(`[data-history-row-item="${key}"] [data-history-row-count]`)
+    expect(countCalls.filter((call) => call.input.id === ID.alpha)).toHaveLength(2)
+    expect([count(keyA).textContent, count(keyA).dataset['historyRowCount']]).toEqual(['메시지 9개', 'loading'])
+    expect(count(keyG).textContent).toBe('메시지 …')
+    await settle(countCalls.filter((call) => call.input.id === ID.alpha)[1], { kind: 'ok', count: 12, stamp: '500:9' })
+    expect([count(keyA).textContent, count(keyA).dataset['historyRowCount']]).toEqual(['메시지 12개', 'ok'])
+  })
 })

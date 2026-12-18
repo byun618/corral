@@ -1,6 +1,6 @@
 // LIFE-808 C4·C5 — 범위·검색 순수 함수. 경계 fixture 는 손으로 만든 행이다.
 import { describe, expect, it } from 'vitest'
-import { isPathWithin, isSessionId, readHistoryAgents, readSessionKey, scopeRows, searchRows, type SessionHistoryRow } from './session-history.js'
+import { isPathWithin, isSessionId, readHistoryAgents, readSessionKey, scopeRows, searchRows, stampAtLeast, type SessionHistoryRow } from './session-history.js'
 
 let seq = 0
 function row(input: Partial<SessionHistoryRow> & { cwdKey: string | null }): SessionHistoryRow {
@@ -100,5 +100,25 @@ describe('식별자·ui-prefs 읽기', () => {
   it('에이전트 필터 칸 — 칸마다 따로 기본(켬)', () => {
     expect(readHistoryAgents({ claude: false, codex: 'x' })).toEqual({ claude: false, codex: true })
     expect(readHistoryAgents(null)).toEqual({ claude: true, codex: true })
+  })
+})
+
+describe('CORR-41 r2 K2 stampAtLeast — 같은 파일이 같거나 자란 정체인가', () => {
+  it('같으면 참 · 크기·mtime 둘 다 크거나 같으면 참', () => {
+    expect(stampAtLeast({ a: '100:5', b: '100:5' })).toBe(true)
+    expect(stampAtLeast({ a: '120:6', b: '100:5' })).toBe(true)
+    expect(stampAtLeast({ a: '100:6', b: '100:5' })).toBe(true)
+    expect(stampAtLeast({ a: '120:5', b: '100:5' })).toBe(true)
+  })
+  it('크기만 줄거나 mtime 만 줄면 거짓', () => {
+    expect(stampAtLeast({ a: '90:6', b: '100:5' })).toBe(false)
+    expect(stampAtLeast({ a: '120:4', b: '100:5' })).toBe(false)
+    expect(stampAtLeast({ a: '100:5.5', b: '100:5.75' })).toBe(false)
+  })
+  it('모양이 틀리면 거짓', () => {
+    for (const bad of ['', 'x', '100', '100:', ':5', 'a:b', '100:5:x'.replace(':x', ':NaN')]) {
+      expect(stampAtLeast({ a: bad, b: '100:5' })).toBe(false)
+      expect(stampAtLeast({ a: '100:5', b: bad })).toBe(false)
+    }
   })
 })

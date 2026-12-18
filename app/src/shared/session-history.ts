@@ -117,8 +117,8 @@ export type SessionHistoryCountResult = { kind: 'ok'; count: number; stamp: stri
 /** stamp(`<size>:<mtimeMs>`) `a` 가 `b` 와 같거나 그 뒤(같은 파일이 자란 것)인가 — 둘 다 줄지 않았을 때만 참. 모양이 틀리면 거짓. */
 export function stampAtLeast({ a, b }: { a: string; b: string }): boolean {
   const parse = (stamp: string): [number, number] | null => {
-    const [size, mtime] = stamp.split(':').map(Number)
-    return size === undefined || mtime === undefined || !Number.isFinite(size) || !Number.isFinite(mtime) ? null : [size, mtime]
+    const match = /^(\d+):(\d+(?:\.\d+)?)$/.exec(stamp)
+    return match === null ? null : [Number(match[1]), Number(match[2])]
   }
   const left = parse(a)
   const right = parse(b)

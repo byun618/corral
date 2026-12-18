@@ -27,11 +27,12 @@
   display: flex; flex-direction: column; gap: 1px; width: 100%; min-width: 0; padding: 4px 12px; border: none; background: none;
   color: var(--fg); font: inherit; text-align: left; cursor: pointer;
 }
-.history-row-actions { position: absolute; top: 2px; right: 6px; display: flex; gap: 2px; }
-.history-row > .history-row-line:first-child { box-sizing: border-box; padding-right: 38px; }
+/* 단추(18px)는 제목 줄(행 윗 padding 4px 아래 첫 줄) 높이 안에 든다 — 아래 미리보기·cwd 줄과 사각형이 겹치지 않는다(r2 K3). */
+.history-row-actions { position: absolute; top: 4px; right: 6px; display: flex; gap: 2px; }
+.history-row > .history-row-line:first-child { box-sizing: border-box; min-height: 18px; padding-right: 38px; }
 .history-row-actions[hidden] { display: none; }
 .history-row-act {
-  display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: 4px;
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: none; border-radius: 4px;
   background: none; color: var(--fg-muted); cursor: pointer;
 }
 .history-row-act:hover:not(:disabled) { background: var(--bg-chip); color: var(--fg); }

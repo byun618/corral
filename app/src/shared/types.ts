@@ -808,6 +808,11 @@ export type UiPrefs = {
    */
   rightPanelView: RightPanelView
   rightPanelDetailWidth: number | null
+  /**
+   * 오른쪽 패널 머리 보기 순서 (CORR-39) — 보기 이름 목록, 빈 목록 = 기본 순서(`shared/right-panel-order.ts`). 전역.
+   * 모르는 이름·중복은 읽을 때 버리고 빠진 보기는 기본 자리에 끼운다. 기준 빌드는 모르는 칸이라 다음 저장 때 버린다.
+   */
+  rightPanelOrder: RightPanelView[]
   explorerShowDotfiles: boolean
   explorerShowIgnored: boolean
   /** 소스 제어 보기 모드 (LIFE-683 S4 · Q6) — 전역. 기본 목록(VS Code `scm.defaultViewMode: list`). 기준 빌드는 모르는 칸이라 다음 저장 때 버린다. */

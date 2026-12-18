@@ -26,6 +26,7 @@ afterEach(() => {
 const status = (input: Partial<GitStatusSummary> = {}): GitStatusSummary => ({ branch: 'main', upstream: 'origin/main', ahead: 2, behind: 1, staged: 0, unstaged: 0, untracked: 0, conflicted: 0, dirty: false, error: null, ...input })
 const api = (input: Partial<ScmApi>): ScmApi => ({
   root: '/r',
+  headCount: null,
   state: { changes: [], total: 0, error: null, stamp: 1, base: null },
   version: 1,
   stampOf: () => 1,

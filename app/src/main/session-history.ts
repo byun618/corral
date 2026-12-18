@@ -14,7 +14,8 @@
 //   C13 독립 셈도 이 규칙 그대로다(entrypoint 없는 Claude 파일 = 대화형으로 센다).
 //
 // 비용(C6·C11·C13): 목록 스캔은 파일마다 **앞 64KB·뒤 64KB** 만 읽는다(00-analysis §3 — 1.3k 세션 < 0.2 s). path·size·mtime 이
-// 같은 파일은 다시 파싱하지 않는다(메모리 캐시). 메시지 수는 상세를 열 때만 전체를 스트리밍으로 읽는다.
+// 같은 파일은 다시 파싱하지 않는다(메모리 캐시). 메시지 수는 상세를 열 때·화면에 보이는 행이 물을 때만(CORR-41) 전체를 스트리밍으로 읽고,
+// 같은 stamp(크기·mtime)의 파일은 다시 세지 않는다. 행의 마지막 턴은 이미 읽은 뒤 창을 말풍선 조립기에 먹여 얻는다(읽는 바이트 불변).
 //
 // 읽기 전용(C3): 이 파일은 기록 디렉터리에 쓰는 API 를 부르지 않는다 — open(읽기)·read·stat·readdir·realpath·access 뿐.
 
@@ -29,12 +30,18 @@ import {
   isPathWithin,
   isSessionId,
   openPaneOf,
+  FOLDER_MISSING,
+  FOLDER_UNKNOWN,
+  readCountInput,
   readSessionKey,
   resumeArgv,
   resumeCommandText,
+  turnLine,
   type HistoryProvider,
   type PaneSession,
   type ResumePlan,
+  type RowTurn,
+  type SessionHistoryCountResult,
   type SessionHistoryDetailResult,
   type SessionHistoryListResult,
   type SessionHistoryResumeResult,
@@ -64,6 +71,8 @@ export const SCAN_HEAD_BYTES = 64 * 1024
 export const SCAN_TAIL_BYTES = 64 * 1024
 /** 동시에 여는 파일 수. */
 const SCAN_CONCURRENCY = 32
+/** 메시지 수를 세려고 동시에 끝까지 읽는 파일 수(CORR-41) — 큰 기록(수십 MB) 여럿이 한꺼번에 디스크를 붙잡지 않게. */
+const COUNT_CONCURRENCY = 2
 
 /** Claude 대화형 entrypoint (결정 6). 없는 파일도 대화형으로 센다(위 머리 주석). */
 const CLAUDE_INTERACTIVE = new Set(['cli', 'claude-desktop'])
@@ -86,7 +95,7 @@ export function historyRoots(input: { env: NodeJS.ProcessEnv; home: string }): H
 }
 
 /** 스캔 한 행의 원재료 — cwd 존재·비교 키·Codex 이름은 스캔마다 다시 붙인다(폴더가 지워지고 이름이 바뀐다). */
-type Parsed = Omit<SessionHistoryRow, 'cwdKey' | 'cwdExists'>
+type Parsed = Omit<SessionHistoryRow, 'cwdKey' | 'cwdExists' | 'stamp'>
 /** `excluded` = 비대화형(목록 대상 아님) · `unreadable` = 깨진·빈 파일. */
 type ParseOutcome = { kind: 'row'; row: Parsed } | { kind: 'excluded' } | { kind: 'unreadable' }
 type CacheEntry = { size: number; mtimeMs: number; outcome: ParseOutcome }
@@ -117,6 +126,37 @@ function preview(text: string | null): string | null {
   if (text === null) return null
   const line = cleanPromptLine(text)
   return line === null ? null : line.slice(0, PREVIEW_MAX)
+}
+
+/** 기록 파일의 정체 — 크기·mtime. 목록 행 `stamp` 와 메시지 수 캐시가 같은 식을 쓴다. */
+const stampOf = (stat: { size: number; mtimeMs: number }): string => `${stat.size}:${stat.mtimeMs}`
+
+/**
+ * 행의 마지막 턴(CORR-41 C5) — 뒤 창의 완성된 줄을 상세와 같은 말풍선 조립기(`ChatBuilder`)에 먹여 마지막 사람·응답 말풍선을 고른다.
+ * 파일을 통째로 읽었으면(창 하나) 상세와 같은 입력이라 그대로다. 뒤 창만 읽었으면 그 말풍선이 창 앞에서 시작했을 수 있다:
+ *   · 사람 발화는 한 줄이라 창 안에 있으면 온전하다
+ *   · 응답은 같은 `message.id` 조각을 이어 붙인다 — 창 안에서 그 응답 앞에 다른 말풍선이 하나라도 있으면 그 말풍선이 응답을 닫았으므로
+ *     (조립기는 사람·도구·질문·표지·다른 응답에서 열린 응답을 닫는다) 응답 전체가 창 안이다. 창의 첫 말풍선인 응답은 앞 조각을 놓쳤을 수 있다
+ * 정할 수 없으면(위 경우·창 안에 말풍선 없음·마지막 레코드가 창보다 큼) 지어내지 않고 마지막 사람 프롬프트로 물러선다(`exact: false`) — 그것도 없으면 null.
+ */
+export function lastTurnOf(input: { provider: HistoryProvider; sessionId: string | null; windows: Windows; lastPrompt: string | null }): RowTurn | null {
+  const { windows } = input
+  const builder = new ChatBuilder({ agent: input.provider, sessionId: input.sessionId })
+  let offset = 0
+  for (const [index, line] of windows.tail.split('\n').entries()) {
+    // 뒤 창의 첫 조각은 줄 중간에서 시작한다 — 버린다(`tailRecords` 의 partial 과 같은 규칙).
+    if (!(index === 0 && windows.tailPartial)) builder.feed({ offset, line })
+    offset += line.length + 1
+  }
+  const items = builder.items
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i]
+    if (item === undefined || (item.kind !== 'prompt' && item.kind !== 'reply')) continue
+    if (!windows.tailPartial || item.kind === 'prompt' || i > 0) return { role: item.kind, text: turnLine(item.text), exact: true }
+    break
+  }
+  if (!windows.tailPartial) return null
+  return input.lastPrompt === null ? null : { role: 'prompt', text: turnLine(input.lastPrompt), exact: false }
 }
 
 /** 레코드 목록에서 뒤에서 처음 만나는 값. */
@@ -176,6 +216,7 @@ export function parseClaudeSession(input: { id: string; file: string; windows: W
       model: claudeModel(tail) ?? claudeModel(head),
       firstPrompt: preview(first),
       lastPrompt: last === null ? null : last.slice(0, PREVIEW_MAX),
+      lastTurn: lastTurnOf({ provider: 'claude', sessionId: input.id, windows: input.windows, lastPrompt: last }),
       lastActivityAt: latest({ head, tail, pick: timestampOf }) ?? input.mtimeMs,
       empty: first === null && last === null && !(input.windows.headCut !== null && looksLikeCutHumanLine(input.windows.headCut)),
     },
@@ -226,6 +267,7 @@ export function parseCodexSession(input: { fileId: string | null; file: string; 
       model: codexModel(tail) ?? codexModel(head),
       firstPrompt: preview(first),
       lastPrompt: last === null ? null : last.slice(0, PREVIEW_MAX),
+      lastTurn: lastTurnOf({ provider: 'codex', sessionId: null, windows: input.windows, lastPrompt: last }),
       lastActivityAt: latest({ head, tail, pick: timestampOf }) ?? input.mtimeMs,
       empty: !started && first === null && last === null,
     },
@@ -271,8 +313,14 @@ export class SessionHistory {
   private readonly rows = new Map<HistoryProvider, Map<string, SessionHistoryRow>>()
   /** 진행 중 재개(R1-2·R2-3) — `provider:id` → 그 재개가 만든 pane 과 관측. 규칙은 `resumeFlight`. */
   private readonly resuming = new Map<string, ResumeFlight>()
-  /** 시험용 계측 — 목록 스캔이 읽은 바이트·파싱한 파일 수, 상세가 읽은 바이트. */
-  stats = { scanBytes: 0, parsed: 0, detailBytes: 0, scans: 0, duplicates: 0 }
+  /** 메시지 수 캐시(CORR-41 C6ⓔ) — 기록 파일 → 센 때의 stamp·수. 상세도 여기에 채운다(같은 함수·같은 값). */
+  private readonly counts = new Map<string, { stamp: string; count: number }>()
+  /** 같은 파일·stamp 를 세는 중인 요청은 합류한다. */
+  private readonly counting = new Map<string, Promise<SessionHistoryCountResult>>()
+  private countActive = 0
+  private readonly countWaiters: (() => void)[] = []
+  /** 시험용 계측 — 목록 스캔이 읽은 바이트·파싱한 파일 수, 상세가 읽은 바이트, 메시지 수 계산이 연 파일 수·읽은 바이트. */
+  stats = { scanBytes: 0, parsed: 0, detailBytes: 0, scans: 0, duplicates: 0, countFiles: 0, countBytes: 0 }
 
   constructor(deps: SessionHistoryDeps) {
     this.deps = deps
@@ -356,7 +404,7 @@ export class SessionHistory {
           const cwd = parsed.cwd === null ? null : await memo(realMemo, parsed.cwd, cwdIdentity)
           const stat = file === undefined ? undefined : this.cache.get(file)
           const candidate = {
-            row: { ...parsed, title: (provider === 'codex' ? names.get(parsed.id) : undefined) ?? parsed.title, cwdKey: cwd?.key ?? null, cwdExists: cwd?.exists ?? false },
+            row: { ...parsed, title: (provider === 'codex' ? names.get(parsed.id) : undefined) ?? parsed.title, cwdKey: cwd?.key ?? null, cwdExists: cwd?.exists ?? false, stamp: stampOf({ size: stat?.size ?? 0, mtimeMs: stat?.mtimeMs ?? 0 }) },
             mtimeMs: stat?.mtimeMs ?? 0,
             size: stat?.size ?? 0,
           }
@@ -449,19 +497,13 @@ export class SessionHistory {
     if (key === null) return { kind: 'error', message: '잘못된 세션 식별자' }
     const row = this.findRow(key)
     if (row === null) return { kind: 'error', message: '목록에 없는 세션입니다 — 새로고침하세요' }
-    const builder = new ChatBuilder({ agent: row.provider, sessionId: row.provider === 'claude' ? row.id : null })
+    let chat: Awaited<ReturnType<SessionHistory['readChat']>>
     try {
-      await streamLines({ file: row.file, onRead: (bytes) => { this.stats.detailBytes += bytes }, onLine: (line) => builder.feed(line) })
+      chat = await this.readChat({ row, onRead: (bytes) => { this.stats.detailBytes += bytes } })
     } catch (error) {
-      return { kind: 'error', message: isMissing(error) ? '기록 파일이 사라졌습니다' : `기록을 읽지 못했습니다 — ${String(error).slice(0, 200)}` }
+      return { kind: 'error', message: readFailure(error) }
     }
-    const turns: SessionHistoryTurn[] = []
-    let firstPrompt: string | null = null
-    for (const item of builder.items) {
-      if (item.kind !== 'prompt' && item.kind !== 'reply') continue
-      if (item.kind === 'prompt' && firstPrompt === null) firstPrompt = item.text
-      turns.push({ role: item.kind, text: item.text, at: item.at })
-    }
+    const { turns, firstPrompt } = chat
     const resume = this.resumePlan({ row, context })
     return {
       kind: 'ok',
@@ -471,12 +513,82 @@ export class SessionHistory {
         file: row.file,
         firstPrompt,
         recent: turns.slice(-RECENT_TURNS).map((turn) => ({ ...turn, text: turn.text.slice(0, TURN_TEXT_MAX) })),
-        messageCount: turns.length,
+        messageCount: chat.messageCount,
         cwd: row.cwd,
         cwdExists: row.cwdExists,
         resume,
         command: resumeCommandText(resume),
       },
+    }
+  }
+
+  /**
+   * 기록 전체 → 말풍선(상세·메시지 수가 같이 쓴다). 읽기 전에 본 stat 의 크기까지만 읽고, 그 stamp 로 메시지 수 캐시를 채운다 —
+   * 읽는 사이 기록이 늘어도 센 값은 그 stamp 의 것이다.
+   */
+  private async readChat(input: { row: SessionHistoryRow; onRead: (bytes: number) => void }): Promise<{ turns: SessionHistoryTurn[]; firstPrompt: string | null; messageCount: number; stamp: string }> {
+    const { row } = input
+    const stat = await fs.promises.stat(row.file)
+    const builder = new ChatBuilder({ agent: row.provider, sessionId: row.provider === 'claude' ? row.id : null })
+    await streamLines({ file: row.file, size: stat.size, onRead: input.onRead, onLine: (line) => builder.feed(line) })
+    const turns: SessionHistoryTurn[] = []
+    let firstPrompt: string | null = null
+    for (const item of builder.items) {
+      if (item.kind !== 'prompt' && item.kind !== 'reply') continue
+      if (item.kind === 'prompt' && firstPrompt === null) firstPrompt = item.text
+      turns.push({ role: item.kind, text: item.text, at: item.at })
+    }
+    const stamp = stampOf(stat)
+    this.counts.set(row.file, { stamp, count: turns.length })
+    return { turns, firstPrompt, messageCount: turns.length, stamp }
+  }
+
+  /**
+   * 메시지 수(CORR-41 C6) — 정의는 `detail` 주석(같은 `readChat`). 렌더러는 화면에 보이는 행만 묻는다.
+   * 입력의 stamp 가 지금 파일과 다르면 세지 않는다(`stale` — 목록이 낡았다). 같은 stamp 를 이미 셌으면 읽지 않는다.
+   */
+  async count(input: unknown): Promise<SessionHistoryCountResult> {
+    const key = readCountInput(input)
+    if (key === null) return { kind: 'error', message: '잘못된 세션 식별자' }
+    const row = this.findRow(key)
+    if (row === null) return { kind: 'error', message: '목록에 없는 세션입니다 — 새로고침하세요' }
+    let stamp: string
+    try {
+      stamp = stampOf(await fs.promises.stat(row.file))
+    } catch (error) {
+      return { kind: 'error', message: readFailure(error) }
+    }
+    if (stamp !== key.stamp) return { kind: 'stale' }
+    const cached = this.counts.get(row.file)
+    if (cached !== undefined && cached.stamp === stamp) return { kind: 'ok', count: cached.count, stamp }
+    const flight = `${row.file}\u0000${stamp}`
+    const running = this.counting.get(flight)
+    if (running !== undefined) return running
+    const work = this.withCountLane(async (): Promise<SessionHistoryCountResult> => {
+      const again = this.counts.get(row.file)
+      if (again !== undefined && again.stamp === stamp) return { kind: 'ok', count: again.count, stamp }
+      this.stats.countFiles += 1
+      try {
+        const chat = await this.readChat({ row, onRead: (bytes) => { this.stats.countBytes += bytes } })
+        return chat.stamp === stamp ? { kind: 'ok', count: chat.messageCount, stamp } : { kind: 'stale' }
+      } catch (error) {
+        return { kind: 'error', message: readFailure(error) }
+      }
+    }).finally(() => this.counting.delete(flight))
+    this.counting.set(flight, work)
+    return work
+  }
+
+  /** 메시지 수 계산의 동시 실행 상한(`COUNT_CONCURRENCY`) — 끝난 자리는 기다리던 요청에 그대로 넘긴다. */
+  private async withCountLane<T>(work: () => Promise<T>): Promise<T> {
+    if (this.countActive >= COUNT_CONCURRENCY) await new Promise<void>((resolve) => this.countWaiters.push(resolve))
+    else this.countActive += 1
+    try {
+      return await work()
+    } finally {
+      const next = this.countWaiters.shift()
+      if (next !== undefined) next()
+      else this.countActive -= 1
     }
   }
 
@@ -493,6 +605,10 @@ export class SessionHistory {
     const disabled = row.provider === 'codex' && !this.deps.codexResumesWithoutCwd ? CODEX_RESUME_DISABLED : null
     return { argv, cwd, fallback: true, disabled }
   }
+}
+
+function readFailure(error: unknown): string {
+  return isMissing(error) ? '기록 파일이 사라졌습니다' : `기록을 읽지 못했습니다 — ${String(error).slice(0, 200)}`
 }
 
 /** `codexResumesWithoutCwd=false` 일 때의 사유 — 끈 것이지 「안 된다」 가 아니다(C12 ⓑ 실측상 된다). */
@@ -617,9 +733,10 @@ async function readWindows(input: { handle: fs.promises.FileHandle; size: number
   return { head, tail, tailPartial: true, headCut: head.slice(head.lastIndexOf('\n') + 1) }
 }
 
-/** 파일을 줄 단위로 끝까지 — 줄의 바이트 위치를 함께 준다(말풍선 id). 개행으로 끝나지 않은 마지막 줄도 준다. */
-async function streamLines(input: { file: string; onRead: (bytes: number) => void; onLine: (line: { offset: number; line: string }) => void }): Promise<void> {
-  const stream = fs.createReadStream(input.file)
+/** 파일을 줄 단위로 `size` 바이트까지 — 줄의 바이트 위치를 함께 준다(말풍선 id). 개행으로 끝나지 않은 마지막 줄도 준다. */
+async function streamLines(input: { file: string; size: number; onRead: (bytes: number) => void; onLine: (line: { offset: number; line: string }) => void }): Promise<void> {
+  if (input.size <= 0) return
+  const stream = fs.createReadStream(input.file, { end: input.size - 1 })
   let pending: Buffer = Buffer.alloc(0)
   let offset = 0
   for await (const chunk of stream) {
@@ -696,7 +813,7 @@ export async function resumeSession(input: unknown, deps: ResumeDeps): Promise<S
     const created = await deps.createRow({ workspaceId, kind: row.provider, cwd: plan.cwd, args: plan.argv.slice(1) })
     if (created.ok) {
       if (created.paneId !== null) deps.history.attachResume({ key: flight, paneId: created.paneId })
-      return { kind: 'started', paneId: created.paneId, tabId: created.tabId, workspaceId }
+      return { kind: 'started', paneId: created.paneId, tabId: created.tabId, workspaceId, fallback: plan.fallback }
     }
     deps.history.endResume(flight)
     return { kind: 'error', message: created.error ?? '탭을 만들지 못했습니다' }
@@ -719,6 +836,21 @@ export async function revealSession(input: unknown, deps: { history: SessionHist
   }
   deps.show(row.file)
   return { kind: 'ok' }
+}
+
+/**
+ * 작업 폴더 열기(CORR-41 C4ⓒ) — Finder 에서 보기(C19)와 같은 원칙: 렌더러가 준 경로를 열지 않는다. 식별자로 마지막 스캔 행의 cwd 를 찾고,
+ * **지금** 디스크에 디렉터리일 때만 연다. 입력의 그 밖의 칸(경로 등)은 읽지 않는다.
+ */
+export async function openSessionFolder(input: unknown, deps: { history: SessionHistory; open: (dir: string) => Promise<string> }): Promise<SessionHistoryRevealResult> {
+  const key = readSessionKey(input)
+  if (key === null) return { kind: 'rejected', reason: '잘못된 세션 식별자' }
+  const row = deps.history.findRow(key)
+  if (row === null) return { kind: 'rejected', reason: '목록에 없는 세션입니다' }
+  if (row.cwd === null) return { kind: 'rejected', reason: FOLDER_UNKNOWN }
+  if (!isDirectory(row.cwd)) return { kind: 'rejected', reason: FOLDER_MISSING }
+  const failure = await deps.open(row.cwd)
+  return failure.length === 0 ? { kind: 'ok' } : { kind: 'error', message: failure }
 }
 
 /** 실행 환경의 기록 루트. */

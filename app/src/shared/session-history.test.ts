@@ -6,7 +6,7 @@ let seq = 0
 function row(input: Partial<SessionHistoryRow> & { cwdKey: string | null }): SessionHistoryRow {
   seq += 1
   const id = `00000000-0000-4000-8000-${String(seq).padStart(12, '0')}`
-  return { provider: 'claude', id, file: `/f/${id}.jsonl`, title: null, cwd: input.cwdKey, cwdExists: true, branch: null, model: null, firstPrompt: null, lastPrompt: null, lastActivityAt: seq, empty: false, ...input }
+  return { provider: 'claude', id, file: `/f/${id}.jsonl`, title: null, cwd: input.cwdKey, cwdExists: true, branch: null, model: null, firstPrompt: null, lastPrompt: null, lastTurn: null, stamp: '0:0', lastActivityAt: seq, empty: false, ...input }
 }
 
 describe('C4 범위 전환', () => {

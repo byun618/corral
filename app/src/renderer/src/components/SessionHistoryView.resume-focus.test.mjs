@@ -16,7 +16,7 @@ import { SessionHistoryView } from './SessionHistoryView.js'
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
 const ID = '11111111-1111-4111-8111-111111111111'
-const ROW = { provider: 'claude', id: ID, file: `/h/${ID}.jsonl`, title: 'Alpha', cwd: '/w/a', cwdKey: '/w/a', cwdExists: true, branch: null, model: null, firstPrompt: null, lastPrompt: null, lastActivityAt: 1, empty: false }
+const ROW = { provider: 'claude', id: ID, file: `/h/${ID}.jsonl`, title: 'Alpha', cwd: '/w/a', cwdKey: '/w/a', cwdExists: true, branch: null, model: null, firstPrompt: null, lastPrompt: null, lastTurn: null, stamp: '1:1', lastActivityAt: 1, empty: false }
 const DETAIL = {
   provider: 'claude', id: ID, file: ROW.file, firstPrompt: null, recent: [], messageCount: 0, cwd: '/w/a', cwdExists: true,
   resume: { argv: ['claude', '--resume', ID], cwd: '/w/a', fallback: false, disabled: null }, command: `cd /w/a && claude --resume ${ID}`,

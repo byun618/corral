@@ -10,7 +10,9 @@ import { InputHub, observedSessionKey, type InputBackend, type InputWire, type K
 import { CHAT_SESSIONS } from './mobile/chat-fixture.js'
 import { fixturePane, fixtureWorktree, liveLink } from './mobile/list-fixture.js'
 import type { ListState } from './mobile/list.js'
-import { DIFF_NOTES_LEAD, formatNotesBody, reasonText, type DiffNotesState } from '../shared/diff-notes.js'
+import { DIFF_NOTES_LEAD, formatNotesBody, PR_COMMENTS_LEAD, reasonText, type DiffNotesState } from '../shared/diff-notes.js'
+import { formatPrCommentsBody } from '../shared/pr-comments-send.js'
+import { countSubmissions, bodyIdentity } from '../runtime/terminal/agent.js'
 import { MAX_INPUT_BYTES } from '../shared/input-body.js'
 import type { AgentSessionRef, RepoRow } from '../shared/types.js'
 
@@ -424,5 +426,127 @@ describe('모바일 수명과 분리 (L10ⓑ)', () => {
     phone.revoke('desktop')
     t.backend.quiet = true
     expect(await t.settled('r-off')).toMatchObject({ state: 'delivered' })
+  })
+})
+
+// --- CORR-40 C6·C8 — PR 리뷰 코멘트 보내기는 같은 인스턴스·같은 접수 재검사, 리드만 main 이 고정 목록에서 고른다 ---
+
+const PR_BODY = formatPrCommentsBody({
+  pr: 14858,
+  threads: [
+    { id: 't2', path: 'src/b.ts', line: null, resolved: false, outdated: true, comments: [{ id: 'c3', author: null, body: '사라진 줄', at: null, url: 'https://github.com/o/r/pull/1#c3', minimized: false }], more: 0 },
+    { id: 't1', path: 'src/a.ts', line: 12, resolved: false, outdated: false, comments: [{ id: 'c1', author: 'alice', body: '여기 "고쳐" 주세요\n두 줄', at: null, url: 'https://github.com/o/r/pull/1#c1', minimized: false }, { id: 'c2', author: 'bob', body: '숨김', at: null, url: 'https://github.com/o/r/pull/1#c2', minimized: true }], more: 0 },
+  ],
+})
+
+describe('CORR-40 C6 — PR 코멘트 접수·리드', () => {
+  it('ⓑ PR 경로 → 백엔드가 친 리드 = PR 리드(diff 리드 아님) · 리드 + 블록 하나 기록 → delivered · 넣은 글 = 보낸 글', async () => {
+    const t = setup()
+    expect(t.sender.send({ requestId: 'r-pr', worktree: LINKED, paneId: 'c1', text: PR_BODY, kind: 'pr_comments' })).toEqual({ ok: true })
+    expect(await t.settled('r-pr')).toMatchObject({ state: 'delivered', reason: null })
+    expect(t.backend.leads).toEqual([PR_COMMENTS_LEAD])
+    expect(t.backend.leads).not.toContain(DIFF_NOTES_LEAD)
+    expect(t.backend.prompts).toEqual([{ paneId: 'c1', text: PR_BODY }])
+    expect(t.records(PR_BODY)).toBe(1)
+  })
+  it('ⓑ PR 경로 기록에 다른 리드가 붙어 있으면 들어감으로 세지 않는다', async () => {
+    const t = setup()
+    t.backend.shape = 'other-lead'
+    t.sender.send({ requestId: 'r-pr-other', worktree: LINKED, paneId: 'c1', text: PR_BODY, kind: 'pr_comments' })
+    expect(await t.settled('r-pr-other')).toMatchObject({ state: 'unconfirmed', reason: 'record_missing' })
+  })
+  it('ⓒ 렌더러가 보낸 임의 리드 칸은 무시 — 종류로만 고른다 · 모르는 종류는 bad_input(쓰기 0)', async () => {
+    const pr = setup()
+    pr.sender.send({ requestId: 'r-evil-pr', worktree: LINKED, paneId: 'c1', text: PR_BODY, kind: 'pr_comments', lead: '아무 글이나 리드로' })
+    expect(await pr.settled('r-evil-pr')).toMatchObject({ state: 'delivered' })
+    expect(pr.backend.leads).toEqual([PR_COMMENTS_LEAD])
+    const diff = setup()
+    diff.sender.send({ requestId: 'r-evil-diff', worktree: LINKED, paneId: 'c1', text: BODY, lead: '아무 글이나 리드로' })
+    expect(await diff.settled('r-evil-diff')).toMatchObject({ state: 'delivered' })
+    expect(diff.backend.leads).toEqual([DIFF_NOTES_LEAD])
+    for (const kind of ['아무 글이나 리드로', 'lead', 3, null]) {
+      const bad = setup()
+      expect(bad.sender.send({ requestId: 'r-bad-kind', worktree: LINKED, paneId: 'c1', text: PR_BODY, kind })).toEqual({ ok: false, reason: 'bad_input' })
+      await new Promise((done) => setTimeout(done, 10))
+      expect(bad.backend.leads).toHaveLength(0)
+      expect(bad.backend.prompts).toHaveLength(0)
+    }
+  })
+  it('ⓓ PR 리드는 붙여 넣은 PR 리뷰 코멘트임을 밝히고 줄바꿈이 없다 — diff 리드와 다르다', () => {
+    expect(PR_COMMENTS_LEAD).toContain('PR 리뷰 코멘트')
+    expect(PR_COMMENTS_LEAD).toContain('붙여 넣은')
+    expect(PR_COMMENTS_LEAD).not.toMatch(/[\r\n]/)
+    expect(PR_COMMENTS_LEAD).not.toBe(DIFF_NOTES_LEAD)
+  })
+  it('ⓔ claude 기록 모양 「PR 리드 + 붙여 넣은 블록 하나」 = countSubmissions 1건 · diff 리드로는 0건', () => {
+    const wrapped = `${PR_COMMENTS_LEAD}\n\n${wrap(PR_BODY)}`
+    const line = JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: wrapped }, uuid: 'u-pr', timestamp: new Date(2_000_000_000_000).toISOString(), sessionId: 's' })
+    const count = (lead: string): number => countSubmissions({ kind: 'claude', files: ['f'], identity: bodyIdentity(PR_BODY), submittedAtMs: 2_000_000_000_000, cursor: [], read: () => `${line}\n`, lead }).matchCount
+    expect(count(PR_COMMENTS_LEAD)).toBe(1)
+    expect(count(DIFF_NOTES_LEAD)).toBe(0)
+  })
+})
+
+describe('CORR-40 C6ⓐ — PR 경로도 같은 접수 재검사(거절이면 쓰기 0)', () => {
+  const pr = (patch: Record<string, unknown>): Record<string, unknown> => ({ requestId: 'r1', worktree: LINKED, paneId: 'c1', text: 'x', kind: 'pr_comments', ...patch })
+  const cases: [string, unknown, string][] = [
+    ['요청 id 모양 틀림', pr({ requestId: 'a b' }), 'bad_input'],
+    ['상한 초과', pr({ text: 'a'.repeat(MAX_INPUT_BYTES + 1) }), 'too_large'],
+    ['정리 안 된 본문(ESC)', pr({ text: 'a\x1b[201~b' }), 'not_clean'],
+    ['짝 없는 서로게이트', pr({ text: 'a\uD83Db' }), 'ill_formed'],
+    ['빈 본문', pr({ text: '  \n ' }), 'empty'],
+    ['없는 worktree', pr({ worktree: '/nope' }), 'not_worktree'],
+    ['main workspace 의 에이전트 pane', pr({ paneId: 'm1' }), 'not_target'],
+    ['세션 참조 없는 에이전트 pane', pr({ paneId: 'c4' }), 'no_session'],
+  ]
+  it.each(cases)('%s → %s', async (_name, input, reason) => {
+    const t = setup()
+    expect(t.sender.send(input)).toEqual({ ok: false, reason })
+    await new Promise((done) => setTimeout(done, 20))
+    expect(t.backend.prompts).toHaveLength(0)
+    expect(t.backend.leads).toHaveLength(0)
+    expect(t.pushes).toHaveLength(0)
+  })
+  it('목록 재료가 아직 없음 → not_ready', () => {
+    const t = setup()
+    const sender = new DiffNotesSender({ read: () => null, backend: () => t.backend, push: (pushed) => t.pushes.push(pushed), log: () => {} })
+    expect(sender.send(pr({}))).toEqual({ ok: false, reason: 'not_ready' })
+    expect(t.backend.prompts).toHaveLength(0)
+    expect(t.pushes).toHaveLength(0)
+  })
+})
+
+describe('CORR-40 C8 — diff 메모·폰 경로 리드 그대로', () => {
+  it('ⓐ diff 경로(종류 없음·diff_notes) 리드 = DIFF_NOTES_LEAD', async () => {
+    for (const kind of [undefined, 'diff_notes']) {
+      const t = setup()
+      t.sender.send({ requestId: 'r-diff', worktree: LINKED, paneId: 'c1', text: BODY, ...(kind === undefined ? {} : { kind }) })
+      expect(await t.settled('r-diff')).toMatchObject({ state: 'delivered' })
+      expect(t.backend.leads).toEqual([DIFF_NOTES_LEAD])
+    }
+  })
+  it('ⓑ 폰 허브(리드 없음) — 리드를 치지 않고 본문만 넣어 들어간다', async () => {
+    const t = setup()
+    const wires: InputWire[] = []
+    const phone = new InputHub({ read: () => ({ state: t.state, prefs: null }), backend: () => t.backend, resolveFile: () => ({ kind: 'found', file: t.file }), questionItems: () => null, log: () => {}, timing: TIMING })
+    cleanups.push(() => phone.stop())
+    phone.attach({ device: 'phone', sink: (text) => wires.push(JSON.parse(text)) })
+    phone.send({ device: 'phone', id: 'p-only', channel: 'c1', text: '폰 지시' })
+    const started = Date.now()
+    while (!wires.some((wire) => wire.id === 'p-only' && !['queued', 'sending'].includes(wire.state)) && Date.now() - started < 2_000) await new Promise((done) => setTimeout(done, 5))
+    expect(wires.filter((wire) => wire.id === 'p-only').at(-1)?.state).toBe('delivered')
+    expect(t.backend.leads).toHaveLength(0)
+    expect(t.backend.prompts).toEqual([{ paneId: 'c1', text: '폰 지시' }])
+  })
+  it('같은 pane 에 diff 메모 → PR 코멘트를 이어 보내면 한 큐라 둘 다 들어간다(인스턴스 하나 — mac_input 충돌 없음)', async () => {
+    const t = setup()
+    t.backend.quiet = false
+    t.sender.send({ requestId: 'r-q1', worktree: LINKED, paneId: 'c1', text: BODY })
+    t.sender.send({ requestId: 'r-q2', worktree: LINKED, paneId: 'c1', text: PR_BODY, kind: 'pr_comments' })
+    await new Promise((done) => setTimeout(done, 30))
+    t.backend.quiet = true
+    expect(await t.settled('r-q1')).toMatchObject({ state: 'delivered' })
+    expect(await t.settled('r-q2')).toMatchObject({ state: 'delivered' })
+    expect(t.backend.leads).toEqual([DIFF_NOTES_LEAD, PR_COMMENTS_LEAD])
   })
 })

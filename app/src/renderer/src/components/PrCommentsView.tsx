@@ -4,14 +4,24 @@
 // · 상태마다 다른 글(C5) — 「없다」(PR 없음·코멘트 0건) 와 「못 본다」(gh 없음·미인증·실패) 를 가른다.
 // · 본문은 `MarkdownView`(C7) — raw HTML 은 글자, 이미지는 대체 글자(원격 src 를 가진 img 없음), 링크는 http·https 만 바깥 열기.
 // · 해소된 스레드는 기본 접힘(펼칠 수 있다). 접힘은 메모리(세션 동안).
-import { useState } from 'react'
+// · 스레드 위치(경로:줄)를 누르면 그 worktree 의 그 파일을 그 줄로 연다(CORR-40 — 검색 결과 열기와 같은 길, 줄 없음이면 파일만). 접기/펼치기는 꺾쇠·위치 밖 머리.
+// · 미해소 스레드를 골라(또는 「미해소 전부」) 그 worktree 의 에이전트 pane 에 보낸다(CORR-40) — diff 메모 확인 단계(`SendConfirm`)·배달 상태 글을 같이 쓴다.
+//   확인 단계는 연 순간의 본문을 붙든다(보인 글 = 나가는 글). 고름·결과는 worktree 별 저장소(`pr-send-store.ts`).
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { PR_COMMENTS_LEAD } from '../../../shared/diff-notes.js'
 import { PR_COMMENTS_ERROR_LABEL, PR_REVIEW_STATE_LABEL, type PrComment, type PrComments, type PrCommentsResult, type PrThread } from '../../../shared/pr-comments.js'
+import { formatPrCommentsBody, keepChosen, unresolvedThreads } from '../../../shared/pr-comments-send.js'
 import { PR_STATE_LABEL, type PrInfo } from '../../../shared/pr-status.js'
+import type { WorktreeRow } from '../../../shared/types.js'
 import type { PrCommentsApi } from '../hooks/usePrComments.js'
+import type { SearchOpenRequest } from '../hooks/useSearchOpen.js'
 import { linkAction } from '../markdown.js'
+import { cancelPrComments, prSends, sendPrComments } from '../pr-send-store.js'
+import { SendConfirm, sendResultText } from './DiffNotes.js'
 import { Codicon } from './ExplorerIcons.js'
 import { MarkdownView } from './MarkdownView.js'
 import './pr-comments.css'
+import './scm.css'
 
 const NO_KEY = (): void => undefined
 
@@ -48,11 +58,27 @@ function resultNotice(result: PrCommentsResult): string | null {
   }
 }
 
-export function PrCommentsView({ api, title }: { api: PrCommentsApi; title: string | null }): React.JSX.Element {
+/** 확인 단계를 연 순간 붙든 것 — 그 worktree·본문·실린 스레드. */
+type PrConfirm = { root: string; body: string; threads: readonly string[] }
+
+/** `worktree` = 활성 worktree 행(에이전트 pane 후보). `onOpen` = 위치 열기(App 이 검색 결과 열기와 같은 `useSearchOpen` 으로 잇는다). */
+export function PrCommentsView({ api, title, worktree, onOpen }: { api: PrCommentsApi; title: string | null; worktree: WorktreeRow | null; onOpen: (input: SearchOpenRequest) => void }): React.JSX.Element {
   const { path, state } = api
   const pr = state.kind === 'ready' && state.result.kind === 'comments' ? state.result.pr : null
   const notice = prCommentsNotice(api)
   const busy = state.kind === 'loading' || (state.kind === 'ready' && state.refreshing)
+  useSyncExternalStore(prSends.subscribe, prSends.getVersion)
+  const threads = state.kind === 'ready' && state.result.kind === 'comments' ? state.result.comments.threads : null
+  // 새로고침 결과가 올 때마다 고름을 지금 목록에 맞춘다 — 해소·사라진 스레드는 빠진다(C3ⓓ).
+  useEffect(() => {
+    if (path !== null && threads !== null) prSends.prune({ root: path, keep: new Set(unresolvedThreads(threads).map((thread) => thread.id)) })
+  }, [path, threads])
+  const [confirm, setConfirm] = useState<PrConfirm | null>(null)
+  // 확인 단계는 연 worktree 의 것 — worktree 가 바뀌면 닫는다(돌아와도 다시 열리지 않는다).
+  useEffect(() => {
+    if (confirm !== null && confirm.root !== path) setConfirm(null)
+  }, [confirm, path])
+  const target = worktree !== null && worktree.path === path ? worktree : null
   return (
     <div className="pr-view" data-pr-view="" data-pr-busy={busy ? '' : undefined}>
       <div className="explorer-section-head" data-pr-head="">
@@ -75,14 +101,71 @@ export function PrCommentsView({ api, title }: { api: PrCommentsApi; title: stri
             {notice}
           </div>
         ) : state.kind === 'ready' && state.result.kind === 'comments' ? (
-          <PrCommentsBody pr={state.result.pr} comments={state.result.comments} />
+          <PrCommentsBody root={path} pr={state.result.pr} comments={state.result.comments} onOpen={onOpen} onSend={setConfirm} />
         ) : null}
       </div>
+      {path === null ? null : <PrSendResult root={path} />}
+      {confirm !== null && confirm.root === path && target !== null ? (
+        <SendConfirm
+          worktree={target}
+          title={`코멘트 스레드 ${confirm.threads.length}개 보내기`}
+          label="PR 코멘트 보내기 확인"
+          lead={PR_COMMENTS_LEAD}
+          body={confirm.body}
+          shrink="고른 스레드를 줄이세요"
+          busy={prSends.busy(confirm.root)}
+          onSend={(paneId) => void sendPrComments({ root: confirm.root, paneId, text: confirm.body, threads: confirm.threads })}
+          onClose={() => setConfirm(null)}
+        />
+      ) : null}
     </div>
   )
 }
 
-function PrCommentsBody({ pr, comments }: { pr: PrInfo; comments: PrComments }): React.JSX.Element {
+/** 배달 상태 글 — 그 worktree 의 마지막 보내기. 다른 worktree PR 보기에는 그리지 않는다(저장소가 worktree 별). */
+function PrSendResult({ root }: { root: string }): React.JSX.Element | null {
+  const send = prSends.sendOf(root)
+  if (send === null) return null
+  return (
+    <div className={`scm-diff-notice diff-notes-result is-${send.state}`} data-pr-send-result={send.state} data-pr-send-reason={send.reason ?? undefined}>
+      <span className="diff-notes-result-text">{sendResultText({ send, delivered: `들어감 — 코멘트 스레드 ${send.threads.length}개를 보냈습니다` })}</span>
+      {send.state === 'queued' ? (
+        <button type="button" className="diff-note-btn" data-pr-send-cancel="" onClick={() => cancelPrComments(root)}>취소</button>
+      ) : send.state === 'sending' ? null : (
+        <button type="button" className="diff-note-btn" data-pr-send-dismiss="" onClick={() => prSends.dismiss(root)}>닫기</button>
+      )}
+    </div>
+  )
+}
+
+function PrCommentsBody({ root, pr, comments, onOpen, onSend }: { root: string | null; pr: PrInfo; comments: PrComments; onOpen: (input: SearchOpenRequest) => void; onSend: (confirm: PrConfirm) => void }): React.JSX.Element {
+  const unresolved = unresolvedThreads(comments.threads)
+  const chosen = root === null ? new Set<string>() : keepChosen({ chosen: prSends.chosenOf(root), threads: comments.threads })
+  const allChosen = unresolved.length > 0 && unresolved.every((thread) => chosen.has(thread.id))
+  const sending = root !== null && prSends.busy(root)
+  const tools =
+    root === null || unresolved.length === 0 ? null : (
+      <span className="pr-send-tools" data-pr-send-tools="">
+        <button type="button" className="scm-diff-open" data-pr-choose-all="" aria-pressed={allChosen} title={allChosen ? '미해소 스레드 고름을 모두 풉니다' : '미해소 스레드를 모두 고릅니다'} onClick={() => prSends.setAll({ root, ids: unresolved.map((thread) => thread.id), on: !allChosen })}>
+          미해소 전부
+        </button>
+        <button
+          type="button"
+          className="scm-diff-open"
+          data-pr-send=""
+          data-pr-send-count={chosen.size}
+          disabled={chosen.size === 0 || sending}
+          title={sending ? '보내는 중입니다' : chosen.size === 0 ? '고른 미해소 스레드가 없습니다' : '고른 미해소 스레드를 이 worktree 의 에이전트에게 보내기'}
+          onClick={() => {
+            // 연 순간의 본문을 붙든다 — 확인 단계가 열려 있는 동안 새로고침으로 코멘트가 바뀌어도 보인 글이 그대로 나간다(C5ⓒ).
+            const picked = unresolved.filter((thread) => chosen.has(thread.id))
+            onSend({ root, body: formatPrCommentsBody({ pr: pr.number, threads: picked }), threads: picked.map((thread) => thread.id) })
+          }}
+        >
+          보내기 {chosen.size}
+        </button>
+      </span>
+    )
   return (
     <div className="pr-body" data-pr-body="">
       <Section id="reviews" title="리뷰" count={comments.reviews.length} more={comments.more.reviews} url={pr.url}>
@@ -93,8 +176,16 @@ function PrCommentsBody({ pr, comments }: { pr: PrInfo; comments: PrComments }):
           </article>
         ))}
       </Section>
-      <Section id="threads" title="줄 코멘트" count={comments.threads.length} more={comments.more.threads} url={pr.url}>
-        {comments.threads.map((thread) => <ThreadView key={thread.id} thread={thread} />)}
+      <Section id="threads" title="줄 코멘트" count={comments.threads.length} more={comments.more.threads} url={pr.url} tools={tools}>
+        {comments.threads.map((thread) => (
+          <ThreadView
+            key={thread.id}
+            thread={thread}
+            picked={root === null || thread.resolved ? null : chosen.has(thread.id)}
+            onPick={() => { if (root !== null) prSends.toggle({ root, id: thread.id }) }}
+            onOpen={() => onOpen(thread.line === null ? { rel: thread.path, line: null, preview: true } : { rel: thread.path, line: thread.line, column: 1, preview: true })}
+          />
+        ))}
       </Section>
       <Section id="comments" title="일반 코멘트" count={comments.comments.length} more={comments.more.comments} url={pr.url}>
         {comments.comments.map((comment) => (
@@ -108,12 +199,13 @@ function PrCommentsBody({ pr, comments }: { pr: PrInfo; comments: PrComments }):
   )
 }
 
-function Section({ id, title, count, more, url, children }: { id: string; title: string; count: number; more: number; url: string; children: React.ReactNode }): React.JSX.Element | null {
+function Section({ id, title, count, more, url, tools = null, children }: { id: string; title: string; count: number; more: number; url: string; tools?: React.ReactNode; children: React.ReactNode }): React.JSX.Element | null {
   if (count === 0 && more === 0) return null
   return (
     <section className="pr-section" data-pr-section={id}>
       <div className="pr-section-head">
         <span className="pr-section-title">{title}</span>
+        {tools}
         <span className="scm-count" data-pr-count={count}>
           {count}
         </span>
@@ -157,7 +249,8 @@ export function threadLocation(thread: Pick<PrThread, 'path' | 'line'>): string 
   return thread.line === null ? `${thread.path} · 줄 없음` : `${thread.path}:${thread.line}`
 }
 
-function ThreadView({ thread }: { thread: PrThread }): React.JSX.Element {
+/** `picked` = 보내기 고름(미해소 스레드만 — 해소된 스레드는 null 로 고르기 칸이 없다). */
+function ThreadView({ thread, picked, onPick, onOpen }: { thread: PrThread; picked: boolean | null; onPick: () => void; onOpen: () => void }): React.JSX.Element {
   // 해소된 스레드는 기본 접힘(C6). 사용자가 직접 접거나 펼치기 전까지는 `resolved` 에서 파생 — 새로고침으로 해소↔미해소가 바뀌면 따라간다(리뷰 r2 B1).
   const [chosen, setChosen] = useState<boolean | null>(null)
   const open = chosen ?? !thread.resolved
@@ -168,21 +261,37 @@ function ThreadView({ thread }: { thread: PrThread }): React.JSX.Element {
   const file = thread.path.slice(cut)
   return (
     <article className="pr-thread" data-pr-thread={thread.id} data-pr-resolved={thread.resolved ? '' : undefined} data-pr-outdated={thread.outdated ? '' : undefined} data-pr-thread-open={open ? '' : undefined}>
-      <button type="button" className="pr-thread-head" aria-expanded={open} onClick={() => setChosen(!open)}>
-        <span className={`explorer-twistie is-collapsible${open ? '' : ' is-collapsed'}`}>
-          <Codicon name="chevron-down" />
-        </span>
-        <span className="pr-thread-path" data-pr-thread-location="" title={threadLocation(thread)}>
+      {/* 머리 누름 = 접기/펼치기(꺾쇠 단추의 누름도 여기로 올라온다). 위치·고르기 칸은 자기 일만 하고 올려 보내지 않는다(C1ⓒ·C3ⓕ). */}
+      <div className="pr-thread-head" onClick={() => setChosen(!open)}>
+        {picked === null ? null : (
+          <input type="checkbox" className="pr-thread-pick" data-pr-thread-pick="" checked={picked} aria-label={`${threadLocation(thread)} 보내기에 고르기`} onClick={(event) => event.stopPropagation()} onChange={onPick} />
+        )}
+        <button type="button" className="pr-thread-toggle" data-pr-thread-toggle="" aria-expanded={open} aria-label={open ? '스레드 접기' : '스레드 펼치기'}>
+          <span className={`explorer-twistie is-collapsible${open ? '' : ' is-collapsed'}`}>
+            <Codicon name="chevron-down" />
+          </span>
+        </button>
+        <button
+          type="button"
+          className="pr-thread-path"
+          data-pr-thread-location=""
+          title={threadLocation(thread)}
+          aria-label={`${threadLocation(thread)} 열기`}
+          onClick={(event) => {
+            event.stopPropagation()
+            onOpen()
+          }}
+        >
           <span className="pr-thread-dir">{dir}</span>
           <span className="pr-thread-tail">
             <span className="pr-thread-file">{file}</span>
             <span className="pr-thread-line" data-pr-thread-line="">{thread.line === null ? ' · 줄 없음' : `:${thread.line}`}</span>
           </span>
-        </span>
+        </button>
         {thread.resolved ? <span className="pr-badge is-resolved" data-pr-badge="resolved">해소됨</span> : null}
         {thread.outdated ? <span className="pr-badge is-outdated" data-pr-badge="outdated">outdated</span> : null}
         <span className="pr-thread-count">{thread.comments.length + thread.more}</span>
-      </button>
+      </div>
       {open ? (
         <div className="pr-thread-body">
           {thread.comments.map((comment) => (

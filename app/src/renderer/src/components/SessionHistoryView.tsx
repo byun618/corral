@@ -32,6 +32,8 @@ import './session-history.css'
 
 const PROVIDER_LABEL: Record<HistoryProvider, string> = { claude: 'Claude', codex: 'Codex' }
 const NO_REALPATHS: Readonly<Record<string, string>> = {}
+/** 성공 결과 글(재개 시작·복사)이 행·상세에 머무는 시간(r1 리뷰 E — 한 번짜리, 폴링 아님). */
+export const SUCCESS_NOTE_MS = 4000
 export const ELSEWHERE_NOTE = '다른 worktree 의 세션입니다 — 현재 worktree 의 탭으로 열립니다'
 /**
  * Codex 를 원래 폴더 없이(대체 cwd) 재개하면 Codex 가 「Working directory · resume」 를 묻고 기본이 지운 원래 폴더다 — 그대로면 훅 오류
@@ -177,13 +179,29 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
 
   // --- 세션 동작 · 결과 글 (C3·C4·C8) ---
   const [messages, setMessages] = useState<Readonly<Record<string, string>>>({})
-  const setMessage = useCallback((key: SessionKey, text: string | null) => {
-    setMessages((current) => {
-      const next = { ...current }
-      if (text === null) delete next[countKey(key)]
-      else next[countKey(key)] = text
-      return next
-    })
+  /** 성공 글(재개 시작·복사)을 지우는 한 번짜리 타이머 — 세션별. 실패 글은 다음 동작까지 남는다(r1 리뷰 E). */
+  const messageTimers = useRef(new Map<string, number>())
+  const setMessage = useCallback(({ key, text, transient = false }: { key: SessionKey; text: string | null; transient?: boolean }) => {
+    const id = countKey(key)
+    const drop = (): void => setMessages((current) => Object.fromEntries(Object.entries(current).filter(([entry]) => entry !== id)))
+    const timer = messageTimers.current.get(id)
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+      messageTimers.current.delete(id)
+    }
+    if (text === null) return drop()
+    setMessages((current) => ({ ...current, [id]: text }))
+    if (transient)
+      messageTimers.current.set(id, window.setTimeout(() => {
+        messageTimers.current.delete(id)
+        drop()
+      }, SUCCESS_NOTE_MS))
+  }, [])
+  useEffect(() => {
+    const timers = messageTimers.current
+    return () => {
+      for (const timer of timers.values()) window.clearTimeout(timer)
+    }
   }, [])
   /** 재개 진행 중(R1-2) — 세션별. 동기 표지(ref)로 같은 렌더 안의 두 번째 누름도 막는다. main 도 같은 세션의 진행 중 재개를 막는다. */
   const resumingRef = useRef(new Set<string>())
@@ -209,19 +227,19 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
             case 'started': {
               adopt({ paneId: result.paneId, tabId: result.tabId, workspaceId: result.workspaceId })
               const folderNote = key.provider === 'codex' && result.fallback ? CODEX_FOLDER_NOTE : null
-              return setMessage(key, [note === null ? '새 탭에서 재개했습니다' : `새 탭에서 재개했습니다 — ${ELSEWHERE_NOTE}`, ...(folderNote === null ? [] : [folderNote])].join(' · '))
+              return setMessage({ key, text: [note === null ? '새 탭에서 재개했습니다' : `새 탭에서 재개했습니다 — ${ELSEWHERE_NOTE}`, ...(folderNote === null ? [] : [folderNote])].join(' · '), transient: true })
             }
             case 'pending':
-              return setMessage(key, '이 세션의 재개가 이미 진행 중입니다')
+              return setMessage({ key, text: '이 세션의 재개가 이미 진행 중입니다' })
             case 'open':
               return onRevealPane(result.paneId)
             case 'rejected':
-              return setMessage(key, result.reason)
+              return setMessage({ key, text: result.reason })
             case 'error':
-              return setMessage(key, `재개하지 못했습니다 — ${result.message}`)
+              return setMessage({ key, text: `재개하지 못했습니다 — ${result.message}` })
           }
         })
-        .catch((error: unknown) => setMessage(key, `재개하지 못했습니다 — ${String(error).slice(0, 200)}`))
+        .catch((error: unknown) => setMessage({ key, text: `재개하지 못했습니다 — ${String(error).slice(0, 200)}` }))
         .finally(() => {
           resumingRef.current.delete(flight)
           setResumingKeys(new Set(resumingRef.current))
@@ -230,8 +248,8 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
     copy: ({ key, text, label }) => {
       void Promise.resolve()
         .then(() => navigator.clipboard.writeText(text))
-        .then(() => setMessage(key, `${label} 복사했습니다`))
-        .catch(() => setMessage(key, `${label} 복사하지 못했습니다`))
+        .then(() => setMessage({ key, text: `${label} 복사했습니다`, transient: true }))
+        .catch(() => setMessage({ key, text: `${label} 복사하지 못했습니다` }))
     },
     // 행 메뉴의 첫 프롬프트(전문)·재개 명령 — 상세와 같은 값. 그 세션의 상세가 이미 있으면 그것을, 없으면 그 세션만 묻는다(C8ⓔ — 요청한 세션의 값).
     copyFromDetail: ({ key, pick, label, missing }) => {
@@ -245,30 +263,31 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
         })
         .then(async (detail) => {
           const text = pick(detail)
-          if (text === null) return setMessage(key, missing)
+          if (text === null) return setMessage({ key, text: missing })
           await navigator.clipboard.writeText(text)
-          setMessage(key, `${label} 복사했습니다`)
+          setMessage({ key, text: `${label} 복사했습니다`, transient: true })
         })
-        .catch((error: unknown) => setMessage(key, `${label} 복사하지 못했습니다 — ${error instanceof Error ? error.message : String(error).slice(0, 200)}`))
+        .catch((error: unknown) => setMessage({ key, text: `${label} 복사하지 못했습니다 — ${error instanceof Error ? error.message : String(error).slice(0, 200)}` }))
     },
     reveal: (key) => {
       void Promise.resolve()
         .then(() => window.corral.sessionHistoryReveal({ provider: key.provider, id: key.id }))
-        .then((result) => setMessage(key, result.kind === 'ok' ? null : result.kind === 'rejected' ? result.reason : result.message))
-        .catch((error: unknown) => setMessage(key, String(error).slice(0, 200)))
+        .then((result) => setMessage({ key, text: result.kind === 'ok' ? null : result.kind === 'rejected' ? result.reason : result.message }))
+        .catch((error: unknown) => setMessage({ key, text: String(error).slice(0, 200) }))
     },
     openFolder: (key) => {
       void Promise.resolve()
         .then(() => window.corral.sessionHistoryOpenFolder({ provider: key.provider, id: key.id }))
-        .then((result) => setMessage(key, result.kind === 'ok' ? null : result.kind === 'rejected' ? result.reason : result.message))
-        .catch((error: unknown) => setMessage(key, String(error).slice(0, 200)))
+        .then((result) => setMessage({ key, text: result.kind === 'ok' ? null : result.kind === 'rejected' ? result.reason : result.message }))
+        .catch((error: unknown) => setMessage({ key, text: String(error).slice(0, 200) }))
     },
   }
 
   // --- 메시지 수 — 보이는 행만(C6ⓓ) ---
-  const { counts, request } = useMessageCounts()
+  const { counts, request, retryUnknown } = useMessageCounts()
   const listRef = useRef<HTMLDivElement | null>(null)
-  const [visible, setVisible] = useState<ReadonlySet<string>>(new Set())
+  /** 보이는 행 — 그 집합을 만든 옵저버의 행 목록(`rowKeys`)과 묶는다. 행 목록이 바뀌면 새 옵저버의 첫 판정 전까지 옛 집합을 쓰지 않는다(r1 리뷰 H). */
+  const [visible, setVisible] = useState<{ rowKeys: string; keys: ReadonlySet<string> }>({ rowKeys: '', keys: new Set() })
   const rowKeys = body.kind === 'rows' ? body.rows.map(countKey).join('\n') : ''
   useEffect(() => {
     const root = listRef.current
@@ -282,24 +301,25 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
           if (entry.isIntersecting) seen.add(key)
           else seen.delete(key)
         }
-        setVisible(new Set(seen))
+        setVisible({ rowKeys, keys: new Set(seen) })
       },
       { root },
     )
     for (const element of root.querySelectorAll('[data-history-row-item]')) observer.observe(element)
     return () => observer.disconnect()
   }, [rowKeys])
+  // 목록이 새로 오면 모름(오류)이던 세션을 다시 센다(r1 리뷰 F) — 아래 요청 effect 보다 먼저 돈다.
+  const listResult = api.list.kind === 'ready' ? api.list.result : null
   useEffect(() => {
-    if (body.kind !== 'rows') return
-    for (const row of body.rows) if (visible.has(countKey(row))) request(row)
-  }, [body, visible, request])
+    if (listResult !== null) retryUnknown()
+  }, [listResult, retryUnknown])
+  useEffect(() => {
+    if (body.kind !== 'rows' || visible.rowKeys !== rowKeys) return
+    for (const row of body.rows) if (visible.keys.has(countKey(row))) request(row)
+  }, [body, visible, rowKeys, request])
 
   // --- 메뉴 ---
   const [menu, setMenu] = useState<{ key: SessionKey; x: number; y: number; opener: HTMLElement | null } | null>(null)
-  const openMenu = (input: { key: SessionKey; x: number; y: number; opener: HTMLElement | null }): void => {
-    window.corral.activateWindow()
-    setMenu(input)
-  }
   const menuRow = menu === null || body.kind !== 'rows' ? undefined : body.rows.find((row) => sameRow(row, menu.key))
   const menuOpener = useRef<HTMLElement | null>(null)
   menuOpener.current = menu?.opener ?? null
@@ -307,6 +327,17 @@ export function SessionHistoryView({ api, repos, worktree, workspaceId, onReveal
     restoreFocus(menuOpener.current)
     setMenu(null)
   }, [])
+  /** ⋯ 로 연 같은 행의 메뉴를 ⋯ 로 다시 누르면 닫는다(토글 — r1 리뷰 B). 우클릭은 늘 그 자리에 연다. */
+  const openMenu = (input: { key: SessionKey; x: number; y: number; opener: HTMLElement | null; toggle: boolean }): void => {
+    if (input.toggle && menu !== null && menu.key.provider === input.key.provider && menu.key.id === input.key.id) return closeMenu()
+    window.corral.activateWindow()
+    setMenu({ key: input.key, x: input.x, y: input.y, opener: input.opener })
+  }
+  // 메뉴를 연 행이 목록에서 빠지면 메뉴를 닫는다(r1 리뷰 G) — 돌아와도 되살아나지 않는다.
+  const menuGone = menu !== null && menuRow === undefined
+  useEffect(() => {
+    if (menuGone) closeMenu()
+  }, [menuGone, closeMenu])
   const targetOf = (row: SessionHistoryRow) => worktreeTargetOf({ row, repos: scopeRepos, realpaths, activeWorktree: worktree })
   const runAction = (row: SessionHistoryRow, action: RowAction): void => {
     const key = { provider: row.provider, id: row.id }
@@ -460,7 +491,7 @@ type RowItemProps = {
   onSelect: () => void
   onResume: () => void
   onGoto: () => void
-  onMenu: (input: { x: number; y: number; opener: HTMLElement | null }) => void
+  onMenu: (input: { x: number; y: number; opener: HTMLElement | null; toggle: boolean }) => void
 }
 
 /**
@@ -489,7 +520,7 @@ function HistoryRowItem({ row, now, selected, openPaneId, count, resumeBlock, me
       onContextMenu={(event) => {
         event.preventDefault()
         const opener = event.currentTarget.querySelector<HTMLElement>('[data-history-row]')
-        onMenu({ x: event.clientX, y: event.clientY, opener })
+        onMenu({ x: event.clientX, y: event.clientY, opener, toggle: false })
       }}
     >
       <button type="button" className={`history-row${selected ? ' is-selected' : ''}`} data-history-row={key} aria-pressed={selected} onClick={onSelect}>
@@ -498,7 +529,7 @@ function HistoryRowItem({ row, now, selected, openPaneId, count, resumeBlock, me
           <span className="history-row-time">{timeLabel(row.lastActivityAt, now)}</span>
         </span>
         {row.lastTurn === null ? null : (
-          <span className="history-row-turn" data-history-row-turn={row.lastTurn.role} data-history-row-turn-exact={row.lastTurn.exact ? '' : undefined}>
+          <span className="history-row-turn" data-history-row-turn={row.lastTurn.role}>
             <span className="history-row-turn-role">{row.lastTurn.role === 'prompt' ? '사람' : '응답'}</span> {row.lastTurn.text}
           </span>
         )}
@@ -544,7 +575,7 @@ function HistoryRowItem({ row, now, selected, openPaneId, count, resumeBlock, me
           aria-expanded={menuOpen}
           onClick={(event) => {
             const rect = event.currentTarget.getBoundingClientRect()
-            onMenu({ x: rect.left, y: rect.bottom, opener: event.currentTarget })
+            onMenu({ x: rect.left, y: rect.bottom, opener: event.currentTarget, toggle: true })
           }}
         >
           <Codicon name="ellipsis" />

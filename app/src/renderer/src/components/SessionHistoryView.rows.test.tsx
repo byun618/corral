@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 // CORR-41 C2·C3·C4(화면)·C5ⓑ(글)·C6ⓐⓓⓔⓕ·C8 — 세션 기록 행: hover 단추·우클릭/⋯ 메뉴·행 재개·복사·마지막 턴·메시지 수(보이는 행만)·늦은 응답.
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,7 +17,7 @@ import type {
   SessionKey,
 } from '../../../shared/session-history.js'
 import { useSessionHistory } from '../hooks/useSessionHistory.js'
-import { CODEX_FOLDER_NOTE, ELSEWHERE_NOTE, SessionHistoryView, type CreatedRow, type HistoryRepo } from './SessionHistoryView.js'
+import { CODEX_FOLDER_NOTE, ELSEWHERE_NOTE, SUCCESS_NOTE_MS, SessionHistoryView, type CreatedRow, type HistoryRepo } from './SessionHistoryView.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -28,14 +30,14 @@ function row(input: { id: string; provider: HistoryProvider; title: string; cwd:
   return {
     provider: input.provider, id: input.id, file: `/h/.${input.provider}/${input.id}.jsonl`, title: input.title, cwd: input.cwd, cwdKey: input.cwd, cwdExists: true, branch: 'main',
     model: input.model === undefined ? 'claude-fixture-1' : input.model, firstPrompt: `${input.title} prompt`, lastPrompt: null,
-    lastTurn: input.lastTurn === undefined ? { role: 'reply', text: `${input.title} 마지막 응답`, exact: true } : input.lastTurn, stamp: input.stamp ?? `100:${input.at}`, lastActivityAt: input.at, empty: false,
+    lastTurn: input.lastTurn === undefined ? { role: 'reply', text: `${input.title} 마지막 응답` } : input.lastTurn, stamp: input.stamp ?? `100:${input.at}`, lastActivityAt: input.at, empty: false,
   }
 }
 /** alpha = Claude · /w/a(현재 worktree) · beta = Codex · 열린 pane w1:p1 · gamma = Claude · /w/b(다른 worktree), 모델 없음, 마지막 턴 「사람」. */
 const ROWS: SessionHistoryRow[] = [
   row({ id: ID.alpha, provider: 'claude', title: 'Alpha', cwd: '/w/a', at: 4 }),
   row({ id: ID.beta, provider: 'codex', title: 'Beta', cwd: '/w/a/sub', at: 3, model: 'gpt-fixture' }),
-  row({ id: ID.gamma, provider: 'claude', title: 'Gamma', cwd: '/w/b', at: 2, model: null, lastTurn: { role: 'prompt', text: 'Gamma 마지막 지시', exact: false } }),
+  row({ id: ID.gamma, provider: 'claude', title: 'Gamma', cwd: '/w/b', at: 2, model: null, lastTurn: { role: 'prompt', text: 'Gamma 마지막 지시' } }),
 ]
 const ok = (rows: SessionHistoryRow[] = ROWS): SessionHistoryListResult => ({ kind: 'ok', rows, unreadable: 0, realpaths: {} })
 function detailOf(key: SessionKey): SessionHistoryDetail {
@@ -52,7 +54,7 @@ function deferred<I, R>(list: Deferred<I, R>[], input: I): Promise<R> {
 let lists: Deferred<{ providers: HistoryProvider[] }, SessionHistoryListResult>[] = []
 let details: Deferred<SessionKey, SessionHistoryDetailResult>[] = []
 let resumes: Deferred<{ provider: HistoryProvider; id: string; workspaceId: string }, SessionHistoryResumeResult>[] = []
-let countCalls: Deferred<{ provider: HistoryProvider; id: string; stamp: string }, SessionHistoryCountResult>[] = []
+let countCalls: Deferred<{ provider: HistoryProvider; id: string }, SessionHistoryCountResult>[] = []
 let reveals: unknown[] = []
 let folders: unknown[] = []
 let copied: string[] = []
@@ -115,7 +117,7 @@ beforeEach(() => {
     sessionHistoryList: (input: { providers: HistoryProvider[] }) => deferred(lists, input),
     sessionHistoryDetail: (input: SessionKey) => deferred(details, input),
     sessionHistoryResume: (input: { provider: HistoryProvider; id: string; workspaceId: string }) => deferred(resumes, input),
-    sessionHistoryCount: (input: { provider: HistoryProvider; id: string; stamp: string }) => deferred(countCalls, input),
+    sessionHistoryCount: (input: { provider: HistoryProvider; id: string }) => deferred(countCalls, input),
     sessionHistoryReveal: (input: unknown): Promise<SessionHistoryRevealResult> => { reveals.push(input); return Promise.resolve({ kind: 'ok' }) },
     sessionHistoryOpenFolder: (input: unknown): Promise<SessionHistoryRevealResult> => { folders.push(input); return Promise.resolve({ kind: 'rejected', reason: '작업 폴더가 사라졌습니다' }) },
   })
@@ -425,19 +427,54 @@ describe('C6ⓓⓔⓕ 메시지 수 — 보이는 행만·캐시·모르면 0 �
     expect(countCalls.map((call) => `claude:${call.input.id}`)).toEqual([...first, ...[7, 8, 9, 10, 11].map(keyOf)])
     expect(new Set(countCalls.map((call) => call.input.id)).size).toBe(countCalls.length)
   })
-  it('ⓕ 응답 전 「메시지 …」·못 셈 「메시지 ?」 — 0 을 그리지 않는다 ⓔ 같은 stamp 는 새로고침 뒤에도 다시 묻지 않고, 바뀐 stamp 만 다시 묻는다', async () => {
+  it('ⓕ 응답 전 「메시지 …」·못 셈 「메시지 ?」 — 0 을 그리지 않는다 ⓔ 센 값은 새로고침 뒤 다시 묻지 않고, 바뀐 stamp·모름(오류)만 다시 묻는다', async () => {
     await shown()
     await showRows([keyA, keyG])
     const text = (key: string): string => need(`[data-history-row-item="${key}"] [data-history-row-count]`).textContent ?? ''
     expect([text(keyA), text(keyG), text(keyB)]).toEqual(['메시지 …', '메시지 …', '메시지 …'])
     await settle(countCalls.find((call) => call.input.id === ID.alpha), { kind: 'ok', count: 3, stamp: '100:4' })
-    await settle(countCalls.find((call) => call.input.id === ID.gamma), { kind: 'stale' })
+    await settle(countCalls.find((call) => call.input.id === ID.gamma), { kind: 'error', message: 'EMFILE' })
     expect([text(keyA), text(keyG)]).toEqual(['메시지 3개', '메시지 ?'])
+    expect(need(`[data-history-row-item="${keyG}"] [data-history-row-count]`).getAttribute('title')).toBe('메시지 수를 세지 못했습니다 — 새로고침하면 다시 셉니다')
     await click(q('[data-history-refresh]'))
-    await settle(lists.at(-1), ok(ROWS.map((entry) => (entry.id === ID.gamma ? { ...entry, stamp: '200:9' } : entry))))
+    await settle(lists.at(-1), ok(ROWS.map((entry) => (entry.id === ID.beta ? { ...entry, stamp: '200:9' } : entry))))
     await showRows([keyA, keyG])
-    expect(countCalls.map((call) => [call.input.id, call.input.stamp])).toEqual([[ID.alpha, '100:4'], [ID.gamma, '100:2'], [ID.gamma, '200:9']])
+    expect(countCalls.map((call) => call.input.id)).toEqual([ID.alpha, ID.gamma, ID.gamma])
+    expect(countCalls.map((call) => call.input)).toEqual([{ provider: 'claude', id: ID.alpha }, { provider: 'claude', id: ID.gamma }, { provider: 'claude', id: ID.gamma }])
     expect(text(keyA)).toBe('메시지 3개')
+  })
+  it('ⓖ (r1 F) 일시 오류 뒤 새로고침 — 파일이 그대로(같은 stamp)여도 다시 세어 그린다', async () => {
+    await shown()
+    await showRows([keyG])
+    await settle(countCalls[0], { kind: 'error', message: 'EMFILE' })
+    await click(q('[data-history-refresh]'))
+    await settle(lists.at(-1), ok())
+    expect(countCalls).toHaveLength(2)
+    await settle(countCalls[1], { kind: 'ok', count: 5, stamp: '100:2' })
+    expect(need(`[data-history-row-item="${keyG}"] [data-history-row-count]`).textContent).toBe('메시지 5개')
+  })
+  it('(r1 J) 진행 중 세션 — 스캔 뒤 자란 파일의 응답(행 stamp 보다 새 정체)은 새로고침 없이 그린다 · 행보다 옛 정체면 그리지 않는다', async () => {
+    await shown()
+    await showRows([keyA, keyG])
+    await settle(countCalls.find((call) => call.input.id === ID.alpha), { kind: 'ok', count: 9, stamp: '150:7' })
+    await settle(countCalls.find((call) => call.input.id === ID.gamma), { kind: 'ok', count: 4, stamp: '90:1' })
+    expect(need(`[data-history-row-item="${keyA}"] [data-history-row-count]`).textContent).toBe('메시지 9개')
+    expect(need(`[data-history-row-item="${keyG}"] [data-history-row-count]`).textContent).toBe('메시지 ?')
+    // 새로고침으로 행 stamp 가 그 정체에 닿았으면 다시 묻지 않는다(이미 그 값을 셌다)
+    await click(q('[data-history-refresh]'))
+    await settle(lists.at(-1), ok(ROWS.map((entry) => (entry.id === ID.alpha ? { ...entry, stamp: '150:7' } : entry))))
+    expect(countCalls.filter((call) => call.input.id === ID.alpha)).toHaveLength(1)
+    expect(need(`[data-history-row-item="${keyA}"] [data-history-row-count]`).textContent).toBe('메시지 9개')
+  })
+  it('(r1 H) 행 목록이 바뀌면 새 옵저버가 판정하기 전까지 옛 보이는 집합으로 세지 않는다', async () => {
+    await shown()
+    await showRows([keyG])
+    expect(countCalls.map((call) => call.input.id)).toEqual([ID.gamma])
+    await click(q('[data-history-refresh]'))
+    await settle(lists.at(-1), ok(ROWS.filter((entry) => entry.id !== ID.alpha).map((entry) => (entry.id === ID.gamma ? { ...entry, stamp: '500:9' } : entry))))
+    expect(countCalls).toHaveLength(1)
+    await showRows([keyG])
+    expect(countCalls.map((call) => call.input.id)).toEqual([ID.gamma, ID.gamma])
   })
 })
 
@@ -447,7 +484,7 @@ describe('C8 비동기 상태', () => {
     await showRows([keyA])
     await click(q('[data-history-refresh]'))
     await settle(lists.at(-1), ok(ROWS.map((entry) => (entry.id === ID.alpha ? { ...entry, stamp: '300:4' } : entry))))
-    expect(countCalls.map((call) => call.input.stamp)).toEqual(['100:4', '300:4'])
+    expect(countCalls.map((call) => call.input.id)).toEqual([ID.alpha, ID.alpha])
     await settle(countCalls[1], { kind: 'ok', count: 9, stamp: '300:4' })
     await settle(countCalls[0], { kind: 'ok', count: 2, stamp: '100:4' })
     expect(need(`[data-history-row-item="${keyA}"] [data-history-row-count]`).textContent).toBe('메시지 9개')
@@ -510,5 +547,89 @@ describe('C8 비동기 상태', () => {
     await settle(details[0], { kind: 'ok', detail: detailOf({ provider: 'claude', id: ID.gamma }) })
     expect(copied).toEqual([`전문 첫 프롬프트 ${ID.gamma}\n둘째 줄`])
     expect(q(`[data-history-row-item="${keyG}"] [data-history-row-message]`)?.textContent).toBe('첫 프롬프트를 복사했습니다')
+  })
+})
+
+describe('r1 수정 — ⋯ 토글(B) · 성공 글 지움(E) · 빠진 행의 메뉴(G) · 숨은 단추가 행 폭을 안 먹는다(A)', () => {
+  it('B ⋯ 를 다시 누르면 메뉴가 닫힌다 · 다른 행 ⋯ 는 그 행 메뉴로 바꾼다', async () => {
+    await shown()
+    await hover(item(keyA), true)
+    const more = need(`[data-history-row-item="${keyA}"] [data-history-row-more]`)
+    await click(more)
+    expect(q('[data-history-row-menu]')?.dataset['historyRowMenu']).toBe(keyA)
+    await click(more)
+    expect(q('[data-history-row-menu]')).toBeNull()
+    await click(more)
+    await hover(item(keyG), true)
+    await click(q(`[data-history-row-item="${keyG}"] [data-history-row-more]`))
+    expect(q('[data-history-row-menu]')?.dataset['historyRowMenu']).toBe(keyG)
+  })
+  it('E 성공 글(복사·재개 시작)은 SUCCESS_NOTE_MS 뒤 지워지고, 실패 글은 남는다', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await shown()
+      const message = (key: string): string | null => q(`[data-history-row-item="${key}"] [data-history-row-message]`)?.textContent ?? null
+      await rightClick(item(keyG), { x: 1, y: 1 })
+      await menuPick('copy-id')
+      await hover(item(keyA), true)
+      await click(q(`[data-history-row-item="${keyA}"] [data-history-row-resume]`))
+      await settle(resumes[0], { kind: 'started', paneId: 'w1:p5', tabId: 'w1:t5', workspaceId: 'w1', fallback: false })
+      clipboardFails = true
+      await rightClick(item(keyB), { x: 1, y: 1 })
+      await menuPick('copy-id')
+      expect([message(keyG), message(keyA), message(keyB)]).toEqual(['세션 ID 를 복사했습니다', '새 탭에서 재개했습니다', '세션 ID 를 복사하지 못했습니다'])
+      await act(async () => { vi.advanceTimersByTime(SUCCESS_NOTE_MS - 1) })
+      expect(message(keyG)).toBe('세션 ID 를 복사했습니다')
+      await act(async () => { vi.advanceTimersByTime(1) })
+      expect([message(keyG), message(keyA), message(keyB)]).toEqual([null, null, '세션 ID 를 복사하지 못했습니다'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('E 성공 글 뒤 같은 세션 실패 글 — 앞 성공 글의 타이머가 실패 글을 지우지 않는다', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await shown()
+      await rightClick(item(keyG), { x: 1, y: 1 })
+      await menuPick('copy-id')
+      clipboardFails = true
+      await rightClick(item(keyG), { x: 1, y: 1 })
+      await menuPick('copy-path')
+      await act(async () => { vi.advanceTimersByTime(SUCCESS_NOTE_MS * 2) })
+      expect(q(`[data-history-row-item="${keyG}"] [data-history-row-message]`)?.textContent).toBe('기록 경로를 복사하지 못했습니다')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('G 메뉴를 연 행이 검색으로 빠지면 메뉴가 닫히고, 다시 보여도 되살아나지 않는다', async () => {
+    await shown()
+    await rightClick(item(keyA), { x: 5, y: 5 })
+    expect(q('[data-history-row-menu]')).not.toBeNull()
+    const input = need('[data-history-search]')
+    if (!(input instanceof HTMLInputElement)) throw new Error('검색')
+    const typeQuery = async (value: string): Promise<void> => {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await Promise.resolve()
+      })
+    }
+    await typeQuery('Gamma')
+    expect(q('[data-history-row-menu]')).toBeNull()
+    await typeQuery('')
+    expect(q(`[data-history-row-item="${keyA}"]`)).not.toBeNull()
+    expect(q('[data-history-row-menu]')).toBeNull()
+  })
+  it('A 동작 단추는 행 위에 떠 있다 — 숨김·보임이 행 칸 배치를 바꾸지 않는다(CSS 규칙 대조, 실제 측정은 C7ⓖ)', () => {
+    const css = readFileSync(path.join(import.meta.dirname, 'session-history.css'), 'utf8')
+    const rule = (selector: string): string => {
+      const match = new RegExp(`(^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\{([^}]*)\\}`).exec(css)
+      return match?.[2] ?? ''
+    }
+    expect(rule('.history-row-item')).toContain('position: relative')
+    expect(rule('.history-row-actions')).toContain('position: absolute')
+    expect(rule('.history-row-actions')).not.toMatch(/padding|margin/)
+    expect(css).not.toMatch(/\.history-row-item\s*\{[^}]*grid-template-columns/)
+    expect(rule('.history-row > .history-row-line:first-child')).toContain('padding-right')
   })
 })

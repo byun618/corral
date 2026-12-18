@@ -41,10 +41,10 @@ export type SessionHistoryRow = {
 export const PREVIEW_MAX = 300
 
 /**
- * 행의 마지막 턴(CORR-41 C5). `exact` = 목록 스캔의 뒤 창만으로 상세의 마지막 턴과 같은 값을 읽었다.
- * 거짓이면 뒤 창으로 마지막 턴을 정할 수 없어 마지막 사람 프롬프트로 물러선 값이다(역할은 늘 「사람」).
+ * 행의 마지막 턴(CORR-41 C5) — 목록 스캔의 뒤 창만으로 상세의 마지막 턴과 같은 값을 정할 수 있을 때만 싣는다.
+ * 정할 수 없으면 행에 싣지 않는다(null — 다른 프롬프트로 물러서 지어내지 않는다, 01-criteria r1 보강 B3).
  */
-export type RowTurn = { role: 'prompt' | 'reply'; text: string; exact: boolean }
+export type RowTurn = { role: 'prompt' | 'reply'; text: string }
 
 /** 행 미리보기 글 — 공백(개행 포함)을 한 칸으로 접고 `PREVIEW_MAX` 자. 행의 마지막 턴과 상세 마지막 턴을 같은 눈으로 견주는 함수다. */
 export function turnLine(text: string): string {
@@ -107,16 +107,22 @@ export type SessionHistoryRevealResult = { kind: 'ok' } | { kind: 'rejected'; re
 export const FOLDER_UNKNOWN = '이 세션의 작업 폴더를 모릅니다'
 export const FOLDER_MISSING = '작업 폴더가 사라졌습니다'
 
-/** 메시지 수(CORR-41 C6) — 그 행의 `stamp` 를 같이 보낸다. 지금 파일이 그 stamp 가 아니면 세지 않고 `stale`(새로고침 뒤 다시 센다). */
-export type SessionHistoryCountInput = SessionKey & { stamp: string }
-export type SessionHistoryCountResult = { kind: 'ok'; count: number; stamp: string } | { kind: 'stale' } | { kind: 'error'; message: string }
+/**
+ * 메시지 수(CORR-41 C6) — 키만 보낸다. main 은 **지금** 파일을 세어 그 정체(`stamp`)와 함께 돌려준다 — 행 stamp 뒤 기록이 자란 진행 중 세션이면
+ * 응답 stamp 가 행보다 새 것이다(01-criteria r1 보강 B4). 같은 stamp 를 이미 셌으면 읽지 않는다.
+ */
+export type SessionHistoryCountInput = SessionKey
+export type SessionHistoryCountResult = { kind: 'ok'; count: number; stamp: string } | { kind: 'error'; message: string }
 
-/** 메시지 수 IPC 입력 — 키 + stamp. 그 밖의 칸(경로 등)은 읽지 않는다. */
-export function readCountInput(input: unknown): SessionHistoryCountInput | null {
-  const key = readSessionKey(input)
-  if (key === null || typeof input !== 'object' || input === null) return null
-  const stamp: unknown = Reflect.get(input, 'stamp')
-  return typeof stamp === 'string' && stamp.length > 0 ? { ...key, stamp } : null
+/** stamp(`<size>:<mtimeMs>`) `a` 가 `b` 와 같거나 그 뒤(같은 파일이 자란 것)인가 — 둘 다 줄지 않았을 때만 참. 모양이 틀리면 거짓. */
+export function stampAtLeast({ a, b }: { a: string; b: string }): boolean {
+  const parse = (stamp: string): [number, number] | null => {
+    const [size, mtime] = stamp.split(':').map(Number)
+    return size === undefined || mtime === undefined || !Number.isFinite(size) || !Number.isFinite(mtime) ? null : [size, mtime]
+  }
+  const left = parse(a)
+  const right = parse(b)
+  return left !== null && right !== null && left[0] >= right[0] && left[1] >= right[1]
 }
 
 /** 최근 턴 개수(C6 — 워커 재량): 사람·응답 말풍선 6 개 ≈ 최근 3 왕복. */

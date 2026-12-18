@@ -18,14 +18,17 @@
 .history-hide-empty { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--fg-muted); font-size: 11.5px; cursor: pointer; white-space: nowrap; }
 .history-list { padding: 2px 0; }
 /* 행 = 선택 단추 + 동작 단추(형제 — 중첩 대화형 요소 없음, CORR-41). 동작 단추는 hover·행 안 포커스 때만 그린다(줄지 않는 칸). */
-.history-row-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+/* 동작 단추는 행 오른쪽 위에 떠 있다(position:absolute) — 숨김·보임이 행 폭·높이를 바꾸지 않는다(r1 리뷰 A). 제목 줄만 그 자리를 늘 비워 둬
+   시각이 단추 밑에 깔리지도, hover 로 움직이지도 않는다. */
+.history-row-item { position: relative; }
 .history-row-item:hover, .history-row-item.is-hot { background: var(--bg-row-hover); }
 .history-row-item.is-selected { background: var(--bg-selected); }
 .history-row {
   display: flex; flex-direction: column; gap: 1px; width: 100%; min-width: 0; padding: 4px 12px; border: none; background: none;
   color: var(--fg); font: inherit; text-align: left; cursor: pointer;
 }
-.history-row-actions { display: flex; gap: 2px; padding: 3px 6px 0 0; }
+.history-row-actions { position: absolute; top: 2px; right: 6px; display: flex; gap: 2px; }
+.history-row > .history-row-line:first-child { box-sizing: border-box; padding-right: 38px; }
 .history-row-actions[hidden] { display: none; }
 .history-row-act {
   display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0; border: none; border-radius: 4px;
@@ -33,7 +36,7 @@
 }
 .history-row-act:hover:not(:disabled) { background: var(--bg-chip); color: var(--fg); }
 .history-row-act:disabled { opacity: 0.4; cursor: default; }
-.history-row-message { grid-column: 1 / -1; padding: 0 12px 4px; }
+.history-row-message { padding: 0 12px 4px; }
 /* 마지막 턴 — 최대 2줄, 넘치면 말줄임(CORR-41 C5ⓑ). */
 .history-row-turn {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;

@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { FOLDER_MISSING, FOLDER_UNKNOWN, turnLine, type SessionHistoryListResult, type SessionHistoryRow } from '../shared/session-history.js'
-import { SCAN_HEAD_BYTES, SCAN_TAIL_BYTES, SessionHistory, openSessionFolder } from './session-history.js'
+import { SCAN_HEAD_BYTES, SCAN_TAIL_BYTES, SessionHistory, openSessionFolder, registerSessionRowIpc } from './session-history.js'
 
 let base = ''
 let claudeDir = ''
@@ -170,7 +170,7 @@ describe('C5ⓐ 행 마지막 턴 = 같은 기록 상세 recent 마지막 항목
         for (const [provider, id] of [['claude', claudeId], ['codex', codexId]] as const) {
           const row = rowOf(result, id)
           const last = await detailLast({ history, provider, id })
-          expect(row.lastTurn).toEqual({ role: scene.role, text: last?.text, exact: true })
+          expect(row.lastTurn).toEqual({ role: scene.role, text: last?.text })
           expect(last?.role).toBe(scene.role)
         }
         if (padded) expect(fs.statSync(claudeFile(claudeId)).size).toBeGreaterThan(SCAN_HEAD_BYTES + SCAN_TAIL_BYTES)
@@ -185,23 +185,23 @@ describe('C5ⓐ 행 마지막 턴 = 같은 기록 상세 recent 마지막 항목
     expect(row.lastTurn?.text).toBe((await detailLast({ history, provider: 'claude', id }))?.text)
   })
 
-  it('마지막 레코드가 뒤 창(64KB)보다 크면 지어내지 않는다 — 마지막 사람 프롬프트로 물러서고(역할 「사람」, exact 거짓) 상세 마지막 턴과 다를 수 있다', async () => {
+  it('마지막 레코드가 뒤 창(64KB)보다 크면 지어내지 않는다 — 앞 창의 프롬프트로 물러서지 않고 비운다(r1 보강 B3)', async () => {
     const id = uuid(4)
     put(claudeFile(id), new ClaudeLog(id, work).prompt('앞 지시').pad(PAD).reply({ text: `큰 응답 ${'y'.repeat(SCAN_TAIL_BYTES + 1000)}` }).text())
     const history = newHistory()
     const row = rowOf(await history.list({ providers: ['claude'] }), id)
-    expect(row.lastTurn).toEqual({ role: 'prompt', text: '앞 지시', exact: false })
+    expect(row.lastTurn).toBeNull()
     expect((await detailLast({ history, provider: 'claude', id }))?.role).toBe('reply')
   })
 
-  it('같은 message.id 조각이 뒤 창 시작에 걸친 응답(창의 첫 말풍선) — 앞 조각을 놓쳤을 수 있어 exact 거짓으로 물러선다', async () => {
+  it('같은 message.id 조각이 뒤 창 시작에 걸친 응답(창의 첫 말풍선) — 앞 조각을 놓쳤을 수 있어 비운다', async () => {
     const id = uuid(5)
     const log = new ClaudeLog(id, work).prompt('앞 지시').reply({ text: `앞 조각 ${'a'.repeat(SCAN_TAIL_BYTES)}`, messageId: 'same' }).reply({ text: '뒤 조각', messageId: 'same' })
     log.records.splice(2, 0, { type: 'attachment', sessionId: id, uuid: 'pad', parentUuid: null, attachment: 'x'.repeat(PAD) })
     put(claudeFile(id), log.text())
     const history = newHistory()
     const row = rowOf(await history.list({ providers: ['claude'] }), id)
-    expect(row.lastTurn).toEqual({ role: 'prompt', text: '앞 지시', exact: false })
+    expect(row.lastTurn).toBeNull()
   })
 
   it('말풍선이 없는 기록 — null', async () => {
@@ -228,12 +228,11 @@ describe('C6ⓑ 메시지 수 = 상세 messageCount (같은 함수·같은 값)'
     const result = await history.list({ providers: ['claude', 'codex'] })
     for (const [provider, id] of [['claude', claudeId], ['codex', codexId]] as const) {
       const row = rowOf(result, id)
-      const counted = await history.count({ provider, id, stamp: row.stamp })
+      const counted = await history.count({ provider, id })
       const detail = await newHistoryDetail({ provider, id })
       expect(counted).toEqual({ kind: 'ok', count: detail, stamp: row.stamp })
     }
     // 손으로 센 값 — Claude: a·b·c·d·e(조각 둘 = 하나) = 5 · Codex: a·b·c·d = 4
-    expect([(await history.count({ provider: 'claude', id: claudeId, stamp: rowOf(result, claudeId).stamp })).kind === 'ok']).toEqual([true])
     expect(await newHistoryDetail({ provider: 'claude', id: claudeId })).toBe(5)
     expect(await newHistoryDetail({ provider: 'codex', id: codexId })).toBe(4)
   })
@@ -261,32 +260,32 @@ describe('C6ⓒ 목록 비용 불변 — 스캔 읽기 바이트는 파일당 �
 })
 
 describe('C6ⓔ 캐시 — 같은 크기·mtime 은 다시 읽지 않는다, 바뀐 파일은 다시 센다', () => {
-  it('두 번째 count·새로고침 뒤 count 는 읽기 0 · stamp 가 다르면 stale(읽지 않음) · 바뀐 파일은 새 stamp 로 다시 센다 · 상세가 채운 값도 쓴다', async () => {
+  it('두 번째 count·새로고침 뒤 count 는 읽기 0 · 상세가 채운 값도 쓴다 · 스캔 뒤 자란 파일은 새로고침 없이 지금 값을 새 정체로 준다(B4 ⓕ)', async () => {
     const { claudeId, codexId } = seedCounts()
     const history = newHistory()
     let result = await history.list({ providers: ['claude', 'codex'] })
     const stamp = rowOf(result, claudeId).stamp
     expect(stamp).toBe(`${fs.statSync(claudeFile(claudeId)).size}:${fs.statSync(claudeFile(claudeId)).mtimeMs}`)
-    await history.count({ provider: 'claude', id: claudeId, stamp })
+    await history.count({ provider: 'claude', id: claudeId })
     const first = { ...history.stats }
     expect(first.countFiles).toBe(1)
     expect(first.countBytes).toBe(fs.statSync(claudeFile(claudeId)).size)
-    await history.count({ provider: 'claude', id: claudeId, stamp })
+    await history.count({ provider: 'claude', id: claudeId })
     result = await history.list({ providers: ['claude', 'codex'] })
-    expect(await history.count({ provider: 'claude', id: claudeId, stamp: rowOf(result, claudeId).stamp })).toMatchObject({ kind: 'ok', count: 5 })
+    expect(await history.count({ provider: 'claude', id: claudeId })).toEqual({ kind: 'ok', count: 5, stamp })
     expect([history.stats.countFiles, history.stats.countBytes]).toEqual([first.countFiles, first.countBytes])
     // 상세가 채운 값 — Codex 상세를 연 뒤 count 는 읽지 않는다
     await history.detail({ provider: 'codex', id: codexId }, context())
-    expect(await history.count({ provider: 'codex', id: codexId, stamp: rowOf(result, codexId).stamp })).toMatchObject({ kind: 'ok', count: 4 })
+    expect(await history.count({ provider: 'codex', id: codexId })).toMatchObject({ kind: 'ok', count: 4, stamp: rowOf(result, codexId).stamp })
     expect(history.stats.countFiles).toBe(first.countFiles)
-    // 파일이 바뀜 — 옛 stamp 는 stale(읽지 않음), 새로고침 뒤 새 stamp 로 다시 센다
+    // 파일이 바뀜(r1 보강 B4 ⓕ) — 새로고침 없이 지금 파일을 세어 새 정체와 함께 준다. 값 = 그 시점 상세 messageCount. 같은 정체는 다시 읽지 않는다
     fs.appendFileSync(claudeFile(claudeId), JSON.stringify({ type: 'user', sessionId: claudeId, uuid: 'late', parentUuid: 'x', timestamp: at(99), message: { role: 'user', content: '늦은 지시' } }) + '\n')
-    expect(await history.count({ provider: 'claude', id: claudeId, stamp })).toEqual({ kind: 'stale' })
-    expect(history.stats.countFiles).toBe(first.countFiles)
-    result = await history.list({ providers: ['claude', 'codex'] })
-    const fresh = rowOf(result, claudeId).stamp
-    expect(fresh).not.toBe(stamp)
-    expect(await history.count({ provider: 'claude', id: claudeId, stamp: fresh })).toEqual({ kind: 'ok', count: 6, stamp: fresh })
+    const grown = `${fs.statSync(claudeFile(claudeId)).size}:${fs.statSync(claudeFile(claudeId)).mtimeMs}`
+    expect(grown).not.toBe(stamp)
+    expect(await history.count({ provider: 'claude', id: claudeId })).toEqual({ kind: 'ok', count: 6, stamp: grown })
+    expect(history.stats.countFiles).toBe(first.countFiles + 1)
+    expect(await newHistoryDetail({ provider: 'claude', id: claudeId })).toBe(6)
+    await history.count({ provider: 'claude', id: claudeId })
     expect(history.stats.countFiles).toBe(first.countFiles + 1)
   })
   it('같은 파일·stamp 의 동시 요청은 한 번 읽는다 · 동시에 끝까지 읽는 파일 수 ≤ 2', async () => {
@@ -306,7 +305,8 @@ describe('C6ⓔ 캐시 — 같은 크기·mtime 은 다시 읽지 않는다, 바
     }
     Reflect.set(fs, 'createReadStream', spy)
     try {
-      const calls = ids.flatMap((id) => [history.count({ provider: 'claude', id, stamp: rowOf(result, id).stamp }), history.count({ provider: 'claude', id, stamp: rowOf(result, id).stamp })])
+      expect(rowsOf(result)).toHaveLength(ids.length)
+      const calls = ids.flatMap((id) => [history.count({ provider: 'claude', id }), history.count({ provider: 'claude', id })])
       const answers = await Promise.all(calls)
       expect(answers.every((answer) => answer.kind === 'ok' && answer.count === 2)).toBe(true)
     } finally {
@@ -319,12 +319,12 @@ describe('C6ⓔ 캐시 — 같은 크기·mtime 은 다시 읽지 않는다, 바
     const { claudeId } = seedCounts()
     const history = newHistory()
     const result = await history.list({ providers: ['claude'] })
-    const stamp = rowOf(result, claudeId).stamp
-    expect(await history.count({ provider: 'claude', id: claudeId })).toEqual({ kind: 'error', message: '잘못된 세션 식별자' })
-    expect(await history.count({ provider: 'claude', id: '../x', stamp })).toEqual({ kind: 'error', message: '잘못된 세션 식별자' })
-    expect(await history.count({ provider: 'claude', id: uuid(999), stamp })).toEqual({ kind: 'error', message: '목록에 없는 세션입니다 — 새로고침하세요' })
+    expect(rowOf(result, claudeId).stamp.length).toBeGreaterThan(0)
+    expect(await history.count({ provider: 'grok', id: claudeId })).toEqual({ kind: 'error', message: '잘못된 세션 식별자' })
+    expect(await history.count({ provider: 'claude', id: '../x' })).toEqual({ kind: 'error', message: '잘못된 세션 식별자' })
+    expect(await history.count({ provider: 'claude', id: uuid(999) })).toEqual({ kind: 'error', message: '목록에 없는 세션입니다 — 새로고침하세요' })
     fs.rmSync(claudeFile(claudeId))
-    expect(await history.count({ provider: 'claude', id: claudeId, stamp })).toEqual({ kind: 'error', message: '기록 파일이 사라졌습니다' })
+    expect(await history.count({ provider: 'claude', id: claudeId })).toEqual({ kind: 'error', message: '기록 파일이 사라졌습니다' })
     expect(history.stats.countFiles).toBe(0)
   })
 })
@@ -379,10 +379,39 @@ describe('C4ⓔ 읽기 전용 — 메시지 수·작업 폴더 열기·마지막
     const history = newHistory()
     const result = await history.list({ providers: ['claude', 'codex'] })
     for (const [provider, id] of [['claude', claudeId], ['codex', codexId]] as const) {
-      await history.count({ provider, id, stamp: rowOf(result, id).stamp })
+      expect(rowOf(result, id).id).toBe(id)
+      await history.count({ provider, id })
       await openSessionFolder({ provider, id }, { history, open: async () => '' })
     }
     await history.list({ providers: ['claude', 'codex'] })
     expect({ claude: snapshot(claudeDir), codex: snapshot(codexDir) }).toEqual(before)
+  })
+})
+
+describe('C4ⓒ·B2 새 IPC 두 개 — 다른 창 발신은 거절한다', () => {
+  it('fromOurWindow 거짓이면 작업 폴더 열기 rejected·메시지 수 error, 여는 함수·읽기 0 · 참이면 처리', async () => {
+    const { claudeId } = seedCounts()
+    const history = newHistory()
+    await history.list({ providers: ['claude'] })
+    const handlers = new Map<string, (event: string, payload: unknown) => Promise<unknown>>()
+    const opened: string[] = []
+    registerSessionRowIpc<string>({ ipc: { handle: (channel, listener) => { handlers.set(channel, listener) } }, fromOurWindow: (event) => event === 'ours', history, openPath: async (dir) => { opened.push(dir); return '' } })
+    expect([...handlers.keys()].sort()).toEqual(['corral:sessionHistoryCount', 'corral:sessionHistoryOpenFolder'])
+    const call = (channel: string, event: string): Promise<unknown> => {
+      const handler = handlers.get(channel)
+      if (handler === undefined) throw new Error(channel)
+      return handler(event, { provider: 'claude', id: claudeId })
+    }
+    expect(await call('corral:sessionHistoryOpenFolder', 'other')).toEqual({ kind: 'rejected', reason: '허용되지 않은 발신자' })
+    expect(await call('corral:sessionHistoryCount', 'other')).toEqual({ kind: 'error', message: '허용되지 않은 발신자' })
+    expect([opened, history.stats.countFiles]).toEqual([[], 0])
+    expect(await call('corral:sessionHistoryOpenFolder', 'ours')).toEqual({ kind: 'ok' })
+    expect(await call('corral:sessionHistoryCount', 'ours')).toMatchObject({ kind: 'ok', count: 5 })
+    expect([opened, history.stats.countFiles]).toEqual([[work], 1])
+  })
+  it('main/index.ts 가 그 등록 함수를 우리 창 판정(fromOurWindow)과 함께 부른다(소스 대조)', () => {
+    const source = fs.readFileSync(path.join(import.meta.dirname, 'index.ts'), 'utf8')
+    expect(source).toMatch(/registerSessionRowIpc\(\{ ipc: \{ handle: \(channel, listener\) => ipcMain\.handle\(channel, listener\) \}, fromOurWindow, history: sessionHistory, openPath: \(dir\) => shell\.openPath\(dir\) \}\)/)
+    expect(source).not.toMatch(/ipcMain\.handle\('corral:sessionHistory(OpenFolder|Count)'/)
   })
 })

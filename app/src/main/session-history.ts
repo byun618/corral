@@ -32,7 +32,6 @@ import {
   openPaneOf,
   FOLDER_MISSING,
   FOLDER_UNKNOWN,
-  readCountInput,
   readSessionKey,
   resumeArgv,
   resumeCommandText,
@@ -137,9 +136,10 @@ const stampOf = (stat: { size: number; mtimeMs: number }): string => `${stat.siz
  *   · 사람 발화는 한 줄이라 창 안에 있으면 온전하다
  *   · 응답은 같은 `message.id` 조각을 이어 붙인다 — 창 안에서 그 응답 앞에 다른 말풍선이 하나라도 있으면 그 말풍선이 응답을 닫았으므로
  *     (조립기는 사람·도구·질문·표지·다른 응답에서 열린 응답을 닫는다) 응답 전체가 창 안이다. 창의 첫 말풍선인 응답은 앞 조각을 놓쳤을 수 있다
- * 정할 수 없으면(위 경우·창 안에 말풍선 없음·마지막 레코드가 창보다 큼) 지어내지 않고 마지막 사람 프롬프트로 물러선다(`exact: false`) — 그것도 없으면 null.
+ * 정할 수 없으면(위 경우·창 안에 말풍선 없음·마지막 레코드가 창보다 큼) null — 앞 창의 프롬프트로 물러서면 전체 기록의 마지막 프롬프트라는
+ * 보장이 없어(r1 리뷰 D) 지어내지 않는다.
  */
-export function lastTurnOf(input: { provider: HistoryProvider; sessionId: string | null; windows: Windows; lastPrompt: string | null }): RowTurn | null {
+export function lastTurnOf(input: { provider: HistoryProvider; sessionId: string | null; windows: Windows }): RowTurn | null {
   const { windows } = input
   const builder = new ChatBuilder({ agent: input.provider, sessionId: input.sessionId })
   let offset = 0
@@ -152,11 +152,10 @@ export function lastTurnOf(input: { provider: HistoryProvider; sessionId: string
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i]
     if (item === undefined || (item.kind !== 'prompt' && item.kind !== 'reply')) continue
-    if (!windows.tailPartial || item.kind === 'prompt' || i > 0) return { role: item.kind, text: turnLine(item.text), exact: true }
+    if (!windows.tailPartial || item.kind === 'prompt' || i > 0) return { role: item.kind, text: turnLine(item.text) }
     break
   }
-  if (!windows.tailPartial) return null
-  return input.lastPrompt === null ? null : { role: 'prompt', text: turnLine(input.lastPrompt), exact: false }
+  return null
 }
 
 /** 레코드 목록에서 뒤에서 처음 만나는 값. */
@@ -216,7 +215,7 @@ export function parseClaudeSession(input: { id: string; file: string; windows: W
       model: claudeModel(tail) ?? claudeModel(head),
       firstPrompt: preview(first),
       lastPrompt: last === null ? null : last.slice(0, PREVIEW_MAX),
-      lastTurn: lastTurnOf({ provider: 'claude', sessionId: input.id, windows: input.windows, lastPrompt: last }),
+      lastTurn: lastTurnOf({ provider: 'claude', sessionId: input.id, windows: input.windows }),
       lastActivityAt: latest({ head, tail, pick: timestampOf }) ?? input.mtimeMs,
       empty: first === null && last === null && !(input.windows.headCut !== null && looksLikeCutHumanLine(input.windows.headCut)),
     },
@@ -267,7 +266,7 @@ export function parseCodexSession(input: { fileId: string | null; file: string; 
       model: codexModel(tail) ?? codexModel(head),
       firstPrompt: preview(first),
       lastPrompt: last === null ? null : last.slice(0, PREVIEW_MAX),
-      lastTurn: lastTurnOf({ provider: 'codex', sessionId: null, windows: input.windows, lastPrompt: last }),
+      lastTurn: lastTurnOf({ provider: 'codex', sessionId: null, windows: input.windows }),
       lastActivityAt: latest({ head, tail, pick: timestampOf }) ?? input.mtimeMs,
       empty: !started && first === null && last === null,
     },
@@ -545,10 +544,11 @@ export class SessionHistory {
 
   /**
    * 메시지 수(CORR-41 C6) — 정의는 `detail` 주석(같은 `readChat`). 렌더러는 화면에 보이는 행만 묻는다.
-   * 입력의 stamp 가 지금 파일과 다르면 세지 않는다(`stale` — 목록이 낡았다). 같은 stamp 를 이미 셌으면 읽지 않는다.
+   * **지금** 파일을 센다 — 목록 스캔 뒤 기록이 자란 진행 중 세션도 새로고침 없이 그 시점 값과 정체(`stamp`)를 돌려준다(r1 보강 B4).
+   * 같은 stamp 를 이미 셌으면(상세가 채운 값 포함) 읽지 않는다. 그리는지는 렌더러가 행 stamp 와 견주어 정한다.
    */
   async count(input: unknown): Promise<SessionHistoryCountResult> {
-    const key = readCountInput(input)
+    const key = readSessionKey(input)
     if (key === null) return { kind: 'error', message: '잘못된 세션 식별자' }
     const row = this.findRow(key)
     if (row === null) return { kind: 'error', message: '목록에 없는 세션입니다 — 새로고침하세요' }
@@ -558,7 +558,6 @@ export class SessionHistory {
     } catch (error) {
       return { kind: 'error', message: readFailure(error) }
     }
-    if (stamp !== key.stamp) return { kind: 'stale' }
     const cached = this.counts.get(row.file)
     if (cached !== undefined && cached.stamp === stamp) return { kind: 'ok', count: cached.count, stamp }
     const flight = `${row.file}\u0000${stamp}`
@@ -570,7 +569,7 @@ export class SessionHistory {
       this.stats.countFiles += 1
       try {
         const chat = await this.readChat({ row, onRead: (bytes) => { this.stats.countBytes += bytes } })
-        return chat.stamp === stamp ? { kind: 'ok', count: chat.messageCount, stamp } : { kind: 'stale' }
+        return { kind: 'ok', count: chat.messageCount, stamp: chat.stamp }
       } catch (error) {
         return { kind: 'error', message: readFailure(error) }
       }
@@ -851,6 +850,20 @@ export async function openSessionFolder(input: unknown, deps: { history: Session
   if (!isDirectory(row.cwd)) return { kind: 'rejected', reason: FOLDER_MISSING }
   const failure = await deps.open(row.cwd)
   return failure.length === 0 ? { kind: 'ok' } : { kind: 'error', message: failure }
+}
+
+/**
+ * CORR-41 새 IPC 두 개(작업 폴더 열기·메시지 수) — **우리 창 발신만** 받는다(r1 리뷰 C). 다른 창이면 base 핸들러와 같은 거절 응답.
+ */
+export function registerSessionRowIpc<E>(input: {
+  ipc: { handle: (channel: string, listener: (event: E, payload: unknown) => Promise<unknown>) => void }
+  fromOurWindow: (event: E) => boolean
+  history: SessionHistory
+  openPath: (dir: string) => Promise<string>
+}): void {
+  const { ipc, fromOurWindow, history } = input
+  ipc.handle('corral:sessionHistoryOpenFolder', async (event, payload) => (fromOurWindow(event) ? openSessionFolder(payload, { history, open: input.openPath }) : { kind: 'rejected', reason: '허용되지 않은 발신자' }))
+  ipc.handle('corral:sessionHistoryCount', async (event, payload) => (fromOurWindow(event) ? history.count(payload) : { kind: 'error', message: '허용되지 않은 발신자' }))
 }
 
 /** 실행 환경의 기록 루트. */

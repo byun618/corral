@@ -384,6 +384,22 @@ describe('C7 배달 상태', () => {
     expect([picked('t1'), picked('t3')]).toEqual([false, false])
     expect(sendButton()?.textContent).toBe('보내기 0')
   })
+  it('R1-01 보내는 중에 새로 고른 스레드는 delivered 뒤에도 남는다 — 그 요청에 실린 스레드만 풀린다', async () => {
+    const extra = thread({ id: 't4', path: 'pkg/d.go', line: 9 })
+    render({ threads: [...THREADS, extra] })
+    pick('t1')
+    pick('t3')
+    click(sendButton())
+    click(q('[data-diff-notes-confirm-send]'))
+    await flush()
+    const requestId = sends[0]?.requestId ?? ''
+    for (const state of ['queued', 'sending'] satisfies DiffNotesPhase[]) push({ requestId, state })
+    pick('t4')
+    expect([picked('t1'), picked('t3'), picked('t4')]).toEqual([true, true, true])
+    push({ requestId, state: 'delivered' })
+    expect([picked('t1'), picked('t3'), picked('t4')]).toEqual([false, false, true])
+    expect(sendButton()?.textContent).toBe('보내기 1')
+  })
   it('ⓔ 결과 글은 그 worktree 것만 — 바꾸면 남지 않고, 돌아오면 그 worktree 의 마지막 결과', async () => {
     const requestId = await sent()
     push({ requestId, state: 'failed', reason: 'closed' })

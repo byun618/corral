@@ -187,8 +187,8 @@ export function checkNoteTarget(input: { worktrees: readonly WorktreeRow[]; work
 
 // --- IPC -------------------------------------------------------------------------------------------------
 
-/** `kind` 가 없으면 diff 메모(LIFE-832 호출 그대로). */
-export type DiffNotesSendInput = { requestId: string; worktree: string; paneId: string; text: string; kind?: NotesKind }
+/** 렌더러 호출은 `kind` 를 늘 준다(리뷰 r1 R1-02). main 판독은 `unknown` 이라 없으면 diff 메모로 읽는다(하위 호환). */
+export type DiffNotesSendInput = { requestId: string; worktree: string; paneId: string; text: string; kind: NotesKind }
 export type DiffNotesRefusal = 'bad_input' | 'too_large' | 'not_clean' | 'ill_formed' | 'empty' | 'not_worktree' | 'not_target' | 'no_session' | 'not_ready'
 export type DiffNotesSendResult = { ok: true } | { ok: false; reason: DiffNotesRefusal }
 

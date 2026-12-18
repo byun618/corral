@@ -42,7 +42,8 @@ describe('C1ⓐ worktree 로 이동 대상', () => {
 type Shown = [string, string, string | null] | ['sep']
 const shape = (entries: MenuEntry<RowAction>[]): Shown[] =>
   entries.map((entry) => (entry.kind === 'item' ? [entry.action, entry.label, entry.disabled === true ? (entry.title ?? '(사유 없음)') : null] : ['sep']))
-const ROW = { cwd: '/r/corral', cwdExists: true, empty: false }
+type MenuRow = Parameters<typeof rowMenuEntries>[0]['row']
+const ROW: MenuRow = { cwd: '/r/corral', cwdExists: true, empty: false }
 const OK_TARGET: WorktreeTarget = { kind: 'ok', repoRoot: '/r/corral', path: '/r/corral' }
 
 describe('C1ⓑ 메뉴 항목 — 순서·구분선·비활성 사유', () => {
@@ -71,7 +72,7 @@ describe('C1ⓑ 메뉴 항목 — 순서·구분선·비활성 사유', () => {
     expect(shape(rowMenuEntries({ row: ROW, open: false, workspaceId: 'w1', resuming: true, target: OK_TARGET }))[0]).toEqual(['resume', '재개', RESUME_PENDING_NOTE])
   })
   it('cwd 없음·폴더 사라짐 → 작업 폴더 열기 비활성 · 빈 세션 → 첫 프롬프트 복사 비활성 · 대상 없음 → worktree 로 이동 비활성 — 사유는 title', () => {
-    const pick = (row: typeof ROW & { cwd: string | null }, action: RowAction, worktree: WorktreeTarget = OK_TARGET) =>
+    const pick = (row: MenuRow, action: RowAction, worktree: WorktreeTarget = OK_TARGET) =>
       shape(rowMenuEntries({ row, open: false, workspaceId: 'w1', resuming: false, target: worktree })).find((entry) => entry[0] === action)
     expect(pick({ ...ROW, cwd: null, cwdExists: false }, 'open-folder')).toEqual(['open-folder', '작업 폴더 Finder 에서 열기', FOLDER_UNKNOWN])
     expect(pick({ ...ROW, cwdExists: false }, 'open-folder')).toEqual(['open-folder', '작업 폴더 Finder 에서 열기', FOLDER_MISSING])

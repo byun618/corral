@@ -202,9 +202,10 @@ export type ExplorerPush =
   | { kind: 'overflow'; root: string }
   // LIFE-683 — `changes` = 같은 git 출력의 소스 제어 분류(X·Y·원래 경로를 잃지 않는 모양). 탐색기 `git` 은 그대로다.
   // fix r1 R1-05 — `changes` 는 상한(`SCM_STATUS_LIMIT`) + 1 개까지만 싣고 전체 개수는 `changesTotal`.
-  | { kind: 'git'; root: string; git: GitSnapshotWire | null; error: string | null; changes?: ScmChange[]; changesTotal?: number }
+  // CORR-43 r1 R1-A — `seq` = 그 회차의 시작 순번(`scmLines` 와 같은 수). 렌더러는 이 목록보다 앞선 회차의 줄 수를 버린다. 지금 main 은 늘 싣는다.
+  | { kind: 'git'; root: string; git: GitSnapshotWire | null; error: string | null; changes?: ScmChange[]; changesTotal?: number; seq?: number }
   // LIFE-830 — base 대비 목록. 그 루트가 base 대비 모드일 때만, 같은 git 회차의 `git` push **뒤에** 따로 온다(수정 r1 A6 — 작업 트리·배지를 붙잡지 않는다).
-  | { kind: 'scmBase'; root: string; base: ScmBasePush }
+  | { kind: 'scmBase'; root: string; base: ScmBasePush; seq?: number }
   // CORR-43 — 줄 수. 같은 회차의 목록 push(`git`·`scmBase`) **뒤에** 따로 온다(목록을 붙잡지 않는다). `seq` = 그 회차의 시작 순번(허브 전체에서 늘기만 한다) —
-  // 렌더러는 더 늦게 시작한 회차의 값을 이미 받았으면 앞 회차 값을 버린다.
+  // 렌더러는 더 늦게 시작한 회차의 값(줄 수든 목록이든)을 이미 받았으면 앞 회차 값을 버린다.
   | { kind: 'scmLines'; root: string; source: ScmLinesSource; seq: number; lines: ScmLinesPush }

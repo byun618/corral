@@ -5,10 +5,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { parseScmChanges, SCM_STATUS_LIMIT, type ScmChange, type ScmLineEntry, type ScmLinesPush } from '../shared/scm.js'
 import { computeScmBase, gitRunner, scmBaseDiffArgs, type GitRun } from './scm-base.js'
-import { computeBaseLines, computeWorkingLines, countUntrackedAll, parseNumstat, SCM_INDEX_NUMSTAT_ARGS, scmBaseNumstatArgs, scmWorkingNumstatArgs, UNTRACKED_MAX_BYTES, type UntrackedCache } from './scm-lines.js'
+import { computeBaseLines, computeWorkingLines, countUntrackedAll, parseNumstat, SCM_INDEX_NUMSTAT_ARGS, SCM_WORKING_NUMSTAT_ARGS, scmBaseNumstatArgs, UNTRACKED_MAX_BYTES, type UntrackedCache } from './scm-lines.js'
 import { GIT_STATUS_ARGS } from './explorer-hub.js'
 
 const ENV = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
@@ -52,7 +52,7 @@ const find = (entries: ScmLineEntry[], input: { group: ScmLineEntry['group']; re
 
 /** 오라클 — 사람이 친 git 한 줄(01-criteria 「기준값」). 이름 바뀜은 원래·새 경로를 같이 준다(새 경로만 주면 git 이 이름 바뀜 짝을 못 본다 — worklog). */
 function oracle(input: { root: string; side: 'cached' | 'working' | { base: string }; rel: string; orig?: string | null }): { added: number; deleted: number } | 'binary' | null {
-  const head = input.side === 'cached' ? ['diff', '--cached', '--numstat', '-M'] : input.side === 'working' ? ['diff', '--numstat'] : ['diff', '--numstat', '-M', input.side.base]
+  const head = input.side === 'cached' ? ['diff', '--cached', '--numstat'] : input.side === 'working' ? ['diff', '--numstat'] : ['diff', '--numstat', '-M', input.side.base]
   const out = git(input.root, '-c', 'core.quotePath=false', ...head, '--', ...(input.orig ? [input.orig] : []), input.rel).trim()
   if (out === '') return null
   const [added, deleted] = out.split('\n')[0]?.split('\t') ?? []
@@ -171,7 +171,9 @@ describe('C2 숫자 = 기준값 (양성) · C3 숨김 (음성) — 작업 트리
     expect(changes.map((change) => change.rel)).toEqual(expect.arrayContaining(['bin.dat', 'exec.sh', 'big.txt', 'nul.bin']))
   })
   it('C4 — 이 회차는 --cached 1회 + 작업 트리 1회, 전부 인덱스 쓰기 끔', () => {
-    expect(calls).toEqual([SCM_INDEX_NUMSTAT_ARGS, scmWorkingNumstatArgs(false)])
+    expect(calls).toEqual([SCM_INDEX_NUMSTAT_ARGS, SCM_WORKING_NUMSTAT_ARGS])
+    // 스테이지·변경은 이름 바뀜 감지를 강제하지 않는다 — 사용자 `diff.renames` 를 따른다(status 와 같게, r1 R1-E).
+    for (const args of calls) expect(args).not.toContain('-M')
     for (const args of calls) expect(args.slice(0, 5)).toEqual(['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false'])
   })
 })
@@ -252,20 +254,33 @@ describe('C3 ⓕ 실패 · ⓖ 잘린 회차 · C4 그룹별 git 수', () => {
     expect(base.lines).toEqual({ ok: false, reason: 'truncated', error: null })
     expect(counted.calls).toEqual([])
   })
-  it('ⓕ git 실패 · 던짐 · 파일 읽기 오류 — failed(칸 없음), 던지지 않는다', async () => {
+  it('ⓕ git 실패 · 던짐 — failed(칸 없음), 던지지 않는다', async () => {
     const failing = fake(() => ({ ok: false, code: 128, error: 'fatal: boom' }))
     expect((await computeWorkingLines({ run: failing.run, realRoot: tmp, changes: [change({ rel: 'a' })], total: 1, limit: 10, cache: new Map() })).lines).toMatchObject({ ok: false, reason: 'failed', error: 'fatal: boom' })
     const throwing: GitRun = async () => {
       throw new Error('spawn boom')
     }
     expect((await computeWorkingLines({ run: throwing, realRoot: tmp, changes: [change({ rel: 'a', group: 'index', status: 'INDEX_MODIFIED' })], total: 1, limit: 10, cache: new Map() })).lines).toMatchObject({ ok: false, reason: 'failed' })
-    // 추적 안 함 자리가 폴더(읽기 EISDIR 이 아니라 lstat 로 일반 파일 아님 → 칸 없음)·권한 없음(읽기 실패 → 회차 실패).
+  })
+  it('ⓕ(r1) 추적 안 함 파일 하나의 읽기 오류(권한 없음)는 그 행만 칸 없음 — 다른 행·base 출처는 그대로 (R1-D)', async () => {
     const dir = fs.mkdtempSync(path.join(tmp, 'perm-'))
     write(dir, 'locked.txt', 'x\n')
+    write(dir, 'ok.txt', 'a\nb\n')
     fs.chmodSync(path.join(dir, 'locked.txt'), 0)
     try {
-      const result = await computeWorkingLines({ run: failing.run, realRoot: dir, changes: [change({ rel: 'locked.txt', status: 'UNTRACKED' })], total: 1, limit: 10, cache: new Map() })
-      expect(result.lines).toMatchObject({ ok: false, reason: 'failed' })
+      const untracked = [change({ rel: 'locked.txt', status: 'UNTRACKED' }), change({ rel: 'ok.txt', status: 'UNTRACKED' })]
+      const numstat = fake(() => ({ ok: true, stdout: '3\t1\tmod.txt\0' }))
+      const working = await computeWorkingLines({ run: numstat.run, realRoot: dir, changes: [change({ rel: 'mod.txt' }), ...untracked], total: 3, limit: 10, cache: new Map() })
+      expect(working.lines).toEqual({
+        ok: true,
+        entries: [
+          { group: 'workingTree', rel: 'mod.txt', untracked: false, added: 3, deleted: 1 },
+          { group: 'workingTree', rel: 'ok.txt', untracked: true, added: 2, deleted: 0 },
+        ],
+      })
+      const baseChanges = [change({ rel: 'locked.txt', group: 'base', status: 'UNTRACKED' }), change({ rel: 'ok.txt', group: 'base', status: 'UNTRACKED' })]
+      const base = await computeBaseLines({ run: numstat.run, realRoot: dir, mergeBase: 'a'.repeat(40), changes: baseChanges, total: 2, limit: 10, cache: new Map() })
+      expect(base.lines).toEqual({ ok: true, entries: [{ group: 'base', rel: 'ok.txt', untracked: true, added: 2, deleted: 0 }] })
     } finally {
       fs.chmodSync(path.join(dir, 'locked.txt'), 0o644)
     }
@@ -282,8 +297,8 @@ describe('C3 ⓕ 실패 · ⓖ 잘린 회차 · C4 그룹별 git 수', () => {
     expect(await run([change({ rel: 'm', group: 'merge', status: 'BOTH_MODIFIED' })])).toEqual([])
     expect(await run([change({ rel: 's', group: 'index', status: 'INDEX_MODIFIED', submodule: true })])).toEqual([])
     expect(await run([change({ rel: 'a', group: 'index', status: 'INDEX_MODIFIED' })])).toEqual([SCM_INDEX_NUMSTAT_ARGS])
-    expect(await run([change({ rel: 'a' })])).toEqual([scmWorkingNumstatArgs(false)])
-    expect(await run([change({ rel: 'a', status: 'INTENT_TO_RENAME', orig: 'b' })])).toEqual([scmWorkingNumstatArgs(true)])
+    expect(await run([change({ rel: 'a' })])).toEqual([SCM_WORKING_NUMSTAT_ARGS])
+    expect(await run([change({ rel: 'a', status: 'INTENT_TO_RENAME', orig: 'b' })])).toEqual([SCM_WORKING_NUMSTAT_ARGS])
     // base 대비 — 추적 안 함만이면 base numstat 0 회.
     empty.calls.length = 0
     await computeBaseLines({ run: empty.run, realRoot: tmp, mergeBase: 'a'.repeat(40), changes: [change({ rel: 'x', group: 'base', status: 'UNTRACKED' })], total: 1, limit: 100, cache: new Map() })
@@ -296,13 +311,37 @@ describe('C3 ⓕ 실패 · ⓖ 잘린 회차 · C4 그룹별 git 수', () => {
     write(dir, 'a.txt', 'a\nb\n')
     write(dir, 'b.txt', 'x\n')
     const cache: UntrackedCache = new Map()
-    expect([...(await countUntrackedAll({ realRoot: dir, rels: ['a.txt', 'b.txt', 'gone.txt'], cache }))]).toEqual([
+    expect([...(await countUntrackedAll({ realRoot: dir, rels: ['a.txt', 'b.txt', 'gone.txt'], cache, prune: true }))]).toEqual([
       ['a.txt', 2],
       ['b.txt', 1],
     ])
-    cache.set('a.txt', { sig: cache.get('a.txt')?.sig ?? '', lines: 99 })
-    expect((await countUntrackedAll({ realRoot: dir, rels: ['a.txt'], cache })).get('a.txt')).toBe(99)
+    cache.set('a.txt', { sig: cache.get('a.txt')?.sig ?? '', lines: Promise.resolve(99) })
+    // base 출처(prune 아님)는 캐시를 줄이지 않는다 — 작업 트리 출처가 회차마다 줄인다.
+    expect((await countUntrackedAll({ realRoot: dir, rels: ['a.txt'], cache, prune: false })).get('a.txt')).toBe(99)
+    expect([...cache.keys()].sort()).toEqual(['a.txt', 'b.txt'])
+    expect((await countUntrackedAll({ realRoot: dir, rels: ['a.txt'], cache, prune: true })).get('a.txt')).toBe(99)
     expect([...cache.keys()]).toEqual(['a.txt'])
+  })
+  it('R1-F 두 출처가 같은 캐시로 같은 회차에 물어도 파일을 한 번만 읽는다 · R1-H 2 MiB 초과는 읽지 않는다', async () => {
+    const dir = fs.mkdtempSync(path.join(tmp, 'reads-'))
+    write(dir, 'u.txt', 'a\nb\nc\n')
+    write(dir, 'huge.txt', Buffer.alloc(UNTRACKED_MAX_BYTES + 1, 0x61))
+    const read = vi.spyOn(fs.promises, 'readFile')
+    try {
+      const cache: UntrackedCache = new Map()
+      const working = [change({ rel: 'u.txt', status: 'UNTRACKED' }), change({ rel: 'huge.txt', status: 'UNTRACKED' })]
+      const base = [change({ rel: 'u.txt', group: 'base', status: 'UNTRACKED' }), change({ rel: 'huge.txt', group: 'base', status: 'UNTRACKED' })]
+      const none = fake(() => ({ ok: true, stdout: '' }))
+      const [w, b] = await Promise.all([
+        computeWorkingLines({ run: none.run, realRoot: dir, changes: working, total: 2, limit: 10, cache }),
+        computeBaseLines({ run: none.run, realRoot: dir, mergeBase: 'a'.repeat(40), changes: base, total: 2, limit: 10, cache }),
+      ])
+      expect(w.lines).toEqual({ ok: true, entries: [{ group: 'workingTree', rel: 'u.txt', untracked: true, added: 3, deleted: 0 }] })
+      expect(b.lines).toEqual({ ok: true, entries: [{ group: 'base', rel: 'u.txt', untracked: true, added: 3, deleted: 0 }] })
+      expect(read.mock.calls.map(([file]) => path.basename(String(file)))).toEqual(['u.txt'])
+    } finally {
+      read.mockRestore()
+    }
   })
 })
 
@@ -354,6 +393,28 @@ describe('C2 ⓗ base 대비 — 커밋분·스테이지·미스테이지가 섞
     // 섞인 파일: 커밋분 +1 · 스테이지 +1 · 미스테이지 +1 −1.
     expect(find(entries, { group: 'base', rel: 'mix.txt' })).toMatchObject({ added: 3, deleted: 1 })
     expect(counted.calls).toEqual([scmBaseNumstatArgs(mergeBase)])
+  })
+})
+
+describe('C3 ⓗ 사용자 diff.renames=false — 스테이지 이름 바뀜은 status 대로 A·D 두 행, 칩도 그 두 행 기준값 (R1-E)', () => {
+  it('A = 새 파일 전체 +N, D = 삭제 −M — 저장소 로컬 config 로 준다', async () => {
+    const root = newRepo('no-renames')
+    git(root, 'config', 'diff.renames', 'false')
+    write(root, 'old.txt', lines(7))
+    git(root, 'add', '-A')
+    git(root, 'commit', '-q', '-m', 'seed')
+    git(root, 'mv', 'old.txt', 'new.txt')
+    write(root, 'new.txt', lines(7).replace('l2\n', 'L2\n'))
+    git(root, 'add', 'new.txt')
+    const changes = statusOf(root)
+    expect(changes.map((change) => `${change.group}:${change.status}:${change.rel}`).sort()).toEqual(['index:INDEX_ADDED:new.txt', 'index:INDEX_DELETED:old.txt'])
+    const entries = okEntries((await computeWorkingLines({ run: gitRunner(root), realRoot: root, changes, total: changes.length, limit: SCM_STATUS_LIMIT, cache: new Map() })).lines)
+    expect(oracle({ root, side: 'cached', rel: 'new.txt' })).toEqual({ added: 7, deleted: 0 })
+    expect(oracle({ root, side: 'cached', rel: 'old.txt' })).toEqual({ added: 0, deleted: 7 })
+    expect(entries).toEqual([
+      { group: 'index', rel: 'new.txt', untracked: false, added: 7, deleted: 0 },
+      { group: 'index', rel: 'old.txt', untracked: false, added: 0, deleted: 7 },
+    ])
   })
 })
 

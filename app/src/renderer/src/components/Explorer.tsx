@@ -242,7 +242,8 @@ export function Explorer({
       settle(value, false)
     })
     const off = window.corral.onExplorerEvent((event) => {
-      if (event.root !== root || event.kind === 'git' || event.kind === 'scmBase') return
+      // 파일이 바뀐 신호(감시 배치·overflow)만 — git 상태·base 목록·줄 수(CORR-43) 같은 다른 push 는 파일 목록을 바꾸지 않는다(r1 R1-C).
+      if (event.root !== root || (event.kind !== 'changed' && event.kind !== 'overflow')) return
       dirty = true
       schedule()
     })

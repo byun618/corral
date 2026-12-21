@@ -22,7 +22,8 @@
 // · base 대비(LIFE-830): 렌더러가 소스 제어 보기를 base 대비로 보는 루트만(`setBaseMode`) 같은 git 회차에 base 결정·merge-base·diff 를 더 돌려
 //   push 의 `base` 로 싣는다. 새 신호·타이머는 없다 — 위 신호(감시 배치·index/HEAD stat·새로고침)로만 돈다. 그 모드가 아닌 루트는 git 추가 0.
 // · 줄 수(CORR-43): 같은 회차의 목록 push(`git`·`scmBase`) **뒤에** `scmLines` 를 따로 민다 — 목록은 줄 수를 기다리지 않는다(C5). 출처(작업 트리·base)마다
-//   루트당 한 칸 직렬·최신 하나만(base 대비 B-1 과 같다). `seq` 는 회차 시작 순번 — 렌더러가 늦게 시작한 회차 값을 앞 회차 값으로 덮지 않게(C6).
+//   루트당 한 칸 직렬·최신 하나만(base 대비 B-1 과 같다). `seq` 는 회차 시작 순번 — 목록 push 에도 싣는다. 렌더러가 늦게 시작한 회차의 목록·줄 수를
+//   앞 회차 줄 수로 덮지 않게(C6 — 도는 중인 줄 수는 끝나면 그대로 민다. 버리는 판정은 렌더러 한 곳).
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
@@ -84,12 +85,12 @@ type Subscription = {
   gitAgain: boolean
   /** base 대비 한 칸 직렬(LIFE-830 수정 r2 B-1) — 도는 중이면 다음 회차의 status 는 `baseNext` 에 최신 것 하나만 둔다. */
   baseRunning: boolean
-  /** `seq` — 그 status 를 읽은 회차 순번(줄 수 push 에 싣는다). */
+  /** `seq` — 그 status 를 읽은 회차 순번(base 목록·줄 수 push 에 싣는다). */
   baseNext: { seq: number; status: readonly ScmChange[] } | null
-  /** 줄 수(CORR-43) — 출처마다 한 칸 직렬, 추적 안 함 개행 수 캐시. */
+  /** 줄 수(CORR-43) — 출처마다 한 칸 직렬, 추적 안 함 개행 수 캐시(두 출처가 한 벌 — r1 R1-F). */
   workingLines: Slot<WorkingLinesJob>
   baseLines: Slot<BaseLinesJob>
-  untrackedCache: { working: UntrackedCache; base: UntrackedCache }
+  untrackedCache: UntrackedCache
 }
 
 /**
@@ -341,7 +342,7 @@ export class ExplorerHub {
       this.deps.log('explorer.watch.subscribe_cancelled', { root })
       return { ok: false, code: 'cancelled' }
     }
-    const sub: Subscription = { root, realRoot: confined.realRoot, gitDir, indexStamp: indexStamp(gitDir), gitTimer: null, gitLastAt: 0, gitFirstAt: null, gitRunning: false, gitAgain: false, baseRunning: false, baseNext: null, workingLines: { running: false, next: null }, baseLines: { running: false, next: null }, untrackedCache: { working: new Map(), base: new Map() } }
+    const sub: Subscription = { root, realRoot: confined.realRoot, gitDir, indexStamp: indexStamp(gitDir), gitTimer: null, gitLastAt: 0, gitFirstAt: null, gitRunning: false, gitAgain: false, baseRunning: false, baseNext: null, workingLines: { running: false, next: null }, baseLines: { running: false, next: null }, untrackedCache: new Map() }
     this.subs.set(root, sub)
     if (this.child === null) this.ensureChild()
     else {
@@ -503,7 +504,7 @@ export class ExplorerHub {
       this.deps.log('explorer.git', { root: sub.root, ms: this.now() - startedAt, ok: outcome.error === null, marks: outcome.git?.marks.length ?? 0, ignored: outcome.git?.ignored.length ?? 0, changes: outcome.changes?.length ?? 0 })
       // 작업 트리·탐색기 push 가 먼저 — base 계산·줄 수를 기다리지 않는다(수정 r1 A6, CORR-43 C5).
       const scm = scmPushOf(outcome.changes)
-      this.deps.push({ kind: 'git', root: sub.root, git: outcome.git, error: outcome.error, ...scm })
+      this.deps.push({ kind: 'git', root: sub.root, git: outcome.git, error: outcome.error, ...scm, seq })
       if (outcome.changes !== null && this.baseRoots.has(sub.root)) this.requestBase(sub, { seq, status: outcome.changes })
       // status 가 실패한 회차는 목록이 없다(오류 안내) — 줄 수도 부르지 않는다.
       if (scm.changes !== undefined) this.requestLines({ slot: sub.workingLines, job: { seq, changes: scm.changes, total: scm.changesTotal ?? scm.changes.length }, drain: () => this.drainWorkingLines(sub) })
@@ -536,7 +537,7 @@ export class ExplorerHub {
         if (this.subs.get(sub.root) !== sub || !this.baseRoots.has(sub.root)) continue
         const base = await this.runBase(sub, status)
         if (this.subs.get(sub.root) !== sub || !this.baseRoots.has(sub.root)) continue
-        this.deps.push({ kind: 'scmBase', root: sub.root, base })
+        this.deps.push({ kind: 'scmBase', root: sub.root, base, seq })
         // 줄 수는 base 목록 push 뒤 따로 — 다음 base 목록이 이 줄 수를 기다리지 않는다(C5). 목록을 못 만든 회차는 그릴 행이 없다.
         if (base.ok) this.requestLines({ slot: sub.baseLines, job: { seq, mergeBase: base.info.mergeBase, changes: base.changes, total: base.total }, drain: () => this.drainBaseLines(sub) })
       }
@@ -580,7 +581,7 @@ export class ExplorerHub {
       slot: sub.workingLines,
       source: 'working',
       still: () => this.subs.get(sub.root) === sub,
-      compute: (job) => computeWorkingLines({ run: this.linesRun(sub), realRoot: sub.realRoot, changes: job.changes, total: job.total, limit: SCM_STATUS_LIMIT, cache: sub.untrackedCache.working }),
+      compute: (job) => computeWorkingLines({ run: this.linesRun(sub), realRoot: sub.realRoot, changes: job.changes, total: job.total, limit: SCM_STATUS_LIMIT, cache: sub.untrackedCache }),
     })
   }
 
@@ -590,7 +591,7 @@ export class ExplorerHub {
       slot: sub.baseLines,
       source: 'base',
       still: () => this.subs.get(sub.root) === sub && this.baseRoots.has(sub.root),
-      compute: (job) => computeBaseLines({ run: this.linesRun(sub), realRoot: sub.realRoot, mergeBase: job.mergeBase, changes: job.changes, total: job.total, limit: SCM_STATUS_LIMIT, cache: sub.untrackedCache.base }),
+      compute: (job) => computeBaseLines({ run: this.linesRun(sub), realRoot: sub.realRoot, mergeBase: job.mergeBase, changes: job.changes, total: job.total, limit: SCM_STATUS_LIMIT, cache: sub.untrackedCache }),
     })
   }
 

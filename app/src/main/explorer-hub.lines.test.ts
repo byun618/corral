@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { ExplorerHub, type WatcherChild } from './explorer-hub.js'
 import { gitRunner, type GitRun } from './scm-base.js'
-import { SCM_INDEX_NUMSTAT_ARGS, scmBaseNumstatArgs, scmWorkingNumstatArgs } from './scm-lines.js'
+import { SCM_INDEX_NUMSTAT_ARGS, SCM_WORKING_NUMSTAT_ARGS, scmBaseNumstatArgs } from './scm-lines.js'
 import type { ExplorerPush } from '../shared/explorer.js'
 
 let tmp = ''
@@ -124,7 +124,7 @@ describe('ExplorerHub 줄 수 (CORR-43)', () => {
     const t = makeHub()
     await t.hub.subscribe(root)
     await t.nextLines(1)
-    expect(t.linesCalls).toEqual([scmWorkingNumstatArgs(false)])
+    expect(t.linesCalls).toEqual([SCM_WORKING_NUMSTAT_ARGS])
     expect(t.linesCalls).not.toContainEqual(SCM_INDEX_NUMSTAT_ARGS)
     t.hub.setBaseMode({ root, on: true })
     const second = await t.nextGit(2)
@@ -141,18 +141,20 @@ describe('ExplorerHub 줄 수 (CORR-43)', () => {
       ['u.txt', 3, 0, true],
     ])
     // 둘째 회차: 작업 트리 numstat 1 + base numstat 1.
-    expect(t.linesCalls).toEqual([scmWorkingNumstatArgs(false), scmWorkingNumstatArgs(false), scmBaseNumstatArgs(base.base.info.mergeBase)])
+    expect(t.linesCalls).toEqual([SCM_WORKING_NUMSTAT_ARGS, SCM_WORKING_NUMSTAT_ARGS, scmBaseNumstatArgs(base.base.info.mergeBase)])
     expect(all).toHaveLength(3)
     // 같은 회차의 두 출처는 같은 seq.
     const seqs = all.map((event) => [event.source, event.seq])
     expect(seqs.filter(([source]) => source === 'base')[0]?.[1]).toBe(seqs.filter(([source]) => source === 'working')[1]?.[1])
+    // 목록 push 도 같은 회차 순번을 싣는다(r1 R1-A — 렌더러가 목록보다 앞선 줄 수를 버리는 근거).
+    expect([second.seq, base.seq]).toEqual([fromBase.seq, fromBase.seq])
     // 끄면 base 줄 수 git 0.
     t.hub.setBaseMode({ root, on: false })
     const calls = t.linesCalls.length
     t.hub.refreshGit(root)
     await t.nextGit(3)
     await settle()
-    expect(t.linesCalls.slice(calls)).toEqual([scmWorkingNumstatArgs(false)])
+    expect(t.linesCalls.slice(calls)).toEqual([SCM_WORKING_NUMSTAT_ARGS])
   })
 
   it('C6 — 줄 수 계산 중에 다음 회차들이 먼저 끝나도: 목록은 바로 나가고, 줄 수는 seq 가 늘기만 하며 마지막은 가장 늦게 시작한 회차 값(중간 회차는 건너뛴다)', async () => {
@@ -176,6 +178,9 @@ describe('ExplorerHub 줄 수 (CORR-43)', () => {
       await settle()
       expect(t.lines()).toHaveLength(2)
       expect(lastLines.seq).toBeGreaterThan(firstLines.seq)
+      // 목록 push 는 회차 순번을 싣는다 — 첫 줄 수는 셋째 목록보다 앞선 회차라 렌더러가 버리고(r1 R1-A), 마지막 줄 수는 셋째 목록 회차다.
+      expect(firstLines.seq).toBeLessThan(third.seq ?? 0)
+      expect(lastLines.seq).toBe(third.seq)
       expect(summary(firstLines)).toEqual([
         ['a.txt', 1, 0, false],
         ['u.txt', 3, 0, true],

@@ -53,7 +53,7 @@ afterEach(() => {
 const render = (scmRoot = '/r', mode: 'list' | 'tree' = 'list'): void => act(() => root.render(createElement(Probe, { scmRoot, mode })))
 const push = (event: ExplorerPush): void => act(() => listener?.(event))
 const c = (group: ScmChange['group'], status: ScmChange['status'], rel: string): ScmChange => ({ group, status, rel, orig: null })
-const list = (changes: ScmChange[], at = '/r'): void => push({ kind: 'git', root: at, git: { marks: [], ignored: [] }, error: null, changes, changesTotal: changes.length })
+const list = (changes: ScmChange[], at = '/r', seq?: number): void => push({ kind: 'git', root: at, git: { marks: [], ignored: [] }, error: null, changes, changesTotal: changes.length, seq })
 const e = (group: ScmLineEntry['group'], rel: string, added: number, deleted: number, untracked = false): ScmLineEntry => ({ group, rel, untracked, added, deleted })
 const lines = (input: { seq: number; entries?: ScmLineEntry[]; fail?: ScmLinesPush; source?: 'working' | 'base'; at?: string }): void =>
   push({ kind: 'scmLines', root: input.at ?? '/r', source: input.source ?? 'working', seq: input.seq, lines: input.fail ?? { ok: true, entries: input.entries ?? [] } })
@@ -150,6 +150,46 @@ describe('C6 상태 표', () => {
     // 앞서 시작한 회차의 실패도 버린다.
     lines({ seq: 4, fail: { ok: false, reason: 'failed', error: 'late' } })
     expect(chip('a.ts')?.[0]).toBe('+6')
+  })
+  it('(r1 R1-A) 더 늦게 시작한 회차의 목록이 먼저 왔고 앞선 회차의 줄 수가 뒤에 왔다 — 버린다(성공이면 덮지 않고, 실패면 유지 값을 지우지 않는다)', () => {
+    render()
+    list([c('workingTree', 'MODIFIED', 'a.ts')], '/r', 1)
+    lines({ seq: 1, entries: [e('workingTree', 'a.ts', 1, 0)] })
+    // 회차 2 시작 · 회차 3 의 목록이 먼저 나가고, 도는 중이던 회차 2 줄 수가 뒤에 온다.
+    list([c('workingTree', 'MODIFIED', 'a.ts'), c('workingTree', 'MODIFIED', 'w.ts')], '/r', 3)
+    lines({ seq: 2, entries: [e('workingTree', 'a.ts', 2, 0), e('workingTree', 'w.ts', 2, 0)] })
+    expect(chip('a.ts')?.[0]).toBe('+1')
+    expect(chip('w.ts')).toBeNull()
+    lines({ seq: 2, fail: { ok: false, reason: 'failed', error: 'late' } })
+    expect(chip('a.ts')?.[0]).toBe('+1')
+    // 그 목록 회차의 줄 수는 붙는다.
+    lines({ seq: 3, entries: [e('workingTree', 'a.ts', 3, 0), e('workingTree', 'w.ts', 3, 0)] })
+    expect([chip('a.ts')?.[0], chip('w.ts')?.[0]]).toEqual(['+3', '+3'])
+  })
+  it('(r1 R1-A) base 출처도 같다 — base 목록보다 앞선 회차의 base 줄 수는 버린다', () => {
+    const info: ScmBaseInfo = { name: 'main', source: 'repo', mergeBase: 'a'.repeat(40) }
+    render()
+    list([c('workingTree', 'MODIFIED', 'a.ts')], '/r', 1)
+    act(() => api?.setCompare('base'))
+    push({ kind: 'scmBase', root: '/r', base: { ok: true, info, changes: [c('base', 'MODIFIED', 'a.ts')], total: 1 }, seq: 1 })
+    lines({ seq: 1, source: 'base', entries: [e('base', 'a.ts', 1, 0)] })
+    push({ kind: 'scmBase', root: '/r', base: { ok: true, info, changes: [c('base', 'MODIFIED', 'a.ts'), c('base', 'ADDED', 'n.ts')], total: 2 }, seq: 4 })
+    lines({ seq: 2, source: 'base', entries: [e('base', 'a.ts', 2, 0), e('base', 'n.ts', 2, 0)] })
+    expect([chip('a.ts')?.[0], chip('n.ts')]).toEqual(['+1', null])
+    lines({ seq: 3, source: 'base', fail: { ok: false, reason: 'failed', error: 'late' } })
+    expect(chip('a.ts')?.[0]).toBe('+1')
+    lines({ seq: 4, source: 'base', entries: [e('base', 'a.ts', 4, 0), e('base', 'n.ts', 4, 0)] })
+    expect([chip('a.ts')?.[0], chip('n.ts')?.[0]]).toEqual(['+4', '+4'])
+  })
+  it('(r1 R1-B) 같은 그룹·같은 경로에서 상태만 바뀌면(추적 안 함 → intent-to-add) 앞 값 유지', () => {
+    render()
+    list([c('workingTree', 'UNTRACKED', 'a.txt')], '/r', 1)
+    lines({ seq: 1, entries: [e('workingTree', 'a.txt', 3, 0, true)] })
+    expect(chip('a.txt')?.[0]).toBe('+3')
+    list([c('workingTree', 'INTENT_TO_ADD', 'a.txt')], '/r', 2)
+    expect(chip('a.txt', 'INTENT_TO_ADD')?.[0]).toBe('+3')
+    lines({ seq: 2, entries: [e('workingTree', 'a.txt', 4, 0)] })
+    expect(chip('a.txt')?.[0]).toBe('+4')
   })
   it('base ↔ 작업 트리 — 각 모드는 자기 출처 값만, base 를 켠 직후엔 첫 base 회차까지 없음', () => {
     const info: ScmBaseInfo = { name: 'main', source: 'repo', mergeBase: 'a'.repeat(40) }

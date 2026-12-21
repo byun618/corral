@@ -1,7 +1,7 @@
 // 소스 제어 줄 수 (CORR-43) — main 쪽. 허브의 같은 git 회차 안에서만 돈다(새 타이머·폴링 없음). 전부 읽기 전용.
 //
-// · 스테이지 = `git diff --cached --numstat -z -M`(이름 바뀜은 새 경로), 변경 = `git diff --numstat -z`(작업 트리 ↔ 인덱스), base 대비 =
-//   `git diff --numstat -z -M <merge-base>`. 추적 안 함은 git 이 주지 않아 파일을 직접 읽어 개행 수를 센다(마지막 줄에 개행이 없으면 +1).
+// · 스테이지 = `git diff --cached --numstat -z`(이름 바뀜은 새 경로), 변경 = `git diff --numstat -z`(작업 트리 ↔ 인덱스) — 둘 다 이름 바뀜 감지는
+//   사용자 설정(`diff.renames`)을 따른다(status 와 같은 행이 되게 — r1 R1-E). base 대비 = `git diff --numstat -z -M <merge-base>`(base 목록 `--raw -M` 과 짝). 추적 안 함은 git 이 주지 않아 파일을 직접 읽어 개행 수를 센다(마지막 줄에 개행이 없으면 +1).
 // · 그 그룹에 줄 수를 붙일 행이 없으면 그 git 을 부르지 않는다(C4). 목록이 상한을 넘어 잘린 회차는 아무것도 부르지 않는다(C3ⓖ).
 // · 전부 `-c diff.autoRefreshIndex=false` — `--no-optional-locks` 는 porcelain `git diff` 의 stat 갱신(인덱스 재기록)을 끄지 않는다(00-analysis 4절, C4b).
 //   인덱스를 다시 쓰면 허브의 index 도장이 바뀌어 회차가 한 번 더 돌고 사용자 git 과 `index.lock` 이 부딪친다.
@@ -14,8 +14,8 @@ import type { GitRun } from './scm-base.js'
 /** 줄 수 git 의 앞머리 — 인덱스를 쓰지 않는다(C4b). */
 const LINES_GIT = ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false']
 /** 시험이 argv 를 고정한다. */
-export const SCM_INDEX_NUMSTAT_ARGS = [...LINES_GIT, 'diff', '--cached', '--numstat', '-z', '-M', '--no-color', '--no-ext-diff', '--']
-export const scmWorkingNumstatArgs = (renames: boolean): string[] => [...LINES_GIT, 'diff', '--numstat', '-z', ...(renames ? ['-M'] : []), '--no-color', '--no-ext-diff', '--']
+export const SCM_INDEX_NUMSTAT_ARGS = [...LINES_GIT, 'diff', '--cached', '--numstat', '-z', '--no-color', '--no-ext-diff', '--']
+export const SCM_WORKING_NUMSTAT_ARGS = [...LINES_GIT, 'diff', '--numstat', '-z', '--no-color', '--no-ext-diff', '--']
 export const scmBaseNumstatArgs = (oid: string): string[] => [...LINES_GIT, 'diff', '--numstat', '-z', '-M', '--no-color', '--no-ext-diff', oid, '--']
 
 /** 추적 안 함 파일을 세는 상한(Orca 와 같다) — 넘으면 칩 없음. */
@@ -51,10 +51,22 @@ export function parseNumstat(stdout: string): Map<string, ScmLineCount | null> {
   return out
 }
 
-/** 추적 안 함 캐시 한 칸 — 크기·mtime·ctime·inode 가 같으면 다시 읽지 않는다. */
-export type UntrackedCache = Map<string, { sig: string; lines: number | null }>
+/**
+ * 추적 안 함 캐시 한 칸 — 크기·mtime·ctime·inode 가 같으면 다시 읽지 않는다. 작업 트리·base 두 출처가 한 벌을 나눠 쓰고(r1 R1-F),
+ * 값은 읽기 약속이라 두 출처가 같은 회차에 동시에 물어도 한 번만 읽는다.
+ */
+export type UntrackedCache = Map<string, { sig: string; lines: Promise<number | null> }>
 
-/** 추적 안 함 파일 하나의 개행 수 — 일반 파일이 아니거나 크거나 바이너리면 null. 읽기 실패는 던진다(회차 실패로 센다). */
+async function readLineCount(abs: string): Promise<number | null> {
+  const buffer = await fs.promises.readFile(abs)
+  if (buffer.length > UNTRACKED_MAX_BYTES || buffer.subarray(0, BINARY_PROBE_BYTES).includes(0)) return null
+  let lines = 0
+  for (let at = buffer.indexOf(10); at !== -1; at = buffer.indexOf(10, at + 1)) lines += 1
+  if (buffer.length > 0 && buffer[buffer.length - 1] !== 10) lines += 1
+  return lines
+}
+
+/** 추적 안 함 파일 하나의 개행 수 — 일반 파일이 아니거나 크거나(읽지 않는다) 바이너리면 null. 읽기 실패는 던진다(그 행만 칩 없음). */
 async function countUntracked(input: { realRoot: string; rel: string; cache: UntrackedCache }): Promise<number | null> {
   if (!isPlainRel(input.rel)) return null
   const abs = path.join(input.realRoot, ...input.rel.split('/'))
@@ -63,23 +75,28 @@ async function countUntracked(input: { realRoot: string; rel: string; cache: Unt
   const sig = `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`
   const cached = input.cache.get(input.rel)
   if (cached !== undefined && cached.sig === sig) return cached.lines
-  const buffer = await fs.promises.readFile(abs)
-  let lines: number | null
-  if (buffer.length > UNTRACKED_MAX_BYTES || buffer.subarray(0, BINARY_PROBE_BYTES).includes(0)) lines = null
-  else {
-    lines = 0
-    for (let at = buffer.indexOf(10); at !== -1; at = buffer.indexOf(10, at + 1)) lines += 1
-    if (buffer.length > 0 && buffer[buffer.length - 1] !== 10) lines += 1
-  }
+  const lines = readLineCount(abs)
   input.cache.set(input.rel, { sig, lines })
+  // 실패한 읽기는 캐시에 남기지 않는다 — 다음 회차에 다시 읽는다(권한을 고쳤을 수 있다).
+  lines.catch(() => {
+    if (input.cache.get(input.rel)?.lines === lines) input.cache.delete(input.rel)
+  })
   return lines
 }
 
-/** 추적 안 함 경로들의 개행 수 — 동시 `UNTRACKED_CONCURRENCY` 개. 캐시는 이번 경로만 남긴다. 그 사이 지워진 파일(ENOENT)은 칩 없음, 그 밖의 읽기 오류는 던진다. */
-export async function countUntrackedAll(input: { realRoot: string; rels: readonly string[]; cache: UntrackedCache }): Promise<Map<string, number>> {
-  const keep = new Set(input.rels)
-  for (const rel of [...input.cache.keys()]) if (!keep.has(rel)) input.cache.delete(rel)
-  const out = new Map<string, number>()
+/** 파일 하나의 읽기 오류(fs 오류 — ENOENT·EACCES·EPERM·EISDIR·ELOOP 등)인가. 그 밖에 던진 것은 회차 실패. */
+const isFileError = (error: unknown): boolean => error instanceof Error && 'code' in error && typeof error.code === 'string'
+
+/**
+ * 추적 안 함 경로들의 개행 수 — 동시 `UNTRACKED_CONCURRENCY` 개. `prune` 이면 캐시는 이번 경로만 남긴다(작업 트리 출처만 — 회차마다 돈다).
+ * 파일 하나의 읽기 오류(그 사이 지워짐·권한 등)는 그 행만 칩 없음 — 회차를 `failed` 로 만들지 않는다(C3ⓕ, r1 R1-D).
+ */
+export async function countUntrackedAll(input: { realRoot: string; rels: readonly string[]; cache: UntrackedCache; prune: boolean }): Promise<Map<string, number>> {
+  if (input.prune) {
+    const keep = new Set(input.rels)
+    for (const rel of [...input.cache.keys()]) if (!keep.has(rel)) input.cache.delete(rel)
+  }
+  const found = new Map<string, number>()
   let next = 0
   const worker = async (): Promise<void> => {
     while (next < input.rels.length) {
@@ -89,13 +106,19 @@ export async function countUntrackedAll(input: { realRoot: string; rels: readonl
       try {
         lines = await countUntracked({ realRoot: input.realRoot, rel, cache: input.cache })
       } catch (error) {
-        if (error instanceof Error && 'code' in error && error.code === 'ENOENT') continue
+        if (isFileError(error)) continue
         throw error
       }
-      if (lines !== null && lines > 0) out.set(rel, lines)
+      if (lines !== null && lines > 0) found.set(rel, lines)
     }
   }
   await Promise.all(Array.from({ length: Math.min(UNTRACKED_CONCURRENCY, input.rels.length) }, worker))
+  // 끝난 차례가 아니라 목록 차례로 — 캐시를 함께 쓰면 끝나는 차례가 회차마다 달라진다.
+  const out = new Map<string, number>()
+  for (const rel of input.rels) {
+    const lines = found.get(rel)
+    if (lines !== undefined) out.set(rel, lines)
+  }
   return out
 }
 
@@ -127,8 +150,7 @@ const failed = (error: unknown, gitCalls: number): ScmLinesResult => ({ lines: {
 export async function computeWorkingLines(input: { run: GitRun; realRoot: string; changes: readonly ScmChange[]; total: number; limit: number; cache: UntrackedCache }): Promise<ScmLinesResult> {
   if (input.total > input.limit) return { lines: { ok: false, reason: 'truncated', error: null }, gitCalls: 0, files: 0 }
   const indexRels = new Set(relsOf(input.changes, (change) => change.group === 'index'))
-  const working = input.changes.filter((change) => change.group === 'workingTree' && change.status !== 'UNTRACKED')
-  const workingRels = new Set(relsOf(working, () => true))
+  const workingRels = new Set(relsOf(input.changes, (change) => change.group === 'workingTree' && change.status !== 'UNTRACKED'))
   const untrackedRels = relsOf(input.changes, (change) => change.group === 'workingTree' && change.status === 'UNTRACKED')
   let gitCalls = 0
   try {
@@ -141,12 +163,11 @@ export async function computeWorkingLines(input: { run: GitRun; realRoot: string
     }
     if (workingRels.size > 0) {
       gitCalls += 1
-      // 작업 트리 쪽 이름 바뀜(intent-to-add 의 `.R`)이 보일 때만 -M — status 가 이름 바뀜을 본 영역만.
-      const result = await input.run(scmWorkingNumstatArgs(working.some((change) => change.status === 'INTENT_TO_RENAME')))
+      const result = await input.run(SCM_WORKING_NUMSTAT_ARGS)
       if (!result.ok) return failed(result.error, gitCalls)
       entries.push(...entriesOf({ group: 'workingTree', counts: parseNumstat(result.stdout), wanted: workingRels }))
     }
-    const counts = untrackedRels.length === 0 ? new Map<string, number>() : await countUntrackedAll({ realRoot: input.realRoot, rels: untrackedRels, cache: input.cache })
+    const counts = untrackedRels.length === 0 ? new Map<string, number>() : await countUntrackedAll({ realRoot: input.realRoot, rels: untrackedRels, cache: input.cache, prune: true })
     entries.push(...untrackedEntries({ group: 'workingTree', counts }))
     return { lines: { ok: true, entries }, gitCalls, files: untrackedRels.length }
   } catch (error) {
@@ -168,7 +189,7 @@ export async function computeBaseLines(input: { run: GitRun; realRoot: string; m
       if (!result.ok) return failed(result.error, gitCalls)
       entries.push(...entriesOf({ group: 'base', counts: parseNumstat(result.stdout), wanted: diffRels }))
     }
-    const counts = untrackedRels.length === 0 ? new Map<string, number>() : await countUntrackedAll({ realRoot: input.realRoot, rels: untrackedRels, cache: input.cache })
+    const counts = untrackedRels.length === 0 ? new Map<string, number>() : await countUntrackedAll({ realRoot: input.realRoot, rels: untrackedRels, cache: input.cache, prune: false })
     entries.push(...untrackedEntries({ group: 'base', counts }))
     return { lines: { ok: true, entries }, gitCalls, files: untrackedRels.length }
   } catch (error) {

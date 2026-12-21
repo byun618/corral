@@ -6,6 +6,7 @@
 // · 경계(00-analysis 3.3): 렌더러는 ref 를 보내지 않는다 — 이 모듈의 입력은 main 이 레지스트리·트리에서 읽은 값뿐이다.
 //   argv = 고정 문자열 + hex oid(`OID` 검사) + ref 이름(`--end-of-options` 뒤, `^{commit}` 으로 커밋 검증). 전부 `--no-optional-locks`.
 // · 비교: merge-base(base, HEAD) ↔ 작업 트리 — `diff --raw -z -M <merge-base oid> --`(커밋분 + 스테이지 + 미스테이지) + status 의 추적 안 함.
+//   인덱스를 쓰지 않으려 refresh 를 끈 탓에 생기는 stat 만 바뀐 줄은 `ls-files -s` 로 걸러 refresh 한 diff 와 같은 목록으로 맞춘다(CORR-43 R3-A).
 //   merge-base 가 여럿(criss-cross)이면 `git merge-base` 가 고르는 하나(같은 입력이면 같은 답)를 쓴다.
 import { execFile } from 'node:child_process'
 import { parseBaseDiff, withUntracked, type ScmBaseInfo, type ScmBasePush, type ScmBaseSource, type ScmChange } from '../shared/scm.js'
@@ -17,6 +18,8 @@ export const scmBaseVerifyArgs = (name: string): string[] => ['--no-optional-loc
 export const SCM_BASE_ORIGIN_HEAD_ARGS = ['--no-optional-locks', 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']
 export const scmMergeBaseArgs = (oid: string): string[] => ['--no-optional-locks', 'merge-base', oid, 'HEAD']
 // CORR-43 C4b — `diff.autoRefreshIndex=false`: `--no-optional-locks` 는 porcelain `git diff` 의 stat 갱신(인덱스 재기록)을 끄지 않는다.
+/** stat 만 어긋난 줄 거르기(CORR-43 R3-A)용 인덱스 목록 — 읽기만 한다(`ls-files` 는 인덱스를 다시 쓰지 않는다). */
+export const SCM_INDEX_LIST_ARGS = ['--no-optional-locks', '-c', 'core.quotePath=false', 'ls-files', '-s', '-z']
 export const scmBaseDiffArgs = (oid: string): string[] => ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', 'diff', '--raw', '-z', '-M', '--no-color', '--no-ext-diff', oid, '--']
 
 /** 기본 브랜치 사슬의 고정 뒷부분(③ — origin/HEAD 다음). */
@@ -117,8 +120,51 @@ export async function computeScmBase(input: { run: GitRun; status: readonly ScmC
   if (!resolved.ok) return resolved
   const diff = await input.run(scmBaseDiffArgs(resolved.info.mergeBase))
   if (!diff.ok) return { ok: false, reason: 'git_error', error: diff.error }
-  const changes = withUntracked({ diff: parseBaseDiff(diff.stdout), status: input.status })
+  const stale = statOnlyCandidates({ stdout: diff.stdout, status: input.status })
+  let dropped = new Set<string>()
+  if (stale.size > 0) {
+    const listed = await input.run(SCM_INDEX_LIST_ARGS)
+    if (!listed.ok) return { ok: false, reason: 'git_error', error: listed.error }
+    dropped = sameAsIndex({ candidates: stale, indexList: listed.stdout })
+  }
+  const kept = parseBaseDiff(diff.stdout).filter((change) => !(change.status === 'MODIFIED' && dropped.has(change.rel)))
+  const changes = withUntracked({ diff: kept, status: input.status })
   return { ok: true, info: resolved.info, changes: changes.slice(0, input.limit + 1), total: changes.length }
+}
+
+/**
+ * stat 만 어긋났을 수 있는 base `--raw` 줄(CORR-43 R3-A) — 경로 → base 쪽 해시(줄여 쓴 것).
+ * `diff.autoRefreshIndex=false`(C4b)면 git 이 stat 불일치를 거르지 않아, 내용이 같은데 stat 만 바뀐 파일(touch·같은 내용 저장)이 작업 트리 쪽 해시
+ * `0…0` 인 수정(`M`) 줄로 나온다. 그런 줄 중 **status 가 작업 트리 쪽 변경으로 보지 않은 경로**(스테이지 그룹에만 있거나 status 에 없음)는
+ * 작업 트리 내용 = 인덱스 내용이다 — 인덱스 해시가 base 쪽 해시와 같으면 refresh 한 diff(base 빌드)에는 없는 줄이다(`sameAsIndex`).
+ * 모드가 바뀐 줄·이름 바뀜·삭제·추가는 대상이 아니다(그 자체로 진짜 변경). status 는 회차의 같은 status(상한 없이 전부)다.
+ */
+export function statOnlyCandidates(input: { stdout: string; status: readonly ScmChange[] }): Map<string, string> {
+  const worktreeSide = new Set(input.status.filter((change) => change.group !== 'index').map((change) => change.rel))
+  const out = new Map<string, string>()
+  const records = input.stdout.split('\0')
+  for (let i = 0; i < records.length; i += 1) {
+    const record = records[i]
+    if (record === undefined || !record.startsWith(':')) continue
+    const [srcMode, dstMode, srcSha, dstSha, letter] = record.slice(1).split(' ')
+    const rel = records[i + 1] ?? ''
+    i += letter?.startsWith('R') || letter?.startsWith('C') ? 2 : 1
+    if (letter !== 'M' || srcMode !== dstMode || dstSha === undefined || !/^0+$/.test(dstSha) || srcSha === undefined || rel === '' || worktreeSide.has(rel)) continue
+    out.set(rel, srcSha)
+  }
+  return out
+}
+
+/** 후보 중 인덱스(stage 0) 해시가 base 쪽 해시와 같은 경로 — 줄여 쓴 해시는 저장소 안에서 하나로 풀리므로 앞부분 일치 = 같은 객체. */
+export function sameAsIndex(input: { candidates: ReadonlyMap<string, string>; indexList: string }): Set<string> {
+  const out = new Set<string>()
+  for (const record of input.indexList.split('\0')) {
+    const match = /^\d+ ([0-9a-f]+) 0\t([\s\S]+)$/.exec(record)
+    if (match === null) continue
+    const want = input.candidates.get(match[2] ?? '')
+    if (want !== undefined && want.length > 0 && (match[1] ?? '').startsWith(want)) out.add(match[2] ?? '')
+  }
+  return out
 }
 
 /** 실제 git — `git -C <cwd>`. 출력은 utf8(경로는 `core.quotePath=false` 로 그대로). */

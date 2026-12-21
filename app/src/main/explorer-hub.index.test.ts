@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { ExplorerHub, type WatcherChild } from './explorer-hub.js'
 import type { ExplorerPush } from '../shared/explorer.js'
+import { parseBaseDiff } from '../shared/scm.js'
 
 const ENV = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', env: ENV })
@@ -66,6 +67,17 @@ describe('C4b 허브 전체 경로 — 회차를 여러 번 돌려도 인덱스�
         // 회차 안 계산이 실제로 돌았다(빈 대조 방지) — 작업 트리 줄 수에 수정·추적 안 함 행이 있다.
         const last = pushed.filter((event) => event.kind === 'scmLines' && event.source === 'working').at(-1)
         expect(last?.kind === 'scmLines' && last.lines.ok ? last.lines.entries.map((entry) => entry.rel).sort() : null).toEqual(['edited.txt', 'n.txt'])
+        expect(stamp()).toBe(before)
+        // 같은 장면의 base 대비 목록 = base 빌드 계산(인덱스 사본으로 refresh 하는 원래 `--raw`) — stat 만 바뀐 touched.txt 는 없다(R3-A, C3ⓘ).
+        const base = pushed.filter((event) => event.kind === 'scmBase').at(-1)
+        if (base?.kind !== 'scmBase' || !base.base.ok) throw new Error('base 목록 없음')
+        const copy = path.join(tmp, `index-copy-${linked}`)
+        fs.copyFileSync(index, copy)
+        const expected = parseBaseDiff(execFileSync('git', ['-C', root, '--no-optional-locks', '-c', 'core.quotePath=false', 'diff', '--raw', '-z', '-M', '--no-color', '--no-ext-diff', base.base.info.mergeBase, '--'], { encoding: 'utf8', env: { ...ENV, GIT_INDEX_FILE: copy } }))
+        fs.rmSync(copy)
+        const rows = (changes: readonly { status: string; rel: string }[]): string[] => changes.map((change) => `${change.status} ${change.rel}`).sort()
+        expect(rows(expected)).toEqual(['MODIFIED edited.txt'])
+        expect(rows(base.base.changes.filter((change) => change.status !== 'UNTRACKED'))).toEqual(rows(expected))
         expect(stamp()).toBe(before)
       } finally {
         hub.dispose()

@@ -2,6 +2,7 @@
 // 목록은 refresh 하는 원래 명령(base 빌드)과 같고 인덱스는 그대로다. 기대 목록 = 같은 장면에서 인덱스 **사본**(`GIT_INDEX_FILE`)으로 refresh 하는
 // `git diff --raw -z -M <merge-base>`(base 빌드 계산, 실제 인덱스는 안 건드린다). 일반 저장소·linked worktree 둘 다.
 // 진짜 변경(커밋분·미스테이지 수정·스테이지 수정·스테이지 수정 + touch·모드 바뀜·링크 대상 바뀜)은 그대로 남는다.
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -100,8 +101,35 @@ describe('C3ⓘ 작업 트리 내용이 base 와 같은 파일은 base 대비 �
   }
 })
 
+describe('R4-1 전체 해시 비교 — core.abbrev=4 에서 base 해시 앞 4자와 우연히 같은 진짜 수정이 목록에 남는다(리뷰 r4 E6)', () => {
+  it('미스테이지 진짜 수정 f.txt — git 진실 M, 목록에도 M', async () => {
+    const root = path.join(tmp, 'abbrev')
+    fs.mkdirSync(root)
+    git(root, ['init', '-q', '-b', 'main'])
+    git(root, ['config', 'core.abbrev', '4'])
+    const baseText = 'base\n'
+    // 리뷰어가 찾은 내용 — blob 해시 앞 4자가 base 파일 blob 과 같다(아래에서 다시 확인).
+    const changed = 'changed 72936\n'
+    const blob = (text: string): string => createHash('sha1').update(Buffer.concat([Buffer.from(`blob ${Buffer.byteLength(text)}\0`), Buffer.from(text)])).digest('hex')
+    expect(blob(changed).slice(0, 4)).toBe(blob(baseText).slice(0, 4))
+    expect(blob(changed)).not.toBe(blob(baseText))
+    fs.writeFileSync(path.join(root, 'f.txt'), baseText)
+    git(root, ['add', '-A'])
+    git(root, ['commit', '-q', '-m', 'b'])
+    git(root, ['checkout', '-q', '-b', 'feature'])
+    fs.writeFileSync(path.join(root, 'f.txt'), changed)
+    const mergeBase = git(root, ['merge-base', 'main', 'HEAD']).trim()
+    expect(git(root, ['diff', '--name-status', mergeBase, '--']).trim()).toBe('M\tf.txt')
+    const status = parseScmChanges(git(root, [...GIT_STATUS_ARGS]))
+    const result = await computeScmBase({ run: gitRunner(root), realRoot: root, status, limit: SCM_STATUS_LIMIT, parent: null, baseRef: 'main' })
+    if (!result.ok) throw new Error(result.reason)
+    expect(rowsOf(result.changes)).toEqual(['MODIFIED f.txt'])
+  })
+})
+
 describe('refreshCandidates · sameAsWorktree — 거르기 규칙', () => {
-  const Z = '0000000'
+  const Z = '0'.repeat(40)
+  const full = (prefix: string): string => prefix.padEnd(40, '0')
   const raw = (fields: string, ...paths: string[]): string => [`:${fields}`, ...paths].join('\0')
   it('후보 = M · 같은 모드 · 작업 트리 해시 0 · 하위 모듈(160000) 아님(링크는 후보 — 따로 해시)', () => {
     const stdout = [
@@ -117,12 +145,12 @@ describe('refreshCandidates · sameAsWorktree — 거르기 규칙', () => {
     expect(refreshCandidates(parseRawDiff(stdout)).map((record) => record.paths[0])).toEqual(['stat.txt', 'link'])
   })
   it('해시 앞부분이 같은 것만 · 경로를 나눠 부른다 · 출력 줄 수가 어긋나면 실패', async () => {
-    const records = parseRawDiff(Array.from({ length: 450 }, (_v, index) => raw(`100644 100644 ${index % 2 === 0 ? 'abcdef0' : '1234567'} ${Z} M`, `f${index}`)).join('\0'))
+    const records = parseRawDiff(Array.from({ length: 450 }, (_v, index) => raw(`100644 100644 ${full(index % 2 === 0 ? 'abcdef0' : '1234567')} ${Z} M`, `f${index}`)).join('\0'))
     const calls: string[][] = []
     const run: GitRun = async (args) => {
       calls.push(args)
       const rels = args.slice(args.indexOf('--') + 1)
-      return { ok: true, stdout: rels.map(() => `abcdef0${'0'.repeat(33)}\n`).join('') }
+      return { ok: true, stdout: rels.map(() => `${full('abcdef0')}\n`).join('') }
     }
     const result = await sameAsWorktree({ run, realRoot: tmp, candidates: records })
     if (!result.ok) throw new Error(result.error)
@@ -141,7 +169,7 @@ describe('R3-4 거르기용 보조 git 이 실패하면 — 목록을 버리지 
     const run: GitRun = async (args) => {
       if (args.includes('hash-object')) return { ok: false, code: 128, error: 'fatal: could not open' }
       if (args.includes('merge-base')) return { ok: true, stdout: `${oid}\n` }
-      if (args.includes('diff')) return { ok: true, stdout: [':100644 100644 aaaaaaa 0000000 M', 'stat.txt', ':100644 100644 bbbbbbb ccccccc M', 'real.txt', ''].join('\0') }
+      if (args.includes('diff')) return { ok: true, stdout: [`:100644 100644 ${'a'.repeat(40)} ${'0'.repeat(40)} M`, 'stat.txt', `:100644 100644 ${'b'.repeat(40)} ${'c'.repeat(40)} M`, 'real.txt', ''].join('\0') }
       if (args.includes('rev-parse')) return { ok: true, stdout: `${oid}\n` }
       return { ok: false, code: 1, error: 'no' }
     }

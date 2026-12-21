@@ -214,6 +214,27 @@ describe('ExplorerHub 줄 수 (CORR-43)', () => {
     expect(t.lines().filter((event) => event.source === 'base')).toEqual([])
   })
 
+  it('(r4 R4-2) base 줄 수가 막혀 있어도 다음 회차의 base 목록은 기다리지 않는다(C5 base 쪽)', async () => {
+    let release: () => void = () => {}
+    const isBase = (args: string[]): boolean => /^[0-9a-f]{40}$/.test(args[args.length - 2] ?? '')
+    const t = makeHub({ gate: new Promise<void>((resolve) => (release = resolve)), gateWhen: isBase })
+    try {
+      await t.hub.subscribe(root)
+      t.hub.setBaseMode({ root, on: true })
+      await t.nextBase(1)
+      for (let waited = 0; waited < 4_000 && !t.linesCalls.some(isBase); waited += 20) await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(t.linesCalls.some(isBase)).toBe(true)
+      t.hub.refreshGit(root)
+      // 풀기 전에 둘째 base 목록이 온다.
+      const second = await t.nextBase(2)
+      expect(t.lines().filter((event) => event.source === 'base')).toEqual([])
+      expect(second.base.ok).toBe(true)
+    } finally {
+      release()
+    }
+    await t.nextLines(2)
+  })
+
   it('(r2 R2-2) 줄 수 계산 중에 구독을 풀면 — 풀려도 scmLines 를 싣지 않는다', async () => {
     let release: () => void = () => {}
     const t = makeHub({ gate: new Promise<void>((resolve) => (release = resolve)) })

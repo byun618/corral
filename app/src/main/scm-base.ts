@@ -28,7 +28,7 @@ export const scmHashObjectArgs = (rels: readonly string[]): string[] => ['--no-o
 export const SCM_HASH_OBJECT_CHUNK = 200
 /** 링크 blob 을 직접 해시할 때 저장소 해시 방식(sha1·sha256). */
 export const SCM_OBJECT_FORMAT_ARGS = ['--no-optional-locks', 'rev-parse', '--show-object-format']
-export const scmBaseDiffArgs = (oid: string): string[] => ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', 'diff', '--raw', '-z', '-M', '--no-color', '--no-ext-diff', oid, '--']
+export const scmBaseDiffArgs = (oid: string): string[] => ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', 'diff', '--raw', '-z', '--no-abbrev', '-M', '--no-color', '--no-ext-diff', oid, '--']
 
 /** 기본 브랜치 사슬의 고정 뒷부분(③ — origin/HEAD 다음). */
 const DEFAULT_CHAIN: readonly { ref: string; name: string }[] = [
@@ -153,7 +153,8 @@ export function refreshCandidates(records: readonly RawDiffRecord[]): RawDiffRec
  * · 파일: `git hash-object -- <경로>…`(`-w` 없음 — 객체를 쓰지 않는다, 경로 기준 필터·eol 적용), `SCM_HASH_OBJECT_CHUNK` 개씩.
  * · 심볼릭 링크(`120000`): `hash-object` 는 링크를 따라가 대상 파일 내용을 해시하므로 쓰지 않고, 링크 문자열(`readlink`)을 저장소 해시 방식으로
  *   `blob <길이>\0<대상>` 그대로 해시한다(git 이 링크 blob 을 만드는 방식). 읽을 수 없으면(그 사이 링크가 아님 등) 같지 않음 — 줄을 둔다.
- * 줄여 쓴 해시는 저장소 안에서 하나로 풀리므로 앞부분 일치 = 같은 객체.
+ * base `--raw` 는 `--no-abbrev` 라 전체 해시끼리 비교한다(CORR-43 r4 R4-1 — 줄여 쓴 해시의 앞부분 일치는 같은 객체가 아니다: `core.abbrev=4` 에서
+ * 앞 4자가 우연히 같은 진짜 수정이 빠졌다).
  */
 export async function sameAsWorktree(input: { run: GitRun; realRoot: string; candidates: readonly RawDiffRecord[] }): Promise<{ ok: true; same: Set<RawDiffRecord> } | { ok: false; error: string }> {
   const same = new Set<RawDiffRecord>()
@@ -166,7 +167,7 @@ export async function sameAsWorktree(input: { run: GitRun; realRoot: string; can
     const oids = hashed.stdout.split('\n').filter((line) => line !== '')
     if (oids.length !== chunk.length) return { ok: false, error: `hash-object 출력 ${oids.length} 줄 ≠ 경로 ${chunk.length}` }
     chunk.forEach((record, index) => {
-      if ((oids[index] ?? '').startsWith(record.srcOid)) same.add(record)
+      if (oids[index] === record.srcOid) same.add(record)
     })
   }
   if (links.length > 0) {
@@ -181,7 +182,7 @@ export async function sameAsWorktree(input: { run: GitRun; realRoot: string; can
         continue
       }
       const oid = createHash(algorithm).update(Buffer.concat([Buffer.from(`blob ${target.length}\0`), target])).digest('hex')
-      if (oid.startsWith(record.srcOid)) same.add(record)
+      if (oid === record.srcOid) same.add(record)
     }
   }
   return { ok: true, same }

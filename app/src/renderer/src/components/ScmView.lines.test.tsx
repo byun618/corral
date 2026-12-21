@@ -191,6 +191,16 @@ describe('C6 상태 표', () => {
     lines({ seq: 2, entries: [e('workingTree', 'a.txt', 4, 0)] })
     expect(chip('a.txt')?.[0]).toBe('+4')
   })
+  it('(r4 R4-2) base 그룹에 같은 경로가 D·U 두 줄이면 각 행이 자기 칩', () => {
+    const info: ScmBaseInfo = { name: 'main', source: 'repo', mergeBase: 'a'.repeat(40) }
+    render()
+    list([c('workingTree', 'UNTRACKED', 'x.txt')], '/r', 1)
+    act(() => api?.setCompare('base'))
+    push({ kind: 'scmBase', root: '/r', base: { ok: true, info, changes: [c('base', 'DELETED', 'x.txt'), c('base', 'UNTRACKED', 'x.txt')], total: 2 }, seq: 1 })
+    lines({ seq: 1, source: 'base', entries: [e('base', 'x.txt', 0, 5), e('base', 'x.txt', 3, 0, true)] })
+    expect(chip('x.txt', 'DELETED')?.[0]).toBe('−5')
+    expect(chip('x.txt', 'UNTRACKED')?.[0]).toBe('+3')
+  })
   it('base ↔ 작업 트리 — 각 모드는 자기 출처 값만, base 를 켠 직후엔 첫 base 회차까지 없음', () => {
     const info: ScmBaseInfo = { name: 'main', source: 'repo', mergeBase: 'a'.repeat(40) }
     render()

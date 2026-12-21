@@ -324,6 +324,17 @@ describe('C3 ⓕ 실패 · ⓖ 잘린 회차 · C4 그룹별 git 수', () => {
     expect((await countUntrackedAll({ realRoot: dir, rels: ['a.txt'], cache, prune: true })).get('a.txt')).toBe(99)
     expect([...cache.keys()]).toEqual(['a.txt'])
   })
+  it('(r4 R4-2) 작업 트리 출처는 캐시를 이번 추적 안 함 경로로 줄인다(prune)', async () => {
+    const dir = fs.mkdtempSync(path.join(tmp, 'prune-'))
+    write(dir, 'a.txt', 'a\n')
+    write(dir, 'b.txt', 'b\n')
+    const cache: UntrackedCache = new Map()
+    const none = fake(() => ({ ok: true, stdout: '' }))
+    await computeWorkingLines({ run: none.run, realRoot: dir, changes: [change({ rel: 'a.txt', status: 'UNTRACKED' }), change({ rel: 'b.txt', status: 'UNTRACKED' })], total: 2, limit: 10, cache })
+    expect([...cache.keys()].sort()).toEqual(['a.txt', 'b.txt'])
+    await computeWorkingLines({ run: none.run, realRoot: dir, changes: [change({ rel: 'a.txt', status: 'UNTRACKED' })], total: 1, limit: 10, cache })
+    expect([...cache.keys()]).toEqual(['a.txt'])
+  })
   it('(r3 R3-2) 추적 안 함 캐시 — 같은 크기·다른 줄 수로 덮어쓰고 시각이 바뀌면 새 값', async () => {
     const dir = fs.mkdtempSync(path.join(tmp, 'sig-'))
     const file = path.join(dir, 'same.txt')

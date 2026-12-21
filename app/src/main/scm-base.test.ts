@@ -62,7 +62,7 @@ describe('resolveScmBase — 순서·argv (가짜 git)', () => {
     expect(scmBaseVerifyArgs('refs/heads/feature/x')).toEqual(['--no-optional-locks', 'rev-parse', '--verify', '--quiet', '--end-of-options', 'refs/heads/feature/x^{commit}'])
     expect(scmMergeBaseArgs(A)).toEqual(['--no-optional-locks', 'merge-base', A, 'HEAD'])
     expect(SCM_BASE_ORIGIN_HEAD_ARGS).toEqual(['--no-optional-locks', 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])
-    expect(scmBaseDiffArgs(B)).toEqual(['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', 'diff', '--raw', '-z', '-M', '--no-color', '--no-ext-diff', B, '--'])
+    expect(scmBaseDiffArgs(B)).toEqual(['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', 'diff', '--raw', '-z', '--no-abbrev', '-M', '--no-color', '--no-ext-diff', B, '--'])
   })
   it('풀리지 않는 출처는 건너뛴다 — 부모 → baseRef → origin/HEAD → origin/main → origin/master → main → master', async () => {
     const fake = fakeRun(() => ({ ok: false, code: 1, error: 'no' }))

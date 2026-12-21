@@ -71,7 +71,7 @@ afterEach(() => {
 
 const render = (props: { open: boolean; view: RightPanelView; worktree: string | null }): void => act(() => root.render(createElement(Harness, props)))
 const push = (target: string, total: number): void =>
-  act(() => gitListener?.({ kind: 'git', root: target, git: { marks: [], ignored: [] }, error: null, changes: [], changesTotal: total }))
+  act(() => gitListener?.({ kind: 'git', root: target, git: { marks: [], ignored: [] }, error: null, changes: [], changesTotal: total, seq: 0 }))
 const badge = (): string | null => host.querySelector('[data-right-panel-view-btn="scm"] [data-right-panel-badge]')?.textContent ?? null
 const dot = (): boolean => host.querySelector('[data-right-panel-view-btn="scm"] [data-right-panel-dot]') !== null
 /** 감시 참조 셈의 해제는 같은 틱 끝(microtask)에 off 를 보낸다. */

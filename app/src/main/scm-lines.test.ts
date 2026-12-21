@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { parseScmChanges, SCM_STATUS_LIMIT, type ScmChange, type ScmLineEntry, type ScmLinesPush } from '../shared/scm.js'
 import { computeScmBase, gitRunner, scmBaseDiffArgs, type GitRun } from './scm-base.js'
-import { computeBaseLines, computeWorkingLines, countUntrackedAll, parseNumstat, SCM_INDEX_NUMSTAT_ARGS, SCM_WORKING_NUMSTAT_ARGS, scmBaseNumstatArgs, UNTRACKED_MAX_BYTES, type UntrackedCache } from './scm-lines.js'
+import { computeBaseLines, computeWorkingLines, countUntrackedAll, parseNumstat, scmBaseNumstatArgs, scmIndexNumstatArgs, scmWorkingNumstatArgs, UNTRACKED_MAX_BYTES, type UntrackedCache } from './scm-lines.js'
 import { GIT_STATUS_ARGS } from './explorer-hub.js'
 
 const ENV = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }
@@ -171,9 +171,10 @@ describe('C2 숫자 = 기준값 (양성) · C3 숨김 (음성) — 작업 트리
     expect(changes.map((change) => change.rel)).toEqual(expect.arrayContaining(['bin.dat', 'exec.sh', 'big.txt', 'nul.bin']))
   })
   it('C4 — 이 회차는 --cached 1회 + 작업 트리 1회, 전부 인덱스 쓰기 끔', () => {
-    expect(calls).toEqual([SCM_INDEX_NUMSTAT_ARGS, SCM_WORKING_NUMSTAT_ARGS])
-    // 스테이지·변경은 이름 바뀜 감지를 강제하지 않는다 — 사용자 `diff.renames` 를 따른다(status 와 같게, r1 R1-E).
-    for (const args of calls) expect(args).not.toContain('-M')
+    // 스테이지에 이름 바뀜 행(ⓓ)이 있어 -M, 변경 영역엔 이름 바뀜 행이 없어 --no-renames(r2 R2-1 — status 와 같은 행).
+    expect(calls).toEqual([scmIndexNumstatArgs(true), scmWorkingNumstatArgs(false)])
+    expect(calls[0]).toContain('-M')
+    expect(calls[1]).toContain('--no-renames')
     for (const args of calls) expect(args.slice(0, 5)).toEqual(['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false'])
   })
 })
@@ -296,9 +297,10 @@ describe('C3 ⓕ 실패 · ⓖ 잘린 회차 · C4 그룹별 git 수', () => {
     expect(await run([change({ rel: 'x', status: 'UNTRACKED' })])).toEqual([])
     expect(await run([change({ rel: 'm', group: 'merge', status: 'BOTH_MODIFIED' })])).toEqual([])
     expect(await run([change({ rel: 's', group: 'index', status: 'INDEX_MODIFIED', submodule: true })])).toEqual([])
-    expect(await run([change({ rel: 'a', group: 'index', status: 'INDEX_MODIFIED' })])).toEqual([SCM_INDEX_NUMSTAT_ARGS])
-    expect(await run([change({ rel: 'a' })])).toEqual([SCM_WORKING_NUMSTAT_ARGS])
-    expect(await run([change({ rel: 'a', status: 'INTENT_TO_RENAME', orig: 'b' })])).toEqual([SCM_WORKING_NUMSTAT_ARGS])
+    expect(await run([change({ rel: 'a', group: 'index', status: 'INDEX_MODIFIED' })])).toEqual([scmIndexNumstatArgs(false)])
+    expect(await run([change({ rel: 'a', group: 'index', status: 'INDEX_RENAMED', orig: 'b' })])).toEqual([scmIndexNumstatArgs(true)])
+    expect(await run([change({ rel: 'a' })])).toEqual([scmWorkingNumstatArgs(false)])
+    expect(await run([change({ rel: 'a', status: 'INTENT_TO_RENAME', orig: 'b' })])).toEqual([scmWorkingNumstatArgs(true)])
     // base 대비 — 추적 안 함만이면 base numstat 0 회.
     empty.calls.length = 0
     await computeBaseLines({ run: empty.run, realRoot: tmp, mergeBase: 'a'.repeat(40), changes: [change({ rel: 'x', group: 'base', status: 'UNTRACKED' })], total: 1, limit: 100, cache: new Map() })
@@ -321,6 +323,32 @@ describe('C3 ⓕ 실패 · ⓖ 잘린 회차 · C4 그룹별 git 수', () => {
     expect([...cache.keys()].sort()).toEqual(['a.txt', 'b.txt'])
     expect((await countUntrackedAll({ realRoot: dir, rels: ['a.txt'], cache, prune: true })).get('a.txt')).toBe(99)
     expect([...cache.keys()]).toEqual(['a.txt'])
+  })
+  it('(r2 R2-2) 추적 안 함 동시 읽기는 8 개를 넘지 않는다(30 파일)', async () => {
+    const dir = fs.mkdtempSync(path.join(tmp, 'conc-'))
+    const rels = Array.from({ length: 30 }, (_v, index) => `f${index}.txt`)
+    for (const rel of rels) write(dir, rel, 'x\n')
+    const original = fs.promises.readFile
+    let inFlight = 0
+    let peak = 0
+    const read = vi.spyOn(fs.promises, 'readFile').mockImplementation(async (...args: Parameters<typeof original>) => {
+      inFlight += 1
+      peak = Math.max(peak, inFlight)
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        return await original(...args)
+      } finally {
+        inFlight -= 1
+      }
+    })
+    try {
+      const counts = await countUntrackedAll({ realRoot: dir, rels, cache: new Map(), prune: true })
+      expect(counts.size).toBe(30)
+      expect(read).toHaveBeenCalledTimes(30)
+      expect(peak).toBe(8)
+    } finally {
+      read.mockRestore()
+    }
   })
   it('R1-F 두 출처가 같은 캐시로 같은 회차에 물어도 파일을 한 번만 읽는다 · R1-H 2 MiB 초과는 읽지 않는다', async () => {
     const dir = fs.mkdtempSync(path.join(tmp, 'reads-'))
@@ -396,26 +424,29 @@ describe('C2 ⓗ base 대비 — 커밋분·스테이지·미스테이지가 섞
   })
 })
 
-describe('C3 ⓗ 사용자 diff.renames=false — 스테이지 이름 바뀜은 status 대로 A·D 두 행, 칩도 그 두 행 기준값 (R1-E)', () => {
-  it('A = 새 파일 전체 +N, D = 삭제 −M — 저장소 로컬 config 로 준다', async () => {
-    const root = newRepo('no-renames')
-    git(root, 'config', 'diff.renames', 'false')
-    write(root, 'old.txt', lines(7))
-    git(root, 'add', '-A')
-    git(root, 'commit', '-q', '-m', 'seed')
-    git(root, 'mv', 'old.txt', 'new.txt')
-    write(root, 'new.txt', lines(7).replace('l2\n', 'L2\n'))
-    git(root, 'add', 'new.txt')
-    const changes = statusOf(root)
-    expect(changes.map((change) => `${change.group}:${change.status}:${change.rel}`).sort()).toEqual(['index:INDEX_ADDED:new.txt', 'index:INDEX_DELETED:old.txt'])
-    const entries = okEntries((await computeWorkingLines({ run: gitRunner(root), realRoot: root, changes, total: changes.length, limit: SCM_STATUS_LIMIT, cache: new Map() })).lines)
-    expect(oracle({ root, side: 'cached', rel: 'new.txt' })).toEqual({ added: 7, deleted: 0 })
-    expect(oracle({ root, side: 'cached', rel: 'old.txt' })).toEqual({ added: 0, deleted: 7 })
-    expect(entries).toEqual([
-      { group: 'index', rel: 'new.txt', untracked: false, added: 7, deleted: 0 },
-      { group: 'index', rel: 'old.txt', untracked: false, added: 0, deleted: 7 },
-    ])
-  })
+describe('C3 ⓗ 사용자 diff.renames=false 또는 status.renames=false — 스테이지 이름 바뀜은 status 대로 A·D 두 행, 칩도 그 두 행 기준값 (R1-E·R2-1)', () => {
+  for (const setting of ['diff.renames', 'status.renames']) {
+    it(`${setting}=false — A = 새 파일 전체 +N, D = 삭제 −M (저장소 로컬 config)`, async () => {
+      const root = newRepo(`no-renames-${setting}`)
+      git(root, 'config', setting, 'false')
+      write(root, 'old.txt', lines(7))
+      git(root, 'add', '-A')
+      git(root, 'commit', '-q', '-m', 'seed')
+      git(root, 'mv', 'old.txt', 'new.txt')
+      write(root, 'new.txt', lines(7).replace('l2\n', 'L2\n'))
+      git(root, 'add', 'new.txt')
+      const changes = statusOf(root)
+      expect(changes.map((change) => `${change.group}:${change.status}:${change.rel}`).sort()).toEqual(['index:INDEX_ADDED:new.txt', 'index:INDEX_DELETED:old.txt'])
+      const entries = okEntries((await computeWorkingLines({ run: gitRunner(root), realRoot: root, changes, total: changes.length, limit: SCM_STATUS_LIMIT, cache: new Map() })).lines)
+      // 기준값 — status 가 짝짓지 않은 영역은 짝짓지 않은 숫자(01-criteria C3ⓗ r2).
+      const want = (rel: string): string => git(root, 'diff', '--cached', '--numstat', '--no-renames', '--', rel).trim()
+      expect([want('new.txt'), want('old.txt')]).toEqual(['7\t0\tnew.txt', '0\t7\told.txt'])
+      expect(entries).toEqual([
+        { group: 'index', rel: 'new.txt', untracked: false, added: 7, deleted: 0 },
+        { group: 'index', rel: 'old.txt', untracked: false, added: 0, deleted: 7 },
+      ])
+    })
+  }
 })
 
 describe('C4b 회차 안 git diff 는 .git/index 를 다시 쓰지 않는다 (실제 git)', () => {

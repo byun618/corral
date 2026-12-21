@@ -542,7 +542,7 @@ function ScmActions({ group, level, off, onAction }: { group: ScmGroupId; level:
 }
 
 /** 줄 수 칩 — 숫자 그림 글자(`+`·`−`)는 「N줄 추가, M줄 삭제」 문구로 대신 읽힌다(툴팁도 같은 문구). 둘 다 0 이면 없음. */
-export function ScmLines({ count }: { count: ScmLineCount | null }): React.JSX.Element | null {
+function ScmLines({ count }: { count: ScmLineCount | null }): React.JSX.Element | null {
   const label = count === null ? null : scmLineLabel(count)
   if (count === null || label === null) return null
   return (

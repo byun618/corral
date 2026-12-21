@@ -70,9 +70,9 @@ export type ScmRootLines = { working: ScmLinesState; base: ScmLinesState }
 export const EMPTY_LINES: ScmRootLines = { working: { seq: 0, listSeq: 0, counts: new Map() }, base: { seq: 0, listSeq: 0, counts: new Map() } }
 
 const keysOf = (changes: readonly ScmChange[] | null): Set<string> => new Set((changes ?? []).flatMap((change) => scmLineKeyOf(change) ?? []))
-/** 새 목록 — 그 목록에 남은 key 의 앞 값만 두고 목록 회차를 적는다(순번 없는 push 면 그대로). 목록이 없으면 비운다. */
-const onList = (input: { state: ScmLinesState; list: readonly ScmChange[] | null; seq: number | undefined }): ScmLinesState => {
-  const listSeq = Math.max(input.state.listSeq, input.seq ?? 0)
+/** 새 목록 — 그 목록에 남은 key 의 앞 값만 두고 목록 회차를 적는다. 목록이 없으면 비운다. */
+const onList = (input: { state: ScmLinesState; list: readonly ScmChange[] | null; seq: number }): ScmLinesState => {
+  const listSeq = Math.max(input.state.listSeq, input.seq)
   if (input.list === null) return { seq: input.state.seq, listSeq, counts: new Map() }
   const keys = keysOf(input.list)
   return { seq: input.state.seq, listSeq, counts: new Map([...input.state.counts].filter(([key]) => keys.has(key))) }

@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { ExplorerHub, type WatcherChild } from './explorer-hub.js'
 import { gitRunner, type GitRun } from './scm-base.js'
-import { SCM_INDEX_NUMSTAT_ARGS, SCM_WORKING_NUMSTAT_ARGS, scmBaseNumstatArgs } from './scm-lines.js'
+import { scmBaseNumstatArgs, scmIndexNumstatArgs, scmWorkingNumstatArgs } from './scm-lines.js'
 import type { ExplorerPush } from '../shared/explorer.js'
 
 let tmp = ''
@@ -41,8 +41,8 @@ type LinesPush = Extract<ExplorerPush, { kind: 'scmLines' }>
 let hub: ExplorerHub | null = null
 afterEach(() => hub?.dispose())
 
-/** 허브 + 기록. `gate` 가 있으면 줄 수 git 의 첫 호출이 그 약속을 기다린다. */
-function makeHub(input: { gate?: Promise<void>; linesRun?: (cwd: string) => GitRun } = {}) {
+/** 허브 + 기록. `gate` 가 있으면 줄 수 git 의 첫 호출(`gateWhen` 을 주면 그것이 참인 첫 호출)이 그 약속을 기다린다. */
+function makeHub(input: { gate?: Promise<void>; gateWhen?: (args: string[]) => boolean; linesRun?: (cwd: string) => GitRun } = {}) {
   const pushed: ExplorerPush[] = []
   const linesCalls: string[][] = []
   const logs: { event: string; data?: Record<string, unknown> }[] = []
@@ -59,7 +59,7 @@ function makeHub(input: { gate?: Promise<void>; linesRun?: (cwd: string) => GitR
         const real = gitRunner(cwd)
         return async (args) => {
           linesCalls.push(args)
-          if (gated) {
+          if (gated && (input.gateWhen?.(args) ?? true)) {
             gated = false
             await input.gate
           }
@@ -124,8 +124,8 @@ describe('ExplorerHub 줄 수 (CORR-43)', () => {
     const t = makeHub()
     await t.hub.subscribe(root)
     await t.nextLines(1)
-    expect(t.linesCalls).toEqual([SCM_WORKING_NUMSTAT_ARGS])
-    expect(t.linesCalls).not.toContainEqual(SCM_INDEX_NUMSTAT_ARGS)
+    expect(t.linesCalls).toEqual([scmWorkingNumstatArgs(false)])
+    expect(t.linesCalls).not.toContainEqual(scmIndexNumstatArgs(false))
     t.hub.setBaseMode({ root, on: true })
     const second = await t.nextGit(2)
     const base = await t.nextBase(1)
@@ -141,7 +141,7 @@ describe('ExplorerHub 줄 수 (CORR-43)', () => {
       ['u.txt', 3, 0, true],
     ])
     // 둘째 회차: 작업 트리 numstat 1 + base numstat 1.
-    expect(t.linesCalls).toEqual([SCM_WORKING_NUMSTAT_ARGS, SCM_WORKING_NUMSTAT_ARGS, scmBaseNumstatArgs(base.base.info.mergeBase)])
+    expect(t.linesCalls).toEqual([scmWorkingNumstatArgs(false), scmWorkingNumstatArgs(false), scmBaseNumstatArgs(base.base.info.mergeBase)])
     expect(all).toHaveLength(3)
     // 같은 회차의 두 출처는 같은 seq.
     const seqs = all.map((event) => [event.source, event.seq])
@@ -154,7 +154,7 @@ describe('ExplorerHub 줄 수 (CORR-43)', () => {
     t.hub.refreshGit(root)
     await t.nextGit(3)
     await settle()
-    expect(t.linesCalls.slice(calls)).toEqual([SCM_WORKING_NUMSTAT_ARGS])
+    expect(t.linesCalls.slice(calls)).toEqual([scmWorkingNumstatArgs(false)])
   })
 
   it('C6 — 줄 수 계산 중에 다음 회차들이 먼저 끝나도: 목록은 바로 나가고, 줄 수는 seq 가 늘기만 하며 마지막은 가장 늦게 시작한 회차 값(중간 회차는 건너뛴다)', async () => {
@@ -195,6 +195,36 @@ describe('ExplorerHub 줄 수 (CORR-43)', () => {
     } finally {
       fs.rmSync(extra, { force: true })
     }
+  })
+
+  it('(r2 R2-2) 줄 수 계산 중에 base 대비를 끄면 — 풀려도 base scmLines 를 싣지 않는다(작업 트리 출처는 그대로)', async () => {
+    let release: () => void = () => {}
+    const isBase = (args: string[]): boolean => /^[0-9a-f]{40}$/.test(args[args.length - 2] ?? '')
+    const t = makeHub({ gate: new Promise<void>((resolve) => (release = resolve)), gateWhen: isBase })
+    await t.hub.subscribe(root)
+    await t.nextLines(1)
+    t.hub.setBaseMode({ root, on: true })
+    await t.nextBase(1)
+    // base numstat 이 막혀 있다.
+    for (let waited = 0; waited < 4_000 && !t.linesCalls.some(isBase); waited += 20) await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(t.linesCalls.some(isBase)).toBe(true)
+    t.hub.setBaseMode({ root, on: false })
+    release()
+    await settle()
+    expect(t.lines().filter((event) => event.source === 'base')).toEqual([])
+  })
+
+  it('(r2 R2-2) 줄 수 계산 중에 구독을 풀면 — 풀려도 scmLines 를 싣지 않는다', async () => {
+    let release: () => void = () => {}
+    const t = makeHub({ gate: new Promise<void>((resolve) => (release = resolve)) })
+    await t.hub.subscribe(root)
+    await t.nextGit(1)
+    for (let waited = 0; waited < 4_000 && t.linesCalls.length === 0; waited += 20) await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(t.linesCalls).toHaveLength(1)
+    t.hub.unsubscribe(root)
+    release()
+    await settle()
+    expect(t.lines()).toEqual([])
   })
 
   it('C3ⓕ — 줄 수 git 이 실패·던져도 scmLines ok:false failed 로 내리고 다음 회차가 계속 돈다', async () => {

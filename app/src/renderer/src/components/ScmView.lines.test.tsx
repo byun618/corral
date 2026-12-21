@@ -53,7 +53,7 @@ afterEach(() => {
 const render = (scmRoot = '/r', mode: 'list' | 'tree' = 'list'): void => act(() => root.render(createElement(Probe, { scmRoot, mode })))
 const push = (event: ExplorerPush): void => act(() => listener?.(event))
 const c = (group: ScmChange['group'], status: ScmChange['status'], rel: string): ScmChange => ({ group, status, rel, orig: null })
-const list = (changes: ScmChange[], at = '/r', seq?: number): void => push({ kind: 'git', root: at, git: { marks: [], ignored: [] }, error: null, changes, changesTotal: changes.length, seq })
+const list = (changes: ScmChange[], at = '/r', seq = 0): void => push({ kind: 'git', root: at, git: { marks: [], ignored: [] }, error: null, changes, changesTotal: changes.length, seq })
 const e = (group: ScmLineEntry['group'], rel: string, added: number, deleted: number, untracked = false): ScmLineEntry => ({ group, rel, untracked, added, deleted })
 const lines = (input: { seq: number; entries?: ScmLineEntry[]; fail?: ScmLinesPush; source?: 'working' | 'base'; at?: string }): void =>
   push({ kind: 'scmLines', root: input.at ?? '/r', source: input.source ?? 'working', seq: input.seq, lines: input.fail ?? { ok: true, entries: input.entries ?? [] } })
@@ -197,7 +197,7 @@ describe('C6 상태 표', () => {
     list([c('workingTree', 'MODIFIED', 'a.ts')])
     lines({ seq: 1, entries: [e('workingTree', 'a.ts', 1, 1)] })
     act(() => api?.setCompare('base'))
-    push({ kind: 'scmBase', root: '/r', base: { ok: true, info, changes: [c('base', 'MODIFIED', 'a.ts'), c('base', 'UNTRACKED', 'u.txt')], total: 2 } })
+    push({ kind: 'scmBase', root: '/r', base: { ok: true, info, changes: [c('base', 'MODIFIED', 'a.ts'), c('base', 'UNTRACKED', 'u.txt')], total: 2 }, seq: 0 })
     expect(chip('a.ts')).toBeNull()
     lines({ seq: 2, source: 'base', entries: [e('base', 'a.ts', 9, 0), e('base', 'u.txt', 2, 0, true)] })
     expect([chip('a.ts')?.[0], chip('u.txt')?.[0]]).toEqual(['+9', '+2'])
@@ -205,7 +205,7 @@ describe('C6 상태 표', () => {
     expect(chip('a.ts')?.[0]).toBe('+1−1')
     // 다시 켜면 앞 base 값은 버린다 — 첫 base 회차까지 없음.
     act(() => api?.setCompare('base'))
-    push({ kind: 'scmBase', root: '/r', base: { ok: true, info, changes: [c('base', 'MODIFIED', 'a.ts')], total: 1 } })
+    push({ kind: 'scmBase', root: '/r', base: { ok: true, info, changes: [c('base', 'MODIFIED', 'a.ts')], total: 1 }, seq: 0 })
     expect(chip('a.ts')).toBeNull()
     // 꺼져 있던 동안 앞서 시작한 base 회차 값이 늦게 와도 버린다.
     lines({ seq: 1, source: 'base', entries: [e('base', 'a.ts', 1, 0)] })

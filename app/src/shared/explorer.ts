@@ -141,7 +141,10 @@ export type ExplorerKeyAction =
   | { kind: 'rename'; rel: string }
   | { kind: 'none' }
 
-export function keyAction(input: { key: string; rows: readonly ExplorerRow[]; selected: string | null }): ExplorerKeyAction {
+/**
+ * PageUp/PageDown(CORR-42 C1ⓔ) — `page` 행(부르는 쪽이 보이는 행 수로 준다, 없으면 1)만큼 위/아래, 끝에서 멈춘다. 선택 없음이면 PageDown → 첫 행, PageUp → 끝 행.
+ */
+export function keyAction(input: { key: string; rows: readonly ExplorerRow[]; selected: string | null; page?: number }): ExplorerKeyAction {
   const { rows } = input
   if (rows.length === 0) return { kind: 'none' }
   const index = input.selected === null ? -1 : rows.findIndex((row) => row.rel === input.selected)
@@ -159,6 +162,10 @@ export function keyAction(input: { key: string; rows: readonly ExplorerRow[]; se
       return at(0)
     case 'End':
       return at(rows.length - 1)
+    case 'PageDown':
+      return index === -1 ? at(0) : at(index + Math.max(1, input.page ?? 1))
+    case 'PageUp':
+      return index === -1 ? at(rows.length - 1) : at(index - Math.max(1, input.page ?? 1))
     case 'ArrowLeft': {
       if (row === null || row === undefined) return at(0)
       if (row.kind === 'dir' && row.expanded) return { kind: 'collapse', rel: row.rel }
@@ -182,6 +189,20 @@ export function keyAction(input: { key: string; rows: readonly ExplorerRow[]; se
     default:
       return { kind: 'none' }
   }
+}
+
+/**
+ * 트리 타이핑으로 이름 필터 열기 (CORR-42 C1 — Orca `file-explorer-search-shortcut.ts:79-101`). ⌘·⌃·⌥ 없는 인쇄 글자 한 개(⇧ 허용, 공백 제외) →
+ * `seed`(필터 글을 그 글자로 바꾼다 — 결정 1), `/` → `focus`(글은 그대로, 전체 선택 — 결정 2). IME 조합 중(`isComposing`·229·`Process`)·이미 막힌 키는 `none`.
+ * 한글 자모처럼 조합 없이 온 글자 한 개도 `seed` 다(결정 6 — 비입력 요소에서는 IME 가 붙지 않는다).
+ */
+export type ExplorerTypeAction = { kind: 'seed'; text: string } | { kind: 'focus' } | { kind: 'none' }
+
+export function typeToFilter(input: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; isComposing: boolean; keyCode: number; defaultPrevented: boolean }): ExplorerTypeAction {
+  if (input.metaKey || input.ctrlKey || input.altKey || input.defaultPrevented) return { kind: 'none' }
+  if (input.isComposing || input.keyCode === 229 || input.key === 'Process') return { kind: 'none' }
+  if (input.key.length !== 1 || input.key.trim() === '') return { kind: 'none' }
+  return input.key === '/' ? { kind: 'focus' } : { kind: 'seed', text: input.key }
 }
 
 /** 가상 스크롤 창 — 행 높이 고정(22px). overscan 은 위아래 각각. */

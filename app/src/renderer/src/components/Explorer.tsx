@@ -11,8 +11,11 @@
 // 트리 안 끌어 옮기기(포인터 방식 — 탭 끌기와 같은 결, 시작 문턱 `DRAG_THRESHOLD`), OS 드롭 대상 표지(`data-explorer-root`·`data-explorer-drop-dir` — preload 가 읽는다).
 // 이름 필터(LIFE-593 E6 · Q7): 툴바 「필터」 단추·트리 포커스 ⌥⌘F → 머리 입력칸. 입력하면 ⌘P 와 같은 전체 목록으로 트리를 걸러낸다(`explorer-filter.ts`).
 // 입력칸은 트리 밖이라 그 키(Enter·화살표·Esc)는 트리 `onKeyDown`(Enter = 이름 바꾸기)으로 가지 않는다 — Enter·↓ = 첫 일치 선택 + 트리 포커스, Esc = 지우기 → 닫기.
+// 트리 타이핑(CORR-42 C1): 트리 포커스에서 글자 한 개 → 필터를 그 글자로 열고, `/` → 열고 전체 선택(`typeToFilter`). 입력칸 포커스는 **그 keydown 안에서** 준다
+// (`flushSync` 로 입력칸을 그린 뒤) — 다음 프레임으로 미루면 이어 친 키가 트리로 가서 글을 다시 바꾼다(C1ⓓ).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { depthOf, keyAction, parentRel, projectRows, visibleRange, type ExplorerAction, type ExplorerRow } from '../../../shared/explorer.js'
+import { flushSync } from 'react-dom'
+import { depthOf, keyAction, parentRel, projectRows, typeToFilter, visibleRange, type ExplorerAction, type ExplorerRow } from '../../../shared/explorer.js'
 import { isAtOrUnder, nameError, splitNewName } from '../../../shared/explorer-ops.js'
 import { folderMarks, GIT_DECORATION, isIgnoredPath, type GitMark } from '../../../shared/explorer-git.js'
 import type { ExplorerApi } from '../hooks/useExplorer.js'
@@ -318,6 +321,25 @@ export function Explorer({
     setFilterOpen(false)
     setFilterText('')
     focusTree()
+  }
+  /**
+   * 트리 타이핑 → 필터 (CORR-42 C1ⓐⓑⓓ). 입력칸을 이 자리에서 그려 바로 포커스한다 — 이어 친 키는 입력칸으로 간다. `seed` 는 글을 그 글자로 바꾸고 커서를 끝에,
+   * `focus`(`/`) 는 글을 두고 전체 선택(⌥⌘F 와 같다). 부르는 쪽이 keydown 을 막아 그 글자가 입력칸에 두 번 들어가지 않는다.
+   */
+  const typeIntoFilter = (action: { kind: 'seed'; text: string } | { kind: 'focus' }): void => {
+    flushSync(() => {
+      setFilterOpen(true)
+      if (action.kind === 'seed') {
+        setFilterText(action.text)
+        setFilterCollapsed(new Set())
+        setFilterOpened(new Set())
+      }
+    })
+    const input = filterInputRef.current
+    if (input === null) return
+    input.focus({ preventScroll: true })
+    if (action.kind === 'seed') input.setSelectionRange(input.value.length, input.value.length)
+    else input.select()
   }
   /** 입력칸 Enter·↓ — 첫 일치 행을 고르고 트리로(E6ⓓ). 이름 바꾸기·열기는 하지 않는다. */
   const enterTree = (): void => {
@@ -628,8 +650,26 @@ export function Explorer({
       onOpenToSide(row.rel)
       return
     }
+    // CORR-42 C1 — 글자·`/` → 이름 필터. 트리 안 입력 행(새로 만들기·이름 바꾸기)은 전파를 막지만 겹쳐 거른다.
+    const typed = typeToFilter({
+      key: event.key,
+      metaKey: event.metaKey,
+      ctrlKey: event.ctrlKey,
+      altKey: event.altKey,
+      isComposing: event.nativeEvent.isComposing,
+      keyCode: event.keyCode,
+      defaultPrevented: event.defaultPrevented,
+    })
+    if (typed.kind !== 'none' && explorer.root !== null && !(event.target instanceof HTMLInputElement)) {
+      event.preventDefault()
+      event.stopPropagation()
+      typeIntoFilter(typed)
+      return
+    }
     if (event.metaKey || event.ctrlKey || event.altKey) return
-    const action = keyAction({ key: event.key, rows, selected })
+    // PageUp/PageDown(C1ⓔ) — 한 번에 보이는 행 수(트리 스크롤 높이 ÷ 행 높이, 최소 1).
+    const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 0) / ROW_HEIGHT))
+    const action = keyAction({ key: event.key, rows, selected, page })
     if (action.kind === 'none') return
     event.preventDefault()
     event.stopPropagation()

@@ -3,7 +3,9 @@
 // · 입력칸 + 토글 3개(대소문자·단어·정규식 — `aria-pressed`). 입력 중엔 지연 검색, Enter 는 바로(IME 조합 중 Enter 는 검색하지 않는다).
 // · 결과 = 파일 머리(이름·디렉터리·일치 수 — 접기/펴기) + 일치 줄 행(줄 번호·미리보기·일치 강조). 줄 번호·일치 수는 줄지 않는 칸(긴 경로에서도 보인다).
 // · 상태(세션 — `content-search-session.ts`)는 App 이 든다 — 패널을 숨겨도 질의·결과가 그대로.
-import { useEffect, useRef } from 'react'
+// · 키보드(CORR-42 C2·C3): 입력칸 Esc = 검색어 지우기 → 비었으면 닫기(`onDismiss`), ✕ = 지우고 입력칸으로. 결과는 VS Code 식 — 입력칸 ↓ = 첫 행,
+//   행에서 ↑↓ = 화면 순서 이전/다음 행(접힌 파일의 줄은 그려지지 않아 건너뛴다), 첫 행 ↑·Esc = 입력칸, Enter = 그 행 클릭.
+import { useEffect, useLayoutEffect, useRef } from 'react'
 import type { ContentSearchFile, ContentSearchLine, ContentSearchOptions } from '../../../shared/content-search.js'
 import type { SearchState } from '../content-search-session.js'
 import type { ContentSearchApi } from '../hooks/useContentSearch.js'
@@ -55,9 +57,48 @@ export function previewSegments(line: Pick<ContentSearchLine, 'preview' | 'range
   return segments
 }
 
-export function SearchView({ api, title, focusToken, onOpen }: { api: ContentSearchApi; title: string | null; focusToken: number; onOpen: (input: SearchOpenInput) => void }): React.JSX.Element {
+/** 결과 행(파일 머리·줄 행) — 화면 순서 그대로. 키보드 이동의 대상(C3). */
+const ROW_SELECTOR = '[data-search-row]'
+
+export function SearchView({
+  api,
+  title,
+  focusToken,
+  onOpen,
+  onDismiss,
+}: {
+  api: ContentSearchApi
+  title: string | null
+  focusToken: number
+  onOpen: (input: SearchOpenInput) => void
+  /** 빈 검색어에서 Esc — 보기를 닫는다(CORR-42 C2ⓑ — App 은 오른쪽 패널을 닫고 본문으로 포커스). */
+  onDismiss?: () => void
+}): React.JSX.Element {
   const { session, state } = api
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const resultsRef = useRef<HTMLDivElement | null>(null)
+  /** 키보드 포커스를 받은 결과 행(`data-search-row` 값). 행이 결과 갱신으로 사라졌을 때 포커스를 입력칸으로 돌리는 데 쓴다(C3 상태 표). */
+  const focusedRowRef = useRef<string | null>(null)
+  const rowsOf = (): HTMLElement[] => [...(resultsRef.current?.querySelectorAll<HTMLElement>(ROW_SELECTOR) ?? [])]
+  const focusRow = (element: HTMLElement): void => {
+    element.focus({ preventScroll: true })
+    element.scrollIntoView?.({ block: 'nearest' })
+  }
+  /** 검색어 지우기 — 세션이 세대를 올려 진행 중 요청을 버리고 결과를 비운다(C2ⓐ). */
+  const clear = (): void => {
+    session.setQuery('')
+    inputRef.current?.focus()
+  }
+  // 포커스된 행이 결과 갱신(새 응답·worktree 전환·접기)으로 사라져 포커스가 `body` 로 떨어졌으면 입력칸으로 돌린다. 같은 `rel:line` 행이 남아 있으면
+  // React 가 같은 요소를 두므로 포커스가 그대로다. 사용자가 다른 곳으로 옮겼으면(포커스가 body 가 아니다) 건드리지 않는다.
+  useLayoutEffect(() => {
+    const key = focusedRowRef.current
+    if (key === null) return
+    if (rowsOf().some((element) => element.dataset.searchRow === key)) return
+    focusedRowRef.current = null
+    const active = document.activeElement
+    if (active === null || active === document.body) inputRef.current?.focus()
+  }, [state.files, state.collapsed, state.root])
   // ⌘⇧F — 입력칸 포커스·기존 글 전체 선택(C7ⓐ).
   useEffect(() => {
     if (focusToken === 0) return
@@ -88,12 +129,29 @@ export function SearchView({ api, title, focusToken, onOpen }: { api: ContentSea
             disabled={state.root === null}
             onChange={(event) => session.setQuery(event.target.value)}
             onKeyDown={(event) => {
-              // IME 조합 중 Enter(조합 확정)는 검색이 아니다(C4ⓕ).
-              if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return
-              event.preventDefault()
-              session.submit()
+              // IME 조합 중 키(조합 확정 Enter·조합 취소 Esc 등)는 검색·지우기·이동이 아니다(C4ⓕ · CORR-42 C2ⓒ).
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                session.submit()
+              } else if (event.key === 'Escape') {
+                event.preventDefault()
+                if (state.query !== '') clear()
+                else onDismiss?.()
+              } else if (event.key === 'ArrowDown' && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+                // 결과가 없으면(검색 중·결과 0) 커서 이동 기본 동작 그대로(C3ⓖ).
+                const first = rowsOf()[0]
+                if (first === undefined) return
+                event.preventDefault()
+                focusRow(first)
+              }
             }}
           />
+          {state.query !== '' && state.root !== null ? (
+            <button type="button" className="search-toggle search-clear" data-search-clear="" title="검색어 지우기" aria-label="검색어 지우기" onClick={clear}>
+              <Codicon name="close" />
+            </button>
+          ) : null}
           <div className="search-toggles">
             {TOGGLES.map((toggle) => (
               <button
@@ -129,7 +187,48 @@ export function SearchView({ api, title, focusToken, onOpen }: { api: ContentSea
             {notice}
           </div>
         ) : (
-          <div className="search-results" data-search-results="">
+          <div
+            className="search-results"
+            data-search-results=""
+            ref={resultsRef}
+            onFocus={(event) => {
+              if (event.target instanceof HTMLElement && event.target.dataset.searchRow !== undefined) focusedRowRef.current = event.target.dataset.searchRow
+            }}
+            onBlur={(event) => {
+              // 다른 곳으로 실제로 옮겼을 때만 지운다 — 행이 사라져 잃은 포커스는 위 레이아웃 효과가 입력칸으로 돌린다.
+              if (event.relatedTarget !== null) focusedRowRef.current = null
+            }}
+            onKeyDown={(event) => {
+              if (!(event.target instanceof HTMLElement) || event.target.dataset.searchRow === undefined) return
+              if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+              const rows = rowsOf()
+              const index = rows.indexOf(event.target)
+              switch (event.key) {
+                case 'ArrowDown': {
+                  event.preventDefault()
+                  const next = rows[index + 1]
+                  if (next !== undefined) focusRow(next)
+                  return
+                }
+                case 'ArrowUp': {
+                  event.preventDefault()
+                  const previous = rows[index - 1]
+                  if (previous !== undefined) focusRow(previous)
+                  else inputRef.current?.focus()
+                  return
+                }
+                case 'Escape':
+                  event.preventDefault()
+                  inputRef.current?.focus()
+                  return
+                case 'Enter':
+                  // 단추 기본 동작(클릭)을 막고 한 번만 누른다 — 줄 행 = 미리보기로 열기, 파일 머리 = 접기/펴기(C3ⓓ).
+                  event.preventDefault()
+                  event.target.click()
+                  return
+              }
+            }}
+          >
             {state.files.map((file) => (
               <FileGroup key={file.rel} file={file} collapsed={state.collapsed.has(file.rel)} onToggle={() => session.toggleCollapsed(file.rel)} onOpen={onOpen} />
             ))}
@@ -148,7 +247,7 @@ function FileGroup({ file, collapsed, onToggle, onOpen }: { file: ContentSearchF
   const exact = file.lines.every((line) => line.matchesExact)
   return (
     <div className="search-file" data-search-file={file.rel}>
-      <button type="button" className="search-file-head" aria-expanded={!collapsed} title={file.rel} onClick={onToggle}>
+      <button type="button" className="search-file-head" data-search-row={`head:${file.rel}`} aria-expanded={!collapsed} title={file.rel} onClick={onToggle}>
         <span className={`explorer-twistie is-collapsible${collapsed ? ' is-collapsed' : ''}`}>
           <Codicon name="chevron-down" />
         </span>
@@ -169,6 +268,7 @@ function FileGroup({ file, collapsed, onToggle, onOpen }: { file: ContentSearchF
               type="button"
               className="search-line"
               data-search-line={`${file.rel}:${line.line}`}
+              data-search-row={`line:${file.rel}:${line.line}`}
               title={`${file.rel}:${line.line}:${line.column}`}
               onClick={() => onOpen({ rel: file.rel, line: line.line, column: line.column, preview: true })}
               onDoubleClick={() => onOpen({ rel: file.rel, line: line.line, column: line.column, preview: false })}

@@ -16,7 +16,8 @@ export const OID = /^[0-9a-f]{40}([0-9a-f]{24})?$/
 export const scmBaseVerifyArgs = (name: string): string[] => ['--no-optional-locks', 'rev-parse', '--verify', '--quiet', '--end-of-options', `${name}^{commit}`]
 export const SCM_BASE_ORIGIN_HEAD_ARGS = ['--no-optional-locks', 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']
 export const scmMergeBaseArgs = (oid: string): string[] => ['--no-optional-locks', 'merge-base', oid, 'HEAD']
-export const scmBaseDiffArgs = (oid: string): string[] => ['--no-optional-locks', '-c', 'core.quotePath=false', 'diff', '--raw', '-z', '-M', '--no-color', '--no-ext-diff', oid, '--']
+// CORR-43 C4b — `diff.autoRefreshIndex=false`: `--no-optional-locks` 는 porcelain `git diff` 의 stat 갱신(인덱스 재기록)을 끄지 않는다.
+export const scmBaseDiffArgs = (oid: string): string[] => ['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', 'diff', '--raw', '-z', '-M', '--no-color', '--no-ext-diff', oid, '--']
 
 /** 기본 브랜치 사슬의 고정 뒷부분(③ — origin/HEAD 다음). */
 const DEFAULT_CHAIN: readonly { ref: string; name: string }[] = [

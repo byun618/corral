@@ -10,6 +10,8 @@
 //   머리 아래 한 줄(base 이름 · 출처 · merge-base 짧은 해시 — 이름만 줄고 출처·해시는 안 준다)을 그린다. 목록·트리·정렬·접기·키보드·상한은 같은 장치.
 // · 원격(LIFE-831) — 머리 아래 한 줄(`data-scm-remote`): 브랜치 이름(줄어든다) · ↓behind ↑ahead(안 준다) · 가져오기·끌어오기·밀어넣기(upstream 없으면 「브랜치 게시」).
 //   진행 중이면 단추 셋 자리에 진행 표시 + 취소. 숫자의 출처는 카드·상태바와 같은 `worktree.gitStatus`(K7). 쓰기와 같이 base 대비·저장소 아님에서는 없다.
+// · 줄 수(CORR-43) — 파일 행 꼬리, 상태 글자 바로 왼쪽에 `+N −M`(추가·삭제 색 = `GIT_DECORATION` A·D). 0 인 쪽은 안 그리고 값이 없으면 칩도 없다.
+//   칩·상태 글자는 줄지 않는 칸, 이름·부모 경로만 준다(learnings ui 「꼭 보여야 할 꼬리는 줄지 않는 칸으로」).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { GIT_DECORATION } from '../../../shared/explorer-git.js'
 import {
@@ -22,10 +24,12 @@ import {
   scmErrorKind,
   SCM_STATUS_TEXT,
   scmMark,
+  scmLineLabel,
   scmStrike,
   type ScmBasePush,
   type ScmChange,
   type ScmGroupId,
+  type ScmLineCount,
 } from '../../../shared/scm.js'
 import { discardRequest, stageRequest } from '../../../shared/scm-write.js'
 import { scmRemoteBusyLabel, scmRemoteLabel, type ScmRemoteAction } from '../../../shared/scm-remote.js'
@@ -499,6 +503,7 @@ export function ScmView({
                   if (row.kind === 'file') onOpen({ change: row.change, preview: false })
                 }}
                 truncated={truncated}
+                lines={row.kind === 'file' ? scm.lineCountOf(row.change) : null}
                 onAction={(action) => act({ action, group: row.group, changes: row.kind === 'file' ? [row.change] : groupChangesOf(row.group) })}
               />
             ))}
@@ -536,6 +541,26 @@ function ScmActions({ group, level, off, onAction }: { group: ScmGroupId; level:
   )
 }
 
+/** 줄 수 칩 — 숫자 그림 글자(`+`·`−`)는 「N줄 추가, M줄 삭제」 문구로 대신 읽힌다(툴팁도 같은 문구). 둘 다 0 이면 없음. */
+export function ScmLines({ count }: { count: ScmLineCount | null }): React.JSX.Element | null {
+  const label = count === null ? null : scmLineLabel(count)
+  if (count === null || label === null) return null
+  return (
+    <span className="scm-lines" role="img" aria-label={label} title={label} data-scm-lines={`${count.added}/${count.deleted}`}>
+      {count.added > 0 ? (
+        <span className="scm-lines-added" aria-hidden="true" style={{ color: GIT_DECORATION.A.color }}>
+          +{count.added}
+        </span>
+      ) : null}
+      {count.deleted > 0 ? (
+        <span className="scm-lines-deleted" aria-hidden="true" style={{ color: GIT_DECORATION.D.color }}>
+          −{count.deleted}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
 function ScmRowView({
   row,
   top,
@@ -543,6 +568,7 @@ function ScmRowView({
   onClick,
   onDoubleClick,
   truncated,
+  lines,
   onAction,
 }: {
   row: ScmRow
@@ -551,6 +577,8 @@ function ScmRowView({
   onClick: () => void
   onDoubleClick: () => void
   truncated: boolean
+  /** 파일 행의 줄 수(CORR-43) — 없으면 칩 없음. */
+  lines: ScmLineCount | null
   onAction: (action: ScmActionId) => void
 }): React.JSX.Element {
   if (row.kind === 'group')
@@ -599,6 +627,7 @@ function ScmRowView({
         {row.parent === '' ? null : <span className="scm-desc">{row.parent}</span>}
       </span>
       <ScmActions group={row.group} level="row" off={false} onAction={onAction} />
+      <ScmLines count={lines} />
       <span className="explorer-badge is-git scm-letter" data-scm-letter={decoration.letter} style={{ color: decoration.color }}>
         {decoration.letter}
       </span>

@@ -27,6 +27,7 @@ const status = (input: Partial<GitStatusSummary> = {}): GitStatusSummary => ({ b
 const api = (input: Partial<ScmApi>): ScmApi => ({
   root: '/r',
   headCount: null,
+  lineCountOf: () => null,
   state: { changes: [], total: 0, error: null, stamp: 1, base: null },
   version: 1,
   stampOf: () => 1,

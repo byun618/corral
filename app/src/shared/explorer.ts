@@ -3,7 +3,7 @@
 // main 은 **읽기 전용**으로 한 폴더의 항목만 준다(`corral:explorerList`). 무엇을 숨기고 어떤 순서로 보이는지는 여기 순수 함수가 정한다 —
 // 숨김 규칙(Orca: `.git`·`node_modules` 항상 숨김)과 정렬(VS Code `explorer.sortOrder: default` — 폴더 먼저, 숫자 인식)은 단위 시험으로 덮는다.
 import type { GitSnapshotWire } from './explorer-git.js'
-import type { ScmBasePush, ScmChange } from './scm.js'
+import type { ScmBasePush, ScmChange, ScmLinesPush, ScmLinesSource } from './scm.js'
 
 // 경로는 **worktree 루트 기준 상대 경로**(구분자 `/`, 루트 = '')로 주고받는다 — 절대 경로를 렌더러가 조립하지 않게 해 가둠을 main 한 곳에 둔다.
 
@@ -205,3 +205,6 @@ export type ExplorerPush =
   | { kind: 'git'; root: string; git: GitSnapshotWire | null; error: string | null; changes?: ScmChange[]; changesTotal?: number }
   // LIFE-830 — base 대비 목록. 그 루트가 base 대비 모드일 때만, 같은 git 회차의 `git` push **뒤에** 따로 온다(수정 r1 A6 — 작업 트리·배지를 붙잡지 않는다).
   | { kind: 'scmBase'; root: string; base: ScmBasePush }
+  // CORR-43 — 줄 수. 같은 회차의 목록 push(`git`·`scmBase`) **뒤에** 따로 온다(목록을 붙잡지 않는다). `seq` = 그 회차의 시작 순번(허브 전체에서 늘기만 한다) —
+  // 렌더러는 더 늦게 시작한 회차의 값을 이미 받았으면 앞 회차 값을 버린다.
+  | { kind: 'scmLines'; root: string; source: ScmLinesSource; seq: number; lines: ScmLinesPush }

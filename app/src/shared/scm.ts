@@ -497,3 +497,39 @@ export function parseBaseDiff(stdout: string): ScmChange[] {
 export function withUntracked(input: { diff: readonly ScmChange[]; status: readonly ScmChange[] }): ScmChange[] {
   return [...input.diff, ...input.status.filter((change) => change.status === 'UNTRACKED').map((change): ScmChange => ({ ...change, group: 'base' }))]
 }
+
+// --- 줄 수 (CORR-43) -------------------------------------------------------------------
+
+/** 파일 하나의 추가·삭제 줄 수. */
+export type ScmLineCount = { added: number; deleted: number }
+
+/**
+ * 줄 수 한 칸 — `untracked` 는 추적 안 함 파일의 개행 수(+N 만). base 대비 그룹은 같은 경로가 diff 행과 추적 안 함 행 둘일 수 있어 이 칸으로 가른다.
+ * 바이너리·0/0·하위 모듈·충돌·큰 추적 안 함은 싣지 않는다(칸이 없으면 칩 없음).
+ */
+export type ScmLineEntry = { group: ScmGroupId; rel: string; untracked: boolean; added: number; deleted: number }
+
+/**
+ * 허브가 목록 push 뒤 따로 미는 줄 수. 실패: `failed` — git·파일 읽기가 실패한 회차 · `truncated` — 목록이 상한을 넘어 잘린 회차(git 을 부르지 않는다).
+ */
+export type ScmLinesPush = { ok: true; entries: ScmLineEntry[] } | { ok: false; reason: 'failed' | 'truncated'; error: string | null }
+
+/** 줄 수 출처 — 작업 트리 목록(스테이지·변경) / base 대비 목록. 각 보기는 자기 출처 값만 쓴다. */
+export type ScmLinesSource = 'working' | 'base'
+
+/** 행 ↔ 줄 수 칸 맞추는 key — 그룹 + 추적 안 함 여부 + 경로. */
+export function scmLineKey(input: { group: ScmGroupId; untracked: boolean; rel: string }): string {
+  return `${input.group}\0${input.untracked ? 'u' : 't'}\0${input.rel}`
+}
+
+/** 행의 key — 병합(충돌) 그룹·하위 모듈 행은 줄 수가 없다(null). */
+export function scmLineKeyOf(change: ScmChange): string | null {
+  if (change.group === 'merge' || change.submodule === true) return null
+  return scmLineKey({ group: change.group, untracked: change.status === 'UNTRACKED', rel: change.rel })
+}
+
+/** 칩 문구 — 「N줄 추가, M줄 삭제」(한쪽만이면 그쪽만). 둘 다 0 이면 null(칩 없음). */
+export function scmLineLabel(count: ScmLineCount): string | null {
+  const parts = [...(count.added > 0 ? [`${count.added}줄 추가`] : []), ...(count.deleted > 0 ? [`${count.deleted}줄 삭제`] : [])]
+  return parts.length === 0 ? null : parts.join(', ')
+}

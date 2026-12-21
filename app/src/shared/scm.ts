@@ -466,31 +466,45 @@ export const SCM_NO_BASE_HELP = 'base 브랜치를 찾지 못했습니다 — `c
 // 아래 `U` 칸은 그 실측과 다른 git 이 `U` 를 낼 때만 쓰는 안전망이다(그때 충돌 행 — 클릭 = 작업 파일).
 const BASE_STATUS: Readonly<Record<string, ScmStatus>> = { A: 'ADDED', M: 'MODIFIED', D: 'DELETED', R: 'RENAMED', T: 'TYPE_CHANGED', U: 'BOTH_MODIFIED' }
 
-/**
- * `git diff --raw -z -M <merge-base> --` → base 대비 변경(그룹 `base`). 레코드: `:<모드> <모드> <oid> <oid> <상태>` NUL 경로 [NUL 새 경로(R·C)].
- * 상태 글자 뒤 점수(`R100`)는 버린다. 어느 쪽 모드든 160000 이면 하위 모듈. 모르는 글자(C·X 등 — `-C` 없이 안 나온다)는 경로만 건너뛴다.
- */
-export function parseBaseDiff(stdout: string): ScmChange[] {
-  const out: ScmChange[] = []
+/** `--raw -z` 레코드 하나 — 양쪽 모드·해시(줄여 쓴 것일 수 있다), 상태 글자(점수 뺌), 경로(이름 바뀜·복사는 [원래, 새]). */
+export type RawDiffRecord = { srcMode: string; dstMode: string; srcOid: string; dstOid: string; letter: string; paths: string[] }
+
+/** `git diff --raw -z …` 걷기 — 레코드: `:<모드> <모드> <oid> <oid> <상태>` NUL 경로 [NUL 새 경로(R·C)]. base 목록·거르기(CORR-43 R3-5)가 같이 쓴다. */
+export function parseRawDiff(stdout: string): RawDiffRecord[] {
+  const out: RawDiffRecord[] = []
   const records = stdout.split('\0')
   for (let i = 0; i < records.length; i += 1) {
     const record = records[i]
     if (record === undefined || !record.startsWith(':')) continue
-    const fields = record.slice(1).split(' ')
-    const letter = (fields[4] ?? '')[0] ?? ''
-    const sub: { submodule?: true } = fields[0] === '160000' || fields[1] === '160000' ? { submodule: true } : {}
-    const first = records[i + 1] ?? ''
+    const [srcMode = '', dstMode = '', srcOid = '', dstOid = '', status = ''] = record.slice(1).split(' ')
+    const letter = status[0] ?? ''
+    const paths = [records[i + 1] ?? '']
     i += 1
     if (letter === 'R' || letter === 'C') {
-      const second = records[i + 1] ?? ''
+      paths.push(records[i + 1] ?? '')
       i += 1
-      if (letter === 'R') out.push({ group: 'base', status: 'RENAMED', rel: second, orig: first, ...sub })
-      continue
     }
-    const status = BASE_STATUS[letter]
-    if (status !== undefined && first !== '') out.push({ group: 'base', status, rel: first, orig: null, ...sub })
+    out.push({ srcMode, dstMode, srcOid, dstOid, letter, paths })
   }
   return out
+}
+
+/**
+ * raw 레코드 → base 대비 변경(그룹 `base`). 상태 글자 뒤 점수(`R100`)는 버린다. 어느 쪽 모드든 160000 이면 하위 모듈.
+ * 모르는 글자(C·X 등 — `-C` 없이 안 나온다)는 null.
+ */
+export function baseChangeOf(record: RawDiffRecord): ScmChange | null {
+  const sub: { submodule?: true } = record.srcMode === '160000' || record.dstMode === '160000' ? { submodule: true } : {}
+  const [first = '', second = ''] = record.paths
+  if (record.letter === 'R') return { group: 'base', status: 'RENAMED', rel: second, orig: first, ...sub }
+  if (record.letter === 'C') return null
+  const status = BASE_STATUS[record.letter]
+  return status !== undefined && first !== '' ? { group: 'base', status, rel: first, orig: null, ...sub } : null
+}
+
+/** `git diff --raw -z -M <merge-base> --` → base 대비 변경. */
+export function parseBaseDiff(stdout: string): ScmChange[] {
+  return parseRawDiff(stdout).flatMap((record) => baseChangeOf(record) ?? [])
 }
 
 /** base 대비 목록 = diff 결과 + 지금 status 의 추적 안 함(diff 는 추적 안 함을 안 준다 — 00-analysis C9). */

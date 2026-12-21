@@ -479,7 +479,7 @@ export class ExplorerHub {
     try {
       const inputs = this.deps.baseInputs?.(sub.root) ?? { parent: null, baseRef: null }
       const run = this.deps.baseRun?.(sub.realRoot) ?? gitRunner(sub.realRoot)
-      base = await computeScmBase({ run, status, limit: SCM_STATUS_LIMIT, ...inputs })
+      base = await computeScmBase({ run, realRoot: sub.realRoot, status, limit: SCM_STATUS_LIMIT, log: (event, data) => this.deps.log(event, { root: sub.root, ...data }), ...inputs })
     } catch (error) {
       base = { ok: false, reason: 'git_error', error: String(error).slice(0, 300) }
     }

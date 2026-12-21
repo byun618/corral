@@ -189,7 +189,7 @@ describe('computeScmBase — 목록 = 오라클 집합 (B4)', () => {
   const LETTER: Record<string, string> = { ADDED: 'A', MODIFIED: 'M', DELETED: 'D', RENAMED: 'R', TYPE_CHANGED: 'T', UNTRACKED: 'U', BOTH_MODIFIED: 'U' }
   const listed = async (r: { root: string; git: (...args: string[]) => string }): Promise<Row[]> => {
     const status = parseScmChanges(r.git('-c', 'core.quotePath=false', 'status', '--porcelain=v2', '-z', '--untracked-files=all'))
-    const result = await computeScmBase({ run: gitRunner(r.root), status, limit: SCM_STATUS_LIMIT, parent: null, baseRef: 'main' })
+    const result = await computeScmBase({ run: gitRunner(r.root), realRoot: r.root, status, limit: SCM_STATUS_LIMIT, parent: null, baseRef: 'main' })
     if (!result.ok) throw new Error(result.error)
     expect(result.changes.every((change) => change.group === 'base')).toBe(true)
     expect(result.total).toBe(result.changes.length)
@@ -264,7 +264,7 @@ describe('computeScmBase — 목록 = 오라클 집합 (B4)', () => {
     for (let index = 0; index < 5; index += 1) r.write(`f${index}.txt`, 'x\n')
     r.commit('five')
     const status = parseScmChanges(r.git('status', '--porcelain=v2', '-z'))
-    const result = await computeScmBase({ run: gitRunner(r.root), status, limit: 2, parent: null, baseRef: 'main' })
+    const result = await computeScmBase({ run: gitRunner(r.root), realRoot: r.root, status, limit: 2, parent: null, baseRef: 'main' })
     expect(result).toMatchObject({ ok: true, total: 5 })
     expect(result.ok ? result.changes : []).toHaveLength(3)
   })
@@ -281,7 +281,7 @@ describe('computeScmBase — 목록 = 오라클 집합 (B4)', () => {
         return `${stat.mtimeMs}:${stat.size}:${fs.readFileSync(path.join(gitDir, file)).toString('base64')}`
       }).join('|') + `|${fs.existsSync(path.join(gitDir, 'index.lock'))}`
     const before = stamp()
-    const result = await computeScmBase({ run: gitRunner(r.root), status: [], limit: SCM_STATUS_LIMIT, parent: null, baseRef: 'main' })
+    const result = await computeScmBase({ run: gitRunner(r.root), realRoot: r.root, status: [], limit: SCM_STATUS_LIMIT, parent: null, baseRef: 'main' })
     expect(result.ok).toBe(true)
     expect(stamp()).toBe(before)
     r.git('add', 'a.txt')

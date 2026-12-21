@@ -669,7 +669,8 @@ export function Explorer({
       return
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return
-    // PageUp/PageDown(C1ⓔ) — 한 번에 보이는 행 수(트리 스크롤 높이 ÷ 행 높이, 최소 1).
+    // PageUp/PageDown(C1ⓔ) — 한 번에 보이는 행 수(트리 스크롤 높이 ÷ 행 높이, 최소 1). 메뉴가 열려 있으면 옮기지 않는다(수정 r2 B4 — 메뉴 대상과 선택이 갈리지 않게).
+    if (menuOpen && (event.key === 'PageDown' || event.key === 'PageUp')) return
     const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 0) / ROW_HEIGHT))
     const action = keyAction({ key: event.key, rows, selected, page })
     if (action.kind === 'none') return

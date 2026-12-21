@@ -328,6 +328,51 @@ describe('C1ⓒ B1 — 탐색기 메뉴가 열려 있으면 열지 않는다(수
   })
 })
 
+describe('B4 — 탐색기 메뉴가 열려 있으면 PageUp/PageDown 도 선택을 옮기지 않는다(수정 r2)', () => {
+  const menu = (): Element | null => document.querySelector('[data-context-menu]')
+  const viewport = (px: number): void => {
+    const scroll = tree().parentElement
+    if (scroll === null) throw new Error('scroll 없음')
+    Object.defineProperty(scroll, 'clientHeight', { configurable: true, value: px })
+  }
+  it('행 메뉴(⇧F10) — PageDown·PageUp 선택 그대로·메뉴 유지, Esc 로 닫은 뒤엔 PageDown 이 다시 옮긴다', () => {
+    viewport(110)
+    selected = 'f02.ts'
+    render()
+    focusTree()
+    press({ key: 'F10', shiftKey: true })
+    expect(menu()).not.toBeNull()
+    press({ key: 'PageDown' })
+    expect(selected).toBe('f02.ts')
+    expect(menu()).not.toBeNull()
+    press({ key: 'PageUp' })
+    expect(selected).toBe('f02.ts')
+    expect(menu()).not.toBeNull()
+    press({ key: 'Escape' })
+    expect(menu()).toBeNull()
+    focusTree()
+    press({ key: 'PageDown' })
+    expect(selected).toBe('f07.ts')
+  })
+  it('빈 영역 메뉴·보기 메뉴 — PageDown 선택 그대로', () => {
+    viewport(110)
+    selected = 'f02.ts'
+    render()
+    focusTree()
+    act(() => void tree().parentElement?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 500 })))
+    expect(menu()).not.toBeNull()
+    focusTree()
+    press({ key: 'PageDown' })
+    expect(selected).toBe('f02.ts')
+    press({ key: 'Escape' })
+    act(() => document.querySelector<HTMLElement>('[data-explorer-view-menu]')?.click())
+    expect(menu()).not.toBeNull()
+    focusTree()
+    press({ key: 'PageDown' })
+    expect(selected).toBe('f02.ts')
+  })
+})
+
 describe('C1ⓓ 이어 치기', () => {
   it('트리에서 a·b·c 를 프레임 없이 연달아 — 필터 글 abc', () => {
     focusTree()

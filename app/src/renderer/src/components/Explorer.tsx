@@ -651,6 +651,7 @@ export function Explorer({
       return
     }
     // CORR-42 C1 — 글자·`/` → 이름 필터. 트리 안 입력 행(새로 만들기·이름 바꾸기)은 전파를 막지만 겹쳐 거른다.
+    // 행·빈 영역·보기 메뉴가 열려 있으면 열지 않는다(수정 r1 B1) — 메뉴가 남은 채 포커스만 입력칸으로 가면 Enter·Esc 소유가 갈린다.
     const typed = typeToFilter({
       key: event.key,
       metaKey: event.metaKey,
@@ -660,7 +661,8 @@ export function Explorer({
       keyCode: event.keyCode,
       defaultPrevented: event.defaultPrevented,
     })
-    if (typed.kind !== 'none' && explorer.root !== null && !(event.target instanceof HTMLInputElement)) {
+    const menuOpen = rowMenu !== null || emptyMenu !== null || viewMenu !== null
+    if (typed.kind !== 'none' && explorer.root !== null && !menuOpen && !(event.target instanceof HTMLInputElement)) {
       event.preventDefault()
       event.stopPropagation()
       typeIntoFilter(typed)

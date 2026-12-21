@@ -345,6 +345,36 @@ describe('C3ⓗ 비동기 포커스 상태 표 — 결과 행 포커스', () => 
     expect(document.activeElement).toBe(elsewhere)
     elsewhere.remove()
   })
+  it('행 제거로 생긴 blur(relatedTarget 없음)는 기록을 지우지 않는다 — 그 뒤 행이 사라지면 입력칸으로(수정 r1 R1-05)', async () => {
+    await ready()
+    act(() => input().focus())
+    press({ key: 'ArrowDown' })
+    press({ key: 'ArrowDown' })
+    const row = document.activeElement
+    expect(focused()).toBe('line:a.ts:1')
+    // Chromium 이 포커스된 요소를 지울 때처럼 relatedTarget 없는 blur 가 먼저 온 경우
+    act(() => void row?.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null })))
+    act(() => current.setOption('regex', true))
+    render()
+    await answer(requests.length - 1, result({ root: '/w', files: [{ rel: 'b.ts', lines: [5] }] }))
+    expect(document.activeElement).toBe(input())
+  })
+  it('다른 곳으로 실제로 옮긴 뒤(relatedTarget 있음) 그곳이 사라져 body 가 돼도 입력칸이 뺏지 않는다(수정 r1 R1-05)', async () => {
+    await ready()
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    act(() => input().focus())
+    press({ key: 'ArrowDown' })
+    expect(focused()).toBe('head:a.ts')
+    act(() => elsewhere.focus())
+    act(() => elsewhere.remove())
+    const left = document.activeElement
+    if (left instanceof HTMLElement && left !== document.body) act(() => left.blur())
+    expect(document.activeElement).toBe(document.body)
+    act(() => current.setRoot('/other'))
+    render()
+    expect(document.activeElement).toBe(document.body)
+  })
   it('파일 머리 접기로 포커스된 줄이 사라지면 입력칸으로', async () => {
     await ready()
     act(() => input().focus())

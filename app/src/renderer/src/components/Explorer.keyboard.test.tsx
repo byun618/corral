@@ -16,6 +16,17 @@ let worktree: string | null
 let selected: string | null
 let opened: { rel: string; preview: boolean }[]
 let fileListCalls: number
+/**
+ * 목록 응답은 시험이 `answerLists` 로 act 안에서 준다(수정 r1 R1-07) — 가짜가 바로 풀리면 응답이 시험 끝 뒤 act 밖에서 상태를 바꿔 act 경고가 난다.
+ * 응답을 받지 않은 시험의 필터는 「읽는 중」 그대로다(글자·포커스 판정은 목록과 무관).
+ */
+let pendingLists: (() => void)[]
+const answerLists = async (): Promise<void> => {
+  await act(async () => {
+    for (const answer of pendingLists.splice(0)) answer()
+    await pause(20)
+  })
+}
 const entry = (name: string, kind: 'dir' | 'file'): ExplorerEntry => ({ name, kind, link: 'none' })
 /** 루트 = 폴더 src + 파일 f00.ts … f19.ts (행 21개). */
 const FILES = Array.from({ length: 20 }, (_, index) => `f${String(index).padStart(2, '0')}.ts`)
@@ -114,16 +125,20 @@ beforeEach(() => {
   selected = null
   opened = []
   fileListCalls = 0
+  pendingLists = []
   Reflect.set(window, 'corral', {
     onExplorerEvent: () => () => {},
     explorerFocus: () => {},
     activateWindow: () => {},
     explorerAction: async () => ({ ok: true, value: '' }),
     fileListCancel: () => {},
-    fileList: async (input: { root: string; includeIgnored: boolean }) => {
-      fileListCalls += 1
-      return { ok: true, root: input.root, includeIgnored: input.includeIgnored, paths: ['xa.ts', 'xb.ts', 'xc.ts', 'xd.ts', 'xe.ts', 'readme.md'].join('\0'), truncated: false, ms: 1 }
-    },
+    fileList: (input: { root: string; includeIgnored: boolean }) =>
+      new Promise((resolve) => {
+        fileListCalls += 1
+        pendingLists.push(() =>
+          resolve({ ok: true, root: input.root, includeIgnored: input.includeIgnored, paths: ['xa.ts', 'xb.ts', 'xc.ts', 'xd.ts', 'xe.ts', 'readme.md'].join('\0'), count: 6, truncated: false, ms: 1 }),
+        )
+      }),
   })
   host = document.createElement('div')
   document.body.append(host)
@@ -272,6 +287,47 @@ describe('C1ⓒ 열지 않는 경우 — base 와 같다', () => {
   })
 })
 
+describe('C1ⓒ B1 — 탐색기 메뉴가 열려 있으면 열지 않는다(수정 r1)', () => {
+  const menu = (): Element | null => document.querySelector('[data-context-menu]')
+  const expectUntouched = (focused: Element | null): void => {
+    expect(filterInput()).toBeNull()
+    expect(menu()).not.toBeNull()
+    expect(document.activeElement).toBe(focused)
+  }
+  it('행 메뉴(⇧F10) — 글자·/ 로 필터가 안 열리고 메뉴·포커스 그대로, Esc 로 메뉴 닫힘', () => {
+    selected = 'f02.ts'
+    render()
+    focusTree()
+    press({ key: 'F10', shiftKey: true })
+    expect(menu()).not.toBeNull()
+    const focused = document.activeElement
+    expect(press({ key: 's' })).toBe(false)
+    expectUntouched(focused)
+    press({ key: '/' })
+    expectUntouched(focused)
+    expect(selected).toBe('f02.ts')
+    expect(isEditing()).toBe(false)
+    press({ key: 'Escape' })
+    expect(menu()).toBeNull()
+    expect(filterInput()).toBeNull()
+  })
+  it('빈 영역 메뉴(우클릭) — 글자로 필터가 안 열린다', () => {
+    focusTree()
+    act(() => void tree().parentElement?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 500 })))
+    expect(menu()).not.toBeNull()
+    focusTree()
+    press({ key: 's' })
+    expectUntouched(tree())
+  })
+  it('보기 메뉴(… 단추) — 글자로 필터가 안 열린다', () => {
+    act(() => document.querySelector<HTMLElement>('[data-explorer-view-menu]')?.click())
+    expect(menu()).not.toBeNull()
+    focusTree()
+    press({ key: 's' })
+    expectUntouched(tree())
+  })
+})
+
 describe('C1ⓓ 이어 치기', () => {
   it('트리에서 a·b·c 를 프레임 없이 연달아 — 필터 글 abc', () => {
     focusTree()
@@ -357,9 +413,7 @@ describe('C1ⓔ PageUp/PageDown', () => {
     viewport(44)
     focusTree()
     press({ key: 'x' })
-    await act(async () => {
-      await pause(20)
-    })
+    await answerLists()
     expect(fileListCalls).toBeGreaterThan(0)
     const rels = (): string[] => [...document.querySelectorAll<HTMLElement>('[data-explorer-row]')].map((element) => element.dataset.explorerRow ?? '')
     expect(rels()).toEqual(['xa.ts', 'xb.ts', 'xc.ts', 'xd.ts', 'xe.ts'])

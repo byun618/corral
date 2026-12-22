@@ -114,7 +114,7 @@ import { RegistryGeneration, removeObserved } from './registry-generation.js'
 import { attachDigests, buildSkeleton, cardlessGate, collectSessionRefs, joinTree, readClaimedWorkspaceIds, type RepoSkeleton } from './tree.js'
 import { createRebuildScheduler, skeletonHealth } from './rebuild-retry.js'
 import { clearTranscriptCache, digestsEqual, readSessionDigests } from './transcript.js'
-import { SessionHistory, defaultHistoryRoots, resumeSession, revealSession } from './session-history.js'
+import { SessionHistory, defaultHistoryRoots, registerSessionRowIpc, resumeSession, revealSession } from './session-history.js'
 import { UiPrefsStore } from './ui-prefs.js'
 import { SettingsStore } from './settings.js'
 import { UsageService } from './usage/service.js'
@@ -2285,6 +2285,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('corral:sessionHistoryDetail', async (event, input: unknown) => (fromOurWindow(event) ? sessionHistory.detail(input, historyContext()) : { kind: 'error', message: '허용되지 않은 발신자' }))
   ipcMain.handle('corral:sessionHistoryResume', async (event, input: unknown) => (fromOurWindow(event) ? resumeWithState(input) : { kind: 'rejected', reason: '허용되지 않은 발신자' }))
   ipcMain.handle('corral:sessionHistoryReveal', async (event, input: unknown) => (fromOurWindow(event) ? revealSession(input, { history: sessionHistory, show: (file) => shell.showItemInFolder(file) }) : { kind: 'rejected', reason: '허용되지 않은 발신자' }))
+  registerSessionRowIpc({ ipc: { handle: (channel, listener) => ipcMain.handle(channel, listener) }, fromOurWindow, history: sessionHistory, openPath: (dir) => shell.openPath(dir) })
 
   // --- 라이프사이클 (R3) ---
   const denied = { ok: false as const, error: '허용되지 않은 발신자' }

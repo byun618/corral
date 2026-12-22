@@ -46,6 +46,8 @@ export const CODICON = {
   'cloud-upload': 0xeac3,
   loading: 0xeb19,
   'stop-circle': 0xeba5,
+  /** 세션 기록 행 ▶ 재개(CORR-41). */
+  play: 0xeb2c,
 } as const
 
 export type CodiconName = keyof typeof CODICON

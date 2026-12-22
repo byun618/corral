@@ -17,12 +17,36 @@
 .history-search { width: 100%; box-sizing: border-box; height: 24px; padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg-input); color: var(--fg); font: inherit; font-size: 12px; }
 .history-hide-empty { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; color: var(--fg-muted); font-size: 11.5px; cursor: pointer; white-space: nowrap; }
 .history-list { padding: 2px 0; }
+/* 행 = 선택 단추 + 동작 단추(형제 — 중첩 대화형 요소 없음, CORR-41). 동작 단추는 hover·행 안 포커스 때만 그린다(줄지 않는 칸). */
+/* 동작 단추는 행 오른쪽 위에 떠 있다(position:absolute) — 숨김·보임이 행 폭·높이를 바꾸지 않는다(r1 리뷰 A). 제목 줄만 그 자리를 늘 비워 둬
+   시각이 단추 밑에 깔리지도, hover 로 움직이지도 않는다. */
+.history-row-item { position: relative; }
+.history-row-item:hover, .history-row-item.is-hot { background: var(--bg-row-hover); }
+.history-row-item.is-selected { background: var(--bg-selected); }
 .history-row {
-  display: flex; flex-direction: column; gap: 1px; width: 100%; padding: 4px 12px; border: none; background: none;
+  display: flex; flex-direction: column; gap: 1px; width: 100%; min-width: 0; padding: 4px 12px; border: none; background: none;
   color: var(--fg); font: inherit; text-align: left; cursor: pointer;
 }
-.history-row:hover { background: var(--bg-row-hover); }
-.history-row.is-selected { background: var(--bg-selected); }
+/* 단추(18px)는 제목 줄(행 윗 padding 4px 아래 첫 줄) 높이 안에 든다 — 아래 미리보기·cwd 줄과 사각형이 겹치지 않는다(r2 K3). */
+.history-row-actions { position: absolute; top: 4px; right: 6px; display: flex; gap: 2px; }
+.history-row > .history-row-line:first-child { box-sizing: border-box; min-height: 18px; padding-right: 38px; }
+.history-row-actions[hidden] { display: none; }
+.history-row-act {
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: none; border-radius: 4px;
+  background: none; color: var(--fg-muted); cursor: pointer;
+}
+.history-row-act:hover:not(:disabled) { background: var(--bg-chip); color: var(--fg); }
+.history-row-act:disabled { opacity: 0.4; cursor: default; }
+.history-row-message { padding: 0 12px 4px; }
+/* 마지막 턴 — 최대 2줄, 넘치면 말줄임(CORR-41 C5ⓑ). */
+.history-row-turn {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+  font-size: 11.5px; line-height: 16px; max-height: 32px; color: var(--fg-muted); word-break: break-word;
+}
+.history-row-turn-role { color: var(--fg-dim); font-size: 11px; }
+.history-row-line.is-meta { font-size: 11px; color: var(--fg-dim); }
+.history-row-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-row-count { flex: 0 0 auto; margin-left: auto; }
 .history-row-line { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; }
 .history-row-line.is-second { font-size: 11.5px; color: var(--fg-muted); }
 /* 꼭 보여야 할 꼬리(시각·표지)는 줄지 않는 칸, 제목·경로가 줄어든다(learnings ui). */

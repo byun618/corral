@@ -17,7 +17,7 @@ const ROW_ID = {
   empty: '44444444-4444-4444-8444-444444444444',
 }
 function row(input: { id: string; provider: HistoryProvider; title: string; cwd: string; empty?: boolean; at: number }): SessionHistoryRow {
-  return { provider: input.provider, id: input.id, file: `/h/.${input.provider}/${input.id}.jsonl`, title: input.title, cwd: input.cwd, cwdKey: input.cwd, cwdExists: true, branch: 'main', model: null, firstPrompt: `${input.title} prompt`, lastPrompt: null, lastActivityAt: input.at, empty: input.empty ?? false }
+  return { provider: input.provider, id: input.id, file: `/h/.${input.provider}/${input.id}.jsonl`, title: input.title, cwd: input.cwd, cwdKey: input.cwd, cwdExists: true, branch: 'main', model: null, firstPrompt: `${input.title} prompt`, lastPrompt: null, lastTurn: null, stamp: `1:${input.at}`, lastActivityAt: input.at, empty: input.empty ?? false }
 }
 const ROWS: SessionHistoryRow[] = [
   row({ id: ROW_ID.alpha, provider: 'claude', title: 'Alpha', cwd: '/w/a', at: 4 }),
@@ -42,6 +42,7 @@ let prefWrites: unknown[] = []
 let copied: string[] = []
 let revealedPanes: string[] = []
 let adopted: CreatedRow[] = []
+let activated: { repoRoot: string; worktreePath: string }[] = []
 let storedPrefs: Record<string, unknown> = {}
 let host: HTMLDivElement
 let root: Root
@@ -55,13 +56,14 @@ beforeEach(() => {
   copied = []
   revealedPanes = []
   adopted = []
+  activated = []
   storedPrefs = {}
   Reflect.set(window, 'corral', {
     getUiPrefs: () => Promise.resolve(storedPrefs),
     setUiPrefs: (patch: unknown) => { prefWrites.push(patch) },
     sessionHistoryList: (input: { providers: HistoryProvider[] }) => new Promise<SessionHistoryListResult>((resolve) => { lists.push({ input, resolve }) }),
     sessionHistoryDetail: (input: SessionKey) => new Promise<SessionHistoryDetailResult>((resolve) => { details.push({ input, resolve }) }),
-    sessionHistoryResume: (input: { provider: HistoryProvider; id: string; workspaceId: string }): Promise<SessionHistoryResumeResult> => { resumes.push(input); return Promise.resolve({ kind: 'started', paneId: 'w1:p5', tabId: 'w1:t5', workspaceId: 'w1' }) },
+    sessionHistoryResume: (input: { provider: HistoryProvider; id: string; workspaceId: string }): Promise<SessionHistoryResumeResult> => { resumes.push(input); return Promise.resolve({ kind: 'started', paneId: 'w1:p5', tabId: 'w1:t5', workspaceId: 'w1', fallback: true }) },
     sessionHistoryReveal: (input: SessionKey) => { reveals.push(input); return Promise.resolve({ kind: 'ok' }) },
   })
   Reflect.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (text: string) => { copied.push(text); return Promise.resolve() } } })
@@ -78,7 +80,7 @@ const REPOS: HistoryRepo[] = [{ root: '/w', worktrees: [{ path: '/w/a', workspac
 type Props = { active: boolean; worktree?: string | null; repos?: HistoryRepo[]; workspaceId?: string | null }
 function Harness({ active, worktree = '/w/a', repos = REPOS, workspaceId = 'w1' }: Props): React.JSX.Element {
   const api = useSessionHistory({ active })
-  return createElement(SessionHistoryView, { api, repos, worktree, workspaceId, onRevealPane: (paneId: string) => { revealedPanes.push(paneId) }, onReserveCreatedRow: () => (created: CreatedRow) => { adopted.push(created); return true } })
+  return createElement(SessionHistoryView, { api, repos, worktree, workspaceId, onRevealPane: (paneId: string) => { revealedPanes.push(paneId) }, onReserveCreatedRow: () => (created: CreatedRow) => { adopted.push(created); return true }, onActivateWorktree: (input: { repoRoot: string; worktreePath: string }) => { activated.push(input) } })
 }
 const render = (props: Props): void => act(() => root.render(createElement(Harness, props)))
 const flush = async (): Promise<void> => { await act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve() }) }

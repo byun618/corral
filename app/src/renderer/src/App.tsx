@@ -3156,7 +3156,7 @@ export function App(): React.JSX.Element {
             scm: <ScmView scm={scm} status={activeWorktreeRow?.gitStatus ?? null} title={activeWorktree === undefined ? null : worktreeDisplayName(activeWorktree)} mode={scm.mode} onChangeMode={scm.setMode} focusToken={scmFocusToken} onOpen={openScmChange} />,
             search: <SearchView api={contentSearch} title={activeWorktree === undefined ? null : worktreeDisplayName(activeWorktree)} focusToken={searchFocusToken} onOpen={openSearchResult} />,
             pr: <PrCommentsView api={prComments} title={activeWorktree === undefined ? null : worktreeDisplayName(activeWorktree)} worktree={activeWorktreeRow} onOpen={openSearchResult} />,
-            sessions: <SessionHistoryView api={sessionHistory} repos={state?.repos ?? []} worktree={activeWorktreeRow?.path ?? null} workspaceId={lifecycle.activeWorkspaceId} onRevealPane={revealPane} onReserveCreatedRow={lifecycle.reserveCreatedRow} />,
+            sessions: <SessionHistoryView api={sessionHistory} repos={state?.repos ?? []} worktree={activeWorktreeRow?.path ?? null} workspaceId={lifecycle.activeWorkspaceId} onRevealPane={revealPane} onReserveCreatedRow={lifecycle.reserveCreatedRow} onActivateWorktree={inboxActivate} />,
             detail: <div ref={setDetailSlot} className="right-panel-detail" data-right-panel-detail="" />,
           }}
         />

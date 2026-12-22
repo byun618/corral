@@ -25,7 +25,7 @@ import type { ScmWriteInput, ScmWriteResult } from './scm-write.js'
 import type { ScmRemoteAction, ScmRemoteInput, ScmRemoteResult } from './scm-remote.js'
 import type { PrBranchesResult, PrItemRefreshResult } from './pr-status.js'
 import type { PrCommentsResult } from './pr-comments.js'
-import type { HistoryAgents, SessionHistoryDetailResult, SessionHistoryListInput, SessionHistoryListResult, SessionHistoryResumeInput, SessionHistoryResumeResult, SessionHistoryRevealResult, SessionKey } from './session-history.js'
+import type { HistoryAgents, SessionHistoryCountInput, SessionHistoryCountResult, SessionHistoryDetailResult, SessionHistoryListInput, SessionHistoryListResult, SessionHistoryResumeInput, SessionHistoryResumeResult, SessionHistoryRevealResult, SessionKey } from './session-history.js'
 import type { DirtyFile, FileDialogChoice, FileDialogRequest, FileReadResult, FileWatchPush, FileWriteInput, FileWriteResult, ImageReadResult } from './file-view.js'
 // **경계를 건너는 타입은 전부 여기 있다** (기준 N2ⓐ).
 //
@@ -1313,6 +1313,9 @@ export type CorralApi = {
   sessionHistoryDetail: (input: SessionKey) => Promise<SessionHistoryDetailResult>
   sessionHistoryResume: (input: SessionHistoryResumeInput) => Promise<SessionHistoryResumeResult>
   sessionHistoryReveal: (input: SessionKey) => Promise<SessionHistoryRevealResult>
+  /** CORR-41 — 행의 작업 폴더를 Finder 로(main 이 스캔 행에서 cwd 를 찾는다) · 보이는 행의 메시지 수(상세와 같은 함수, stat 캐시). */
+  sessionHistoryOpenFolder: (input: SessionKey) => Promise<SessionHistoryRevealResult>
+  sessionHistoryCount: (input: SessionHistoryCountInput) => Promise<SessionHistoryCountResult>
   preloadEnv: { sandboxed: boolean; contextIsolated: boolean; exposedMethods: string[] }
 }
 

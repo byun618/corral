@@ -32,3 +32,5 @@
 .search-line-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .search-line-no { flex: 0 0 auto; margin-left: 8px; font-size: 11px; color: var(--fg-dim); font-variant-numeric: tabular-nums; }
 .search-hit { color: var(--fg); background: rgb(199 178 138 / 0.32); border-radius: 2px; }
+/* 검색어 지우기 ✕ (CORR-42 C2ⓓ) — 토글과 같은 상자, 검색어가 있을 때만 그려진다. */
+.search-clear { flex: 0 0 auto; margin-right: 1px; }

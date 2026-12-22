@@ -185,6 +185,8 @@ const EXPOSED = [
   'sessionHistoryDetail',
   'sessionHistoryResume',
   'sessionHistoryReveal',
+  'sessionHistoryOpenFolder',
+  'sessionHistoryCount',
   'preloadEnv',
   'desktopNotify',
   'onDesktopNotifyEvent',
@@ -590,6 +592,8 @@ const api: CorralApi = {
   sessionHistoryDetail: (input) => ipcRenderer.invoke('corral:sessionHistoryDetail', input),
   sessionHistoryResume: (input) => ipcRenderer.invoke('corral:sessionHistoryResume', input),
   sessionHistoryReveal: (input) => ipcRenderer.invoke('corral:sessionHistoryReveal', input),
+  sessionHistoryOpenFolder: (input) => ipcRenderer.invoke('corral:sessionHistoryOpenFolder', input),
+  sessionHistoryCount: (input) => ipcRenderer.invoke('corral:sessionHistoryCount', input),
   // preload 자기 컨텍스트에서 관측한 값을 그대로 화면·로그에 싣는다 (보안 자세의 근거).
   preloadEnv: {
     sandboxed: process.sandboxed === true,

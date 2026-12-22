@@ -27,6 +27,10 @@ export type SessionHistoryRow = {
   firstPrompt: string | null
   /** 마지막 사람 프롬프트 한 줄 미리보기. */
   lastPrompt: string | null
+  /** 마지막 턴(CORR-41) — 상세 `recent` 마지막 항목과 같은 역할·글(`turnLine` 으로 접은 값). 모르면 null. */
+  lastTurn: RowTurn | null
+  /** 스캔 때 기록 파일의 크기·mtime(`<size>:<mtimeMs>`) — 메시지 수 응답이 이 행의 것인지 가르는 정체(CORR-41 C8). */
+  stamp: string
   /** 마지막 기록 줄의 timestamp, 없으면 파일 mtime (epoch ms). */
   lastActivityAt: number
   /** 빈 세션(C17) — 사람 프롬프트 0 개. 정의는 `main/session-history.ts` 의 `parseClaudeSession`·`parseCodexSession` 주석. */
@@ -35,6 +39,17 @@ export type SessionHistoryRow = {
 
 /** 목록 미리보기 상한 — 붙여넣기 수십 KB 를 IPC 로 나르지 않는다. */
 export const PREVIEW_MAX = 300
+
+/**
+ * 행의 마지막 턴(CORR-41 C5) — 목록 스캔의 뒤 창만으로 상세의 마지막 턴과 같은 값을 정할 수 있을 때만 싣는다.
+ * 정할 수 없으면 행에 싣지 않는다(null — 다른 프롬프트로 물러서 지어내지 않는다, 01-criteria r1 보강 B3).
+ */
+export type RowTurn = { role: 'prompt' | 'reply'; text: string }
+
+/** 행 미리보기 글 — 공백(개행 포함)을 한 칸으로 접고 `PREVIEW_MAX` 자. 행의 마지막 턴과 상세 마지막 턴을 같은 눈으로 견주는 함수다. */
+export function turnLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().slice(0, PREVIEW_MAX)
+}
 
 export type SessionHistoryListInput = { providers: HistoryProvider[] }
 export type SessionHistoryListResult =
@@ -76,14 +91,39 @@ export type SessionKey = { provider: HistoryProvider; id: string }
 export type SessionHistoryDetailResult = { kind: 'ok'; detail: SessionHistoryDetail } | { kind: 'error'; message: string }
 export type SessionHistoryResumeInput = SessionKey & { workspaceId: string }
 export type SessionHistoryResumeResult =
-  /** 새 탭을 만들었다 — 렌더러는 그 pane 이 상태에 도착한 뒤 선택·탭 펴기를 한다(R2-1, 새 탭 경로와 같은 장치). */
-  | { kind: 'started'; paneId: string | null; tabId: string | null; workspaceId: string }
+  /**
+   * 새 탭을 만들었다 — 렌더러는 그 pane 이 상태에 도착한 뒤 선택·탭 펴기를 한다(R2-1, 새 탭 경로와 같은 장치).
+   * `fallback` = 원래 폴더 없이 대체 cwd 에서 재개했다(CORR-41 — 상세를 열지 않은 행 재개도 Codex 폴더 안내를 같은 조건으로 낸다).
+   */
+  | { kind: 'started'; paneId: string | null; tabId: string | null; workspaceId: string; fallback: boolean }
   /** 같은 세션의 재개가 이미 진행 중이다(R1-2) — 새 프로세스를 만들지 않았다. */
   | { kind: 'pending' }
   | { kind: 'open'; paneId: string }
   | { kind: 'rejected'; reason: string }
   | { kind: 'error'; message: string }
 export type SessionHistoryRevealResult = { kind: 'ok' } | { kind: 'rejected'; reason: string } | { kind: 'error'; message: string }
+
+/** 작업 폴더 열기(CORR-41 C4ⓒ)를 못 하는 사유 — main 거절과 렌더러 메뉴 비활성 사유가 같은 글을 쓴다. */
+export const FOLDER_UNKNOWN = '이 세션의 작업 폴더를 모릅니다'
+export const FOLDER_MISSING = '작업 폴더가 사라졌습니다'
+
+/**
+ * 메시지 수(CORR-41 C6) — 키만 보낸다. main 은 **지금** 파일을 세어 그 정체(`stamp`)와 함께 돌려준다 — 행 stamp 뒤 기록이 자란 진행 중 세션이면
+ * 응답 stamp 가 행보다 새 것이다(01-criteria r1 보강 B4). 같은 stamp 를 이미 셌으면 읽지 않는다.
+ */
+export type SessionHistoryCountInput = SessionKey
+export type SessionHistoryCountResult = { kind: 'ok'; count: number; stamp: string } | { kind: 'error'; message: string }
+
+/** stamp(`<size>:<mtimeMs>`) `a` 가 `b` 와 같거나 그 뒤(같은 파일이 자란 것)인가 — 둘 다 줄지 않았을 때만 참. 모양이 틀리면 거짓. */
+export function stampAtLeast({ a, b }: { a: string; b: string }): boolean {
+  const parse = (stamp: string): [number, number] | null => {
+    const match = /^(\d+):(\d+(?:\.\d+)?)$/.exec(stamp)
+    return match === null ? null : [Number(match[1]), Number(match[2])]
+  }
+  const left = parse(a)
+  const right = parse(b)
+  return left !== null && right !== null && left[0] >= right[0] && left[1] >= right[1]
+}
 
 /** 최근 턴 개수(C6 — 워커 재량): 사람·응답 말풍선 6 개 ≈ 최근 3 왕복. */
 export const RECENT_TURNS = 6

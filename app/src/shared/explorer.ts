@@ -3,7 +3,7 @@
 // main 은 **읽기 전용**으로 한 폴더의 항목만 준다(`corral:explorerList`). 무엇을 숨기고 어떤 순서로 보이는지는 여기 순수 함수가 정한다 —
 // 숨김 규칙(Orca: `.git`·`node_modules` 항상 숨김)과 정렬(VS Code `explorer.sortOrder: default` — 폴더 먼저, 숫자 인식)은 단위 시험으로 덮는다.
 import type { GitSnapshotWire } from './explorer-git.js'
-import type { ScmBasePush, ScmChange } from './scm.js'
+import type { ScmBasePush, ScmChange, ScmLinesPush, ScmLinesSource } from './scm.js'
 
 // 경로는 **worktree 루트 기준 상대 경로**(구분자 `/`, 루트 = '')로 주고받는다 — 절대 경로를 렌더러가 조립하지 않게 해 가둠을 main 한 곳에 둔다.
 
@@ -141,7 +141,10 @@ export type ExplorerKeyAction =
   | { kind: 'rename'; rel: string }
   | { kind: 'none' }
 
-export function keyAction(input: { key: string; rows: readonly ExplorerRow[]; selected: string | null }): ExplorerKeyAction {
+/**
+ * PageUp/PageDown(CORR-42 C1ⓔ) — `page` 행(부르는 쪽이 보이는 행 수로 준다, 없으면 1)만큼 위/아래, 끝에서 멈춘다. 선택 없음이면 PageDown → 첫 행, PageUp → 끝 행.
+ */
+export function keyAction(input: { key: string; rows: readonly ExplorerRow[]; selected: string | null; page?: number }): ExplorerKeyAction {
   const { rows } = input
   if (rows.length === 0) return { kind: 'none' }
   const index = input.selected === null ? -1 : rows.findIndex((row) => row.rel === input.selected)
@@ -159,6 +162,10 @@ export function keyAction(input: { key: string; rows: readonly ExplorerRow[]; se
       return at(0)
     case 'End':
       return at(rows.length - 1)
+    case 'PageDown':
+      return index === -1 ? at(0) : at(index + Math.max(1, input.page ?? 1))
+    case 'PageUp':
+      return index === -1 ? at(rows.length - 1) : at(index - Math.max(1, input.page ?? 1))
     case 'ArrowLeft': {
       if (row === null || row === undefined) return at(0)
       if (row.kind === 'dir' && row.expanded) return { kind: 'collapse', rel: row.rel }
@@ -184,6 +191,20 @@ export function keyAction(input: { key: string; rows: readonly ExplorerRow[]; se
   }
 }
 
+/**
+ * 트리 타이핑으로 이름 필터 열기 (CORR-42 C1 — Orca `file-explorer-search-shortcut.ts:79-101`). ⌘·⌃·⌥ 없는 인쇄 글자 한 개(⇧ 허용, 공백 제외) →
+ * `seed`(필터 글을 그 글자로 바꾼다 — 결정 1), `/` → `focus`(글은 그대로, 전체 선택 — 결정 2). IME 조합 중(`isComposing`·229·`Process`)·이미 막힌 키는 `none`.
+ * 한글 자모처럼 조합 없이 온 글자 한 개도 `seed` 다(결정 6 — 비입력 요소에서는 IME 가 붙지 않는다).
+ */
+export type ExplorerTypeAction = { kind: 'seed'; text: string } | { kind: 'focus' } | { kind: 'none' }
+
+export function typeToFilter(input: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; isComposing: boolean; keyCode: number; defaultPrevented: boolean }): ExplorerTypeAction {
+  if (input.metaKey || input.ctrlKey || input.altKey || input.defaultPrevented) return { kind: 'none' }
+  if (input.isComposing || input.keyCode === 229 || input.key === 'Process') return { kind: 'none' }
+  if (input.key.length !== 1 || input.key.trim() === '') return { kind: 'none' }
+  return input.key === '/' ? { kind: 'focus' } : { kind: 'seed', text: input.key }
+}
+
 /** 가상 스크롤 창 — 행 높이 고정(22px). overscan 은 위아래 각각. */
 export function visibleRange(input: { scrollTop: number; viewport: number; rowHeight: number; count: number; overscan: number }): { start: number; end: number } {
   const first = Math.floor(input.scrollTop / input.rowHeight)
@@ -202,6 +223,10 @@ export type ExplorerPush =
   | { kind: 'overflow'; root: string }
   // LIFE-683 — `changes` = 같은 git 출력의 소스 제어 분류(X·Y·원래 경로를 잃지 않는 모양). 탐색기 `git` 은 그대로다.
   // fix r1 R1-05 — `changes` 는 상한(`SCM_STATUS_LIMIT`) + 1 개까지만 싣고 전체 개수는 `changesTotal`.
-  | { kind: 'git'; root: string; git: GitSnapshotWire | null; error: string | null; changes?: ScmChange[]; changesTotal?: number }
+  // CORR-43 r1 R1-A — `seq` = 그 회차의 시작 순번(`scmLines` 와 같은 수). 렌더러는 이 목록보다 앞선 회차의 줄 수를 버린다(r2 R2-5 — 필수).
+  | { kind: 'git'; root: string; git: GitSnapshotWire | null; error: string | null; changes?: ScmChange[]; changesTotal?: number; seq: number }
   // LIFE-830 — base 대비 목록. 그 루트가 base 대비 모드일 때만, 같은 git 회차의 `git` push **뒤에** 따로 온다(수정 r1 A6 — 작업 트리·배지를 붙잡지 않는다).
-  | { kind: 'scmBase'; root: string; base: ScmBasePush }
+  | { kind: 'scmBase'; root: string; base: ScmBasePush; seq: number }
+  // CORR-43 — 줄 수. 같은 회차의 목록 push(`git`·`scmBase`) **뒤에** 따로 온다(목록을 붙잡지 않는다). `seq` = 그 회차의 시작 순번(허브 전체에서 늘기만 한다) —
+  // 렌더러는 더 늦게 시작한 회차의 값(줄 수든 목록이든)을 이미 받았으면 앞 회차 값을 버린다.
+  | { kind: 'scmLines'; root: string; source: ScmLinesSource; seq: number; lines: ScmLinesPush }

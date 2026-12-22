@@ -21,12 +21,16 @@
 //   ref 폴링·재기동 예약은 0 이 되는 즉시 멈춘다. dispose 는 바로 끈다.
 // · base 대비(LIFE-830): 렌더러가 소스 제어 보기를 base 대비로 보는 루트만(`setBaseMode`) 같은 git 회차에 base 결정·merge-base·diff 를 더 돌려
 //   push 의 `base` 로 싣는다. 새 신호·타이머는 없다 — 위 신호(감시 배치·index/HEAD stat·새로고침)로만 돈다. 그 모드가 아닌 루트는 git 추가 0.
+// · 줄 수(CORR-43): 같은 회차의 목록 push(`git`·`scmBase`) **뒤에** `scmLines` 를 따로 민다 — 목록은 줄 수를 기다리지 않는다(C5). 출처(작업 트리·base)마다
+//   루트당 한 칸 직렬·최신 하나만(base 대비 B-1 과 같다). `seq` 는 회차 시작 순번 — 목록 push 에도 싣는다. 렌더러가 늦게 시작한 회차의 목록·줄 수를
+//   앞 회차 줄 수로 덮지 않게(C6 — 도는 중인 줄 수는 끝나면 그대로 민다. 버리는 판정은 렌더러 한 곳).
 import fs from 'node:fs'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { parsePorcelainV2, toWire, type GitSnapshotWire } from '../shared/explorer-git.js'
 import { parseScmChanges, SCM_STATUS_LIMIT, type ScmBasePush, type ScmChange } from '../shared/scm.js'
 import { computeScmBase, gitRunner, type GitRun, type ScmBaseInputs } from './scm-base.js'
+import { computeBaseLines, computeWorkingLines, type ScmLinesResult, type UntrackedCache } from './scm-lines.js'
 import type { ExplorerEntry, ExplorerPush } from '../shared/explorer.js'
 import { confine, dirStamp, linkEntry, listDir, newLinkMemo } from './explorer-fs.js'
 import { RESTART_DELAY_MS, RESTART_MAX, RESTART_WINDOW_MS } from './explorer-watch-batch.js'
@@ -49,7 +53,14 @@ export type ExplorerHubDeps = {
   baseInputs?: (root: string) => ScmBaseInputs
   /** 시험용 git — 없으면 실제 `git -C <실경로>`. */
   baseRun?: (cwd: string) => GitRun
+  /** 시험용 줄 수 git(CORR-43) — 없으면 실제 `git -C <실경로>`. */
+  linesRun?: (cwd: string) => GitRun
 }
+
+/** 루트당 한 칸 직렬 — 도는 중이면 최신 요청 하나만 둔다(LIFE-830 수정 r2 B-1 과 같은 모양). */
+type Slot<T> = { running: boolean; next: T | null }
+type WorkingLinesJob = { seq: number; changes: readonly ScmChange[]; total: number }
+type BaseLinesJob = { seq: number; mergeBase: string; changes: readonly ScmChange[]; total: number }
 
 const GIT_DEBOUNCE_MS = 300
 const GIT_MIN_INTERVAL_MS = 1_000
@@ -74,7 +85,12 @@ type Subscription = {
   gitAgain: boolean
   /** base 대비 한 칸 직렬(LIFE-830 수정 r2 B-1) — 도는 중이면 다음 회차의 status 는 `baseNext` 에 최신 것 하나만 둔다. */
   baseRunning: boolean
-  baseNext: readonly ScmChange[] | null
+  /** `seq` — 그 status 를 읽은 회차 순번(base 목록·줄 수 push 에 싣는다). */
+  baseNext: { seq: number; status: readonly ScmChange[] } | null
+  /** 줄 수(CORR-43) — 출처마다 한 칸 직렬, 추적 안 함 개행 수 캐시(두 출처가 한 벌 — r1 R1-F). */
+  workingLines: Slot<WorkingLinesJob>
+  baseLines: Slot<BaseLinesJob>
+  untrackedCache: UntrackedCache
 }
 
 /**
@@ -107,8 +123,10 @@ export class ExplorerHub {
   private indexTimer: NodeJS.Timeout | null = null
   /** base 대비로 보는 루트(LIFE-830) — 렌더러가 켜고 끈다. 구독과 따로 든다(구독 전에 켜도 첫 회차부터 싣는다). */
   private readonly baseRoots = new Set<string>()
+  /** git 회차 시작 순번(CORR-43) — 허브 전체에서 늘기만 한다(구독을 다시 만들어도 되돌아가지 않는다). */
+  private roundSeq = 0
   /** 계측(E4ⓓ·E4ⓕ) — 렌더러로 민 변경 이벤트 수·감시 프로세스가 버린 제외 경로 이벤트 수(마지막 배치 기준 누계). */
-  readonly counters = { pushedChanged: 0, pushedOverflow: 0, pushedGit: 0, excludedSeen: 0, childStarts: 0, childExits: 0, gapChecks: 0, gapChangedDirs: 0, watchErrors: 0, baseRuns: 0 }
+  readonly counters = { pushedChanged: 0, pushedOverflow: 0, pushedGit: 0, excludedSeen: 0, childStarts: 0, childExits: 0, gapChecks: 0, gapChangedDirs: 0, watchErrors: 0, baseRuns: 0, linesRuns: 0 }
 
   constructor(private readonly deps: ExplorerHubDeps) {}
 
@@ -324,7 +342,7 @@ export class ExplorerHub {
       this.deps.log('explorer.watch.subscribe_cancelled', { root })
       return { ok: false, code: 'cancelled' }
     }
-    const sub: Subscription = { root, realRoot: confined.realRoot, gitDir, indexStamp: indexStamp(gitDir), gitTimer: null, gitLastAt: 0, gitFirstAt: null, gitRunning: false, gitAgain: false, baseRunning: false, baseNext: null }
+    const sub: Subscription = { root, realRoot: confined.realRoot, gitDir, indexStamp: indexStamp(gitDir), gitTimer: null, gitLastAt: 0, gitFirstAt: null, gitRunning: false, gitAgain: false, baseRunning: false, baseNext: null, workingLines: { running: false, next: null }, baseLines: { running: false, next: null }, untrackedCache: new Map() }
     this.subs.set(root, sub)
     if (this.child === null) this.ensureChild()
     else {
@@ -461,7 +479,7 @@ export class ExplorerHub {
     try {
       const inputs = this.deps.baseInputs?.(sub.root) ?? { parent: null, baseRef: null }
       const run = this.deps.baseRun?.(sub.realRoot) ?? gitRunner(sub.realRoot)
-      base = await computeScmBase({ run, status, limit: SCM_STATUS_LIMIT, ...inputs })
+      base = await computeScmBase({ run, realRoot: sub.realRoot, status, limit: SCM_STATUS_LIMIT, log: (event, data) => this.deps.log(event, { root: sub.root, ...data }), ...inputs })
     } catch (error) {
       base = { ok: false, reason: 'git_error', error: String(error).slice(0, 300) }
     }
@@ -476,15 +494,20 @@ export class ExplorerHub {
     sub.gitRunning = true
     sub.gitFirstAt = null
     sub.gitLastAt = this.now()
+    this.roundSeq += 1
+    const seq = this.roundSeq
     try {
       const startedAt = this.now()
       const outcome = await runGitStatus(sub.realRoot)
       if (this.subs.get(sub.root) !== sub) return
       this.counters.pushedGit += 1
       this.deps.log('explorer.git', { root: sub.root, ms: this.now() - startedAt, ok: outcome.error === null, marks: outcome.git?.marks.length ?? 0, ignored: outcome.git?.ignored.length ?? 0, changes: outcome.changes?.length ?? 0 })
-      // 작업 트리·탐색기 push 가 먼저 — base 계산을 기다리지 않는다(수정 r1 A6).
-      this.deps.push({ kind: 'git', root: sub.root, git: outcome.git, error: outcome.error, ...scmPushOf(outcome.changes) })
-      if (outcome.changes !== null && this.baseRoots.has(sub.root)) this.requestBase(sub, outcome.changes)
+      // 작업 트리·탐색기 push 가 먼저 — base 계산·줄 수를 기다리지 않는다(수정 r1 A6, CORR-43 C5).
+      const scm = scmPushOf(outcome.changes)
+      this.deps.push({ kind: 'git', root: sub.root, git: outcome.git, error: outcome.error, ...scm, seq })
+      if (outcome.changes !== null && this.baseRoots.has(sub.root)) this.requestBase(sub, { seq, status: outcome.changes })
+      // status 가 실패한 회차는 목록이 없다(오류 안내) — 줄 수도 부르지 않는다.
+      if (scm.changes !== undefined) this.requestLines({ slot: sub.workingLines, job: { seq, changes: scm.changes, total: scm.changesTotal ?? scm.changes.length }, drain: () => this.drainWorkingLines(sub) })
     } finally {
       // status 가 끝나면 회차를 푼다 — 다음 status 는 base 계산을 기다리지 않는다(수정 r2 B-1). 어느 경로로 끝나든 푼다(수정 r1 A7).
       sub.gitRunning = false
@@ -496,8 +519,8 @@ export class ExplorerHub {
   }
 
   /** base 대비 요청 — 도는 중이면 최신 status 하나만 남겨 두고, 아니면 바로 돈다(수정 r2 B-1). */
-  private requestBase(sub: Subscription, status: readonly ScmChange[]): void {
-    sub.baseNext = status
+  private requestBase(sub: Subscription, next: { seq: number; status: readonly ScmChange[] }): void {
+    sub.baseNext = next
     if (!sub.baseRunning) void this.drainBase(sub)
   }
 
@@ -509,15 +532,67 @@ export class ExplorerHub {
     sub.baseRunning = true
     try {
       while (sub.baseNext !== null) {
-        const status = sub.baseNext
+        const { seq, status } = sub.baseNext
         sub.baseNext = null
         if (this.subs.get(sub.root) !== sub || !this.baseRoots.has(sub.root)) continue
         const base = await this.runBase(sub, status)
-        if (this.subs.get(sub.root) === sub && this.baseRoots.has(sub.root)) this.deps.push({ kind: 'scmBase', root: sub.root, base })
+        if (this.subs.get(sub.root) !== sub || !this.baseRoots.has(sub.root)) continue
+        this.deps.push({ kind: 'scmBase', root: sub.root, base, seq })
+        // 줄 수는 base 목록 push 뒤 따로 — 다음 base 목록이 이 줄 수를 기다리지 않는다(C5). 목록을 못 만든 회차는 그릴 행이 없다.
+        if (base.ok) this.requestLines({ slot: sub.baseLines, job: { seq, mergeBase: base.info.mergeBase, changes: base.changes, total: base.total }, drain: () => this.drainBaseLines(sub) })
       }
     } finally {
       sub.baseRunning = false
     }
+  }
+
+  private requestLines<T>(input: { slot: Slot<T>; job: T; drain: () => Promise<void> }): void {
+    input.slot.next = input.job
+    if (!input.slot.running) void input.drain()
+  }
+
+  private linesRun(sub: Subscription): GitRun {
+    return this.deps.linesRun?.(sub.realRoot) ?? gitRunner(sub.realRoot)
+  }
+
+  /** 줄 수 한 칸 직렬 — 최신 요청만 돌고, 구독이 바뀌었으면 싣지 않는다. 계산은 던지지 않는다(실패는 값). 로그 한 줄(C5 — 계산 시간). */
+  private async drainLines<T extends { seq: number }>(input: { sub: Subscription; slot: Slot<T>; source: 'working' | 'base'; compute: (job: T) => Promise<ScmLinesResult>; still: () => boolean }): Promise<void> {
+    const { sub, slot } = input
+    slot.running = true
+    try {
+      while (slot.next !== null) {
+        const job = slot.next
+        slot.next = null
+        if (!input.still()) continue
+        const startedAt = this.now()
+        const result = await input.compute(job)
+        this.counters.linesRuns += 1
+        this.deps.log('explorer.scm_lines', { root: sub.root, source: input.source, seq: job.seq, ms: this.now() - startedAt, ok: result.lines.ok, reason: result.lines.ok ? null : result.lines.reason, entries: result.lines.ok ? result.lines.entries.length : 0, git: result.gitCalls, files: result.files })
+        if (input.still()) this.deps.push({ kind: 'scmLines', root: sub.root, source: input.source, seq: job.seq, lines: result.lines })
+      }
+    } finally {
+      slot.running = false
+    }
+  }
+
+  private drainWorkingLines(sub: Subscription): Promise<void> {
+    return this.drainLines({
+      sub,
+      slot: sub.workingLines,
+      source: 'working',
+      still: () => this.subs.get(sub.root) === sub,
+      compute: (job) => computeWorkingLines({ run: this.linesRun(sub), realRoot: sub.realRoot, changes: job.changes, total: job.total, limit: SCM_STATUS_LIMIT, cache: sub.untrackedCache }),
+    })
+  }
+
+  private drainBaseLines(sub: Subscription): Promise<void> {
+    return this.drainLines({
+      sub,
+      slot: sub.baseLines,
+      source: 'base',
+      still: () => this.subs.get(sub.root) === sub && this.baseRoots.has(sub.root),
+      compute: (job) => computeBaseLines({ run: this.linesRun(sub), realRoot: sub.realRoot, mergeBase: job.mergeBase, changes: job.changes, total: job.total, limit: SCM_STATUS_LIMIT, cache: sub.untrackedCache }),
+    })
   }
 
   /** 렌더러 문서가 새로 실리거나(다시 불러오기) 죽었다 — 켜 둔 base 대비를 다 끈다(수정 r1 A5). 새 렌더러가 필요하면 다시 켠다. */

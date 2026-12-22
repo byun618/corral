@@ -15,6 +15,8 @@
 .scm-desc { margin-left: 0.5em; font-size: 0.9em; opacity: 0.7; }
 /* 상태 글자 — semibold(`scm.css:298-309`). */
 .scm-letter { font-weight: 600; }
+/* 줄 수 칩(CORR-43) — 상태 글자 바로 왼쪽, 줄지 않는 칸(이름·부모 경로가 먼저 준다). */
+.scm-lines { flex: 0 0 auto; display: inline-flex; gap: 4px; margin-right: 4px; font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 /* --- 쓰기 (LIFE-829) — 입력란·커밋 단추(VS Code `scm.css` `.scm-editor`·`.button-container`)·inline 단추(`.actions`) ------------------ */
 .scm-input { flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; padding: 4px 12px 8px 20px; }
 .scm-message {

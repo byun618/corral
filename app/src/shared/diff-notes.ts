@@ -43,6 +43,13 @@ export function wellFormed(text: string): boolean {
  */
 export const DIFF_NOTES_LEAD = '아래에 붙여 넣은 diff 리뷰 메모를 읽고 각 파일·줄에 반영해 주세요:'
 
+/** PR 리뷰 코멘트 보내기(CORR-40)의 리드 — 붙여 넣은 글이 diff 메모가 아니라 PR 리뷰 코멘트임을 밝힌다. 줄바꿈 없음. */
+export const PR_COMMENTS_LEAD = '아래에 붙여 넣은 PR 리뷰 코멘트(미해소 스레드)를 읽고 각 파일·줄에 반영해 주세요:'
+
+/** 보내는 글의 종류 — 리드는 main 이 이 고정 목록에서 고른다(렌더러가 보낸 글을 리드로 치지 않는다 — CORR-40 C6ⓒ). */
+export type NotesKind = 'diff_notes' | 'pr_comments'
+export const NOTES_LEAD: Readonly<Record<NotesKind, string>> = { diff_notes: DIFF_NOTES_LEAD, pr_comments: PR_COMMENTS_LEAD }
+
 /**
  * claude(2.1.296) 가 입력에서 지우는 비가시 문자의 코드 포인트 범위 — 그 정리 함수(`k()`)를 따른다. C0·DEL·C1 은 `cleanBody` 가 먼저 지운다.
  * 이것이 본문에 있으면 claude 는 지운 뒤 제출하지 않고 입력창에 남긴다(r3 C1) — 지우지 않고 보이는 글로 바꾼다.
@@ -99,7 +106,7 @@ function escapeInvisible(text: string): string {
 }
 
 /** 글 칸 — 제어문자를 지운 뒤 `"…"` 로 감싸고 `\`·`"`·줄바꿈·탭·비가시 문자를 이스케이프한다(provider 가 바꾸거나 지우는 글자가 본문에 남지 않게). */
-function quote(text: string): string {
+export function quote(text: string): string {
   const clean = cleanBody(text).replace(LONE_SURROGATE, '\uFFFD')
   return `"${escapeInvisible(clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\t/g, '\\t'))}"`
 }
@@ -180,7 +187,8 @@ export function checkNoteTarget(input: { worktrees: readonly WorktreeRow[]; work
 
 // --- IPC -------------------------------------------------------------------------------------------------
 
-export type DiffNotesSendInput = { requestId: string; worktree: string; paneId: string; text: string }
+/** 렌더러 호출은 `kind` 를 늘 준다(리뷰 r1 R1-02). main 판독은 `unknown` 이라 없으면 diff 메모로 읽는다(하위 호환). */
+export type DiffNotesSendInput = { requestId: string; worktree: string; paneId: string; text: string; kind: NotesKind }
 export type DiffNotesRefusal = 'bad_input' | 'too_large' | 'not_clean' | 'ill_formed' | 'empty' | 'not_worktree' | 'not_target' | 'no_session' | 'not_ready'
 export type DiffNotesSendResult = { ok: true } | { ok: false; reason: DiffNotesRefusal }
 

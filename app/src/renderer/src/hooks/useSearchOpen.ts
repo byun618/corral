@@ -5,12 +5,13 @@
 //   편집기 첫 마운트의 포커스(`applyReveal`)와 연 탭 포커스 루프(`focusOpened` 의 `held`)가 같은 판정을 쓴다.
 // · 이미 붙은 편집기는 다음 프레임에 — 그때 요청이 아직 그 탭의 것이고 활성 worktree 가 그대로일 때만 적용한다.
 // · 그 탭이 마크다운 미리보기 모드면 요청을 남기지 않고 base 처럼 연다(C5ⓗ).
+// · 줄 없는 요청(CORR-40 — PR 보기의 outdated 로 줄이 사라진 스레드)도 같다 — 파일만 열고 줄 요청을 남기지 않는다(그 탭의 앞 요청도 지운다).
 import { useEffect } from 'react'
 import { fileTabId } from '../file-tabs.js'
 import { focusMovedAway, revealSlot as defaultSlot, type RevealSlot } from '../file-reveal.js'
 import type { ViewStateStore } from '../components/FileView.js'
 
-export type SearchOpenRequest = { rel: string; line: number; column: number; preview: boolean }
+export type SearchOpenRequest = { rel: string; line: number; column: number; preview: boolean } | { rel: string; line: null; preview: boolean }
 
 export type SearchOpenDeps = {
   /** 지금 활성 worktree 경로와 그 보기 상태 저장소(렌더 값). */
@@ -47,7 +48,7 @@ export function useSearchOpen(deps: SearchOpenDeps): (input: SearchOpenRequest) 
     const activeElement = deps.activeElement ?? (() => document.activeElement)
     const from = activeElement()
     const held = (): boolean => !focusMovedAway({ from, now: activeElement(), body: document.body })
-    if (deps.markdownPreview({ worktreePath, tabId })) {
+    if (input.line === null || deps.markdownPreview({ worktreePath, tabId })) {
       slot.discard({ store, tabId })
       deps.openFile({ rel: input.rel, preview: input.preview })
       deps.focusOpened({ worktreePath, rel: input.rel, held })

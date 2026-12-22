@@ -131,6 +131,8 @@ describe('보내기 IPC (L8·L3)', () => {
     await Promise.all([0, 1, 2].map(() => sendDiffNotes({ root, paneId: 'p1', text: 'BODY', batch })))
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ worktree: root, paneId: 'p1', text: 'BODY' })
+    // CORR-40 R1-02 — diff 메모 호출은 종류를 밝힌다(main 이 diff 메모 리드를 고른다).
+    expect(calls[0]?.kind).toBe('diff_notes')
     cancelDiffNotes(root)
     expect(cancels).toEqual([calls[0]?.requestId])
     diffNotes.apply(result(calls[0]?.requestId ?? '', 'cancelled'))

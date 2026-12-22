@@ -62,7 +62,7 @@ describe('resolveScmBase — 순서·argv (가짜 git)', () => {
     expect(scmBaseVerifyArgs('refs/heads/feature/x')).toEqual(['--no-optional-locks', 'rev-parse', '--verify', '--quiet', '--end-of-options', 'refs/heads/feature/x^{commit}'])
     expect(scmMergeBaseArgs(A)).toEqual(['--no-optional-locks', 'merge-base', A, 'HEAD'])
     expect(SCM_BASE_ORIGIN_HEAD_ARGS).toEqual(['--no-optional-locks', 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])
-    expect(scmBaseDiffArgs(B)).toEqual(['--no-optional-locks', '-c', 'core.quotePath=false', 'diff', '--raw', '-z', '-M', '--no-color', '--no-ext-diff', B, '--'])
+    expect(scmBaseDiffArgs(B)).toEqual(['--no-optional-locks', '-c', 'core.quotePath=false', '-c', 'diff.autoRefreshIndex=false', 'diff', '--raw', '-z', '--no-abbrev', '-M', '--no-color', '--no-ext-diff', B, '--'])
   })
   it('풀리지 않는 출처는 건너뛴다 — 부모 → baseRef → origin/HEAD → origin/main → origin/master → main → master', async () => {
     const fake = fakeRun(() => ({ ok: false, code: 1, error: 'no' }))
@@ -189,7 +189,7 @@ describe('computeScmBase — 목록 = 오라클 집합 (B4)', () => {
   const LETTER: Record<string, string> = { ADDED: 'A', MODIFIED: 'M', DELETED: 'D', RENAMED: 'R', TYPE_CHANGED: 'T', UNTRACKED: 'U', BOTH_MODIFIED: 'U' }
   const listed = async (r: { root: string; git: (...args: string[]) => string }): Promise<Row[]> => {
     const status = parseScmChanges(r.git('-c', 'core.quotePath=false', 'status', '--porcelain=v2', '-z', '--untracked-files=all'))
-    const result = await computeScmBase({ run: gitRunner(r.root), status, limit: SCM_STATUS_LIMIT, parent: null, baseRef: 'main' })
+    const result = await computeScmBase({ run: gitRunner(r.root), realRoot: r.root, status, limit: SCM_STATUS_LIMIT, parent: null, baseRef: 'main' })
     if (!result.ok) throw new Error(result.error)
     expect(result.changes.every((change) => change.group === 'base')).toBe(true)
     expect(result.total).toBe(result.changes.length)
@@ -264,7 +264,7 @@ describe('computeScmBase — 목록 = 오라클 집합 (B4)', () => {
     for (let index = 0; index < 5; index += 1) r.write(`f${index}.txt`, 'x\n')
     r.commit('five')
     const status = parseScmChanges(r.git('status', '--porcelain=v2', '-z'))
-    const result = await computeScmBase({ run: gitRunner(r.root), status, limit: 2, parent: null, baseRef: 'main' })
+    const result = await computeScmBase({ run: gitRunner(r.root), realRoot: r.root, status, limit: 2, parent: null, baseRef: 'main' })
     expect(result).toMatchObject({ ok: true, total: 5 })
     expect(result.ok ? result.changes : []).toHaveLength(3)
   })
@@ -281,7 +281,7 @@ describe('computeScmBase — 목록 = 오라클 집합 (B4)', () => {
         return `${stat.mtimeMs}:${stat.size}:${fs.readFileSync(path.join(gitDir, file)).toString('base64')}`
       }).join('|') + `|${fs.existsSync(path.join(gitDir, 'index.lock'))}`
     const before = stamp()
-    const result = await computeScmBase({ run: gitRunner(r.root), status: [], limit: SCM_STATUS_LIMIT, parent: null, baseRef: 'main' })
+    const result = await computeScmBase({ run: gitRunner(r.root), realRoot: r.root, status: [], limit: SCM_STATUS_LIMIT, parent: null, baseRef: 'main' })
     expect(result.ok).toBe(true)
     expect(stamp()).toBe(before)
     r.git('add', 'a.txt')

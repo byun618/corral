@@ -43,7 +43,7 @@ afterEach(() => {
 type Props = { path: string | null; branch?: string | null; active: boolean }
 function Harness({ path: target, branch = 'main', active }: Props): React.JSX.Element {
   const api = usePrComments({ path: target, branch, active })
-  return createElement(PrCommentsView, { api, title: target })
+  return createElement(PrCommentsView, { api, title: target, worktree: null, onOpen: () => undefined })
 }
 const render = (props: Props): void => act(() => root.render(createElement(Harness, props)))
 const flush = async (): Promise<void> => { await act(async () => { await Promise.resolve(); await Promise.resolve() }) }

@@ -76,6 +76,7 @@ afterEach(() => {
 const api = (input: Partial<ScmApi> & { changes?: ScmChange[] | null; error?: string | null; total?: number; base?: ScmBasePush | null }): ScmApi => ({
   root: '/r',
   headCount: null,
+  lineCountOf: () => null,
   state:
     input.changes === undefined && input.error === undefined && input.base === undefined
       ? null

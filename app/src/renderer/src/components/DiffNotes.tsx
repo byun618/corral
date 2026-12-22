@@ -335,7 +335,7 @@ export function NotesResult({ root }: { root: string }): React.JSX.Element | nul
   useDiffNotesVersion()
   const send = diffNotes.sendOf(root)
   if (send === null) return null
-  const text = resultText(send)
+  const text = sendResultText({ send, delivered: `들어감 — 메모 ${send.batch.length}개를 보냈습니다` })
   return (
     <div className={`scm-diff-notice diff-notes-result is-${send.state}`} data-diff-notes-result={send.state} data-diff-notes-reason={send.reason ?? undefined}>
       <span className="diff-notes-result-text">{text}</span>
@@ -348,14 +348,15 @@ export function NotesResult({ root }: { root: string }): React.JSX.Element | nul
   )
 }
 
-function resultText(send: { state: string; wait: 'turn' | 'gate' | null; reason: string | null; batch: readonly unknown[] }): string {
+/** 배달 상태 → 보이는 글. diff 메모와 PR 코멘트 보내기(CORR-40)가 같이 쓴다 — 「들어감」 글만 부르는 쪽이 준다. */
+export function sendResultText({ send, delivered }: { send: { state: string; wait: 'turn' | 'gate' | null; reason: string | null }; delivered: string }): string {
   switch (send.state) {
     case 'queued':
       return send.wait === 'turn' ? '대기 — 에이전트가 작업 중입니다. 턴이 끝나면 넣습니다' : '대기 — 곧 넣습니다'
     case 'sending':
       return '보내는 중'
     case 'delivered':
-      return `들어감 — 메모 ${send.batch.length}개를 보냈습니다`
+      return delivered
     case 'unconfirmed':
       return '확인 못 함 — 그 pane 을 보고 판단하세요. 다시 보내면 중복될 수 있습니다'
     case 'cancelled':
@@ -380,13 +381,32 @@ export function confirmBatch(root: string): ConfirmBatch {
 /** 확인 단계 — 대상 pane + 보낼 본문 전체. 확인하면 이 본문 그대로 나간다. */
 export function NotesConfirm({ root, worktree, batch, onClose }: { root: string; worktree: WorktreeRow; batch: ConfirmBatch; onClose: () => void }): React.JSX.Element {
   useDiffNotesVersion()
+  return (
+    <SendConfirm
+      worktree={worktree}
+      title={`메모 ${batch.notes.length}개 보내기`}
+      label="메모 보내기 확인"
+      lead={DIFF_NOTES_LEAD}
+      body={batch.body}
+      shrink="메모를 줄이세요"
+      busy={diffNotes.busy(root)}
+      onSend={(paneId) => void sendDiffNotes({ root, paneId, text: batch.body, batch: batch.notes })}
+      onClose={onClose}
+    />
+  )
+}
+
+/**
+ * 확인 단계의 몸 — diff 메모와 PR 코멘트 보내기(CORR-40)가 같이 쓴다. 대상 후보는 렌더마다(= 상태 발행마다) `noteTargets` 로 다시 계산하고,
+ * 본문은 부른 쪽이 연 순간 붙든 글이다. `onSend` 는 고른 pane id 하나로 부른다 — 보이는 본문 그대로 보내는 것은 부른 쪽 몫.
+ */
+export function SendConfirm({ worktree, title, label, lead, body, shrink, busy, onSend, onClose }: { worktree: WorktreeRow; title: string; label: string; lead: string; body: string; shrink: string; busy: boolean; onSend: (paneId: string) => void; onClose: () => void }): React.JSX.Element {
   const targets = noteTargets(worktree)
   const [picked, setPicked] = useState<string | null>(null)
   const chosen = picked ?? defaultTarget(targets)
   const chosenTarget = targets.find((target) => target.paneId === chosen && target.selectable) ?? null
-  const tooLarge = bodyTooLarge(batch.body)
-  const illFormed = !wellFormed(batch.body)
-  const busy = diffNotes.busy(root)
+  const tooLarge = bodyTooLarge(body)
+  const illFormed = !wellFormed(body)
   // Esc 로 닫기(리뷰 r1 A7) — 취소와 같다(쓰기 0).
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -402,11 +422,11 @@ export function NotesConfirm({ root, worktree, batch, onClose }: { root: string;
   }, [onClose])
   const selectable = targets.filter((target) => target.selectable)
   // 후보는 있으나 고를 수 있는 것이 없으면 그 사유를 말한다(리뷰 r1 A6) — 「고르세요」 가 아니다.
-  const blocked = targets.length === 0 ? '이 worktree 에 에이전트 pane 이 없어 보낼 수 없습니다' : selectable.length === 0 ? `고를 수 있는 pane 이 없습니다 — ${targets[0]?.reason ?? NO_SESSION_TEXT}` : chosen !== null && chosenTarget === null ? '고른 pane 이 없어졌거나 고를 수 없습니다' : chosen === null ? '보낼 pane 을 고르세요' : tooLarge ? `본문이 상한(${MAX_INPUT_BYTES} 바이트)을 넘어 보낼 수 없습니다 — 메모를 줄이세요` : illFormed ? reasonText('ill_formed') : busy ? '보내는 중입니다' : null
+  const blocked = targets.length === 0 ? '이 worktree 에 에이전트 pane 이 없어 보낼 수 없습니다' : selectable.length === 0 ? `고를 수 있는 pane 이 없습니다 — ${targets[0]?.reason ?? NO_SESSION_TEXT}` : chosen !== null && chosenTarget === null ? '고른 pane 이 없어졌거나 고를 수 없습니다' : chosen === null ? '보낼 pane 을 고르세요' : tooLarge ? `본문이 상한(${MAX_INPUT_BYTES} 바이트)을 넘어 보낼 수 없습니다 — ${shrink}` : illFormed ? reasonText('ill_formed') : busy ? '보내는 중입니다' : null
   return (
     <div className="diff-notes-confirm-backdrop" data-diff-notes-confirm="" onMouseDown={(event) => event.stopPropagation()}>
-      <div className="diff-notes-confirm" role="dialog" aria-label="메모 보내기 확인">
-        <div className="diff-notes-confirm-title">메모 {batch.notes.length}개 보내기</div>
+      <div className="diff-notes-confirm" role="dialog" aria-label={label}>
+        <div className="diff-notes-confirm-title">{title}</div>
         <div className="diff-notes-confirm-label">대상</div>
         {targets.length === 0 ? (
           <div className="diff-notes-confirm-empty" data-diff-notes-no-target="">이 worktree 에 에이전트 pane(claude·codex·grok)이 없습니다.</div>
@@ -418,8 +438,8 @@ export function NotesConfirm({ root, worktree, batch, onClose }: { root: string;
           </div>
         )}
         <div className="diff-notes-confirm-label">보낼 글 — 리드 한 줄을 친 뒤 본문을 붙여 넣는다</div>
-        <div className="diff-notes-lead" data-diff-notes-lead="">{DIFF_NOTES_LEAD}</div>
-        <pre className="diff-notes-body" data-diff-notes-body="">{batch.body}</pre>
+        <div className="diff-notes-lead" data-diff-notes-lead="">{lead}</div>
+        <pre className="diff-notes-body" data-diff-notes-body="">{body}</pre>
         {blocked !== null ? <div className="diff-notes-blocked" data-diff-notes-blocked="">{blocked}</div> : null}
         <div className="diff-notes-confirm-actions">
           <button type="button" className="diff-note-btn" data-diff-notes-confirm-cancel="" onClick={onClose}>취소</button>
@@ -430,7 +450,7 @@ export function NotesConfirm({ root, worktree, batch, onClose }: { root: string;
             disabled={blocked !== null || chosenTarget === null}
             onClick={() => {
               if (chosenTarget === null) return
-              void sendDiffNotes({ root, paneId: chosenTarget.paneId, text: batch.body, batch: batch.notes })
+              onSend(chosenTarget.paneId)
               onClose()
             }}
           >

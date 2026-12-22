@@ -416,8 +416,8 @@ describe('C7 재개 명령·cwd 정책', () => {
     const history = newHistory()
     await history.list({ providers: ['claude', 'codex'] })
     const { created, deps } = resumeDeps({ history, context: { repos: [], home: base } })
-    expect(await resumeSession({ provider: 'claude', id: ID.custom, workspaceId: 'w1' }, deps)).toEqual({ kind: 'started', paneId: 'w1:p9', tabId: 'w1:t9', workspaceId: 'w1' })
-    expect(await resumeSession({ provider: 'codex', id: ID.codexNamed, workspaceId: 'w1' }, deps)).toEqual({ kind: 'started', paneId: 'w1:p9', tabId: 'w1:t9', workspaceId: 'w1' })
+    expect(await resumeSession({ provider: 'claude', id: ID.custom, workspaceId: 'w1' }, deps)).toEqual({ kind: 'started', paneId: 'w1:p9', tabId: 'w1:t9', workspaceId: 'w1', fallback: false })
+    expect(await resumeSession({ provider: 'codex', id: ID.codexNamed, workspaceId: 'w1' }, deps)).toEqual({ kind: 'started', paneId: 'w1:p9', tabId: 'w1:t9', workspaceId: 'w1', fallback: false })
     expect(created).toEqual([
       { workspaceId: 'w1', kind: 'claude', cwd: path.join(work, 'repo'), args: ['--resume', ID.custom] },
       { workspaceId: 'w1', kind: 'codex', cwd: path.join(work, 'repo'), args: ['resume', ID.codexNamed] },
@@ -442,7 +442,7 @@ describe('C7 재개 명령·cwd 정책', () => {
     await history.list({ providers: ['claude', 'codex'] })
     fs.rmSync(path.join(work, 'repo'), { recursive: true, force: true })
     const { created, deps } = resumeDeps({ history, context })
-    expect(await resumeSession({ provider: 'claude', id: ID.custom, workspaceId: 'w1' }, deps)).toEqual({ kind: 'started', paneId: 'w1:p9', tabId: 'w1:t9', workspaceId: 'w1' })
+    expect(await resumeSession({ provider: 'claude', id: ID.custom, workspaceId: 'w1' }, deps)).toEqual({ kind: 'started', paneId: 'w1:p9', tabId: 'w1:t9', workspaceId: 'w1', fallback: true })
     expect(await resumeSession({ provider: 'codex', id: ID.codexNamed, workspaceId: 'w1' }, deps)).toEqual({ kind: 'rejected', reason: 'Codex 의 다른 폴더 재개를 꺼 두었습니다 — 명령만 복사하세요' })
     expect(created).toEqual([{ workspaceId: 'w1', kind: 'claude', cwd: work, args: ['--resume', ID.custom] }])
     const detail = await history.detail({ provider: 'claude', id: ID.custom }, context)
@@ -457,7 +457,7 @@ describe('C7 재개 명령·cwd 정책', () => {
     await history.list({ providers: ['codex'] })
     fs.rmSync(path.join(work, 'repo'), { recursive: true, force: true })
     const { created, deps } = resumeDeps({ history, context })
-    expect(await resumeSession({ provider: 'codex', id: ID.codexNamed, workspaceId: 'w1' }, deps)).toEqual({ kind: 'started', paneId: 'w1:p9', tabId: 'w1:t9', workspaceId: 'w1' })
+    expect(await resumeSession({ provider: 'codex', id: ID.codexNamed, workspaceId: 'w1' }, deps)).toEqual({ kind: 'started', paneId: 'w1:p9', tabId: 'w1:t9', workspaceId: 'w1', fallback: true })
     expect(created).toEqual([{ workspaceId: 'w1', kind: 'codex', cwd: work, args: ['resume', ID.codexNamed] }])
     const detail = await history.detail({ provider: 'codex', id: ID.codexNamed }, context)
     expect(detail.kind === 'ok' ? detail.detail.resume : null).toEqual({ argv: ['codex', 'resume', ID.codexNamed], cwd: work, fallback: true, disabled: null })
@@ -600,7 +600,7 @@ describe('C8 이미 열린 세션 (main 가드)', () => {
     const first = resumeSession(input, deps)
     const second = await resumeSession(input, deps)
     release()
-    expect([await first, second]).toEqual([{ kind: 'started', paneId: 'w1:p9', tabId: 'w1:t9', workspaceId: 'w1' }, { kind: 'pending' }])
+    expect([await first, second]).toEqual([{ kind: 'started', paneId: 'w1:p9', tabId: 'w1:t9', workspaceId: 'w1', fallback: false }, { kind: 'pending' }])
     expect(created).toHaveLength(1)
     // 기동 뒤에도 pane 이 보일 때까지는 pending
     expect(await resumeSession(input, deps)).toEqual({ kind: 'pending' })

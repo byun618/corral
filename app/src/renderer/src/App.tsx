@@ -1916,6 +1916,14 @@ export function App(): React.JSX.Element {
     const active = findGroup(current.root, current.activeGroupId)
     if (active !== null) focusGroupTab({ groupId: active.groupId, tabId: active.activeTabId })
   }
+  /** CORR-42 C2ⓑ — 검색 보기 빈 검색어 Esc: 오른쪽 패널을 닫고 본문(활성 영역의 활성 탭)으로 — 포커스가 `body` 에 떨어지지 않게(`focusGroupTab` 한 길). */
+  const dismissSearch = (): void => {
+    rightPanel.hide()
+    const current = layoutRef.current.layout
+    if (current === null) return
+    const active = findGroup(current.root, current.activeGroupId)
+    if (active !== null) focusGroupTab({ groupId: active.groupId, tabId: active.activeTabId })
+  }
   useEffect(() => {
     const pending = pendingFocusRef.current
     if (pending === null) return
@@ -3154,9 +3162,9 @@ export function App(): React.JSX.Element {
           bodies={{
             explorer: <Explorer explorer={explorer} title={activeWorktree === undefined ? null : worktreeDisplayName(activeWorktree)} focusToken={explorerFocusToken} filterToken={explorerFilterToken} visible={explorerVisible} revealRequest={revealRequest} onOpenFile={openFileFromExplorer} onOpenListed={(input) => openListedFile({ ...input, focus: false })} onOpenToSide={openFileToSide} onFileDrag={fileDrag.onExplorerDrag} ops={fileOps} notify={notify} />,
             scm: <ScmView scm={scm} status={activeWorktreeRow?.gitStatus ?? null} title={activeWorktree === undefined ? null : worktreeDisplayName(activeWorktree)} mode={scm.mode} onChangeMode={scm.setMode} focusToken={scmFocusToken} onOpen={openScmChange} />,
-            search: <SearchView api={contentSearch} title={activeWorktree === undefined ? null : worktreeDisplayName(activeWorktree)} focusToken={searchFocusToken} onOpen={openSearchResult} />,
-            pr: <PrCommentsView api={prComments} title={activeWorktree === undefined ? null : worktreeDisplayName(activeWorktree)} />,
-            sessions: <SessionHistoryView api={sessionHistory} repos={state?.repos ?? []} worktree={activeWorktreeRow?.path ?? null} workspaceId={lifecycle.activeWorkspaceId} onRevealPane={revealPane} onReserveCreatedRow={lifecycle.reserveCreatedRow} />,
+            search: <SearchView api={contentSearch} title={activeWorktree === undefined ? null : worktreeDisplayName(activeWorktree)} focusToken={searchFocusToken} onOpen={openSearchResult} onDismiss={dismissSearch} />,
+            pr: <PrCommentsView api={prComments} title={activeWorktree === undefined ? null : worktreeDisplayName(activeWorktree)} worktree={activeWorktreeRow} onOpen={openSearchResult} />,
+            sessions: <SessionHistoryView api={sessionHistory} repos={state?.repos ?? []} worktree={activeWorktreeRow?.path ?? null} workspaceId={lifecycle.activeWorkspaceId} onRevealPane={revealPane} onReserveCreatedRow={lifecycle.reserveCreatedRow} onActivateWorktree={inboxActivate} />,
             detail: <div ref={setDetailSlot} className="right-panel-detail" data-right-panel-detail="" />,
           }}
         />

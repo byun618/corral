@@ -36,6 +36,7 @@ afterEach(() => {
 const api = (input: Partial<ScmApi>): ScmApi => ({
   root: '/r',
   headCount: null,
+  lineCountOf: () => null,
   state: { changes: CHANGES, total: CHANGES.length, error: null, stamp: 1, base: null },
   version: 1,
   stampOf: () => 1,

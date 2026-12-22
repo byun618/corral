@@ -237,7 +237,7 @@ describe('R2-A·R3-C 전환당 한 번 — 감시 준비와 무관 (E1ⓓ·E3ⓐ
 
 describe('R3-A 첫 git 스냅샷', () => {
   it('목록·활성화보다 먼저 온 git 스냅샷도 받아 두고, 그 루트를 열면 바로 쓴다', async () => {
-    await act(async () => push({ kind: 'git', root: '/fresh', git: { marks: [['new.txt', 'U']], ignored: ['ignored'] }, error: null }))
+    await act(async () => push({ kind: 'git', root: '/fresh', git: { marks: [['new.txt', 'U']], ignored: ['ignored'] }, error: null, seq: 0 }))
     probeRoot = '/fresh'
     await act(async () => root.render(createElement(Probe)))
     expect([...(current().state?.git?.marks ?? [])]).toEqual([['new.txt', 'U']])
@@ -393,7 +393,7 @@ describe('LIFE-683 F2-06 ① 숨은 동안의 목록 변경 push (visibleRoot �
     await act(async () => push({ kind: 'overflow', root: '/fixture' }))
     expect(calls).toEqual([])
     expect(names('dir')).toEqual(['before.txt'])
-    await act(async () => push({ kind: 'git', root: '/fixture', git: null, error: 'fatal: not a git repository' }))
+    await act(async () => push({ kind: 'git', root: '/fixture', git: null, error: 'fatal: not a git repository', seq: 0 }))
     expect(current().state).not.toBeNull()
     await show(true)
     expect(calls).toEqual(expect.arrayContaining(['', 'dir']))

@@ -466,34 +466,87 @@ export const SCM_NO_BASE_HELP = 'base 브랜치를 찾지 못했습니다 — `c
 // 아래 `U` 칸은 그 실측과 다른 git 이 `U` 를 낼 때만 쓰는 안전망이다(그때 충돌 행 — 클릭 = 작업 파일).
 const BASE_STATUS: Readonly<Record<string, ScmStatus>> = { A: 'ADDED', M: 'MODIFIED', D: 'DELETED', R: 'RENAMED', T: 'TYPE_CHANGED', U: 'BOTH_MODIFIED' }
 
-/**
- * `git diff --raw -z -M <merge-base> --` → base 대비 변경(그룹 `base`). 레코드: `:<모드> <모드> <oid> <oid> <상태>` NUL 경로 [NUL 새 경로(R·C)].
- * 상태 글자 뒤 점수(`R100`)는 버린다. 어느 쪽 모드든 160000 이면 하위 모듈. 모르는 글자(C·X 등 — `-C` 없이 안 나온다)는 경로만 건너뛴다.
- */
-export function parseBaseDiff(stdout: string): ScmChange[] {
-  const out: ScmChange[] = []
+/** `--raw -z` 레코드 하나 — 양쪽 모드·해시(줄여 쓴 것일 수 있다), 상태 글자(점수 뺌), 경로(이름 바뀜·복사는 [원래, 새]). */
+export type RawDiffRecord = { srcMode: string; dstMode: string; srcOid: string; dstOid: string; letter: string; paths: string[] }
+
+/** `git diff --raw -z …` 걷기 — 레코드: `:<모드> <모드> <oid> <oid> <상태>` NUL 경로 [NUL 새 경로(R·C)]. base 목록·거르기(CORR-43 R3-5)가 같이 쓴다. */
+export function parseRawDiff(stdout: string): RawDiffRecord[] {
+  const out: RawDiffRecord[] = []
   const records = stdout.split('\0')
   for (let i = 0; i < records.length; i += 1) {
     const record = records[i]
     if (record === undefined || !record.startsWith(':')) continue
-    const fields = record.slice(1).split(' ')
-    const letter = (fields[4] ?? '')[0] ?? ''
-    const sub: { submodule?: true } = fields[0] === '160000' || fields[1] === '160000' ? { submodule: true } : {}
-    const first = records[i + 1] ?? ''
+    const [srcMode = '', dstMode = '', srcOid = '', dstOid = '', status = ''] = record.slice(1).split(' ')
+    const letter = status[0] ?? ''
+    const paths = [records[i + 1] ?? '']
     i += 1
     if (letter === 'R' || letter === 'C') {
-      const second = records[i + 1] ?? ''
+      paths.push(records[i + 1] ?? '')
       i += 1
-      if (letter === 'R') out.push({ group: 'base', status: 'RENAMED', rel: second, orig: first, ...sub })
-      continue
     }
-    const status = BASE_STATUS[letter]
-    if (status !== undefined && first !== '') out.push({ group: 'base', status, rel: first, orig: null, ...sub })
+    out.push({ srcMode, dstMode, srcOid, dstOid, letter, paths })
   }
   return out
+}
+
+/**
+ * raw 레코드 → base 대비 변경(그룹 `base`). 상태 글자 뒤 점수(`R100`)는 버린다. 어느 쪽 모드든 160000 이면 하위 모듈.
+ * 모르는 글자(C·X 등 — `-C` 없이 안 나온다)는 null.
+ */
+export function baseChangeOf(record: RawDiffRecord): ScmChange | null {
+  const sub: { submodule?: true } = record.srcMode === '160000' || record.dstMode === '160000' ? { submodule: true } : {}
+  const [first = '', second = ''] = record.paths
+  if (record.letter === 'R') return { group: 'base', status: 'RENAMED', rel: second, orig: first, ...sub }
+  if (record.letter === 'C') return null
+  const status = BASE_STATUS[record.letter]
+  return status !== undefined && first !== '' ? { group: 'base', status, rel: first, orig: null, ...sub } : null
+}
+
+/** `git diff --raw -z -M <merge-base> --` → base 대비 변경. */
+export function parseBaseDiff(stdout: string): ScmChange[] {
+  return parseRawDiff(stdout).flatMap((record) => baseChangeOf(record) ?? [])
 }
 
 /** base 대비 목록 = diff 결과 + 지금 status 의 추적 안 함(diff 는 추적 안 함을 안 준다 — 00-analysis C9). */
 export function withUntracked(input: { diff: readonly ScmChange[]; status: readonly ScmChange[] }): ScmChange[] {
   return [...input.diff, ...input.status.filter((change) => change.status === 'UNTRACKED').map((change): ScmChange => ({ ...change, group: 'base' }))]
+}
+
+// --- 줄 수 (CORR-43) -------------------------------------------------------------------
+
+/** 파일 하나의 추가·삭제 줄 수. */
+export type ScmLineCount = { added: number; deleted: number }
+
+/**
+ * 줄 수 한 칸 — `untracked` 는 추적 안 함 파일의 개행 수(+N 만). base 대비 그룹은 같은 경로가 diff 행과 추적 안 함 행 둘일 수 있어 key 에서 이 칸으로 가른다.
+ * 바이너리·0/0·하위 모듈·충돌·큰 추적 안 함은 싣지 않는다(칸이 없으면 칩 없음).
+ */
+export type ScmLineEntry = { group: ScmGroupId; rel: string; untracked: boolean; added: number; deleted: number }
+
+/**
+ * 허브가 목록 push 뒤 따로 미는 줄 수. 실패: `failed` — git 이 실패한 회차(추적 안 함 파일 하나의 읽기 오류는 그 행만 빠진다 — r1 R1-D) · `truncated` — 목록이 상한을 넘어 잘린 회차(git 을 부르지 않는다).
+ */
+export type ScmLinesPush = { ok: true; entries: ScmLineEntry[] } | { ok: false; reason: 'failed' | 'truncated'; error: string | null }
+
+/** 줄 수 출처 — 작업 트리 목록(스테이지·변경) / base 대비 목록. 각 보기는 자기 출처 값만 쓴다. */
+export type ScmLinesSource = 'working' | 'base'
+
+/**
+ * 행 ↔ 줄 수 칸 맞추는 key — 그룹 + 경로, base 그룹만 추적 안 함 여부도(같은 경로가 D·U 두 줄일 수 있다). 다른 그룹은 한 경로가 한 줄이라
+ * 상태만 바뀐 행(추적 안 함 → intent-to-add)이 같은 key 로 앞 값을 잇는다(C6 1행 — r1 R1-B).
+ */
+export function scmLineKey(input: { group: ScmGroupId; untracked: boolean; rel: string }): string {
+  return input.group === 'base' ? `${input.group}\0${input.untracked ? 'u' : 't'}\0${input.rel}` : `${input.group}\0${input.rel}`
+}
+
+/** 행의 key — 병합(충돌) 그룹·하위 모듈 행은 줄 수가 없다(null). */
+export function scmLineKeyOf(change: ScmChange): string | null {
+  if (change.group === 'merge' || change.submodule === true) return null
+  return scmLineKey({ group: change.group, untracked: change.status === 'UNTRACKED', rel: change.rel })
+}
+
+/** 칩 문구 — 「N줄 추가, M줄 삭제」(한쪽만이면 그쪽만). 둘 다 0 이면 null(칩 없음). */
+export function scmLineLabel(count: ScmLineCount): string | null {
+  const parts = [...(count.added > 0 ? [`${count.added}줄 추가`] : []), ...(count.deleted > 0 ? [`${count.deleted}줄 삭제`] : [])]
+  return parts.length === 0 ? null : parts.join(', ')
 }

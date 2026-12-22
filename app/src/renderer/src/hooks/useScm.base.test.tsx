@@ -82,13 +82,13 @@ describe('useScm 비교 기준 (LIFE-830)', () => {
   it('scmBase push 를 루트 상태에 든다 — 뒤따르는 git push 는 지우지 않고, base 대비를 다시 켜면 버린다', () => {
     render('/a')
     const info = { name: 'main', source: 'default' as const, mergeBase: 'a'.repeat(40) }
-    const git: ExplorerPush = { kind: 'git', root: '/a', git: { marks: [], ignored: [] }, error: null, changes: [], changesTotal: 0 }
-    act(() => listener?.({ kind: 'scmBase', root: '/a', base: { ok: true, info, changes: [], total: 0 } }))
+    const git: ExplorerPush = { kind: 'git', root: '/a', git: { marks: [], ignored: [] }, error: null, changes: [], changesTotal: 0, seq: 0 }
+    act(() => listener?.({ kind: 'scmBase', root: '/a', base: { ok: true, info, changes: [], total: 0 }, seq: 0 }))
     expect(api?.state).toBeNull()
     act(() => listener?.(git))
     expect(api?.state?.base).toBeNull()
     const stamp = api?.state?.stamp
-    act(() => listener?.({ kind: 'scmBase', root: '/a', base: { ok: true, info, changes: [], total: 0 } }))
+    act(() => listener?.({ kind: 'scmBase', root: '/a', base: { ok: true, info, changes: [], total: 0 }, seq: 0 }))
     expect(api?.state?.base).toEqual({ ok: true, info, changes: [], total: 0 })
     expect(api?.state?.stamp).toBe(stamp)
     act(() => listener?.(git))

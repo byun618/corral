@@ -238,6 +238,8 @@ type Entry = {
   /** 폰이 본 질문 내용의 지문(`questionDigest`, R2-A1). */
   digest: string | null
   answers: QuestionAnswer[] | null
+  /** 본문 앞에 치는 리드 한 줄 — 접수 때 정한다(요청의 `lead` → 없으면 인스턴스 `deps.lead`). 없으면 null(폰 경로). */
+  lead: string | null
 }
 
 type QuestionItem = Extract<ChatItem, { kind: 'question' }>
@@ -658,10 +660,11 @@ export class InputHub {
 
   // --- 폰 메시지 ---
 
-  send(input: { device: string; id: string; channel: string; text: string }): void {
+  /** `lead` = 이 요청의 리드 한 줄(CORR-40 — 데스크톱 인스턴스가 고정 목록에서 골라 준다). 없으면 `deps.lead`. */
+  send(input: { device: string; id: string; channel: string; text: string; lead?: string }): void {
     if (this.repeat(input)) return
     const text = cleanBody(input.text)
-    const entry = this.add({ device: input.device, id: input.id, channel: input.channel, op: 'send', text, question: null, call: null, digest: null, answers: null })
+    const entry = this.add({ device: input.device, id: input.id, channel: input.channel, op: 'send', text, question: null, call: null, digest: null, answers: null, lead: input.lead ?? this.deps.lead ?? null })
     this.deps.log('mobile.input_send', { bytes: Buffer.byteLength(text), sha: short(normalizeBody(text)) })
     const gone = this.gone(entry)
     if (gone !== null) return this.settle(entry, 'failed', gone)
@@ -701,7 +704,7 @@ export class InputHub {
   answer(input: { device: string; id: string; channel: string; question: number; call: string | null; digest: string | null; answers: { choices: number[]; other: string | null }[] }): void {
     if (this.repeat(input)) return
     const answers = cleanAnswers(input.answers)
-    const entry = this.add({ device: input.device, id: input.id, channel: input.channel, op: 'answer', text: null, question: input.question, call: input.call, digest: input.digest, answers })
+    const entry = this.add({ device: input.device, id: input.id, channel: input.channel, op: 'answer', text: null, question: input.question, call: input.call, digest: input.digest, answers, lead: null })
     this.deps.log('mobile.input_answer', { questions: input.answers.length })
     const gone = this.gone(entry)
     if (gone !== null) return this.settle(entry, 'failed', gone)
@@ -711,7 +714,7 @@ export class InputHub {
 
   stopTurn(input: { device: string; id: string; channel: string }): void {
     if (this.repeat(input)) return
-    const entry = this.add({ device: input.device, id: input.id, channel: input.channel, op: 'stop', text: null, question: null, call: null, digest: null, answers: null })
+    const entry = this.add({ device: input.device, id: input.id, channel: input.channel, op: 'stop', text: null, question: null, call: null, digest: null, answers: null, lead: null })
     this.deps.log('mobile.input_stop', {})
     const gone = this.gone(entry)
     if (gone !== null) return this.settle(entry, 'failed', gone)
@@ -852,9 +855,9 @@ export class InputHub {
     entry.wait = null
     this.emit(entry)
     // LIFE-832: 리드 한 줄 — 같은 울타리로 먼저 친다. 거절이면 아무것도 쓰지 않았으니 본문 거절과 같이 다룬다.
-    const lead = this.deps.lead
+    const lead = entry.lead
     let bodyFence = fence
-    if (lead !== undefined) {
+    if (lead !== null) {
       const typed = await this.typeLead({ backend, pane, bind, fence, seq: last.seq, text: lead })
       if (typed.kind === 'refused') return this.refusedBeforeWrite({ entry, backend, pane, bind })
       if (typed.kind === 'unknown') return this.leadStranded({ entry, backend, pane, bind, reason: 'lead_unknown' })
@@ -867,14 +870,14 @@ export class InputHub {
     let sent: SendResult = 'unknown'
     try {
       // 리드 뒤 본문은 조용함을 다시 재지 않는다(리드 자기 쓰기가 방금 입력이다) — 사람 입력은 리드 뒤 revision 울타리가 막는다.
-      sent = await backend.prompt(pane, { text, seq: last.seq, inputRevision: bodyFence, minIdleMs: lead === undefined ? this.timing.quietMs : 0, unmanagedAgent: last.unmanaged ? kind : null })
+      sent = await backend.prompt(pane, { text, seq: last.seq, inputRevision: bodyFence, minIdleMs: lead === null ? this.timing.quietMs : 0, unmanagedAgent: last.unmanaged ? kind : null })
       if (sent === 'sent') await this.endUnreported({ write, backend, pane })
     } finally {
       this.endWrite(write, sent === 'refused' ? { kind: 'refused' } : { kind: 'unknown' })
     }
     if (sent === 'refused') {
       // LIFE-832: 리드를 친 뒤의 본문 거절 — 입력창에 리드가 남았다. 다시 기다려도 초안 검사가 막으니 지금 끝낸다.
-      if (lead !== undefined) return this.leadStranded({ entry, backend, pane, bind, reason: 'lead_stranded' })
+      if (lead !== null) return this.leadStranded({ entry, backend, pane, bind, reason: 'lead_stranded' })
       return this.refusedBeforeWrite({ entry, backend, pane, bind })
     }
     await this.confirmSend({ entry, kind, cursor, submittedAtMs, text, sessionId: record.continuedAs ?? (channel.session.kind === 'id' ? channel.session.id : null) })
@@ -1131,7 +1134,7 @@ export class InputHub {
       if (tail.rewritten) return this.settle(entry, 'unconfirmed', 'record_rewritten')
       // 이 접수 뒤·이 세션의 줄만 근거로 센다(R3-A4·A5).
       const text = tail.text === null ? null : submissionLines({ kind: input.kind, text: tail.text, sessionId: input.sessionId, sinceMs: input.submittedAtMs })
-      const count = text === null ? null : countSubmissions({ kind: input.kind, files: [cursor.file], identity, submittedAtMs: input.submittedAtMs, cursor: after, read: () => text, ...(this.deps.lead === undefined ? {} : { lead: this.deps.lead }) })
+      const count = text === null ? null : countSubmissions({ kind: input.kind, files: [cursor.file], identity, submittedAtMs: input.submittedAtMs, cursor: after, read: () => text, ...(entry.lead === null ? {} : { lead: entry.lead }) })
       if (count !== null && count.matchCount > 1) return this.settle(entry, 'unconfirmed', 'record_ambiguous')
       if (count !== null && count.matchCount === 1) {
         this.deps.log('mobile.input_delivered', { ms: this.now() - input.submittedAtMs })
@@ -1485,7 +1488,7 @@ export class InputHub {
     return true
   }
 
-  private add(input: { device: string; id: string; channel: string; op: InputOp; text: string | null; question: number | null; call: string | null; digest: string | null; answers: QuestionAnswer[] | null }): Entry {
+  private add(input: { device: string; id: string; channel: string; op: InputOp; text: string | null; question: number | null; call: string | null; digest: string | null; answers: QuestionAnswer[] | null; lead: string | null }): Entry {
     const entry: Entry = { ...input, state: 'queued', wait: null, reason: null, at: this.now(), order: (this.order += 1), gen: this.generation, bind: null }
     this.entries.set(this.key(input), entry)
     this.prune(input.device)

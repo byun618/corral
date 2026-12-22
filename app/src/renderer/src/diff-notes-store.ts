@@ -133,7 +133,7 @@ export function ensureDiffNotesSubscribed(): void {
 export async function sendDiffNotes(input: { root: string; paneId: string; text: string; batch: readonly DiffNote[] }): Promise<void> {
   const requestId = crypto.randomUUID()
   if (!diffNotes.begin({ root: input.root, requestId, paneId: input.paneId, batch: input.batch })) return
-  const result = await window.corral.diffNotesSend({ requestId, worktree: input.root, paneId: input.paneId, text: input.text }).catch(() => null)
+  const result = await window.corral.diffNotesSend({ requestId, worktree: input.root, paneId: input.paneId, text: input.text, kind: 'diff_notes' }).catch(() => null)
   if (result === null) diffNotes.refuse({ requestId, reason: 'backend' })
   else if (!result.ok) diffNotes.refuse({ requestId, reason: result.reason })
 }

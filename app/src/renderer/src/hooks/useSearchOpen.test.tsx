@@ -167,3 +167,23 @@ describe('r1 보강 C5ⓗ — 마크다운 미리보기 모드 탭', () => {
     expect(log).toEqual(['open a.ts true', 'focusOpened a.ts held=true'])
   })
 })
+
+describe('CORR-40 C2ⓑ — PR 보기 위치 열기(같은 길)', () => {
+  it('줄 있는 요청은 그 탭에 줄 요청(열 1)을 세우고, 편집기 적용 때 그 줄', () => {
+    render({ activeTabId: 'term:1' })
+    open({ rel: 'src/a.go', line: 15, column: 1, preview: true })
+    expect(slot.current).toMatchObject({ store, tabId: 'file:src/a.go', target: { line: 15, column: 1 } })
+    expect(slot.take({ store, tabId: 'file:src/a.go' })?.target).toEqual({ line: 15, column: 1 })
+  })
+  it('줄 없는 요청은 줄 요청을 남기지 않고(그 탭의 앞 요청도 지움) 파일만 연다 — 다음 프레임 적용 없음', () => {
+    render({ activeTabId: 'term:1' })
+    open({ rel: 'src/a.go', line: 7, column: 1, preview: true })
+    open({ rel: 'src/a.go', line: null, preview: true })
+    expect(slot.current).toBeNull()
+    expect(slot.take({ store, tabId: 'file:src/a.go' })).toBeNull()
+    expect(log.slice(-2)).toEqual(['open src/a.go true', 'focusOpened src/a.go held=true'])
+    // 앞 요청의 프레임이 돌아도 지운 요청이라 적용 0.
+    frames.splice(0).forEach((run) => run())
+    expect(log.some((line) => line.startsWith('revealLive'))).toBe(false)
+  })
+})

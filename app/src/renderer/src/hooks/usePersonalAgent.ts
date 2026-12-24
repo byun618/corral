@@ -1,8 +1,9 @@
 // 개인 에이전트 화면 상태 (CORR-47 C2·C3) — 가운데를 「작업」 처럼 따로 든 상태로 덮는다. 레포 활성(`activeWorkspaceId`·layout)은 건드리지 않는다.
 //
-// C3 규칙 한 줄 (`.agents/rules/coding.md` 둘째 줄): **목적지 순번**(`navRef`)은 사용자가 화면 목적지를 고를 때(대화 행·나가는 길 전부 —
-// 레포 세션·카드·「작업」·reveal·팔레트·MRU)만 오른다. 「새 대화」 응답·pane 도착으로 화면을 옮기는 일은 **요청할 때 잡은 순번이 아직 마지막일 때만** 한다.
+// C3 규칙 한 줄 (`.agents/rules/coding.md` 둘째 줄): **목적지 표지** = 목적지 순번(`navRef` — 대화 행·나가는 길 전부에서 오른다) + 레포 화면 안 선택 표지
+// (`repoMark` — 선택 pane·활성 영역·활성 탭, R1-claude-3). 「새 대화」 응답·pane 도착으로 화면을 옮기는 일은 **요청할 때 잡은 표지가 적용 시점에도 같을 때만** 한다.
 // 그 사이 다른 목적지를 골랐으면 화면은 그대로 — 새 대화 행만 목록에 나타난다(S3). 보던 대화가 사라지면 선택만 비운다(S7·S8 — 화면은 그대로).
+// 에이전트 화면이 열리는 길은 전부 `show` 하나를 지나고, 거기서 `onShow`(「작업」 닫기 — 서로 배타, R1-claude-2)를 부른다.
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentHomeRow } from '../../../shared/types.js'
@@ -26,7 +27,14 @@ export type PersonalAgentView = {
   newChat: () => void
 }
 
-export function usePersonalAgent(input: { agentHomes: readonly AgentHomeRow[] | undefined; notify: (message: string) => void }): PersonalAgentView {
+export function usePersonalAgent(input: {
+  agentHomes: readonly AgentHomeRow[] | undefined
+  notify: (message: string) => void
+  /** 에이전트 화면이 열릴 때마다(대화 행·응답 적용) — 「작업」 을 닫는다. */
+  onShow: () => void
+  /** 레포 화면 안 선택 표지 — 적용 시점에 요청 때와 다르면 응답을 버린다(S3). */
+  repoMark: () => string
+}): PersonalAgentView {
   const [view, setView] = useState<{ open: boolean; tabId: string | null }>({ open: false, tabId: null })
   const viewRef = useRef(view)
   viewRef.current = view
@@ -35,14 +43,19 @@ export function usePersonalAgent(input: { agentHomes: readonly AgentHomeRow[] | 
   /** 목적지 순번 — 위 머리 주석의 규칙. */
   const navRef = useRef(0)
   /** 응답은 왔는데 그 pane 이 아직 조각에 없다(S2) — 요청 때 순번·기한과 같이 든다. */
-  const pendingRef = useRef<{ paneId: string; nav: number; deadline: number } | null>(null)
+  const pendingRef = useRef<{ paneId: string; nav: number; mark: string; deadline: number } | null>(null)
   const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const agentRef = useRef(primaryAgent(input.agentHomes))
   agentRef.current = primaryAgent(input.agentHomes)
   const notifyRef = useRef(input.notify)
   notifyRef.current = input.notify
+  const onShowRef = useRef(input.onShow)
+  onShowRef.current = input.onShow
+  const repoMarkRef = useRef(input.repoMark)
+  repoMarkRef.current = input.repoMark
 
   const show = useCallback((tabId: string) => {
+    onShowRef.current()
     const next = { open: true, tabId }
     viewRef.current = next
     setView(next)
@@ -69,7 +82,7 @@ export function usePersonalAgent(input: { agentHomes: readonly AgentHomeRow[] | 
   const settlePending = useCallback((): void => {
     const pending = pendingRef.current
     if (pending === null) return
-    if (pending.nav !== navRef.current || Date.now() >= pending.deadline) {
+    if (pending.nav !== navRef.current || pending.mark !== repoMarkRef.current() || Date.now() >= pending.deadline) {
       pendingRef.current = null
       return
     }
@@ -84,6 +97,7 @@ export function usePersonalAgent(input: { agentHomes: readonly AgentHomeRow[] | 
     openingRef.current = true
     setOpening(true)
     const nav = navRef.current
+    const mark = repoMarkRef.current()
     void (async () => {
       try {
         const result = await window.corral.openAgentChat()
@@ -91,9 +105,8 @@ export function usePersonalAgent(input: { agentHomes: readonly AgentHomeRow[] | 
           notifyRef.current(openRejectionNotice(result))
           return
         }
-        // 응답 시점에 다른 목적지를 골랐으면 화면을 옮기지 않는다(S3).
-        if (nav !== navRef.current) return
-        pendingRef.current = { paneId: result.paneId, nav, deadline: Date.now() + PENDING_CHAT_MS }
+        // 표지 검사(S3)는 `settlePending` 한 곳에서 한다 — 응답 시점에 이미 다르면 거기서 바로 버린다.
+        pendingRef.current = { paneId: result.paneId, nav, mark, deadline: Date.now() + PENDING_CHAT_MS }
         if (pendingTimer.current !== null) clearTimeout(pendingTimer.current)
         pendingTimer.current = setTimeout(() => {
           pendingTimer.current = null

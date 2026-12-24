@@ -12,7 +12,7 @@ describe('C6 단축키 표', () => {
     for (const id of layoutKeys) expect([id, AGENT_CHAT_KEYS[id]]).toEqual([id, 'swallow'])
     for (const id of ['rightPanel.toggle', 'explorer.show', 'scm.show', 'search.show'] as const) expect([id, AGENT_CHAT_KEYS[id]]).toEqual([id, 'swallow'])
   })
-  it('「작업」·MRU·빠른 열기는 나가서 목적지로', () => {
-    expect([AGENT_CHAT_KEYS['tasks.toggle'], AGENT_CHAT_KEYS['mru.open'], AGENT_CHAT_KEYS['quickOpen.open']]).toEqual(['leave', 'leave', 'leave'])
+  it('「작업」 은 나가서 목적지로 · MRU·빠른 열기는 에이전트 화면 위에 열리고 확정 때 나간다(R1-claude-5)', () => {
+    expect([AGENT_CHAT_KEYS['tasks.toggle'], AGENT_CHAT_KEYS['mru.open'], AGENT_CHAT_KEYS['quickOpen.open']]).toEqual(['leave', 'agent', 'agent'])
   })
 })

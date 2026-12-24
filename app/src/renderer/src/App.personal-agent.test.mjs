@@ -13,6 +13,8 @@ import { KeybindingStore } from '../../main/keybindings.js'
 import { UiPrefsStore } from '../../main/ui-prefs.js'
 import { EMPTY_SESSION_DIGEST } from '../../shared/types.js'
 import { emptyAgentState } from '../../shared/agent-state.js'
+import { onTerminalFind } from './terminal-search-controller.js'
+import { LAYOUT_FORMAT } from './group-tree.js'
 
 const toasts = []
 vi.mock('sonner', () => ({ toast: (message) => { toasts.push(message) }, Toaster: () => null }))
@@ -81,17 +83,18 @@ function recorder() {
   return { calls, of }
 }
 
-async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = false, retainedAgents = [] } = {}) {
+async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = false, retainedAgents = [], workLink = null, p3 = {}, groupLayouts = null } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'c47-app-'))
   const store = new KeybindingStore(folder)
   store.load()
-  const prefs = { ...new UiPrefsStore(folder).get(), sidebarCollapsed: false, rightPanelOpen, rightPanelView: 'scm' }
+  const base = new UiPrefsStore(folder).get()
+  const prefs = { ...base, sidebarCollapsed: false, rightPanelOpen, rightPanelView: 'scm', groupLayouts: groupLayouts ?? base.groupLayouts }
   let state = {
     revision: 1, sessions: [], sessionsError: null, selectedSession: null, sessionNote: null, link: { phase: 'live' }, backend: { kind: 'ok' },
     registry: { file: path.join(folder, 'registry'), roots: ['/r'], lastError: null }, registryGeneration: 0,
     repos: [{ root: '/r', name: 'r', error: null, worktrees: [
       worktree({ path: '/r', branch: 'main', isLinked: false, workspaceId: 'w1', number: 1, tabs: [tab('t1', 'w1', 1, [pane('p1', 't1', 'w1')]), tab('t2', 'w1', 2, [pane('p2', 't2', 'w1')])] }),
-      worktree({ path: '/r-b', branch: 'feat-b', isLinked: true, workspaceId: 'w2', number: 2, tabs: [tab('t3', 'w2', 1, [pane('p3', 't3', 'w2')])] }),
+      { ...worktree({ path: '/r-b', branch: 'feat-b', isLinked: true, workspaceId: 'w2', number: 2, tabs: [tab('t3', 'w2', 1, [pane('p3', 't3', 'w2', p3)])] }), workLink },
     ] }],
     terminal: { paneId: null, phase: 'idle', cols: null, rows: null, lastError: null, mouseReporting: false }, terminalGroups: [], integrations: [],
     retainedAgents, diagnostics: false, home: folder, orchestrationLineage: { state: 'ready', entries: [] }, herdrTabIds: null,
@@ -100,6 +103,7 @@ async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = 
   const rec = recorder()
   const revealListeners = []
   const stateListeners = []
+  const terminalFocusListeners = []
   const openQueue = []
   const api = {
     getState: async () => state,
@@ -107,7 +111,16 @@ async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = 
     getKeybindings: async () => store.get(),
     onRevealPane: (listener) => { revealListeners.push(listener); return () => { revealListeners.splice(revealListeners.indexOf(listener), 1) } },
     onState: (listener) => { stateListeners.push(listener); return () => { stateListeners.splice(stateListeners.indexOf(listener), 1) } },
+    onTerminalFocus: (listener) => { terminalFocusListeners.push(listener); return () => { terminalFocusListeners.splice(terminalFocusListeners.indexOf(listener), 1) } },
     // 레포 화면 양성 대조용 — 분할은 거절로 답한다(화면은 그대로, 호출 기록만 남는다).
+    // 시험이 건드리지 않는 조회·열기는 실패로 답한다(null 을 돌려주면 호출 쪽이 `.ok` 를 읽다 터진다).
+    workRequest: async () => ({ ok: false, error: 'fake' }),
+    // 파일 탭(편집기 MRU 항목 fixture)이 읽는다 — Monaco 를 띄우지 않는 binary 결과.
+    readFile: async () => ({ ok: true, kind: 'binary', size: 1, bytesRead: 1, stamp: 's0' }),
+    // 빠른 열기 목록 — 레포 루트에 파일 하나(지어낸 이름).
+    explorerList: async () => ({ ok: false, code: 'missing', error: 'fake' }),
+    fileList: async (input) => ({ ok: true, root: input.root, includeIgnored: input.includeIgnored, paths: 'a.ts', truncated: false, ms: 1 }),
+    openWorktree: async (input) => { rec.calls.push(['openWorktree', input]); return { ok: false, error: 'fake open refused', rejection: null, deduped: false } },
     splitPane: async (input) => { rec.calls.push(['splitPane', input]); return { ok: false, error: 'fake split refused' } },
     openAgentChat: () => {
       rec.calls.push(['openAgentChat', null])
@@ -146,6 +159,11 @@ async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = 
     push: async (patch) => {
       state = { ...state, revision: state.revision + 1, ...patch }
       await act(async () => { for (const listener of stateListeners) listener(state) })
+      await settle()
+    },
+    terminalFocus: async (paneId) => { await act(async () => { for (const listener of terminalFocusListeners) listener({ id: 'tf1', paneId, deadlineAt: Date.now() + 5000 }) }); await settle() },
+    keyUp: async (init) => {
+      await act(async () => { (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, cancelable: true, ...init })) })
       await settle()
     },
     reveal: async (paneId) => { await act(async () => { for (const listener of revealListeners) listener(paneId) }); await settle() },
@@ -308,6 +326,16 @@ describe('C3 상태 표', () => {
     await app.push({ agentHomes: [agentHome([agentTab('tb', 2, [agentPane('pb1', 'tb', 'done')])])] })
     expect(app.view()).toMatchObject({ agent: true, covered: true, chatPane: null, empty: true })
     expect(agentGroup(app.lastSync())).toBeNull()
+    // R1-grok-2 — 빈 안내 동안에도 레포 영역은 활성이 아니다(herdr 포커스가 덮인 레포 pane 으로 가지 않는다).
+    expect(app.lastSync().filter((group) => group.active)).toEqual([])
+    expect(app.q('[data-agent-chat-row].is-active')).toBeNull()
+  })
+  it('S7·R1-claude-7(M2f) 선택 해제 — 같은 탭 id 가 다시 나타나도 낡은 선택이 되살아나지 않는다', async () => {
+    const app = await mount()
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.push({ agentHomes: [agentHome([agentTab('tb', 2, [agentPane('pb1', 'tb', 'done')])])] })
+    await app.push({ agentHomes: [agentHome(AGENT_TABS())] })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: null, empty: true })
     expect(app.q('[data-agent-chat-row].is-active')).toBeNull()
   })
   it('S8 에이전트 workspace 가 null 이 되면 S7 과 같고 섹션은 빈 상태', async () => {
@@ -316,6 +344,7 @@ describe('C3 상태 표', () => {
     await app.push({ agentHomes: [agentHome(null)] })
     expect(app.view()).toMatchObject({ agent: true, covered: true, chatPane: null, empty: true })
     expect(agentGroup(app.lastSync())).toBeNull()
+    expect(app.lastSync().filter((group) => group.active)).toEqual([])
     expect(app.q('[data-personal-agent-empty]')).not.toBeNull()
   })
   it('S9 레포 화면에서 에이전트 상태가 바뀌면(요청 없음) 점만 바뀐다 — 선택·화면·selectPane 무변화', async () => {
@@ -461,5 +490,200 @@ describe('C9 끝난 대화 행', () => {
     expect(app.q('[data-repo-list]').innerHTML).not.toContain('p-gone')
     await app.click('[data-agent-retained-dismiss="p-gone"]')
     expect(app.rec.of('dismissRetained')).toEqual([{ paneId: 'p-gone' }])
+  })
+})
+
+describe('수정 r1 — 리뷰 r1 채택', () => {
+  const opened = (paneId, tabId) => ({ kind: 'opened', agentId: 'default', workspaceId: 'wa', tabId, paneId, createdWorkspace: false })
+
+  it('R1-grok-1 사이드바 작업 줄 클릭은 나가는 길 — 에이전트 화면이 닫히고 레포 화면으로', async () => {
+    const app = await mount({ workLink: { mode: 'explicit', sourceId: 'local', connectionId: 'c1', key: 'DEMO-1', itemId: 'i1', connected: true } })
+    await app.click('[data-agent-chat-row="ta"]')
+    expect(rightPanelWrites(app)).toEqual([])
+    await app.click('[data-worktree="/r-b"] [data-worktree-issue="DEMO-1"]')
+    expect(app.view()).toMatchObject({ agent: false, covered: false })
+  })
+
+  it('R1-grok-2 에이전트 화면 동안 레포 영역 선언의 active 는 0 — 에이전트 영역 하나만 활성', async () => {
+    const app = await mount()
+    await app.click('[data-agent-chat-row="ta"]')
+    expect(app.lastSync().filter((group) => group.active).map((group) => group.groupId)).toEqual(['personal-agent'])
+  })
+
+  // R1-claude-1·C8④ — 덮인 레포 선택 pane 의 완료가 읽음으로 세지 않는다. 세 대조: 레포 화면(보고 있음 → 읽음) · 에이전트 화면 · 다른 worktree(안 읽음).
+  for (const [mode, expected] of [['repo-screen', 'idle'], ['agent-screen', 'done'], ['other-worktree', 'done']]) {
+    it(`R1-claude-1 ${mode} 에서 레포 선택 pane 이 끝나면 점 = ${expected}`, async () => {
+      Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true })
+      cleanups.push(() => { delete document.hasFocus })
+      const app = await mount()
+      await app.settle()
+      const T0 = Date.now() + 60_000
+      const withP1 = (patch) => app.state.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => (row.path === '/r' ? { ...row, workspace: { ...row.workspace, tabs: row.workspace.tabs.map((entry) => ({ ...entry, panes: entry.panes.map((candidate) => (candidate.paneId === 'p1' ? { ...candidate, ...patch } : candidate)) })) } } : row)) }))
+      await app.push({ repos: withP1({ agent: 'claude', agentStatus: 'working', agentState: { ...emptyAgentState(0), observedAt: T0, observedVia: 'event', history: [{ status: 'idle', observedAt: T0 - 10 }] } }) })
+      if (mode === 'agent-screen') await app.click('[data-agent-chat-row="ta"]')
+      if (mode === 'other-worktree') await app.click('[data-worktree="/r-b"] [data-worktree-card-surface]')
+      await app.push({ repos: withP1({ agent: 'claude', agentStatus: 'done', agentState: { ...emptyAgentState(0), observedAt: T0 + 1000, observedVia: 'event', enteredDoneAt: T0 + 1000, history: [{ status: 'working', observedAt: T0 }, { status: 'idle', observedAt: T0 - 10 }] } }) })
+      expect(app.q('[data-repo-list] [data-agent-row="p1"] [data-agent-dot]')?.getAttribute('data-agent-dot')).toBe(expected)
+    })
+  }
+
+  it('R1-claude-2 「작업」 이 열린 채 「새 대화」 응답 → 「작업」 이 닫히고 에이전트 화면(서로 배타)', async () => {
+    const app = await mount()
+    await app.click('[data-tasks-open]')
+    await app.click('[data-agent-new-chat]')
+    await app.answer(opened('pa1', 'ta'))
+    expect(app.view()).toMatchObject({ agent: true, tasks: false, chatPane: 'pa1' })
+  })
+
+  it('R1-claude-3 응답 전 레포 탭 줄에서 다른 탭을 고르면 응답이 화면을 옮기지 않는다', async () => {
+    const app = await mount()
+    await app.settle()
+    await app.click('[data-agent-new-chat]')
+    await app.click('[data-main-area-content] [data-main-tab="t2"]')
+    expect(app.repoShape().selected).toBe('p2')
+    await app.answer(opened('pa1', 'ta'))
+    expect(app.view().agent).toBe(false)
+    expect(app.repoShape().selected).toBe('p2')
+  })
+
+  it('R1-claude-4 레포 선택 pane 이 없을 때 나가면 selectPane(null) — herdr 포커스는 main 몫(한계)', async () => {
+    const app = await mount()
+    await app.settle()
+    await app.push({ repos: app.state.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => ({ ...row, workspace: null, openWorkspaceId: null })) })) })
+    await app.click('[data-agent-chat-row="ta"]')
+    const before = app.selects().length
+    await app.click('[data-tasks-open]')
+    expect(app.view()).toMatchObject({ agent: false, tasks: true })
+    expect(app.selects().slice(before)).toEqual([null])
+  })
+
+  it('R1-claude-5 ⌃Tab 은 에이전트 화면 위에 MRU 를 열고, Esc 취소면 머문다 · Control 놓아 확정하면 나간다', async () => {
+    const app = await mount()
+    await app.settle()
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'Tab', ctrlKey: true })
+    expect(app.q('[data-mru]')).not.toBeNull()
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+    await app.key({ key: 'Escape' })
+    expect(app.q('[data-mru]')).toBeNull()
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+    await app.key({ key: 'Tab', ctrlKey: true })
+    await app.keyUp({ key: 'Control' })
+    expect(app.view()).toMatchObject({ agent: false, covered: false })
+  })
+
+  it('R1-claude-5 ⌘P 는 에이전트 화면 위에 빠른 열기를 열고, 취소면 머문다', async () => {
+    const app = await mount()
+    await app.settle()
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'p', metaKey: true })
+    expect(app.view().agent).toBe(true)
+    expect(document.querySelector('.quick-open, [role="dialog"]')).not.toBeNull()
+    await app.key({ key: 'Escape' })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+  })
+
+  it('R1-claude-5 ⌘P 에서 항목을 고르면(확정) 에이전트 화면을 나가 레포 화면에 연다', async () => {
+    const app = await mount()
+    await app.settle()
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'p', metaKey: true })
+    await app.settle()
+    const row = document.querySelector('[data-quick-open-row="a.ts"]')
+    if (row === null) throw new Error('빠른 열기 줄 없음')
+    expect(app.view().agent).toBe(true)
+    await act(async () => { row.click() })
+    await app.settle()
+    expect(app.view()).toMatchObject({ agent: false, covered: false })
+  })
+
+  it('R1-claude-6·R1-claude-7(M14) 받은 함의 닫힌 줄(「그 worktree 로」 길)이 에이전트 화면을 닫는다', async () => {
+    Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => true })
+    cleanups.push(() => { delete document.hasFocus })
+    const app = await mount()
+    await app.settle()
+    const T0 = Date.now() + 60_000
+    const withP3 = (patch) => app.state.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => (row.path === '/r-b' ? { ...row, workspace: { ...row.workspace, tabs: row.workspace.tabs.map((entry) => ({ ...entry, panes: entry.panes.map((candidate) => (candidate.paneId === 'p3' ? { ...candidate, ...patch } : candidate)) })) } } : row)) }))
+    // 다른 worktree 의 p3 가 끝난다(보고 있지 않음 → 안 읽음) → 그 탭이 닫혀 보존 행이 된다 → 받은 함의 닫힌 줄.
+    await app.push({ repos: withP3({ agent: 'claude', agentStatus: 'working', agentState: { ...emptyAgentState(0), observedAt: T0, observedVia: 'event', history: [{ status: 'idle', observedAt: T0 - 10 }] } }) })
+    await app.push({ repos: withP3({ agent: 'claude', agentStatus: 'done', agentState: { ...emptyAgentState(0), observedAt: T0 + 1000, observedVia: 'event', enteredDoneAt: T0 + 1000, history: [{ status: 'working', observedAt: T0 }, { status: 'idle', observedAt: T0 - 10 }] } }) })
+    await app.push({
+      // worktree 째 닫힌다 — 줄을 누르면 「그 worktree 열기」 길(revealPane 을 지나지 않는다 — 그 길의 나가기만 판별한다).
+      repos: app.state.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => (row.path === '/r-b' ? { ...row, workspace: null, openWorkspaceId: null } : row)) })),
+      retainedAgents: [{ paneId: 'p3', tabId: 't3', workspaceId: 'w2', title: '', agent: 'claude', agentStatus: 'done', agentState: emptyAgentState(0), cwd: '/r-b', retainedAt: T0 + 2000 }],
+    })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.click('[data-inbox-button]')
+    const rowButton = document.querySelector('[data-inbox-row] .inbox-row-main')
+    if (rowButton === null) throw new Error('받은 함 줄 없음')
+    expect(document.querySelector('[data-inbox-row]')?.getAttribute('data-inbox-kind')).toBe('done')
+    await act(async () => { rowButton.click() })
+    await app.settle()
+    expect(app.view()).toMatchObject({ agent: false, covered: false })
+    expect(app.rec.of('openWorktree').map((input) => input.path)).toEqual(['/r-b'])
+  })
+
+  it('R1-claude-7(M13) main 의 터미널 포커스 요청은 에이전트 화면을 닫고 그 pane 으로', async () => {
+    const app = await mount()
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.terminalFocus('p2')
+    expect(app.view()).toMatchObject({ agent: false, covered: false })
+  })
+
+  it('R1-claude-7(M16) ⌘F 는 키를 받은 에이전트 터미널에서 찾기를 연다', async () => {
+    const app = await mount()
+    await app.click('[data-agent-chat-row="ta"]')
+    const finds = []
+    const stop = onTerminalFind((paneId) => finds.push(paneId))
+    cleanups.push(stop)
+    expect(app.focusedPane()).toBe('pa1')
+    await app.key({ key: 'f', metaKey: true })
+    expect(finds).toEqual(['pa1'])
+  })
+
+  it('R1-claude-7(M17) 팔레트의 이동·생성 항목(worktree 전환)은 에이전트 화면을 나가 그 목적지로', async () => {
+    const app = await mount()
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'k', metaKey: true })
+    await app.click('[data-palette-entry="worktree.open:/r-b"]')
+    expect(app.view()).toMatchObject({ agent: false, covered: false })
+  })
+
+  it('R1-claude-8 숨은 오른쪽 패널의 감시를 푼다 — 나오면 다시 건다, 영속값 무접촉', async () => {
+    const app = await mount({ rightPanelOpen: true })
+    await app.settle()
+    const watches = () => app.rec.of('explorerWatch').map((input) => `${input.root}:${input.on}`)
+    expect(watches().at(-1)).toBe('/r:true')
+    await app.click('[data-agent-chat-row="ta"]')
+    expect(watches().at(-1)).toBe('/r:false')
+    await app.click('[data-worktree="/r"] [data-worktree-card-surface]')
+    expect(watches().at(-1)).toBe('/r:true')
+    expect(rightPanelWrites(app)).toEqual([])
+  })
+
+  it('R1-grok-3 레포 섹션 결과는 agentHomes 유무와 무관하게 같다(실제 사이드바 경로)', async () => {
+    const withAgents = await mount({ retainedAgents: [{ paneId: 'p-gone', tabId: 't-gone', workspaceId: 'w-old', title: '', agent: 'claude', agentStatus: 'done', agentState: emptyAgentState(0), cwd: HOME, retainedAt: 1 }] })
+    await withAgents.settle()
+    const a = withAgents.q('[data-repo-list]').innerHTML
+    for (const cleanup of cleanups.splice(0)) cleanup()
+    const without = await mount({ agentHomes: [], retainedAgents: [{ paneId: 'p-gone', tabId: 't-gone', workspaceId: 'w-old', title: '', agent: 'claude', agentStatus: 'done', agentState: emptyAgentState(0), cwd: HOME, retainedAt: 1 }] })
+    await without.settle()
+    expect(withAgents.q('[data-personal-agent-section]')).toBeNull()
+    expect(without.q('[data-repo-list]').innerHTML).toBe(a)
+    expect(a).not.toContain('pa1')
+  })
+
+  it('R1-grok-4 팔레트 mru.open 항목(편집기 MRU 키)도 확정 시점에 에이전트 화면을 나간다', async () => {
+    const FILE = 'file:a.ts'
+    const app = await mount({ groupLayouts: [{ worktreePath: '/r', layoutFormat: LAYOUT_FORMAT, layout: { root: { kind: 'leaf', group: { groupId: 'g1', tabOrder: ['t1', FILE, 't2'], activeTabId: FILE } }, activeGroupId: 'g1' } }] })
+    await app.settle()
+    // 파일 탭(편집기 키)을 본 뒤 터미널 탭으로 — MRU 맨 앞 「다른 것」 이 편집기 키가 된다.
+    await app.click('[data-main-area-content] [data-main-tab="t1"]')
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'k', metaKey: true })
+    const entry = app.q('[data-palette-entry="mru.open:0"]')
+    expect(entry?.getAttribute('aria-disabled')).toBe('false')
+    await app.click('[data-palette-entry="mru.open:0"]')
+    expect(app.view()).toMatchObject({ agent: false, covered: false })
   })
 })

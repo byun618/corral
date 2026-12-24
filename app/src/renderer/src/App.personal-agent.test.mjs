@@ -84,12 +84,12 @@ function recorder() {
   return { calls, of }
 }
 
-async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = false, retainedAgents = [], workLink = null, p3 = {}, groupLayouts = null } = {}) {
+async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = false, retainedAgents = [], workLink = null, p3 = {}, groupLayouts = null, rightPanelView = 'scm' } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'c47-app-'))
   const store = new KeybindingStore(folder)
   store.load()
   const base = new UiPrefsStore(folder).get()
-  const prefs = { ...base, sidebarCollapsed: false, rightPanelOpen, rightPanelView: 'scm', groupLayouts: groupLayouts ?? base.groupLayouts }
+  const prefs = { ...base, sidebarCollapsed: false, rightPanelOpen, rightPanelView, groupLayouts: groupLayouts ?? base.groupLayouts }
   let state = {
     revision: 1, sessions: [], sessionsError: null, selectedSession: null, sessionNote: null, link: { phase: 'live' }, backend: { kind: 'ok' },
     registry: { file: path.join(folder, 'registry'), roots: ['/r'], lastError: null }, registryGeneration: 0,
@@ -122,7 +122,10 @@ async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = 
     // 파일 탭(편집기 MRU 항목 fixture)이 읽는다 — Monaco 를 띄우지 않는 binary 결과.
     readFile: async () => ({ ok: true, kind: 'binary', size: 1, bytesRead: 1, stamp: 's0' }),
     // 빠른 열기 목록 — 레포 루트에 파일 하나(지어낸 이름).
-    explorerList: async () => ({ ok: false, code: 'missing', error: 'fake' }),
+    // 탐색기 — 루트에 폴더 하나·파일 하나(지어낸 이름).
+    explorerList: async (input) => (input.rel === ''
+      ? { ok: true, dir: '', real: '', id: 'd0', stamp: 's0', entries: [{ name: 'src', kind: 'dir', link: 'none' }, { name: 'a.ts', kind: 'file', link: 'none' }] }
+      : { ok: true, dir: input.rel, real: input.rel, id: `d-${input.rel}`, stamp: 's0', entries: [] }),
     fileList: async (input) => ({ ok: true, root: input.root, includeIgnored: input.includeIgnored, paths: 'a.ts', truncated: false, ms: 1 }),
     openWorktree: async (input) => { rec.calls.push(['openWorktree', input]); return { ok: false, error: 'fake open refused', rejection: null, deduped: false } },
     splitPane: async (input) => { rec.calls.push(['splitPane', input]); return { ok: false, error: 'fake split refused' } },
@@ -864,5 +867,162 @@ describe('수정 r2 — 리뷰 r2 채택', () => {
     await app.click('[data-agent-chat-row="ta"]')
     await app.terminalFocus('pa1')
     expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+  })
+})
+
+describe('수정 r3 — 리뷰 r3 채택(목적지 표 destination-table.md)', () => {
+  const opened = (paneId, tabId) => ({ kind: 'opened', agentId: 'default', workspaceId: 'wa', tabId, paneId, createdWorkspace: false })
+  const withNewTab = () => ({ agentHomes: [agentHome([...AGENT_TABS(), agentTab('tc', 3, [agentPane('pc1', 'tc', 'idle')])])] })
+  const respond = async (app) => {
+    await app.answer(opened('pc1', 'tc'))
+    await app.push(withNewTab())
+  }
+  const fire = async (element, type, init = {}) => {
+    const Ctor = type.startsWith('pointer') && typeof window.PointerEvent === 'function' ? window.PointerEvent : window.MouseEvent
+    await act(async () => { element.dispatchEvent(new Ctor(type, { bubbles: true, cancelable: true, button: 0, ...init })) })
+  }
+  const start = async (options) => {
+    const app = await mount(options)
+    await app.settle()
+    await app.click('[data-agent-new-chat]')
+    return app
+  }
+
+  // 목적지(표 28) — 레포 화면 팔레트 이동 항목.
+  it('R3-claude-1(P1) 응답 전 레포 화면 팔레트 「worktree 전환」 → 응답이 화면을 옮기지 않는다', async () => {
+    const app = await start()
+    await app.key({ key: 'k', metaKey: true })
+    await app.click('[data-palette-entry="worktree.open:/r-b"]')
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+  it('R3-claude-1(P1b) 응답 전 레포 화면 팔레트 「pane 전환」 → 옮기지 않는다', async () => {
+    const app = await start()
+    await app.key({ key: 'k', metaKey: true })
+    await app.click('[data-palette-entry="pane.switch:p3"]')
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+
+  // 아님(표 15·24·8) — 선택을 안 바꾸는 동작은 응답을 버리지 않는다.
+  it('R3-grok-1(P3) 드래그 띠 클릭은 목적지가 아니다 — 새 대화를 띄운다', async () => {
+    const app = await start()
+    const strip = app.q('[data-top-drag-strip]')
+    await fire(strip, 'pointerdown')
+    await app.click('[data-top-drag-strip]')
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+  it('R3-grok-1(P4) 가운데 빈 곳 클릭은 목적지가 아니다 — 새 대화를 띄운다', async () => {
+    const app = await start()
+    await fire(app.q('[data-main-area-content]'), 'pointerdown')
+    await app.click('[data-main-area-content]')
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+  it('R3-grok-1(P6) pane 오른쪽 클릭은 목적지가 아니다 — 새 대화를 띄운다', async () => {
+    const app = await start()
+    const paneBox = app.q('[data-main-area-content] [data-term-pane-box="p1"]')
+    await fire(paneBox, 'pointerdown', { button: 2 })
+    await fire(paneBox, 'contextmenu', { button: 2 })
+    await app.settle()
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+  it('R3-grok-1 사이드바 머리 클릭은 목적지가 아니다', async () => {
+    const app = await start()
+    await app.click('[data-personal-agent-header]')
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+  it('R3-claude-2 ⌘S(파일 저장 — 선택 그대로)는 목적지가 아니다 — 새 대화를 띄운다', async () => {
+    const app = await start()
+    await app.key({ key: 's', metaKey: true })
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+
+  // R3-claude-3 ① 실제 PointerEvent 경로 — 탭 줄을 누르기만(pointerdown) 하고 떼지 않으면 탭은 안 바뀌고 목적지도 아니다. 누르고 떼면(click) 목적지.
+  it('R3-claude-3① 탭 줄 pointerdown 만으로는 목적지가 아니다 · 이어진 click 은 목적지', async () => {
+    expect(typeof window.PointerEvent).toBe('function')
+    const only = await start()
+    await fire(only.q('[data-main-area-content] [data-main-tab="t2"]'), 'pointerdown')
+    await only.settle()
+    expect(only.repoShape().selected).toBe('p1')
+    await respond(only)
+    expect(only.view().agent).toBe(true)
+    for (const cleanup of cleanups.splice(0)) cleanup()
+    const full = await start()
+    const tabEl = full.q('[data-main-area-content] [data-main-tab="t2"]')
+    await fire(tabEl, 'pointerdown')
+    await fire(tabEl, 'pointerup')
+    await full.click('[data-main-area-content] [data-main-tab="t2"]')
+    expect(full.repoShape().selected).toBe('p2')
+    await respond(full)
+    expect(full.view().agent).toBe(false)
+  })
+
+  // R3-claude-3 ② 오른쪽 패널 — 파일 열기(표 16)는 목적지, 폴더 펼치기(표 19)는 아니다.
+  it('R3-claude-3② 탐색기 폴더 펼치기는 목적지가 아니다', async () => {
+    const app = await start({ rightPanelOpen: true, rightPanelView: 'explorer' })
+    await app.settle()
+    await app.click('[data-explorer-row="src"]')
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+  it('R3-claude-3② 탐색기 파일 열기는 목적지 — 응답이 화면을 옮기지 않는다', async () => {
+    const app = await start({ rightPanelOpen: true, rightPanelView: 'explorer' })
+    await app.settle()
+    await app.click('[data-explorer-row="a.ts"]')
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+
+  // R3-claude-3 ③ 카드 「+」 에이전트 갈래(표 3).
+  it('R3-claude-3③ 카드 메뉴 「새 에이전트」 갈래도 에이전트 화면을 나간다', async () => {
+    const app = await mount()
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.click('[data-worktree="/r-b"] [data-worktree-menu-toggle="/r-b"]')
+    await app.click('[data-worktree-create-agent="/r-b"][data-kind="claude"]')
+    expect(app.view()).toMatchObject({ agent: false, covered: false })
+    expect(app.rec.of('createRow').map((input) => [input.workspaceId, input.kind])).toEqual([['w2', 'claude']])
+  })
+
+  it('R3-claude-4 에이전트 화면에서 팔레트 「새 worktree 만들기」 는 모달만 열고 머문다 — 취소면 그대로', async () => {
+    const app = await mount()
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'k', metaKey: true })
+    await app.click('[data-palette-entry="worktree.create:/r"]')
+    expect(document.querySelector('[data-create-worktree-modal]')).not.toBeNull()
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+    const cancel = document.querySelector('[data-create-worktree-cancel]')
+    if (cancel === null) throw new Error('취소 단추 없음')
+    await act(async () => { cancel.click() })
+    await app.settle()
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+  })
+
+  it('R3-claude-5 단축키 표 머리 주석은 두 갈래', () => {
+    const text = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/agent-chat-keys.ts'), 'utf8')
+    expect(text).toContain('두 갈래')
+    expect(text).not.toContain('세 갈래')
+  })
+
+  // 표의 목적지 부류별 대표 — 가운데 편집기 탭(표 11) · 키 새 탭(표 22).
+  it('R3 목적지(표 11) 탭 줄에서 파일 탭으로 바꾸면 응답이 화면을 옮기지 않는다', async () => {
+    const FILE = 'file:a.ts'
+    const app = await start({ groupLayouts: [{ worktreePath: '/r', layoutFormat: LAYOUT_FORMAT, layout: { root: { kind: 'leaf', group: { groupId: 'g1', tabOrder: ['t1', FILE, 't2'], activeTabId: 't1' } }, activeGroupId: 'g1' } }] })
+    const before = app.selects().length
+    await app.click(`[data-main-area-content] [data-main-tab="${FILE}"]`)
+    expect(app.selects().length).toBe(before)
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+  it('R3 목적지(표 22) ⌘T 새 탭은 목적지 — 응답이 화면을 옮기지 않는다', async () => {
+    const app = await start()
+    await app.key({ key: 't', metaKey: true })
+    expect(app.rec.of('createRow')).toHaveLength(1)
+    await respond(app)
+    expect(app.view().agent).toBe(false)
   })
 })

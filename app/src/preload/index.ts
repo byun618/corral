@@ -51,7 +51,7 @@ import type { FileListInput, FileListResult } from '../shared/file-list.js'
 import type { ContentSearchInput, ContentSearchResult } from '../shared/content-search.js'
 import type { ScmReadInput, ScmReadResult } from '../shared/scm.js'
 import { DICTATION_PRESS_KEYS_CHANNEL, type DictationEvent, type DictationInsertResult, type DictationPressKeys, type DictationStartResult } from '../shared/dictation.js'
-import { readTalkEvent, readTalkInputState, type TalkAnswerInput, type TalkEvent, type TalkInputState, type TalkOpenResult, type TalkRequestResult, type TalkSendInput, type TalkStopInput, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
+import { readTalkEvent, readTalkInputState, type SkipResult, type TalkAnswerInput, type TalkEvent, type TalkInputState, type TalkOpenResult, type TalkRequestResult, type TalkSendInput, type TalkStopInput, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
 import { readDiffNotesState, type DiffNotesSendInput, type DiffNotesSendResult, type DiffNotesState } from '../shared/diff-notes.js'
 import type { ScmWriteInput, ScmWriteResult } from '../shared/scm-write.js'
 import type { ScmRemoteAction, ScmRemoteInput, ScmRemoteResult } from '../shared/scm-remote.js'
@@ -138,6 +138,7 @@ const EXPOSED = [
   'onAgentTalkInput',
   'agentTalkScreen',
   'agentTalkTrust',
+  'agentTalkSkip',
   'agentTalkReveal',
   'onFileEvent',
   'writeFile',
@@ -405,6 +406,7 @@ const api: CorralApi = {
   },
   agentTalkScreen: (input: { paneId: string }): Promise<TrustScreen> => ipcRenderer.invoke('corral:agentTalkScreen', input),
   agentTalkTrust: (input: { paneId: string; choice: TrustChoice }): Promise<TrustResult> => ipcRenderer.invoke('corral:agentTalkTrust', input),
+  agentTalkSkip: (input: { paneId: string }): Promise<SkipResult> => ipcRenderer.invoke('corral:agentTalkSkip', input),
   agentTalkReveal: (input: { paneId: string; path: string }): Promise<{ ok: boolean }> => ipcRenderer.invoke('corral:agentTalkReveal', input),
   fileWatch: (input: { root: string; rels: string[] }): Promise<{ ok: boolean; count: number }> => ipcRenderer.invoke('corral:fileWatch', input),
   onFileEvent: (listener: (event: FileWatchPush) => void) => {

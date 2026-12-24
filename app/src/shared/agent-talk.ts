@@ -41,6 +41,9 @@ export type TalkSendInput = { requestId: string; paneId: string; text: string }
 export type TalkAnswerInput = { requestId: string; paneId: string; question: number; call: string | null; digest: string; answers: { choices: number[]; other: string | null }[] }
 export type TalkStopInput = { requestId: string; paneId: string }
 
+/** 질문 건너뛰기 결과 — `not_waiting` = 그 pane 이 막혀 있지 않다(작업 중 — 턴을 끊지 않으려 키 0) · `no_question` = 화면에 질문 상자가 없다. */
+export type SkipResult = { ok: true } | { ok: false; reason: 'bad_input' | 'not_agent_pane' | 'not_ready' | 'not_waiting' | 'no_question' | 'refused' }
+
 /** 그 pane 화면이 Claude 폴더 신뢰 창인가 — `selected` = 선택 표시(`❯`)가 있는 줄(모르면 null). */
 export type TrustScreen = { kind: 'trust'; selected: 'exit' | 'trust' | null } | { kind: 'none' }
 export type TrustChoice = 'trust' | 'exit'

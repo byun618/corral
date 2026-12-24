@@ -378,6 +378,37 @@ describe('C3 멈추기·C4④ 건너뛰기 — 폰 stopTurn 경로로 Esc 1회',
   })
 })
 
+describe('C4④ 건너뛰기 — 멈추기와 다른 길 (r1 G3)', () => {
+  it('막힘 + 화면의 질문 상자 → Esc 1회 · 사유(blockedReason)·digest 와 무관(사유 unknown 실측 장면)', async () => {
+    const t = setup()
+    t.backend.status = 'blocked'
+    t.backend.screens = [QUESTION_SCREEN]
+    expect(await t.talk.skip({ paneId: 'pa1' })).toEqual({ ok: true })
+    expect(t.backend.keys).toEqual([{ paneId: 'pa1', text: KEY.esc }])
+  })
+  it('작업 중(카드는 기록으로 서 있는데 herdr 는 아직 working) → 키 0 · not_waiting — 턴을 끊지 않는다', async () => {
+    const t = setup()
+    t.backend.status = 'working'
+    t.backend.screens = [QUESTION_SCREEN]
+    expect(await t.talk.skip({ paneId: 'pa1' })).toEqual({ ok: false, reason: 'not_waiting' })
+    expect(t.backend.keys).toEqual([])
+  })
+  it('막혔지만 질문 상자가 아님(신뢰 창·빈 입력창) → 키 0 · no_question', async () => {
+    const t = setup()
+    t.backend.status = 'blocked'
+    t.backend.screens = [EMPTY]
+    expect(await t.talk.skip({ paneId: 'pa1' })).toEqual({ ok: false, reason: 'no_question' })
+    expect(t.backend.keys).toEqual([])
+  })
+  it('레포 pane·없는 pane·모양 틀림 → 거절, 백엔드 호출 0', async () => {
+    const t = setup()
+    expect(await t.talk.skip({ paneId: 'r1' })).toEqual({ ok: false, reason: 'not_agent_pane' })
+    expect(await t.talk.skip({ paneId: 'zz' })).toEqual({ ok: false, reason: 'not_agent_pane' })
+    expect(await t.talk.skip({})).toEqual({ ok: false, reason: 'bad_input' })
+    expect(t.backend.located).toEqual([])
+  })
+})
+
 describe('C6 신뢰 창 — 판별·키 순서·재판독', () => {
   it('① 판별: 맨 아래 선택 상자에 No, exit + Yes, I trust this folder · 선택 표시', () => {
     expect(readTrustScreen(trustScreen('exit'))).toEqual({ kind: 'trust', selected: 'exit' })
@@ -412,12 +443,19 @@ describe('C6 신뢰 창 — 판별·키 순서·재판독', () => {
     expect(await t.talk.trust({ paneId: 'pb1', choice: 'trust' })).toEqual({ ok: false, reason: 'not_selected' })
     expect(t.backend.keys).toEqual([{ paneId: 'pb1', text: KEY.down }])
   })
-  it('③ 이미 Yes 에 선택 표시면 Enter 만', async () => {
+  it('③ 이미 Yes 에 선택 표시면 ↓ 없이 — 그래도 Enter 직전에 다시 읽어 Yes 일 때 Enter', async () => {
     const t = setup()
     t.backend.status = 'blocked'
-    t.backend.screens = [trustScreen('trust')]
+    t.backend.screens = [trustScreen('trust'), trustScreen('trust')]
     expect(await t.talk.trust({ paneId: 'pb1', choice: 'trust' })).toEqual({ ok: true })
     expect(t.backend.keys).toEqual([{ paneId: 'pb1', text: KEY.enter }])
+  })
+  it('③ r1 G2 — 첫 판독이 Yes(오인) 이어도 Enter 직전 판독이 No 면 Enter 0 · not_selected', async () => {
+    const t = setup()
+    t.backend.status = 'blocked'
+    t.backend.screens = [trustScreen('trust'), trustScreen('exit')]
+    expect(await t.talk.trust({ paneId: 'pb1', choice: 'trust' })).toEqual({ ok: false, reason: 'not_selected' })
+    expect(t.backend.keys).toEqual([])
   })
   it('④ 나가기 — 선택 표시가 No, exit 면 Enter, 아니면 Esc', async () => {
     const t = setup()

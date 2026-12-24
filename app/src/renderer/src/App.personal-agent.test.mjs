@@ -217,6 +217,15 @@ async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = 
     selects: () => rec.of('selectPane').map((input) => input.paneId),
     // CORR-51 — 대화 모드의 포커스(입력창)는 그 pane 의 대화 화면 안이다.
     focusedPane: () => document.activeElement?.closest?.('[data-term-pane-box]')?.getAttribute('data-term-pane-box') ?? document.activeElement?.closest?.('[data-agent-talk]')?.getAttribute('data-agent-talk') ?? null,
+    /** r1 R1-6·G5 — 위 폴백이 가리지 않는 S10 대상: 대화 입력창·카드·(터미널 모드의) 터미널. 숨긴 터미널에 간 포커스는 `hidden-terminal`. */
+    focusTarget: () => {
+      const active = document.activeElement
+      if (active?.matches?.('[data-agent-talk-textarea]')) return 'talk-input'
+      if (active?.closest?.('[data-agent-talk-question],[data-agent-talk-trust],[data-agent-talk-blocked]')) return 'talk-card'
+      const box = active?.closest?.('[data-term-pane-box]')
+      if (box) return box.closest('[inert]') ? 'hidden-terminal' : 'terminal'
+      return null
+    },
   }
 }
 
@@ -255,6 +264,8 @@ describe('C2 가운데 대화', () => {
     expect(app.lastSync().filter((group) => group.active)).toHaveLength(1)
     expect(app.selects()).toContain('pa1')
     expect(app.focusedPane()).toBe('pa1')
+    // r1 R1-6 — 대화 모드(기본)의 포커스 대상은 입력창이다(숨긴 터미널이 아니다).
+    expect(app.focusTarget()).toBe('talk-input')
     await app.click('[data-agent-chat-row="tb"]')
     expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
     expect(agentGroup(app.lastSync())).toMatchObject({ tabId: 'tb', activePaneId: 'pb1' })
@@ -656,6 +667,8 @@ describe('수정 r1 — 리뷰 r1 채택', () => {
     // CORR-51 — 가운데 기본은 [대화] 모드라 키를 받는 터미널이 없다. [터미널] 로 바꾸면 그 터미널이 포커스를 받는다(S10).
     await app.click('[data-agent-chat-mode="terminal"]')
     expect(app.focusedPane()).toBe('pa1')
+    // r1 G5 — 터미널 모드면 S10 대상은 보이는 터미널이다.
+    expect(app.focusTarget()).toBe('terminal')
     await app.key({ key: 'f', metaKey: true })
     expect(finds).toEqual(['pa1'])
   })
@@ -1465,7 +1478,7 @@ describe('CORR-50', () => {
     expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
   })
 
-  it('r1 F7 닫은 뒤 이웃 대화로 옮기면 입력 포커스가 그 대화 터미널에 있다(행 클릭과 같은 길)', async () => {
+  it('r1 F7 · CORR-51 C7③ 대화 모드에서 ⌘W 로 닫은 뒤 이웃 대화로 옮기면 입력 포커스가 그 대화 입력창에 있다(행 클릭과 같은 길)', async () => {
     const app = await mount({ agentHomes: THREE() })
     await app.click('[data-agent-chat-row="ta"]')
     await app.key({ key: 'w', metaKey: true })
@@ -1473,6 +1486,7 @@ describe('CORR-50', () => {
     await app.settle()
     expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
     expect(app.focusedPane()).toBe('pb1')
+    expect(app.focusTarget()).toBe('talk-input')
   })
 
   it('S-C5 「새 대화」 응답 대기 중 보던 대화를 닫아도 — 이웃으로 갔다가 응답이 오면 새 대화로(닫기는 다른 목적지가 아니다)', async () => {

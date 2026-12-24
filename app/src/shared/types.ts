@@ -21,7 +21,7 @@ import type { ExplorerDrop, ExplorerOpInput, ExplorerOpResult } from './explorer
 import type { ResourceCloseResult, ResourceOrphanCloseResult, ResourceCloseRoute, ResourceSnapshot } from './resource.js'
 import type { ScmReadInput, ScmReadResult } from './scm.js'
 import type { DiffNotesSendInput, DiffNotesSendResult, DiffNotesState } from './diff-notes.js'
-import type { TalkAnswerInput, TalkEvent, TalkInputState, TalkOpenResult, TalkRequestResult, TalkSendInput, TalkStopInput, TrustChoice, TrustResult, TrustScreen } from './agent-talk.js'
+import type { SkipResult, TalkAnswerInput, TalkEvent, TalkInputState, TalkOpenResult, TalkRequestResult, TalkSendInput, TalkStopInput, TrustChoice, TrustResult, TrustScreen } from './agent-talk.js'
 import type { ScmWriteInput, ScmWriteResult } from './scm-write.js'
 import type { ScmRemoteAction, ScmRemoteInput, ScmRemoteResult } from './scm-remote.js'
 import type { PrBranchesResult, PrItemRefreshResult } from './pr-status.js'
@@ -1243,6 +1243,8 @@ export type CorralApi = {
   agentTalkScreen: (input: { paneId: string }) => Promise<TrustScreen>
   /** 신뢰 카드의 답을 그 터미널에 키로 — corral 은 Claude 설정 파일을 쓰지 않는다. */
   agentTalkTrust: (input: { paneId: string; choice: TrustChoice }) => Promise<TrustResult>
+  /** 질문 건너뛰기 — 막힘 + 화면의 질문 상자일 때만 Esc 1회(작업 중이면 키 0). */
+  agentTalkSkip: (input: { paneId: string }) => Promise<SkipResult>
   /** 답 속 파일 링크 — 그 대화 집 안 파일만 Finder 에서 보인다. */
   agentTalkReveal: (input: { paneId: string; path: string }) => Promise<{ ok: boolean }>
   /** 열린 파일 탭 감시 집합(LIFE-590 E5) — 통째로 바꾼다. */

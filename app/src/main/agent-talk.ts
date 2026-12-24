@@ -11,7 +11,7 @@
 // · electron 을 모른다 — 상태·백엔드·push·로그를 주입받는다(시험이 가짜 백엔드로 돈다).
 import path from 'node:path'
 import { normalizeBody } from '../runtime/terminal/agent.js'
-import { isSlashCommand, readTalkFrame, readTalkInputState, TALK_FINAL, TALK_TEXT_MAX, type TalkEvent, type TalkInputState, type TalkOpenResult, type TalkRequestResult, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
+import { isSlashCommand, readTalkFrame, readTalkInputState, TALK_FINAL, TALK_TEXT_MAX, type TalkEvent, type TalkInputState, type TalkOpenResult, type SkipResult, type TalkRequestResult, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
 import { isRequestId } from '../shared/diff-notes.js'
 import { isRecord } from '../shared/json.js'
 import type { AgentHomeRow, PaneRow } from '../shared/types.js'
@@ -19,7 +19,7 @@ import { isInsideHome } from './agent-home.js'
 import { ChatHub, chatFileOf, questionSource, type ChatHubDeps, type ChatSubscription } from './mobile/chat.js'
 import { InputHub, type ChannelLookup, type InputBackend, type InputHubDeps } from './mobile/input.js'
 import { inputFileDeps } from './mobile/input-files.js'
-import { KEY, screenPlain } from './mobile/keys.js'
+import { activeQuestion, KEY, screenPlain } from './mobile/keys.js'
 import type { ListInput, MobileWaitKind } from './mobile/list.js'
 import { resolveTranscriptFile } from './transcript.js'
 
@@ -260,6 +260,34 @@ export class AgentTalk {
     return { ok: true }
   }
 
+  /**
+   * 질문 건너뛰기(C4④ — r1 G3). 멈추기(`stopTurn`)와 길을 나눈다: 카드는 기록(S1)으로 서는데 멈추기 허용은 herdr 사유·digest 로 정해져
+   * 두 원천이 어긋나면 `stop_hidden`(사유 `unknown` 실측 — F9·agent-dot.ts) 이거나 턴 중단이 됐다. 여기는 그 pane 이 **지금 막혔고
+   * 화면에 Claude 질문 상자가 떠 있을 때만** Esc 1회(질문 취소)를 보낸다 — 작업 중이면 키 0(`not_waiting`, 턴을 끊지 않는다).
+   * 카드는 기록에 취소가 적히면 S1 규칙대로 지워진다.
+   */
+  async skip(input: unknown): Promise<SkipResult> {
+    const paneId = field(input, 'paneId')
+    if (typeof paneId !== 'string') return { ok: false, reason: 'bad_input' }
+    const target = this.target(paneId)
+    if (target !== null) return { ok: false, reason: target }
+    const backend = this.deps.backend()
+    if (backend === null) return { ok: false, reason: 'not_ready' }
+    const pane = await backend.locate(paneId)
+    if (pane === null) return { ok: false, reason: 'not_ready' }
+    const observed = await backend.observe(pane)
+    if (observed.status !== 'blocked') return this.skipped({ ok: false, reason: 'not_waiting' })
+    const active = activeQuestion({ kind: 'claude', screen: (await backend.screen(pane)).text })
+    if (active.kind === 'none') return this.skipped({ ok: false, reason: 'no_question' })
+    const sent = await backend.send(pane, { text: KEY.esc, seq: observed.seq, inputRevision: null, anyInputRevision: null })
+    return this.skipped(sent.kind === 'sent' ? { ok: true } : { ok: false, reason: 'refused' })
+  }
+
+  private skipped(result: SkipResult): SkipResult {
+    this.deps.log('agent_talk.skip', { result: result.ok ? 'ok' : result.reason })
+    return result
+  }
+
   /** 대기 중 보내기 취소 — 넣기 시작 전(`queued`)만. */
   cancel(input: unknown): void {
     const requestId = field(input, 'requestId')
@@ -319,10 +347,11 @@ export class AgentTalk {
     if (first.selected !== 'trust') {
       if (!(await sendKey(KEY.down))) return { ok: false, reason: 'refused' }
       await (this.deps.sleep ?? defaultSleep)(TRUST_STEP_MS)
-      // 다시 읽는다 — ↓ 가 유실되면 기본 `No, exit` 가 골라져 pane 이 꺼진다(LIFE-710). 선택 표시가 Yes 줄이 아니면 키를 더 보내지 않는다.
-      const again = readTrustScreen((await backend.screen(pane)).text)
-      if (again.kind !== 'trust' || again.selected !== 'trust') return { ok: false, reason: 'not_selected' }
     }
+    // 갈래와 무관하게 **Enter 직전에 다시 읽은 화면**이 Yes 일 때만 Enter(r1 G2) — ↓ 유실·첫 판독 오인이면 기본 `No, exit` 가
+    // 골라져 pane 이 꺼진다(LIFE-710). 선택 표시가 Yes 줄이 아니면 키를 더 보내지 않는다.
+    const again = readTrustScreen((await backend.screen(pane)).text)
+    if (again.kind !== 'trust' || again.selected !== 'trust') return { ok: false, reason: 'not_selected' }
     return (await sendKey(KEY.enter)) ? { ok: true } : { ok: false, reason: 'refused' }
   }
 

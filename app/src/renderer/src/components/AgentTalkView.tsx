@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { answerableQuestion, isSlashCommand, type TalkItem, type TrustChoice, type TrustScreen } from '../../../shared/agent-talk.js'
 import type { PaneRow } from '../../../shared/types.js'
-import { composerKey, formatElapsed, newRequestId, openQuestion, runningTool, talkStore, toolSummary, TOOL_STATUS_LABEL, turnMarks, turnStartAt, type TalkStore, type TurnMark } from '../agent-talk.js'
+import { composerKey, currentTurn, endedTurnPrompt, formatElapsed, newRequestId, openQuestion, runningTool, talkStore, toolSummary, TOOL_STATUS_LABEL, turnMarks, turnStartAt, type TalkStore, type TurnMark } from '../agent-talk.js'
 import { useAgentTalk } from '../hooks/useAgentTalk.js'
 import { MarkdownView } from './MarkdownView.js'
 
@@ -19,6 +19,7 @@ export const TALK_TEXT = {
   terminalLock: '「터미널」 에서 답하세요',
   slash: '슬래시 명령은 「터미널」 에서 보내세요 — 대화 입력창은 보내지 않습니다',
   badPath: '열 수 없는 경로입니다 — 이 대화 집 안에 있는 파일만 Finder 에서 보입니다',
+  checking: '터미널 화면을 확인하는 중이에요…',
 }
 
 type Props = {
@@ -35,13 +36,32 @@ type Props = {
   store?: TalkStore
   /** 시험이 시계를 꽂는다. */
   now?: () => number
+  /** 막혀 있는 동안 신뢰 창을 다시 읽는 주기(S6) — 시험이 줄인다. */
+  trustPollMs?: number
+}
+
+/** 막힘 동안 화면 재판독 주기 — 같은 `blocked` 가 다시 발행돼도 `observedAt` 이 안 바뀌어(r1 G1) 발행만으로는 화면 교체를 못 본다. */
+export const TRUST_POLL_MS = 1000
+
+/** 세션 참조 → 구독 열쇠 조각(G4 — 세션이 바뀌면 새로 구독해 옛 세션 프레임을 버린다). */
+const sessionKeyOf = (pane: PaneRow): string => (pane.agentSession === null ? '' : pane.agentSession.kind === 'id' ? `id:${pane.agentSession.id}` : `path:${pane.agentSession.path}`)
+
+function skipNotice(reason: string): string {
+  switch (reason) {
+    case 'not_waiting':
+      return '질문이 아직 그 터미널에 뜨지 않았어요 — 잠시 뒤 다시 건너뛰세요'
+    case 'no_question':
+      return '터미널에 질문 상자가 보이지 않아요 — 「터미널」 에서 확인하세요'
+    default:
+      return `건너뛰지 못했습니다 (${reason})`
+  }
 }
 
 const noop = (): void => {}
 
-export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusToken, onTerminal, store = talkStore, now = Date.now }: Props): React.JSX.Element {
+export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusToken, onTerminal, store = talkStore, now = Date.now, trustPollMs = TRUST_POLL_MS }: Props): React.JSX.Element {
   const paneId = pane.paneId
-  const feed = useAgentTalk(paneId)
+  const feed = useAgentTalk({ paneId, session: sessionKeyOf(pane) })
   useSyncExternalStore(store.subscribe, store.getVersion)
   useEffect(() => store.listen((listener) => window.corral.onAgentTalkInput(listener)), [store])
   const rootRef = useRef<HTMLDivElement | null>(null)
@@ -55,30 +75,40 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
   const items = feed.items
   const question = openQuestion(items)
 
-  // S6 — 신뢰 창 판독은 herdr 가 상태를 낼 때마다(그 pane 의 상태 + 처음 관측 시각) 다시 한다. 읽기 결과는 그 열쇠가 아직 지금일 때만 적용한다.
-  const trustKey = status === 'blocked' ? `${paneId}\u0000${pane.agentState.observedAt}` : null
-  const [trust, setTrust] = useState<{ key: string; screen: TrustScreen } | null>(null)
+  // S6 — 신뢰 창 판독: 막힘(`blocked`)인 동안 들어설 때 곧바로 + 주기마다 + 신뢰 키 결과 뒤(`rereadTrust`) 다시 읽는다(r1 G1 — 같은 상태 재발행은
+  // `observedAt` 을 안 바꿔 발행 열쇠로는 화면 교체를 못 본다). 막힘이 아니게 발행되면 판독 없이 지운다. 결과는 그 pane 의 막힘 동안 읽은 것만 적용한다.
+  const trustActive = status === 'blocked'
+  const [trust, setTrust] = useState<{ paneId: string; screen: TrustScreen } | null>(null)
+  const [trustReads, setTrustReads] = useState(0)
+  const rereadTrust = useCallback(() => setTrustReads((value) => value + 1), [])
   useEffect(() => {
-    if (trustKey === null) return
+    if (!trustActive) {
+      setTrust(null)
+      return
+    }
     let live = true
     const read = (): void => {
-      void window.corral.agentTalkScreen({ paneId }).then((screen) => {
-        if (live) setTrust({ key: trustKey, screen })
-      })
+      window.corral
+        .agentTalkScreen({ paneId })
+        .then((screen) => {
+          if (live) setTrust({ paneId, screen })
+        })
+        .catch(() => undefined)
     }
     read()
-    // 상태가 막 바뀐 순간 화면이 아직 덜 그려졌을 수 있다 — 같은 발행에 한 번 더 읽는다.
-    const again = setTimeout(read, 1000)
+    const timer = setInterval(read, trustPollMs)
     return () => {
       live = false
-      clearTimeout(again)
+      clearInterval(timer)
     }
-  }, [trustKey, paneId])
-  const trustScreen = trust !== null && trust.key === trustKey ? trust.screen : null
+  }, [trustActive, paneId, trustPollMs, trustReads])
+  const trustScreen = trustActive && trust !== null && trust.paneId === paneId ? trust.screen : null
   const trustShown = trustScreen?.kind === 'trust'
+  // S2(r1 G7) — 막혔는데 아직 화면을 못 읽었으면(신뢰 창일 수 있다) 잠근다 — 짧은 창.
+  const trustPending = trustActive && trustScreen === null && question === null
   // C4⑥ — 막혔는데 기록에 짝 없는 질문이 없고 신뢰 창도 아니다(판독 끝) → 터미널에서 답하라고 안내.
   const blockedOther = status === 'blocked' && question === null && trustScreen?.kind === 'none'
-  const locked = question !== null || trustShown || blockedOther
+  const locked = question !== null || trustShown || blockedOther || trustPending
 
   // S4 — 경과는 1초마다 다시 그린다(시작은 기록 자기 시각).
   const [, setTick] = useState(0)
@@ -87,7 +117,15 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
     const timer = setInterval(() => setTick((value) => value + 1), 1000)
     return () => clearInterval(timer)
   }, [working])
-  const startAt = turnStartAt(items)
+  // S4(r1 R1-7) — 새 `working` 이 발행된 순간 마지막 턴이 이미 답으로 끝나 있었다면, 그 턴은 이번 작업이 아니다 —
+  // 그 뒤 기록에 새 말풍선이 붙을 때까지(보통 새 사용자 기록) 경과를 그리지 않는다(이전 턴 시작으로 메우지 않음).
+  // 같은 턴에 말풍선이 이어 붙으면(답 뒤 도구 — 턴이 안 끝났던 것) 그 턴 시작으로 다시 그린다. 열쇠 = 그 pane 의 그 `working` 관측.
+  const workingKey = working ? `${paneId}\u0000${pane.agentState.observedAt}` : null
+  const baselineRef = useRef<{ key: string; prompt: number | null; last: number | null } | null>(null)
+  if (workingKey !== null && baselineRef.current?.key !== workingKey && feed.status.kind !== 'loading') baselineRef.current = { key: workingKey, prompt: endedTurnPrompt(items), last: items.at(-1)?.id ?? null }
+  const baseline = workingKey !== null && baselineRef.current?.key === workingKey ? baselineRef.current : null
+  const stale = baseline !== null && baseline.prompt !== null && currentTurn(items)[0]?.id === baseline.prompt && items.at(-1)?.id === baseline.last
+  const startAt = stale ? null : turnStartAt(items)
   const running = working ? runningTool(items) : null
 
   const draft = store.draftOf(tabId)
@@ -102,6 +140,17 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
     if (log !== null) log.scrollTop = log.scrollHeight
   }, [items.length, question?.id, trustShown, working])
 
+  // R1-1 — 카드가 새로 서면, 포커스가 이 대화 화면 안(곧 잠길 입력창 포함)이나 아무 데도 없을 때 카드로 옮긴다.
+  // 다른 곳(사이드바·팔레트 등)에 있으면 뺏지 않는다.
+  const cardId = question !== null ? `q:${question.id}` : trustShown ? 'trust' : blockedOther ? 'blocked' : null
+  useEffect(() => {
+    if (cardId === null || !focusable) return
+    const active = document.activeElement
+    const root = rootRef.current
+    if (active === null || active === document.body || (root !== null && root.contains(active))) cardRef.current?.focus()
+    // 의존은 카드 id 뿐 — 카드가 새로 설 때만 옮기고, 포커스 가능 여부가 바뀐 것만으로는 옮기지 않는다.
+  }, [cardId])
+
   // S10 — 포커스 신호가 오면 대화 모드의 대상으로: 카드가 있으면 카드, 아니면 입력창. 신호(토큰) 때만 옮긴다 — 잠금이 바뀌었다고 포커스를 뺏지 않는다.
   useEffect(() => {
     if (!focusable || focusToken === 0) return
@@ -111,10 +160,23 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
 
   const stop = useCallback(() => {
     const requestId = newRequestId('stop')
-    void window.corral.agentTalkStop({ requestId, paneId }).then((result) => {
-      if (result.ok) store.accepted({ tabId, requestId, op: 'stop', text: null, question: null })
-      else store.setNotice({ tabId, text: `멈추지 못했습니다 (${result.reason})` })
-    })
+    window.corral
+      .agentTalkStop({ requestId, paneId })
+      .then((result) => {
+        if (result.ok) store.accepted({ tabId, requestId, op: 'stop', text: null, question: null })
+        else store.setNotice({ tabId, text: `멈추지 못했습니다 (${result.reason})` })
+      })
+      .catch(() => store.setNotice({ tabId, text: '멈추지 못했습니다 (ipc)' }))
+  }, [paneId, store, tabId])
+
+  // C4④(r1 G3) — 건너뛰기는 멈추기와 다른 길: 막힘 + 화면의 질문 상자일 때만 Esc. 작업 중이면 키 0(턴을 끊지 않는다).
+  const skip = useCallback(() => {
+    window.corral
+      .agentTalkSkip({ paneId })
+      .then((result) => {
+        if (!result.ok) store.setNotice({ tabId, text: skipNotice(result.reason) })
+      })
+      .catch(() => store.setNotice({ tabId, text: skipNotice('ipc') }))
   }, [paneId, store, tabId])
 
   const submit = useCallback(() => {
@@ -127,29 +189,42 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
     }
     sendingRef.current = true
     const requestId = newRequestId('send')
-    void window.corral.agentTalkSend({ requestId, paneId, text }).then((result) => {
-      sendingRef.current = false
-      if (result.ok) store.accepted({ tabId, requestId, op: 'send', text, question: null })
-      else store.setNotice({ tabId, text: result.reason === 'slash' ? TALK_TEXT.slash : `보내지 못했습니다 (${result.reason})` })
-    })
+    window.corral
+      .agentTalkSend({ requestId, paneId, text })
+      .then((result) => {
+        sendingRef.current = false
+        if (result.ok) store.accepted({ tabId, requestId, op: 'send', text, question: null })
+        else store.setNotice({ tabId, text: result.reason === 'slash' ? TALK_TEXT.slash : `보내지 못했습니다 (${result.reason})` })
+      })
+      .catch(() => {
+        // R1-4 — 통로가 거부돼도 다음 보내기를 막지 않는다(초안은 그대로).
+        sendingRef.current = false
+        store.setNotice({ tabId, text: '보내지 못했습니다 (ipc)' })
+      })
   }, [paneId, store, tabId])
 
   const answer = useCallback(
     (input: { item: Extract<TalkItem, { kind: 'question' }>; answers: { choices: number[]; other: string | null }[] }) => {
       const requestId = newRequestId('answer')
-      void window.corral.agentTalkAnswer({ requestId, paneId, question: input.item.id, call: input.item.call, digest: input.item.digest, answers: input.answers }).then((result) => {
-        if (result.ok) store.accepted({ tabId, requestId, op: 'answer', text: null, question: input.item.id })
-        else store.setNotice({ tabId, text: `답을 넣지 못했습니다 (${result.reason})` })
-      })
+      window.corral
+        .agentTalkAnswer({ requestId, paneId, question: input.item.id, call: input.item.call, digest: input.item.digest, answers: input.answers })
+        .then((result) => {
+          if (result.ok) store.accepted({ tabId, requestId, op: 'answer', text: null, question: input.item.id })
+          else store.setNotice({ tabId, text: `답을 넣지 못했습니다 (${result.reason})` })
+        })
+        .catch(() => store.setNotice({ tabId, text: '답을 넣지 못했습니다 (ipc)' }))
     },
     [paneId, store, tabId],
   )
 
   const openPath = useCallback(
     (path: string) => {
-      void window.corral.agentTalkReveal({ paneId, path }).then((result) => {
-        if (!result.ok) store.setNotice({ tabId, text: TALK_TEXT.badPath })
-      })
+      window.corral
+        .agentTalkReveal({ paneId, path })
+        .then((result) => {
+          if (!result.ok) store.setNotice({ tabId, text: TALK_TEXT.badPath })
+        })
+        .catch(() => store.setNotice({ tabId, text: TALK_TEXT.badPath }))
     },
     [paneId, store, tabId],
   )
@@ -166,7 +241,7 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
     stop()
   }
 
-  const lockText = question !== null ? TALK_TEXT.questionLock : trustShown ? TALK_TEXT.trustLock : blockedOther ? TALK_TEXT.terminalLock : null
+  const lockText = question !== null ? TALK_TEXT.questionLock : trustShown ? TALK_TEXT.trustLock : blockedOther ? TALK_TEXT.terminalLock : trustPending ? TALK_TEXT.checking : null
   const hint = question !== null ? TALK_TEXT.questionHint : working || sends.length > 0 ? TALK_TEXT.workingHint : TALK_TEXT.hint
 
   return (
@@ -193,9 +268,9 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
             </div>
           ) : null}
           {question !== null ? (
-            <QuestionCard key={question.id} item={question} busy={answering?.question === question.id} cardRef={cardRef} onAnswer={(answers) => answer({ item: question, answers })} onSkip={stop} onTerminal={onTerminal} />
+            <QuestionCard key={question.id} item={question} busy={answering?.question === question.id} cardRef={cardRef} onAnswer={(answers) => answer({ item: question, answers })} onSkip={skip} onTerminal={onTerminal} />
           ) : null}
-          {trustShown ? <TrustCard paneId={paneId} home={home} userHome={userHome} cardRef={cardRef} onTerminal={onTerminal} /> : null}
+          {trustShown ? <TrustCard paneId={paneId} home={home} userHome={userHome} cardRef={cardRef} onTerminal={onTerminal} onSettled={rereadTrust} /> : null}
           {blockedOther ? (
             <div className="agent-talk-card" data-agent-talk-blocked="" ref={cardRef} tabIndex={-1}>
               <div className="agent-talk-card-kicker">● 터미널에서 답하세요</div>
@@ -248,7 +323,8 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
               const action = composerKey({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })
               if (action !== 'send') return
               event.preventDefault()
-              submit()
+              // S2 — 잠금 중에는 보내지 않는다(disabled 직전에 들어온 키 포함).
+              if (!locked) submit()
             }}
           />
           <div className="agent-talk-hint" data-agent-talk-hint="">
@@ -537,7 +613,7 @@ function QuestionCard({
   )
 }
 
-function TrustCard({ paneId, home, userHome, cardRef, onTerminal }: { paneId: string; home: string; userHome: string; cardRef: React.RefObject<HTMLDivElement | null>; onTerminal: () => void }): React.JSX.Element {
+function TrustCard({ paneId, home, userHome, cardRef, onTerminal, onSettled }: { paneId: string; home: string; userHome: string; cardRef: React.RefObject<HTMLDivElement | null>; onTerminal: () => void; onSettled: () => void }): React.JSX.Element {
   // S7 — 키는 처음 고른 pane 에만 간다(요청에 pane id 를 박는다). 결과 표시는 이 카드가 아직 그 pane 의 것일 때만.
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
@@ -549,11 +625,25 @@ function TrustCard({ paneId, home, userHome, cardRef, onTerminal }: { paneId: st
     const target = paneId
     setBusy(true)
     setFailed(null)
-    void window.corral.agentTalkTrust({ paneId: target, choice }).then((result) => {
-      if (live.current !== target) return
-      setBusy(false)
-      if (!result.ok) setFailed(result.reason === 'not_selected' ? '선택이 바뀐 것을 확인하지 못해 키를 더 보내지 않았어요 — 「터미널」 에서 고르세요' : `보내지 못했어요 (${result.reason})`)
-    })
+    window.corral
+      .agentTalkTrust({ paneId: target, choice })
+      .then((result) => {
+        if (live.current !== target) return
+        // r1 R1-2 — 결과가 무엇이든 화면을 다시 읽는다(같은 `blocked` 가 이어지면 발행만으로는 카드가 안 진다). 성공이면 busy 를 풀지 않는다 —
+        // 재판독이 카드를 내릴 때까지 두 번째 클릭(→ `not_trust` 실패 안내)을 막는다.
+        onSettled()
+        if (result.ok) return
+        setBusy(false)
+        if (result.reason === 'not_trust') return
+        setFailed(result.reason === 'not_selected' ? '선택이 바뀐 것을 확인하지 못해 키를 더 보내지 않았어요 — 「터미널」 에서 고르세요' : `보내지 못했어요 (${result.reason})`)
+      })
+      .catch(() => {
+        // R1-4 — 통로 거부여도 단추를 되살린다.
+        if (live.current !== target) return
+        setBusy(false)
+        setFailed('보내지 못했어요 (ipc)')
+        onSettled()
+      })
   }
   return (
     <div className="agent-talk-card agent-talk-trust" data-agent-talk-trust="" ref={cardRef} tabIndex={-1}>

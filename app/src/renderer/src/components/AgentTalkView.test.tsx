@@ -6,7 +6,7 @@ import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { emptyAgentState } from '../../../shared/agent-state.js'
-import type { TalkEvent, TalkFrame, TalkInputState, TalkItem, TalkRequestResult, TrustResult, TrustScreen } from '../../../shared/agent-talk.js'
+import type { SkipResult, TalkEvent, TalkFrame, TalkInputState, TalkItem, TalkRequestResult, TrustResult, TrustScreen } from '../../../shared/agent-talk.js'
 import { EMPTY_SESSION_DIGEST, type AgentStatus, type PaneRow, type TabRow } from '../../../shared/types.js'
 import { TalkStore, talkStore } from '../agent-talk.js'
 import { AgentChatView } from './AgentChatView.js'
@@ -23,12 +23,15 @@ let calls: Calls
 let eventListeners: ((event: TalkEvent) => void)[]
 let inputListeners: ((state: TalkInputState) => void)[]
 let screen: TrustScreen
+let screenReply: () => Promise<TrustScreen>
+let skipReply: SkipResult
+let sendReply: () => Promise<TalkRequestResult>
 let trustReply: () => Promise<TrustResult>
 let requestReply: TalkRequestResult
 let root: Root
 let host: HTMLElement
 
-function pane(input: { paneId: string; status?: AgentStatus; observedAt?: number }): PaneRow {
+function pane(input: { paneId: string; status?: AgentStatus; observedAt?: number; session?: string }): PaneRow {
   return {
     paneId: input.paneId,
     tabId: `t-${input.paneId}`,
@@ -40,7 +43,7 @@ function pane(input: { paneId: string; status?: AgentStatus; observedAt?: number
     cwd: HOME,
     stableCwd: HOME,
     focused: true,
-    agentSession: { kind: 'id', agent: 'claude', source: 'herdr', id: `s-${input.paneId}` },
+    agentSession: { kind: 'id', agent: 'claude', source: 'herdr', id: input.session ?? `s-${input.paneId}` },
     digest: EMPTY_SESSION_DIGEST,
   }
 }
@@ -64,6 +67,9 @@ beforeEach(() => {
   eventListeners = []
   inputListeners = []
   screen = { kind: 'none' }
+  screenReply = async () => screen
+  skipReply = { ok: true }
+  sendReply = async () => requestReply
   trustReply = async () => ({ ok: true })
   requestReply = { ok: true }
   const api = {
@@ -80,7 +86,11 @@ beforeEach(() => {
     agentTalkUnsubscribe: (input: unknown) => calls.push({ kind: 'unsubscribe', input }),
     agentTalkSend: async (input: unknown) => {
       calls.push({ kind: 'send', input })
-      return requestReply
+      return sendReply()
+    },
+    agentTalkSkip: async (input: unknown) => {
+      calls.push({ kind: 'skip', input })
+      return skipReply
     },
     agentTalkAnswer: async (input: unknown) => {
       calls.push({ kind: 'answer', input })
@@ -97,7 +107,7 @@ beforeEach(() => {
     },
     agentTalkScreen: async (input: unknown) => {
       calls.push({ kind: 'screen', input })
-      return screen
+      return screenReply()
     },
     agentTalkTrust: async (input: unknown) => {
       calls.push({ kind: 'trust', input })
@@ -173,7 +183,7 @@ const textarea = (): HTMLTextAreaElement => {
   return element
 }
 
-type ViewProps = { tabId?: string; pane?: PaneRow; store?: TalkStore; now?: () => number; onTerminal?: () => void; focusToken?: number }
+type ViewProps = { tabId?: string; pane?: PaneRow; store?: TalkStore; now?: () => number; onTerminal?: () => void; focusToken?: number; trustPollMs?: number }
 let store: TalkStore
 let terminalCalls = 0
 async function render(props: ViewProps = {}): Promise<void> {
@@ -189,6 +199,7 @@ async function render(props: ViewProps = {}): Promise<void> {
         onTerminal: props.onTerminal ?? (() => (terminalCalls += 1)),
         store: props.store ?? store,
         now: props.now ?? (() => T),
+        trustPollMs: props.trustPollMs ?? 60_000,
       }),
     )
   })
@@ -253,8 +264,13 @@ describe('C2 입력창', () => {
     const shift = await key(textarea(), { key: 'Enter', shiftKey: true })
     expect(shift.defaultPrevented).toBe(false)
     expect(of('send')).toEqual([])
+    // r1 G6 — 막지 않은 ⇧Enter 는 브라우저가 줄을 넣는다(happy-dom 은 기본 동작을 안 하므로 그 입력을 그대로 넣는다) — 초안에 줄이 늘고, 보내면 줄바꿈째 간다.
+    await type(textarea(), '한글 조합\n둘째 줄')
+    expect(textarea().value.split('\n')).toHaveLength(2)
+    expect(store.draftOf('ta')).toBe('한글 조합\n둘째 줄')
+    expect(of('send')).toEqual([])
     await key(textarea(), { key: 'Enter' })
-    expect(of('send')).toMatchObject([{ paneId: 'pa1', text: '한글 조합' }])
+    expect(of('send')).toMatchObject([{ paneId: 'pa1', text: '한글 조합\n둘째 줄' }])
     // S9 — 받아들여지면 초안이 빈다.
     expect(textarea().value).toBe('')
   })
@@ -334,6 +350,38 @@ describe('C3 작업 중 표시·멈추기', () => {
     await result({ requestId, op: 'send', state: 'delivered', wait: null, reason: null })
     expect(q('[data-agent-talk-pending]')).toBeNull()
   })
+  it('S4 r1 R1-7 — 답으로 끝난 턴 뒤 새 working 이 오면 새 사용자 기록 전까지 경과를 그리지 않는다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'idle', observedAt: 1 }), now: () => T + 300_000 })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '앞 지시'), reply(2, T + 1000, '앞 답')] })
+    await render({ pane: pane({ paneId: 'pa1', status: 'working', observedAt: 2 }), now: () => T + 300_000 })
+    expect(q('[data-agent-talk-working]')).not.toBeNull()
+    expect(q('[data-agent-talk-elapsed]')?.getAttribute('data-agent-talk-elapsed')).toBe('')
+    expect(q('[data-agent-talk-working]')?.textContent).not.toContain('5:00')
+    // 새 턴의 사용자 기록이 오면 그 시각부터.
+    await frame('pa1', { kind: 'items', items: [prompt(3, T + 290_000, '새 지시')] })
+    expect(q('[data-agent-talk-working]')?.textContent).toContain('작업 중 · 0:10')
+  })
+  it('S4 r1 R1-7 — working 이 이어지며 같은 턴에 말풍선이 붙으면(답 뒤 도구) 그 턴 시작으로 다시 그린다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'working', observedAt: 2 }), now: () => T + 60_000 })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '지시'), reply(2, T + 1000, '먼저 찾아볼게요')] })
+    expect(q('[data-agent-talk-elapsed]')?.getAttribute('data-agent-talk-elapsed')).toBe('')
+    await frame('pa1', { kind: 'items', items: [{ id: 3, kind: 'tools', at: T + 2000, tools: [{ name: 'Read', target: 'notes.md', status: 'running' }], count: 1 }] })
+    expect(q('[data-agent-talk-working]')?.textContent).toContain('작업 중 · 1:00')
+  })
+  it('r1 R1-4 — 보내기 통로가 거부돼도 다음 Enter 가 다시 보낸다(초안 유지 · 안내)', async () => {
+    sendReply = async () => {
+      throw new Error('ipc gone')
+    }
+    await render()
+    await type(textarea(), '다시 보낼 글')
+    await key(textarea(), { key: 'Enter' })
+    expect(of('send')).toHaveLength(1)
+    expect(textarea().value).toBe('다시 보낼 글')
+    expect(q('[data-agent-talk-notice]')?.textContent).toContain('보내지 못했습니다 (ipc)')
+    sendReply = async () => requestReply
+    await key(textarea(), { key: 'Enter' })
+    expect(of('send')).toHaveLength(2)
+  })
 })
 
 describe('C4 질문 카드', () => {
@@ -374,11 +422,30 @@ describe('C4 질문 카드', () => {
     await key(input, { key: 'Enter' })
     expect(of('answer')).toMatchObject([{ answers: [{ choices: [], other: '두 문장으로' }] }])
   })
-  it('C4④ Esc 건너뛰기 = 멈추기 키 경로', async () => {
+  it('C4④ Esc 건너뛰기 = 건너뛰기 길(멈추기 아님 — r1 G3) · 단추도 같은 길', async () => {
     await pendingQuestion()
     await key(q('[data-agent-talk-question]')!, { key: 'Escape' })
-    expect(of('stop')).toMatchObject([{ paneId: 'pa1' }])
+    expect(of('skip')).toEqual([{ paneId: 'pa1' }])
+    expect(of('stop')).toEqual([])
     expect(of('answer')).toEqual([])
+  })
+  it('C4④ r1 G3 — 카드는 기록으로 섰는데 herdr 는 아직 working: 건너뛰기가 멈추기(턴 중단)로 가지 않고 안내만', async () => {
+    skipReply = { ok: false, reason: 'not_waiting' }
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '지시'), QUESTION('pending')] })
+    expect(q('[data-agent-talk-question]')).not.toBeNull()
+    await key(q('[data-agent-talk-question]')!, { key: 'Escape' })
+    expect(of('stop')).toEqual([])
+    expect(of('skip')).toEqual([{ paneId: 'pa1' }])
+    expect(q('[data-agent-talk-notice]')?.textContent).toContain('질문이 아직 그 터미널에 뜨지 않았어요')
+  })
+  it('C4④ r1 G3 — 막힘 + 사유 unknown + digest 빈 장면(F9·agent-dot 실측 모양)에서도 건너뛰기는 그 길로 — stop_hidden 아님', async () => {
+    await render({ pane: { ...pane({ paneId: 'pa1', status: 'blocked' }), agentState: { ...emptyAgentState(1), blockedReason: 'unknown' } } })
+    await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+    await click('[data-agent-talk-question] [data-agent-talk-skip]')
+    expect(of('skip')).toEqual([{ paneId: 'pa1' }])
+    expect(of('stop')).toEqual([])
+    expect(q('[data-agent-talk-notice]')).toBeNull()
   })
   it('C4① 못 그리는 모양(덜어 낸 질문)은 「터미널에서 답하기」', async () => {
     await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
@@ -445,18 +512,23 @@ describe('C5 요청 없이 닫힘', () => {
     await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 10 }) })
     expect(q('[data-agent-talk-trust]')).not.toBeNull()
     expect(textarea().placeholder).toBe(TALK_TEXT.trustLock)
-    // 같은 막힘이 새로 발행됐는데(관측 시각이 바뀜) 화면은 더는 신뢰 창이 아니다 — 요청 없이 다시 읽는다.
-    screen = { kind: 'none' }
-    const reads = of('screen').length
-    await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 11 }) })
-    expect(of('screen').length).toBeGreaterThan(reads)
-    expect(q('[data-agent-talk-trust]')).toBeNull()
     // 막힘이 아닌 상태가 발행되면 판독 없이 지워진다.
-    screen = { kind: 'trust', selected: 'exit' }
-    await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 12 }) })
-    expect(q('[data-agent-talk-trust]')).not.toBeNull()
     await render({ pane: pane({ paneId: 'pa1', status: 'idle', observedAt: 13 }) })
     expect(q('[data-agent-talk-trust]')).toBeNull()
+  })
+  it('C5ⓔ·S6 r1 G1 — 같은 blocked 스냅샷이 그대로 다시 발행되고(observedAt 불변) 화면만 바뀌어도 주기 재판독으로 카드가 진다', async () => {
+    screen = { kind: 'trust', selected: 'exit' }
+    const blocked = pane({ paneId: 'pa1', status: 'blocked', observedAt: 10 })
+    await render({ pane: blocked, trustPollMs: 20 })
+    expect(q('[data-agent-talk-trust]')).not.toBeNull()
+    // 터미널에서 신뢰를 끝냈는데 다음 막힘 창이 바로 떠 herdr 는 같은 blocked — 상태는 그대로 재발행.
+    screen = { kind: 'none' }
+    await render({ pane: blocked, trustPollMs: 20 })
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 60))
+    })
+    expect(q('[data-agent-talk-trust]')).toBeNull()
+    expect(q('[data-agent-talk-blocked]')?.textContent).toContain('터미널에서 답하세요')
   })
 })
 
@@ -486,6 +558,35 @@ describe('C6 신뢰 카드', () => {
       { paneId: 'pa1', choice: 'trust' },
       { paneId: 'pa1', choice: 'exit' },
     ])
+  })
+  it('C6③ r1 R1-2 — 신뢰 성공 뒤 상태가 그대로(blocked)여도 곧바로 다시 읽어 카드가 지고, 그 사이 두 번째 클릭은 없다', async () => {
+    screen = { kind: 'trust', selected: 'exit' }
+    trustReply = async () => {
+      screen = { kind: 'none' }
+      return { ok: true }
+    }
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 10 }) })
+    await click('[data-agent-talk-trust-yes]')
+    const yes = q('[data-agent-talk-trust-yes]')
+    expect(yes === null || (yes instanceof HTMLButtonElement && yes.disabled)).toBe(true)
+    await flush()
+    expect(q('[data-agent-talk-trust]')).toBeNull()
+    expect(of('trust')).toHaveLength(1)
+    expect(q('[data-agent-talk-trust-failed]')).toBeNull()
+  })
+  it('S2 r1 G7 — 막혔는데 화면 판독이 아직 안 왔으면 입력창을 잠근다(보내기 접수 0)', async () => {
+    let resolve: (value: TrustScreen) => void = () => undefined
+    screenReply = () => new Promise((done) => (resolve = done))
+    store.setDraft({ tabId: 'ta', text: '판독 전에 보낸 글' })
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    expect(textarea().disabled).toBe(true)
+    expect(textarea().placeholder).toBe(TALK_TEXT.checking)
+    await key(textarea(), { key: 'Enter' })
+    expect(of('send')).toEqual([])
+    await act(async () => resolve({ kind: 'trust', selected: 'exit' }))
+    await flush()
+    expect(textarea().placeholder).toBe(TALK_TEXT.trustLock)
+    expect(textarea().value).toBe('판독 전에 보낸 글')
   })
   it('S7 신뢰 결과는 그 카드가 아직 그 pane 의 것일 때만 보인다 — 다른 대화로 옮긴 뒤 온 실패는 버린다', async () => {
     screen = { kind: 'trust', selected: 'exit' }
@@ -575,6 +676,37 @@ describe('C7·S10 [대화 | 터미널] 전환', () => {
     })
     expect(q('[data-agent-chat-body]')?.getAttribute('data-agent-chat-body')).toBe('terminal')
     expect(talkStore.modeOf('tm-a')).toBe('terminal')
+  })
+  it('r1 R1-1 — 입력창에 포커스가 있다가 질문이 오면 카드로 옮겨 ↓ 가 먹는다 · 다른 곳에 있으면 뺏지 않는다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await act(async () => textarea().focus())
+    expect(document.activeElement).toBe(textarea())
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+    const card = q('[data-agent-talk-question]')
+    expect(document.activeElement).toBe(card)
+    await key(document.activeElement!, { key: 'ArrowDown' })
+    expect(q('[data-agent-talk-option].is-cursor')?.textContent).toContain('한 줄 요약')
+    // 다른 곳(사이드바 등)에 포커스가 있으면 새 카드가 서도 뺏지 않는다.
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    await act(async () => outside.focus())
+    await frame('pa1', { kind: 'items', items: [{ ...QUESTION('pending'), id: 9, call: 'call-2', digest: 'dg-2' }] })
+    expect(document.activeElement).toBe(outside)
+    outside.remove()
+  })
+  it('r1 G4 — 같은 pane 에서 세션이 바뀌면(이어 가기·/clear) 새로 구독하고 옛 구독의 늦은 프레임은 버린다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', session: 's-old' }) })
+    const oldSub = subIdOf('pa1')
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '옛 세션 지시')] })
+    await render({ pane: pane({ paneId: 'pa1', session: 's-new' }) })
+    const newSub = subIdOf('pa1')
+    expect(newSub).not.toBe(oldSub)
+    expect(of('unsubscribe')).toContainEqual({ subId: oldSub })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '새 세션 지시')] }, newSub)
+    await frame('pa1', { kind: 'items', items: [reply(2, T + 1000, '옛 세션 늦은 답')] }, oldSub)
+    expect(host.textContent).toContain('새 세션 지시')
+    expect(host.textContent).not.toContain('옛 세션')
   })
   it('S10 포커스 신호 — 대화 모드는 입력창, 잠금(질문)이면 카드', async () => {
     await render({ focusToken: 1 })

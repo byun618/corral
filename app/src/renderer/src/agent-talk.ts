@@ -34,6 +34,17 @@ export function turnStartAt(items: readonly TalkItem[]): number | null {
   return first?.kind === 'prompt' ? first.at : null
 }
 
+/**
+ * S4(r1 R1-7) — 마지막 턴이 이미 끝났으면(마지막 말풍선이 답·끝 표시) 그 턴을 연 사용자 기록 id, 아니면 null.
+ * 새 `working` 이 발행된 순간 이 값이 있으면 그 턴은 이번 작업이 아니다 — 새 사용자 기록이 올 때까지 경과를 그리지 않는다.
+ */
+export function endedTurnPrompt(items: readonly TalkItem[]): number | null {
+  const last = items.at(-1)
+  if (last === undefined || (last.kind !== 'reply' && last.kind !== 'note')) return null
+  const first = currentTurn(items)[0]
+  return first?.kind === 'prompt' ? first.id : null
+}
+
 /** S5 — 지금 턴에서 결과 없는 도구 호출(마지막 것). 질문(AskUserQuestion)은 도구 말풍선이 아니라 질문 말풍선이라 여기 없다. */
 export function runningTool(items: readonly TalkItem[]): TalkTool | null {
   const turn = currentTurn(items)

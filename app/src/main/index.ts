@@ -2350,6 +2350,14 @@ app.whenReady().then(async () => {
       return { ok: false, reason: 'refused' }
     })
   })
+  ipcMain.handle('corral:agentTalkSkip', async (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'bad_input' }
+    if (agentTalk === null) return { ok: false, reason: 'not_ready' }
+    return agentTalk.skip(input).catch((error: unknown) => {
+      log('agent_talk.skip_error', { error: String(error) })
+      return { ok: false, reason: 'refused' }
+    })
+  })
   ipcMain.handle('corral:agentTalkReveal', (event, input: unknown) => (fromOurWindow(event) && agentTalk !== null ? agentTalk.reveal(input) : { ok: false }))
 
   // 설정 › 작업 연결 (LIFE-600) — 입력은 unknown 으로 받아 WorkService 가 손검증한다. 응답·push 에 토큰은 없다(끝 4자만).

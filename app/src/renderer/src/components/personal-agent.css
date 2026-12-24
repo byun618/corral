@@ -1,0 +1,46 @@
+/* 개인 에이전트 섹션·가운데 대화 (CORR-47). 값은 design-tokens.css 토큰만 쓰고, 행 모양은 레포 섹션의 세션 행(.session-row)을 그대로 빌린다. */
+
+.personal-agent-section { flex: 0 0 auto; display: flex; flex-direction: column; padding: 0 0 6px; border-bottom: 1px solid var(--line); max-height: 40%; overflow-y: auto; }
+.personal-agent-header { margin-top: 4px; }
+.personal-agent-row {
+  display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 2px 12px 4px 18px;
+  font-size: var(--fs-agent-row); color: var(--fg);
+}
+.personal-agent-name { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.personal-agent-tool { flex: 0 0 auto; font-size: var(--fs-agent-meta); color: color-mix(in srgb, var(--fg-muted) 70%, transparent); }
+.personal-agent-notice { margin: 0 12px 4px 18px; font-size: var(--fs-agent-meta); line-height: 1.4; color: var(--st-error-hi); }
+.personal-agent-chats { display: flex; flex-direction: column; gap: 1px; padding: 0 8px 0 14px; }
+.personal-agent-chat { width: 100%; border: 0 solid; background: none; text-align: left; }
+.personal-agent-chat:focus-visible { outline: 1px solid var(--line-strong); outline-offset: -1px; }
+.personal-agent-dot-gap { flex: 0 0 auto; width: 14px; height: 14px; }
+.personal-agent-empty { margin: 0; padding: 4px 4px 6px; font-size: var(--fs-agent-meta); line-height: 1.5; color: var(--fg-muted); }
+.personal-agent-retained-label { flex: 0 0 auto; font-size: var(--fs-agent-meta); color: color-mix(in srgb, var(--fg-muted) 70%, transparent); }
+.personal-agent-dismiss {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
+  padding: 0; border: 0 solid; border-radius: 4px; background: none; color: var(--fg-muted); cursor: pointer; font-size: 10px;
+}
+.personal-agent-dismiss:hover { color: var(--fg); background: var(--bg-menu-hover); }
+.personal-agent-new {
+  display: flex; align-items: center; gap: 6px; margin: 4px 8px 0 14px; height: var(--h-agent-row); padding: 0 4px;
+  border: 0 solid; border-radius: 4px; background: none; color: var(--fg-muted); cursor: pointer;
+  font-family: var(--font-ui); font-size: var(--fs-agent-row); text-align: left;
+}
+.personal-agent-new:hover:not(:disabled) { color: var(--fg); background: color-mix(in srgb, var(--bg-accent) 18%, transparent); }
+.personal-agent-new:disabled { cursor: progress; opacity: 0.7; }
+.personal-agent-new-icon { width: 12px; height: 12px; flex: 0 0 auto; }
+
+/* 가운데 대화 — 「작업」 페이지처럼 메인 영역 위에 선다(레포 화면은 그 아래 visibility:hidden + inert). */
+.agent-chat-page {
+  position: absolute; inset: 0; z-index: 20;
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--bg-surface); color: var(--fg); font-size: var(--fs-ui);
+}
+.agent-chat-drag-strip { height: 4px; flex: 0 0 auto; -webkit-app-region: drag; }
+.agent-chat-head {
+  min-height: 32px; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+  border-bottom: 1px solid var(--line); -webkit-app-region: drag;
+}
+.agent-chat-head > * { -webkit-app-region: no-drag; }
+.agent-chat-kicker { flex: 0 0 auto; font-size: var(--fs-agent-meta); color: var(--fg-muted); }
+.agent-chat-title { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.agent-chat-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; color: var(--fg-muted); text-align: center; }

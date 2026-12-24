@@ -107,6 +107,8 @@ export function Sidebar({
   lineageCollapse,
   onOpenShortcuts,
   onOpenSettings,
+  agentSection,
+  leaveAgentChat,
 }: {
   cards: SidebarCardProps
   lineageCollapse: LineageCollapse
@@ -150,6 +152,10 @@ export function Sidebar({
   onRefresh: () => void
   /** 비활성 worktree 의 보존된 영역 레이아웃 글리프 (LIFE-373). 없으면 null. */
   groupGlyphOf: (worktreePath: string) => string | null
+  /** 개인 에이전트 섹션 (CORR-47) — 레포 섹션 위, 따로 머리가 있는 자리. App 이 그린다. */
+  agentSection?: React.ReactNode
+  /** 레포 세션·카드로 가는 길이 개인 에이전트 화면을 닫는다(CORR-47 C6 — 「작업」 나가기와 같은 자리). */
+  leaveAgentChat?: () => void
 }): React.JSX.Element {
   // 경과 시간이 얼지 않게 **한 곳에서만** 시계를 돌린다 (LIFE-366 D1) — 행마다 타이머를 두면
   // 세션 수만큼 타이머가 생긴다.
@@ -336,6 +342,7 @@ export function Sidebar({
   // 작업 페이지가 열려 있으면 카드·세션으로 가는 길은 페이지를 닫는다 — 페이지가 터미널을 계속 가리지 않게(LIFE-601 R1-H · 핸드오프 §1 Q1).
   const leaveTasks = (): void => {
     if (tasks?.open === true) tasks.onToggle()
+    leaveAgentChat?.()
   }
   const activateRow = (input: { repoRoot: string; worktree: WorktreeRow }): void => {
     leaveTasks()
@@ -528,6 +535,7 @@ export function Sidebar({
   return (
     <div className={`sidebar ${reorder.state !== null ? 'is-reordering' : ''}`} data-sidebar ref={sidebarRef} style={{ width }}>
       <SidebarSearch shortcut={searchShortcut} onOpen={onOpenSearch} tasks={tasks} />
+      {agentSection}
       <ReposSectionHeader view={view} repos={state.repos} onChangeView={onChangeView} onAddRepo={onAddRepo} />
       <div className="repo-list" data-repo-list ref={listRef}>
         {state.repos.length === 0 ? (

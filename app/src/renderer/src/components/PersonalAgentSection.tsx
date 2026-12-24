@@ -12,8 +12,9 @@ import './personal-agent.css'
 export const PERSONAL_AGENT_TITLE = '개인 에이전트'
 export const NEW_CHAT_LABEL = '새 대화'
 
+/** 에이전트 행 이름 — 맨 「기본」 은 기존 칩(기본 worktree·기본 프리셋)과 글자가 같아 한정해 쓴다(C7). */
 function agentLabel(agent: AgentHomeRow): string {
-  return agent.agentId === 'default' ? '기본' : agent.agentId
+  return agent.agentId === 'default' ? '기본 개인 에이전트' : `개인 에이전트 ${agent.agentId}`
 }
 
 function toolLabel(agent: AgentHomeRow): string {

@@ -326,16 +326,19 @@ export function App(): React.JSX.Element {
 
   const lifecycle = useLifecycleActions(state)
   // CORR-47 — 개인 에이전트 화면(가운데 대화). 레포 활성(`activeWorkspaceId`·layout)과 따로 든다 — 「작업」 처럼 레포 화면을 덮는다.
-  // R1-claude-2 — 에이전트 화면이 열리는 모든 길(대화 행·「새 대화」 응답)이 「작업」 을 닫는다(서로 배타). R1-claude-3 — 레포 화면 안 선택 표지(아래 렌더에서 채운다).
-  const repoMarkRef = useRef('')
-  const personalAgent = usePersonalAgent({ agentHomes: state?.agentHomes, notify, onShow: () => setTasksOpen(false), repoMark: () => repoMarkRef.current })
+  // R1-claude-2 — 에이전트 화면이 열리는 모든 길(대화 행·「새 대화」 응답)이 「작업」 을 닫는다(서로 배타).
+  const personalAgent = usePersonalAgent({ agentHomes: state?.agentHomes, notify, onShow: () => setTasksOpen(false) })
   /** 에이전트 화면을 나갈 때 herdr 포커스를 돌려줄 레포 쪽 선택 pane(C6) — 나가는 길이 effect·IPC 콜백에서도 오므로 거울로 읽는다. */
   const repoSelectedPaneRef = useRef<string | null>(null)
+  /** 레포 트리에 살아 있는 pane 인가 — 나가는 길·IPC 콜백이 최신 상태로 읽는다. */
+  const reposRef = useRef(state?.repos ?? [])
+  reposRef.current = state?.repos ?? []
+  const isRepoPane = useCallback(
+    (paneId: string): boolean => reposRef.current.some((repo) => repo.worktrees.some((row) => row.workspace?.tabs.some((entry) => entry.panes.some((pane) => pane.paneId === paneId)) ?? false)),
+    [],
+  )
   // 선택 pane 이 이미 닫혔으면(레포 workspace 가 다 닫힌 뒤 남은 낡은 id) 「없음」 이다 — main 은 모르는 pane 을 거른다.
-  repoSelectedPaneRef.current =
-    lifecycle.selectedPane !== null && state?.repos.some((repo) => repo.worktrees.some((row) => row.workspace?.tabs.some((entry) => entry.panes.some((pane) => pane.paneId === lifecycle.selectedPane)) ?? false)) === true
-      ? lifecycle.selectedPane
-      : null
+  repoSelectedPaneRef.current = lifecycle.selectedPane !== null && isRepoPane(lifecycle.selectedPane) ? lifecycle.selectedPane : null
   // LIFE-822 fix2 N1 — 섞인 닫기는 파일 확인을 기다린 **뒤에도** 닫기 확인 창이 떠 있나를 본다. 클릭 렌더의 `lifecycle.pendingClose` 는 그 순간 값으로 굳어 있어
   // await 사이 새로 뜬 창을 못 본다 — 매 렌더 최신 값을 담는 ref 로 읽는다.
   const pendingCloseRef = useRef(lifecycle.pendingClose)
@@ -595,6 +598,14 @@ export function App(): React.JSX.Element {
   }, [personalAgent.leave])
   const leaveAgentRef = useRef(leaveAgent)
   leaveAgentRef.current = leaveAgent
+  /**
+   * R2-grok-1 — 레포 화면 안 사용자 제스처(탭 줄·pane·편집기·오른쪽 패널 클릭)는 목적지 선택이다: 기다리던 「새 대화」 응답이 화면을 옮기지 않게 순번을 올린다(S3).
+   * 상태 push(자동 승격)는 여기를 지나지 않는다. 에이전트 화면 동안 이 자리는 inert(덮개)·렌더 숨김이라 오지 않는다.
+   */
+  const markRepoGesture = (event: React.SyntheticEvent): void => {
+    if (personalAgent.open || !(event.target instanceof Element)) return
+    if (event.target.closest('[data-main-area-content], [data-right-panel]') !== null) personalAgent.markDestination()
+  }
 
   /**
    * 사이드바에서 세션을 누르면 **그 탭이 배정된 영역으로 간다** (R3-e reveal — 옮기지 않는다).
@@ -729,8 +740,9 @@ export function App(): React.JSX.Element {
     const stop = window.corral.onTerminalFocus(request => {
       if (timer) clearTimeout(timer)
       if (Date.now() >= request.deadlineAt) return
-      // CORR-47 — 레포 터미널로 가는 요청이다: 에이전트 화면을 닫고 간다(덮인 pane 을 조용히 고르지 않게).
-      leaveAgentRef.current()
+      // CORR-47 — 레포 터미널로 가는 요청이면 에이전트 화면을 닫고 간다(덮인 pane 을 조용히 고르지 않게).
+      // 레포 트리에 없는 pane(에이전트 pane 등)이면 화면은 그대로 — 실제로 일어난 이동만(R2-claude-5). 그 요청은 base 처럼 시한으로 끝난다.
+      if (isRepoPane(request.paneId)) leaveAgentRef.current()
       requestedDeadline.current = request.deadlineAt
       setRequestedPane(request.paneId)
       const confirm = () => {
@@ -807,8 +819,6 @@ export function App(): React.JSX.Element {
    * `groupSelectedPaneId` 와 같은 규칙: 창 전체 선택 pane 이 그 영역 탭에 있으면 그것, 아니면 그 탭이 보던 pane. 창이 보이고 포커스인지는 훅이 본다.
    */
   const activeGroupTab = tabById(layout.groups.find((group) => group.groupId === layout.activeGroupId)?.activeTabId ?? null)
-  // R1-claude-3 — 레포 화면 안 선택 표지(선택 pane·활성 workspace·활성 영역·그 영역 활성 탭). 「새 대화」 응답을 적용할 때 요청 때 값과 다르면 사용자가 레포에서 다른 곳을 고른 것이다.
-  repoMarkRef.current = [lifecycle.selectedPane, lifecycle.activeWorkspaceId, layout.activeGroupId, layout.groups.find((group) => group.groupId === layout.activeGroupId)?.activeTabId ?? null].join('\u0000')
   // LIFE-691 K2 — 터미널 탭이 닫혀 선택 pane 을 잃으면 이 탭의 pane 으로 승격한다(`useLifecycleActions`).
   lifecycle.shownTabRef.current = activeGroupTab?.tabId ?? null
   /**
@@ -2526,9 +2536,8 @@ export function App(): React.JSX.Element {
   const agentChatHandlers: ShortcutHandlers = { ...handlers }
   for (const action of ACTIONS) {
     switch (AGENT_CHAT_KEYS[action.id]) {
-      // 「나가서 목적지로」 키는 목적지 쪽이 스스로 나간다(「작업」 열기 `openTasks`) — 래퍼를 겹치지 않는다(R1-claude-7 M4d).
+      // 「작업」(⌘I)은 목적지 쪽 `openTasks` 가 스스로 나간다 — 래퍼를 겹치지 않는다(R1-claude-7 M4d · R2-claude-4).
       case 'agent':
-      case 'leave':
         break
       case 'swallow':
         agentChatHandlers[action.id] = () => undefined
@@ -2541,7 +2550,17 @@ export function App(): React.JSX.Element {
     const paneId = focused ?? agentChatPaneId
     if (paneId !== null) requestTerminalFind(paneId)
   }
-  const activeHandlers: ShortcutHandlers = personalAgent.open ? agentChatHandlers : { ...handlers }
+  // R2-grok-1 — 레포 화면에서 레포 화면에 작용하는 키(에이전트 화면이면 삼킬 키 — 탭 순환·N번째 탭·pane 포커스 …)는 목적지 선택이다(S3 순번).
+  const repoHandlers: ShortcutHandlers = { ...handlers }
+  for (const action of ACTIONS)
+    if (AGENT_CHAT_KEYS[action.id] === 'swallow') {
+      const run = handlers[action.id]
+      repoHandlers[action.id] = (variant) => {
+        personalAgent.markDestination()
+        run(variant)
+      }
+    }
+  const activeHandlers: ShortcutHandlers = personalAgent.open ? agentChatHandlers : repoHandlers
   if (tasksOpen) for (const action of ACTIONS) if (!TASKS_PAGE_SHORTCUTS.includes(action.id)) activeHandlers[action.id] = () => undefined
   const keymap = useKeybindings(activeHandlers, modalBlocked || paletteOpen || quickOpenOpen || tasksModalOpen, () => {
     if (mruRef.current === null) return false
@@ -3024,7 +3043,7 @@ export function App(): React.JSX.Element {
             const other = orderMru({ history: mruHistoryRef.current, livePaneIds: mruLiveIds() }).filter(id => id !== (activeEditorKey ?? lifecycle.selectedPane))
             const paneId = variant === 1 ? other.at(-1) : other[0]
             if (paneId) goToMruEntry(paneId)
-          } else (personalAgent.open ? agentChatHandlers : handlers)[id](variant)
+          } else (personalAgent.open ? agentChatHandlers : repoHandlers)[id](variant)
           setFocusToken(value => value + 1)
         },
       })
@@ -3091,7 +3110,12 @@ export function App(): React.JSX.Element {
     <BindingLabels.Provider value={keymap.overrides}>
     <div className="app">
       <div className="app-stack">
-      <div className={`app-body${settingsView === null ? '' : ' is-covered'}`} inert={paletteOpen || quickOpenOpen || settingsView !== null}>
+      <div
+        className={`app-body${settingsView === null ? '' : ' is-covered'}`}
+        inert={paletteOpen || quickOpenOpen || settingsView !== null}
+        onPointerDownCapture={markRepoGesture}
+        onClickCapture={markRepoGesture}
+      >
         {/* LIFE-527 D4·D5 — 사이드바 칸 = 머리(36px, 신호등·앱 이름·토글) + 사이드바. 접히면 머리만 왼쪽 위에 떠서 첫 탭 줄과 겹친다
             (Orca `AppWorkspaceShell.tsx` — 폭 0 칸 안의 absolute 머리). 머리는 DOM 에서 main-area 보다 앞이다 — drag 히트테스트 순서가 Orca 와 같다. */}
         {sidebarCollapsed ? (
@@ -3274,7 +3298,7 @@ export function App(): React.JSX.Element {
               revealPane(paneId)
             }}
             focus={tasksFocus}
-            detailPanel={{ slot: detailSlot, shown: rightPanel.open && rightPanel.view === 'detail', show: () => rightPanel.show('detail'), hide: rightPanel.hide, openPage: openTasks }}
+            detailPanel={{ slot: detailSlot, shown: panelShown && rightPanel.view === 'detail', show: () => rightPanel.show('detail'), hide: rightPanel.hide, openPage: openTasks }}
             onModalChange={setTasksModalOpen}
             onItemWritten={(connectionId) => { if (!tasksOpen) setTitleReread((current) => new Map(current).set(connectionId, (current.get(connectionId) ?? 0) + 1)) }}
             headTail={rightPanel.ready && !rightPanel.open ? <RightPanelToggle label="오른쪽 패널 열기" shortcut={rightPanelToggleShortcut} onToggle={rightPanel.toggle} placement="tasks" /> : null}
@@ -3415,7 +3439,12 @@ export function App(): React.JSX.Element {
       {lifecycle.worktreeModal === null ? null : (
         <CreateWorktreeModal
           repoRoot={lifecycle.worktreeModal.repoRoot}
-          create={lifecycle.createWorktree}
+          create={async (input) => {
+            const result = await lifecycle.createWorktree(input)
+            // R2-claude-1 — 새 worktree 가 열려 활성이 되면 레포 화면으로 가는 길이다(만들기 실패·취소면 머문다).
+            if (result.ok && result.workspaceId !== null) leaveAgent()
+            return result
+          }}
           onClose={lifecycle.closeWorktreeModal}
           onDone={(message) => {
             lifecycle.closeWorktreeModal()

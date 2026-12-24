@@ -485,11 +485,16 @@ export function Sidebar({
         onCloseWorktree={() => {
           if (worktree.openWorkspaceId !== null) actions.closeWorktree(worktree.openWorkspaceId)
         }}
+        // CORR-47 R2-claude-1 — 카드 「+」 는 그 worktree 를 활성으로 만들고 새 탭을 고른다 = 레포 화면으로 가는 길. 개인 에이전트 화면을 먼저 닫는다.
         onCreateShell={() => {
-          if (worktree.openWorkspaceId !== null) actions.createRow(worktree.openWorkspaceId, 'shell')
+          if (worktree.openWorkspaceId === null) return
+          leaveAgentChat?.()
+          actions.createRow(worktree.openWorkspaceId, 'shell')
         }}
         onCreateAgent={(kind: AgentKind) => {
-          if (worktree.openWorkspaceId !== null) actions.createRow(worktree.openWorkspaceId, kind)
+          if (worktree.openWorkspaceId === null) return
+          leaveAgentChat?.()
+          actions.createRow(worktree.openWorkspaceId, kind)
         }}
       />
     )

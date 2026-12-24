@@ -2,15 +2,15 @@
 //
 // 에이전트 화면은 「작업」 처럼 레포 화면을 덮는다(inert) — 덮인 레포 화면에 작용하는 키(새 탭·탭 닫기·나누기·탭 순환 …)를 그대로 두면
 // 숨은 worktree 를 조용히 바꾼다. 그래서 키마다 고른다:
-//   agent  = 에이전트 화면에 작용하거나 화면과 무관하게 전역으로 돈다(팔레트·설정·사이드바 접기, 포커스된 에이전트 터미널 찾기).
-//            MRU(⌃Tab)·빠른 열기(⌘P)도 여기다 — 에이전트 화면 위에 열리고 **확정 시점**에 나간다(취소면 머문다 — R1-claude-5)
-//   leave  = 에이전트 화면을 나가 그 목적지로 간다(「작업」 — 목적지 쪽 `openTasks` 가 스스로 나간다)
+//   agent  = 그대로 돈다 — 에이전트 화면에 작용하거나 화면과 무관하게 전역으로 돈다(팔레트·설정·사이드바 접기, 포커스된 에이전트 터미널 찾기).
+//            MRU(⌃Tab)·빠른 열기(⌘P)도 여기다 — 에이전트 화면 위에 열리고 **확정 시점**에 나간다(취소면 머문다 — R1-claude-5).
+//            「작업」(⌘I)도 여기다 — 목적지 쪽 `openTasks` 가 스스로 나간다(문서 표 `shortcut-table.md` 는 「나가서 목적지로」 칸으로 따로 센다 — R2-claude-4)
 //   swallow = 삼킨다(키는 useKeybindings 가 이미 잡아 터미널로 새지 않는다) — 레포 화면·오른쪽 패널(영속 선호 — C5)에 작용하는 키
 // `Record<ActionId, …>` 라 ACTIONS 에 키가 늘면 여기 칸을 채우기 전에는 타입 검사가 통과하지 않는다.
 
 import type { ActionId } from '../../shared/keybindings.js'
 
-export type AgentChatKeyRoute = 'agent' | 'leave' | 'swallow'
+export type AgentChatKeyRoute = 'agent' | 'swallow'
 
 export const AGENT_CHAT_KEYS: Record<ActionId, AgentChatKeyRoute> = {
   'palette.open': 'agent',
@@ -20,7 +20,7 @@ export const AGENT_CHAT_KEYS: Record<ActionId, AgentChatKeyRoute> = {
   'terminal.find': 'agent',
   'mru.open': 'agent',
   'quickOpen.open': 'agent',
-  'tasks.toggle': 'leave',
+  'tasks.toggle': 'agent',
   'terminal.new': 'swallow',
   'terminal.newAgent': 'swallow',
   'terminal.split': 'swallow',

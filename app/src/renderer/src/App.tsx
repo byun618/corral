@@ -130,6 +130,11 @@ import { useAgentDetection, useRecheckAgentDetectionOnOpen } from './agent-detec
 import { terminalCssVars } from './terminal-appearance.js'
 import { useDictation } from './hooks/useDictation.js'
 import { DictationIndicator } from './components/DictationIndicator.js'
+import { usePersonalAgent } from './hooks/usePersonalAgent.js'
+import { PersonalAgentSection } from './components/PersonalAgentSection.js'
+import { AgentChatView } from './components/AgentChatView.js'
+import { AGENT_GROUP_ID, agentRetainedRows, chatRows, findChat, primaryAgent, visiblePane } from './personal-agent.js'
+import { AGENT_CHAT_KEYS, AGENT_CHAT_PALETTE_DISABLED } from './agent-chat-keys.js'
 
 function findWorkspace(state: AppState, workspaceId: string | null): WorkspaceRow | null {
   if (workspaceId === null) return null
@@ -320,6 +325,20 @@ export function App(): React.JSX.Element {
   const [removeError, setRemoveError] = useState<string | null>(null)
 
   const lifecycle = useLifecycleActions(state)
+  // CORR-47 — 개인 에이전트 화면(가운데 대화). 레포 활성(`activeWorkspaceId`·layout)과 따로 든다 — 「작업」 처럼 레포 화면을 덮는다.
+  // R1-claude-2 — 에이전트 화면이 열리는 모든 길(대화 행·「새 대화」 응답)이 「작업」 을 닫는다(서로 배타).
+  const personalAgent = usePersonalAgent({ agentHomes: state?.agentHomes, notify, onShow: () => setTasksOpen(false), intentMark: lifecycle.intentMark })
+  /** 에이전트 화면을 나갈 때 herdr 포커스를 돌려줄 레포 쪽 선택 pane(C6) — 나가는 길이 effect·IPC 콜백에서도 오므로 거울로 읽는다. */
+  const repoSelectedPaneRef = useRef<string | null>(null)
+  /** 레포 트리에 살아 있는 pane 인가 — 나가는 길·IPC 콜백이 최신 상태로 읽는다. */
+  const reposRef = useRef(state?.repos ?? [])
+  reposRef.current = state?.repos ?? []
+  const isRepoPane = useCallback(
+    (paneId: string): boolean => reposRef.current.some((repo) => repo.worktrees.some((row) => row.workspace?.tabs.some((entry) => entry.panes.some((pane) => pane.paneId === paneId)) ?? false)),
+    [],
+  )
+  // 선택 pane 이 이미 닫혔으면(레포 workspace 가 다 닫힌 뒤 남은 낡은 id) 「없음」 이다 — main 은 모르는 pane 을 거른다.
+  repoSelectedPaneRef.current = lifecycle.selectedPane !== null && isRepoPane(lifecycle.selectedPane) ? lifecycle.selectedPane : null
   // LIFE-822 fix2 N1 — 섞인 닫기는 파일 확인을 기다린 **뒤에도** 닫기 확인 창이 떠 있나를 본다. 클릭 렌더의 `lifecycle.pendingClose` 는 그 순간 값으로 굳어 있어
   // await 사이 새로 뜬 창을 못 본다 — 매 렌더 최신 값을 담는 ref 로 읽는다.
   const pendingCloseRef = useRef(lifecycle.pendingClose)
@@ -346,11 +365,13 @@ export function App(): React.JSX.Element {
   /** 오른쪽 패널 작업 상세 보기의 몸통 — TasksPage 가 상세 host 를 여기 붙인다(LIFE-682). */
   const [detailSlot, setDetailSlot] = useState<HTMLDivElement | null>(null)
   // 탐색기가 보일 때 = 패널 열림 + 탐색기 보기. 감시·auto reveal·필터는 이것으로 켠다(A11 — 상세 보기 동안 감시 0).
-  const explorerVisible = rightPanel.open && rightPanel.view === 'explorer'
+  // CORR-47 C5·R1-claude-8 — 에이전트 화면 동안 패널은 렌더에서만 닫힌다. 감시·가시성도 같은 값을 본다(영속값 `rightPanel.open` 은 그대로).
+  const panelShown = rightPanel.open && !personalAgent.open
+  const explorerVisible = panelShown && rightPanel.view === 'explorer'
   // LIFE-683 — 소스 제어 보기 몸통이 보일 때(base 대비 모드 켜기 등). 감시는 CORR-39 부터 패널이 열려 있으면 보기와 무관하게 건다(`useScm` `watch`, 탐색기와 같은 루트면 한 벌 — S8).
-  const scmVisible = rightPanel.open && rightPanel.view === 'scm'
-  const prVisible = rightPanel.open && rightPanel.view === 'pr'
-  const sessionsVisible = rightPanel.open && rightPanel.view === 'sessions'
+  const scmVisible = panelShown && rightPanel.view === 'scm'
+  const prVisible = panelShown && rightPanel.view === 'pr'
+  const sessionsVisible = panelShown && rightPanel.view === 'sessions'
   const [scmFocusToken, setScmFocusToken] = useState(0)
   // LIFE-803 — 검색 보기 입력칸 포커스 토큰(⌘⇧F).
   const [searchFocusToken, setSearchFocusToken] = useState(0)
@@ -565,6 +586,23 @@ export function App(): React.JSX.Element {
     },
     [lifecycle],
   )
+  /**
+   * CORR-47 C6·S10 — 사용자가 다른 목적지를 골랐다(레포 세션·카드·작업 줄·「작업」·reveal·받은 함·알림·팔레트·MRU 확정·빠른 열기 확정). 에이전트 화면이었으면 닫고
+   * herdr 포커스를 레포 쪽 선택 pane(없으면 null — R1-claude-4 한계: main 은 null 로 herdr 포커스를 풀지 않는다)으로 돌린다.
+   * 레포 터미널 DOM 포커스는 따로 올리지 않는다 — 덮개가 걷히면 레포 터미널의 `focusToken` 이 0 → 지금 값으로 풀려 그 터미널이 포커스를 되찾는다(R1-claude-7 M9).
+   * 에이전트 화면이 아니어도 목적지 순번은 오른다 — 응답 전 「새 대화」 가 화면을 옮기지 않게(S3).
+   */
+  const leaveAgent = useCallback((): void => {
+    if (!personalAgent.leave()) return
+    void window.corral.selectPane({ paneId: repoSelectedPaneRef.current })
+  }, [personalAgent.leave])
+  const leaveAgentRef = useRef(leaveAgent)
+  leaveAgentRef.current = leaveAgent
+  /**
+   * CORR-47 S3(R3 — 목적지 표 `destination-table.md`) — 레포 화면 안에서 사용자가 탭·편집기 탭·영역을 바꾸거나 파일을 연다: 기다리던 「새 대화」 응답이
+   * 화면을 옮기지 않게 표지를 올린다. pane·worktree 고르기·탭 만들기·열기 요청은 `lifecycle` 의도 순번이 따로 센다. 이 함수는 그 순번을 안 지나는 선택 변경 자리에서만 부른다.
+   */
+  const markRepoChoice = personalAgent.markDestination
 
   /**
    * 사이드바에서 세션을 누르면 **그 탭이 배정된 영역으로 간다** (R3-e reveal — 옮기지 않는다).
@@ -648,6 +686,7 @@ export function App(): React.JSX.Element {
   const requestRename = useCallback((tabId: string) => setRenameRequest((previous) => ({ tabId, token: (previous?.token ?? 0) + 1 })), [])
   const revealPane = useCallback(
     (paneId: string) => {
+      leaveAgent()
       const owner = stateRef.current?.repos
         .flatMap((repo) => repo.worktrees)
         .flatMap((worktree) => worktree.workspace?.tabs ?? [])
@@ -656,7 +695,7 @@ export function App(): React.JSX.Element {
       focusSeqRef.current += 1
       selectPane(paneId)
     },
-    [selectPane],
+    [selectPane, leaveAgent],
   )
   // LIFE-835 — 터미널 pane 이름 ⌘+클릭. 이동은 위 `revealPane`(사이드바·팔레트·MRU 와 같은 길) + 사이드바 행과 같은 테두리 번쩍임.
   // 누른 순간 사라졌으면 팔레트와 같은 안내(D2). 대상 정보는 부를 때마다 최신 상태에서 낸다.
@@ -689,6 +728,7 @@ export function App(): React.JSX.Element {
   useEffect(() => window.corral.onRevealPane(pane => {
     setSettingsView(null)
     setTasksOpen(false)
+    leaveAgentRef.current()
     requestedDeadline.current = null
     setRequestedPane(pane)
   }), [])
@@ -697,6 +737,9 @@ export function App(): React.JSX.Element {
     const stop = window.corral.onTerminalFocus(request => {
       if (timer) clearTimeout(timer)
       if (Date.now() >= request.deadlineAt) return
+      // CORR-47 — 레포 터미널로 가는 요청이면 에이전트 화면을 닫고 간다(덮인 pane 을 조용히 고르지 않게).
+      // 레포 트리에 없는 pane(에이전트 pane 등)이면 화면은 그대로 — 실제로 일어난 이동만(R2-claude-5). 그 요청은 base 처럼 시한으로 끝난다.
+      if (isRepoPane(request.paneId)) leaveAgentRef.current()
       requestedDeadline.current = request.deadlineAt
       setRequestedPane(request.paneId)
       const confirm = () => {
@@ -732,9 +775,9 @@ export function App(): React.JSX.Element {
 
   const explorer = useExplorer({ root: activeWorktreeRow?.path ?? null, active: explorerVisible })
   // CORR-39 — 패널이 열려 있으면 보기와 무관하게 감시를 건다(머리 소스 제어 배지가 지금 git 상태를 따르게). 닫히면 푼다.
-  const scm = useScm({ root: activeWorktreeRow?.path ?? null, active: scmVisible, watch: rightPanel.open })
+  const scm = useScm({ root: activeWorktreeRow?.path ?? null, active: scmVisible, watch: panelShown })
   // LIFE-803 — 내용 전체 검색 세션. 패널을 숨겨도 질의·결과가 남고, 활성 worktree 가 바뀌면 그 루트로(C6).
-  const contentSearch = useContentSearch({ root: activeWorktreeRow?.path ?? null, visible: rightPanel.open && rightPanel.view === 'search' })
+  const contentSearch = useContentSearch({ root: activeWorktreeRow?.path ?? null, visible: panelShown && rightPanel.view === 'search' })
   const prComments = usePrComments({ path: activeWorktreeRow?.path ?? null, branch: activeWorktreeRow?.branch ?? null, active: prVisible })
   const sessionHistory = useSessionHistory({ active: sessionsVisible })
 
@@ -791,13 +834,16 @@ export function App(): React.JSX.Element {
     const paneId = target === null ? null : paneToFollow({ tab: tabById(target), selectedPane: lifecycle.selectedPane })
     if (paneId !== null) selectPane(paneId)
   }, [layout.layout])
+  // CORR-47 C8④·R1-claude-1 — 에이전트 화면 동안은 덮인 레포 pane 을 「보는 중」 으로 세지 않는다(그 완료를 조용히 읽음 처리하지 않게).
   const viewedPaneId =
-    activeGroupTab === null
+    activeGroupTab === null || personalAgent.open
       ? null
       : (activeGroupTab.panes.find((pane) => pane.paneId === lifecycle.selectedPane)?.paneId ?? pickPane(activeGroupTab)?.paneId ?? null)
   const unread = useUnread({ state, viewedPaneId, activeWorktree: activeWorktreeRow?.path ?? null })
   // LIFE-853 받은 함 — 이동은 `revealPane`, 닫힌 줄은 그 worktree 카드 클릭과 같은 길(`activateWorktreeCard`).
   const inboxActivate = ({ repoRoot, worktreePath }: { repoRoot: string; worktreePath: string }): void => {
+    // R1-claude-6 — 받은 함·알림의 「그 worktree 로」 도 나가는 길이다.
+    leaveAgent()
     const worktree = state?.repos.find((repo) => repo.root === repoRoot)?.worktrees.find((row) => row.path === worktreePath)
     if (worktree !== undefined) activateWorktreeCard({ actions: lifecycle.actions, repoRoot, worktree, selectPane: revealPane, returnTo: returnToWorktree })
   }
@@ -807,6 +853,7 @@ export function App(): React.JSX.Element {
   const uncover = (): void => {
     setSettingsView(null)
     setTasksOpen(false)
+    // 개인 에이전트 화면은 그 뒤 이동(revealPane·inboxActivate)이 스스로 닫는다.
   }
   useDesktopNotify({
     state,
@@ -841,13 +888,17 @@ export function App(): React.JSX.Element {
     onDrop: ({ tabId, fromGroupId, target }) => {
       switch (target.kind) {
         case 'tabbar':
+          // CORR-47 R4-claude-1 — 탭 끌어 옮기기·나누기·병합은 활성 영역·탭을 바꾼다(목적지 표 22). 무효·제자리 놓기는 안 올린다.
+          markRepoChoice()
           layout.moveTabWithinTabbar({ tabId, fromGroupId, toGroupId: target.groupId, index: target.index })
           return
         case 'split':
+          markRepoChoice()
           if (target.groupId === fromGroupId) layout.splitGroup({ groupId: fromGroupId, tabId, direction: target.direction, edge: target.edge })
           else layout.splitGroupWithForeignTab({ tabId, fromGroupId, targetGroupId: target.groupId, direction: target.direction, edge: target.edge })
           return
         case 'merge':
+          markRepoChoice()
           layout.mergeTabIntoGroup({ tabId, fromGroupId, toGroupId: target.groupId })
           return
         case 'self-noop':
@@ -1018,6 +1069,12 @@ export function App(): React.JSX.Element {
    *
    * 탭이 없는 영역은 선언하지 않는다 — 붙을 탭이 없으면 연결을 열 이유가 없다(빈 상태 카드만).
    */
+  // CORR-47 C2 — 에이전트 화면이면 고른 대화의 보일 pane 을 영역 하나로 더한다(맨 뒤·활성 — 그 pane 이 herdr 포커스를 받는다). 레포 영역 선언은 활성만 내린다(연결은 그대로).
+  const agentRow = primaryAgent(state?.agentHomes)
+  const agentChat = personalAgent.open ? findChat({ workspace: agentRow?.workspace ?? null, tabId: personalAgent.tabId }) : null
+  const agentChatPane = agentChat === null ? null : visiblePane(agentChat)
+  const agentChatTabId = agentChat?.tabId ?? null
+  const agentChatPaneId = agentChatPane?.paneId ?? null
   const termGroups = useMemo<GroupDeclaration[]>(() => {
     const rows: GroupDeclaration[] = []
     for (const group of layout.groups) {
@@ -1029,11 +1086,13 @@ export function App(): React.JSX.Element {
         groupId: group.groupId,
         tabId: tab.tabId,
         activePaneId: pane.paneId,
-        active: group.groupId === layout.activeGroupId,
+        // R1-grok-2 — 에이전트 화면 동안(빈 안내 포함) 레포 영역은 활성이 아니다 — herdr 포커스가 덮인 레포 pane 으로 가지 않게.
+        active: !personalAgent.open && group.groupId === layout.activeGroupId,
       })
     }
+    if (agentChatTabId !== null && agentChatPaneId !== null) rows.push({ groupId: AGENT_GROUP_ID, tabId: agentChatTabId, activePaneId: agentChatPaneId, active: true })
     return rows
-  }, [layout.groups, layout.activeGroupId, tabById])
+  }, [layout.groups, layout.activeGroupId, tabById, agentChatTabId, agentChatPaneId, personalAgent.open])
 
   const cell = useCellMetrics()
   // 터미널 외관 CSS 변수(pane 배경·비활성 투명도·디바이더, LIFE-512) — 칠하기 전에 문서 루트에 둔다(첫 화면부터 저장값).
@@ -1306,6 +1365,8 @@ export function App(): React.JSX.Element {
   ]
   /** MRU 항목으로 간다 — 편집기 키면 그 탭(다른 worktree 면 전환 뒤), 아니면 pane(옛 길 `revealPane`). */
   const goToMruEntry = (key: string): void => {
+    // R1-claude-5·R1-grok-4 — MRU 는 확정 시점에 에이전트 화면을 나간다(취소면 머문다). 팔레트 `mru.open` 항목도 이 길이다.
+    leaveAgent()
     const editor = parseEditorMruKey(key)
     if (editor === null) revealPane(key)
     else focusEditorTabIn(editor)
@@ -1382,7 +1443,8 @@ export function App(): React.JSX.Element {
     const order = orderMru({ history: mruHistoryRef.current, livePaneIds: mruLiveIds() })
     if (order.length === 0) return
     blurTerminal()
-    const opened = { order, index: openMru({ count: order.length, backward }), at: Date.now() }
+    // 에이전트 화면에서 열면 지금 보는 것(에이전트 pane)은 목록에 없다 — 맨 앞(돌아갈 레포 pane)부터 고른다.
+    const opened = { order, index: personalAgent.open ? (backward ? Math.min(order.length, MRU_LIMIT) - 1 : 0) : openMru({ count: order.length, backward }), at: Date.now() }
     mruRef.current = opened
     setMru(opened)
   }
@@ -1656,6 +1718,7 @@ export function App(): React.JSX.Element {
   const openFileFromExplorer = (input: { rel: string; preview: boolean }): void => {
     const worktreePath = activeWorktreeRow?.path ?? null
     if (worktreePath === null) return
+    markRepoChoice()
     layout.openFile({
       rel: input.rel,
       preview: input.preview,
@@ -1678,6 +1741,7 @@ export function App(): React.JSX.Element {
   const placeFileAt = (input: { rel: string; placement: FilePlacement }): void => {
     const worktreePath = activeWorktreeRow?.path ?? null
     if (worktreePath === null) return
+    markRepoChoice()
     const result = layout.placeFile(input)
     if (result.kind === 'already-open' && result.elsewhere)
       showHintAt({ message: alreadyOpenHint(input.rel), context: hintContextKey({ worktreePath, groupId: result.groupId, tabId: fileTabId(input.rel) }) })
@@ -1702,6 +1766,7 @@ export function App(): React.JSX.Element {
     }
     const worktreePath = activeWorktreeRow?.path ?? null
     if (worktreePath === null) return
+    markRepoChoice()
     layout.openFile({
       rel: opened.target.rel,
       preview: input.preview,
@@ -1725,6 +1790,7 @@ export function App(): React.JSX.Element {
   const openListedFile = (input: { rel: string; preview: boolean; focus: boolean; side?: boolean }): void => {
     const worktreePath = activeWorktreeRow?.path ?? null
     if (worktreePath === null) return
+    markRepoChoice()
     const nfc = input.rel.normalize('NFC')
     let target = input.rel
     for (const group of layout.groups)
@@ -1762,8 +1828,15 @@ export function App(): React.JSX.Element {
     focusSeq: () => focusSeqRef.current,
     revealLive: revealInLiveEditor,
   })
-  const openFromQuickOpen = (rel: string): void => openListedFile({ rel, preview: false, focus: true })
-  const openFromQuickOpenToSide = (rel: string): void => openListedFile({ rel, preview: false, focus: true, side: true })
+  // R1-claude-5 — 빠른 열기는 항목을 고른 순간 에이전트 화면을 나간다(취소면 머문다).
+  const openFromQuickOpen = (rel: string): void => {
+    leaveAgent()
+    openListedFile({ rel, preview: false, focus: true })
+  }
+  const openFromQuickOpenToSide = (rel: string): void => {
+    leaveAgent()
+    openListedFile({ rel, preview: false, focus: true, side: true })
+  }
   /**
    * fix3 C-1 — 본문 포커스 대기 루프의 목적지 감시. 목적지(활성 탭·영역)가 한 번 선 뒤 다른 데로 바뀌면 거짓 — 순번을 안 올리는 이동
    * (`requestedPane`·닫기 따라가기·lifecycle 자동 선택)도 경로마다 막지 않고 여기서 한 번에 막는다. 아직 안 섰으면(배치 반영 전) 참으로 기다린다.
@@ -1811,6 +1884,12 @@ export function App(): React.JSX.Element {
    * (`focusOpenedFile` — 커서·스크롤은 편집기가 지킨다), diff 탭이면 diff 보기, 탭 없는 영역이면 빈 영역 상자. 활성 worktree 안에서만 — 다른 worktree 는 `focusEditorTabIn`.
    */
   const focusGroupTab = (target: { groupId: string; tabId: string | null }): void => {
+    // CORR-47 R4-claude-2 — 목표 영역·탭이 지금 활성과 다를 때만 선택 변경이다(`activateGroup` 과 같은 가드). 메뉴 닫힘·검색 Esc·최대화·균등화의 포커스 복원은 아니다.
+    if (target.groupId !== layoutRef.current.activeGroupId || target.tabId !== layoutRef.current.activeTabId) markRepoChoice()
+    placeGroupFocus(target)
+  }
+  /** `focusGroupTab` 의 몸 — 표지 없이 영역 활성 + 본문 포커스. 영역 닫기 뒤 이웃으로 옮기는 자리(자동 승격 — 목적지 표 23)가 직접 부른다. */
+  const placeGroupFocus = (target: { groupId: string; tabId: string | null }): void => {
     const worktreePath = activeWorktreeRowRef.current?.path ?? null
     const kind = target.tabId === null ? null : tabKindOf(target.tabId)
     if (target.tabId === null || kind === null) {
@@ -1825,7 +1904,10 @@ export function App(): React.JSX.Element {
         beginFocusMove()
         layout.setActiveTab({ groupId: target.groupId, tabId: target.tabId })
         const paneId = tab.panes.find((pane) => pane.paneId === lifecycle.selectedPane)?.paneId ?? pickPane(tab)?.paneId ?? null
-        if (paneId !== null) selectPane(paneId)
+        if (paneId === null) return
+        // CORR-47 R4-claude-2 — 이미 선택된 pane 이면 포커스만 되돌린다(선택 그대로 — 의도 순번을 안 올린다: 메뉴 닫힘·검색 Esc·최대화·영역 닫기 뒤 복원).
+        if (paneId === lifecycle.selectedPane && tab.workspaceId === lifecycle.activeWorkspaceId) setFocusToken((token) => token + 1)
+        else selectPane(paneId)
         return
       }
       case 'file':
@@ -1889,7 +1971,7 @@ export function App(): React.JSX.Element {
     layoutRef.current.closeGroup(groupId, { recent })
     if (current.activeGroupId !== groupId) return
     const heir = findGroup(next.root, next.activeGroupId)
-    if (heir !== null) focusGroupTab({ groupId: heir.groupId, tabId: heir.activeTabId })
+    if (heir !== null) placeGroupFocus({ groupId: heir.groupId, tabId: heir.activeTabId })
   }
   /** LIFE-825 C4·C7 — 영역 최대화 토글(⌘⌥Enter·팔레트·⊞ 메뉴·헤더 해제 단추). 그 영역이 활성 + 본문 포커스. 영역이 하나면 안내 한 줄(C4ⓖ). */
   const toggleMaximizeAndFocus = (groupId: string): void => {
@@ -1989,6 +2071,7 @@ export function App(): React.JSX.Element {
     recentlyClosedRef.current = popped.history
     const snapshot = popped.snapshot
     if (snapshot.kind === 'file') {
+      markRepoChoice()
       layout.reopenFile({ rel: snapshot.rel, groupId: snapshot.groupId, index: snapshot.index, preview: snapshot.preview })
       return
     }
@@ -2020,6 +2103,7 @@ export function App(): React.JSX.Element {
     if (picked === null || picked === activeTabId) return
     // LIFE-590 E3ⓐ — 순환·⌃1–9 는 파일 탭도 센다(시각 순서 그대로). 파일 탭은 pane 이 없어 영역 활성 탭만 바꾼다.
     if (isFileTabId(picked)) {
+      markRepoChoice()
       beginFocusMove()
       layout.setActiveTab({ groupId: activeGroupId, tabId: picked })
       return
@@ -2037,11 +2121,13 @@ export function App(): React.JSX.Element {
    */
   const activateGroup = useCallback(
     (target: { groupId: string; paneId: string | null }): void => {
+      // 다른 영역으로 옮길 때만 선택 변경이다(같은 영역 안 클릭은 아니다 — pane 고르기는 의도 순번이 센다).
+      if (target.groupId !== layoutRef.current.activeGroupId) markRepoChoice()
       focusSeqRef.current += 1
       layout.setActiveGroup(target.groupId)
       if (target.paneId !== null) selectPane(target.paneId)
     },
-    [layout.setActiveGroup, selectPane],
+    [layout.setActiveGroup, selectPane, markRepoChoice],
   )
 
   // --- ② pane 동작 (대상 pane 을 **받아서** 한다) ---------------------------------
@@ -2121,9 +2207,13 @@ export function App(): React.JSX.Element {
       // 서버 포커스는 계속 `focus: false` 다: 옮기는 것은 **렌더러의 선택**이고, herdr 세션 전역
       // 포커스는 안 끌고 간다 (F2-4 `pane.neighbor` 와 같은 논거). 새 pane 이 store 에 도착한
       // 뒤에 선택해야 자동 선택 이펙트가 그것을 덮지 않는다 — `selectPaneWhenReady` 가 그 자리다.
-      if (result.ok && result.paneId !== null) lifecycle.selectPaneWhenReady(result.paneId)
+      // CORR-47 R4-claude-1 — 분할 성공은 레포 선택을 새 pane 으로 바꾼다(목적지 표 22). 거절이면 안 올린다.
+      if (result.ok && result.paneId !== null) {
+        markRepoChoice()
+        lifecycle.selectPaneWhenReady(result.paneId)
+      }
     },
-    [lifecycle.selectPaneWhenReady, zoomGroupsNow, toggleZoom],
+    [lifecycle.selectPaneWhenReady, zoomGroupsNow, toggleZoom, markRepoChoice],
   )
   /** 경계 드래그 끝(F2-2). 끄는 동안은 아무것도 안 보내고 여기서 1회다. */
   const resizePaneAt = useCallback(
@@ -2271,7 +2361,14 @@ export function App(): React.JSX.Element {
   }
   const openTasks = (): void => {
     mruCancel()
+    leaveAgent()
     setTasksOpen(true)
+  }
+  /** CORR-47 — 대화 행 클릭: 에이전트 화면으로(「작업」 은 훅의 `onShow` 가 닫는다 — 서로 배타). 이미 떠 있는 대화를 다시 눌러도 그 터미널이 포커스를 되찾는다. */
+  const enterAgentChat = (tabId: string): void => {
+    mruCancel()
+    personalAgent.enter(tabId)
+    setFocusToken((value) => value + 1)
   }
   // 닫으면 덮개가 걷힌 다음 프레임에 활성 pane 이 포커스를 되찾는다(설정 닫기와 같다).
   const closeTasks = (): void => {
@@ -2292,6 +2389,8 @@ export function App(): React.JSX.Element {
       blocked: (item?.openBlockerCount ?? 0) > 0,
       blockers: item?.openBlockers.map((blocker) => `${blocker.key} ${blocker.title}`) ?? [],
       onOpen: () => {
+        // R1-grok-1 — 작업 줄은 레포 화면 + 상세 패널로 가는 길이다: 에이전트 화면을 먼저 닫는다(패널 영속 쓰기는 나간 뒤의 원래 동작 몫).
+        leaveAgent()
         setTasksFocus((current) => ({ seq: (current?.seq ?? 0) + 1, connectionId: link.connectionId, itemId: link.itemId ?? item?.id ?? null, key: link.key }))
       },
     }
@@ -2326,6 +2425,7 @@ export function App(): React.JSX.Element {
       if (groupId === null || tabId === null) return
       if (activeTabCount < 2) { setGroupHint(ONE_TAB_IN_GROUP); return }
       setGroupHint(null)
+      markRepoChoice()
       layoutRef.current.splitGroup({ groupId, tabId, direction: variant === 1 ? 'column' : 'row' })
     },
     'terminal.focus': (variant) => {
@@ -2455,7 +2555,26 @@ export function App(): React.JSX.Element {
   }
   // 작업 페이지가 열린 동안 워크스페이스 단축키(⌘T·⌘W·⌘D …)는 숨은 워크스페이스에 작용하지 않는다 — 설정 페이지(K2ⓕ)와 같은 규칙.
   // 키는 useKeybindings 가 이미 삼켰으므로 터미널로 새지 않는다. 페이지 닫기(⌘I)·설정·사이드바 접기만 산다.
-  const activeHandlers: ShortcutHandlers = { ...handlers }
+  // CORR-47 C6 — 개인 에이전트 화면 동안은 키마다 표(`agent-chat-keys.ts`)대로: 에이전트 화면에 작용 · 나가서 목적지로 · 삼킴. 덮인 레포 화면을 조용히 바꾸는 키 0.
+  const agentChatHandlers: ShortcutHandlers = { ...handlers }
+  for (const action of ACTIONS) {
+    switch (AGENT_CHAT_KEYS[action.id]) {
+      // 「작업」(⌘I)은 목적지 쪽 `openTasks` 가 스스로 나간다 — 래퍼를 겹치지 않는다(R1-claude-7 M4d · R2-claude-4).
+      case 'agent':
+        break
+      case 'swallow':
+        agentChatHandlers[action.id] = () => undefined
+        break
+    }
+  }
+  // 터미널 찾기는 키를 받은 그 터미널(에이전트 pane)만 — 레포 선택 pane 으로 떨어지지 않는다(덮인 pane 에 찾기 막대를 열지 않게).
+  agentChatHandlers['terminal.find'] = () => {
+    const focused = document.activeElement instanceof Element ? document.activeElement.closest('[data-agent-chat-page] [data-term-pane]')?.getAttribute('data-term-pane') ?? null : null
+    const paneId = focused ?? agentChatPaneId
+    if (paneId !== null) requestTerminalFind(paneId)
+  }
+  // 레포 화면의 키는 키 자체로 순번을 올리지 않는다 — 선택을 바꾸는 키(탭 순환·N번째 탭·영역/pane 포커스·새 탭 …)는 그 처리 길(pane 고르기·탭 바꾸기)이 센다(R3-claude-2).
+  const activeHandlers: ShortcutHandlers = personalAgent.open ? agentChatHandlers : { ...handlers }
   if (tasksOpen) for (const action of ACTIONS) if (!TASKS_PAGE_SHORTCUTS.includes(action.id)) activeHandlers[action.id] = () => undefined
   const keymap = useKeybindings(activeHandlers, modalBlocked || paletteOpen || quickOpenOpen || tasksModalOpen, () => {
     if (mruRef.current === null) return false
@@ -2667,7 +2786,10 @@ export function App(): React.JSX.Element {
             activateTab({ groupId: group.groupId, tab })
             void splitPaneAt({ paneId: pickPane(tab)?.paneId ?? null, direction })
           }}
-          onMoveToGroup={({ tabId, direction }) => layout.splitGroup({ groupId: group.groupId, tabId, ...moveDirectionToSplit(direction) })}
+          onMoveToGroup={({ tabId, direction }) => {
+            markRepoChoice()
+            layout.splitGroup({ groupId: group.groupId, tabId, ...moveDirectionToSplit(direction) })
+          }}
           pinnedTabs={pinnedTabs}
           tabColorOf={(tabId) => {
             const tab = tabById(tabId)
@@ -2690,9 +2812,10 @@ export function App(): React.JSX.Element {
               const kind = other.activeTabId === null ? null : tabKindOf(other.activeTabId)
               return { groupId: other.groupId, label: kind?.kind === 'file' ? fileTabLabel(kind.rel) : kind?.kind === 'diff' ? (kind.target === null ? '(diff)' : diffTitle(kind.target)) : (tabById(other.activeTabId)?.label ?? '비어 있음') }
             })}
-          onMoveToOtherGroup={({ tabId, targetGroupId }) =>
+          onMoveToOtherGroup={({ tabId, targetGroupId }) => {
+            markRepoChoice()
             layout.mergeTabIntoGroup({ tabId, fromGroupId: group.groupId, toGroupId: targetGroupId })
-          }
+          }}
         />
         {isActiveGroup && groupNotice !== null ? (
           <InlineNotice
@@ -2711,7 +2834,7 @@ export function App(): React.JSX.Element {
             target={activeFile.target}
             stamp={scm.stampOf(activeWorktreeRow.path)}
             // fix r1 R1-01 — 영역에 보이는 diff 탭은 그 루트 감시를 잡는다(작업 페이지·설정이 덮으면 안 보임 → 해제).
-            watch={!tasksOpen && settingsView === null}
+            watch={!tasksOpen && !personalAgent.open && settingsView === null}
             onOpenFile={(rel) => openFileFromExplorer({ rel, preview: false })}
             groupId={group.groupId}
             // LIFE-824 C8 — diff 본문을 눌러도 그 영역이 활성(base 누락).
@@ -2795,10 +2918,10 @@ export function App(): React.JSX.Element {
                   <TerminalPane
                     paneId={groupPane.paneId}
                     diagnostics={state.diagnostics}
-                    focusable={isActiveGroup && !paletteOpen && !quickOpenOpen && !modalBlocked && !tasksModalOpen && !tasksOpen}
-                    focusToken={isActiveGroup && !paletteOpen && !quickOpenOpen && !modalBlocked && !tasksModalOpen && !tasksOpen ? focusToken : 0}
-                    /* 비활성 영역은 herdr 세션 포커스를 가져가지 않는다 (S2-b — PaneLayout 과 같은 규칙). */
-                    announceFocus={isActiveGroup}
+                    focusable={isActiveGroup && !paletteOpen && !quickOpenOpen && !modalBlocked && !tasksModalOpen && !tasksOpen && !personalAgent.open}
+                    focusToken={isActiveGroup && !paletteOpen && !quickOpenOpen && !modalBlocked && !tasksModalOpen && !tasksOpen && !personalAgent.open ? focusToken : 0}
+                    /* 비활성 영역은 herdr 세션 포커스를 가져가지 않는다 (S2-b — PaneLayout 과 같은 규칙). CORR-47 — 개인 에이전트 화면이 덮는 동안도(그 pane 이 본 것). */
+                    announceFocus={isActiveGroup && !personalAgent.open}
                   />
                 </div>
               </div>
@@ -2808,7 +2931,7 @@ export function App(): React.JSX.Element {
                 cell={cell}
                 zoomedPaneId={groupState.zoomedPaneId}
                 selectedPaneId={groupSelectedPaneId}
-                focusable={isActiveGroup && !paletteOpen && !quickOpenOpen && !modalBlocked && !tasksModalOpen && !tasksOpen}
+                focusable={isActiveGroup && !paletteOpen && !quickOpenOpen && !modalBlocked && !tasksModalOpen && !tasksOpen && !personalAgent.open}
                 focusToken={focusToken}
                 diagnostics={state.diagnostics}
                 onSelect={(paneId) => activateGroup({ groupId: group.groupId, paneId })}
@@ -2932,18 +3055,19 @@ export function App(): React.JSX.Element {
       paletteEntries.push({ id: `${id}:${variant}`, title: `${action.title} · ${action.variants[variant]}`, detail: id,
         shortcut: bindingsFor(id, keymap.overrides).flatMap((binding, index) => (binding !== null && action.bindingVariants[index] === variant ? [formatBinding(binding)] : [])).join(' / '),
         // LIFE-834 — 받아쓰기는 누른 순간 포커스된 터미널 pane 이 대상이라 팔레트(입력칸 포커스)에서는 시작할 수 없다.
-        disabled: id === 'dictation.toggle' ? '터미널 pane 에서 단축키로 쓴다' : id === 'sidebar.toggle' || id === 'settings.open' || id === 'quickOpen.open' || id === 'explorer.filter' ? undefined : !connected ? '연결된 세션이 없습니다' : GROUP_LAYOUT_ACTIONS.has(id) ? (layout.groups.length < 2 ? ONE_GROUP : undefined) : GROUP_FOCUS_ACTIONS.has(id) ? undefined : !palettePaneAlive ? '선택된 pane이 없습니다' : activeTabIdForReveal !== null && isFileTabId(activeTabIdForReveal) && TERMINAL_PANE_ACTIONS.has(id) ? '파일·diff 탭에서는 쓸 수 없습니다' : id === 'group.split' && (layout.groups.find(group => group.groupId === layout.activeGroupId)?.tabOrder.length ?? 0) < 2 ? ONE_TAB_IN_GROUP : undefined,
+        disabled: personalAgent.open && AGENT_CHAT_KEYS[id] === 'swallow' ? AGENT_CHAT_PALETTE_DISABLED : id === 'dictation.toggle' ? '터미널 pane 에서 단축키로 쓴다' : id === 'sidebar.toggle' || id === 'settings.open' || id === 'quickOpen.open' || id === 'explorer.filter' ? undefined : !connected ? '연결된 세션이 없습니다' : GROUP_LAYOUT_ACTIONS.has(id) ? (layout.groups.length < 2 ? ONE_GROUP : undefined) : GROUP_FOCUS_ACTIONS.has(id) ? undefined : !palettePaneAlive ? '선택된 pane이 없습니다' : activeTabIdForReveal !== null && isFileTabId(activeTabIdForReveal) && TERMINAL_PANE_ACTIONS.has(id) ? '파일·diff 탭에서는 쓸 수 없습니다' : id === 'group.split' && (layout.groups.find(group => group.groupId === layout.activeGroupId)?.tabOrder.length ?? 0) < 2 ? ONE_TAB_IN_GROUP : undefined,
         run: () => {
           if (id === 'mru.open') {
             const other = orderMru({ history: mruHistoryRef.current, livePaneIds: mruLiveIds() }).filter(id => id !== (activeEditorKey ?? lifecycle.selectedPane))
             const paneId = variant === 1 ? other.at(-1) : other[0]
             if (paneId) goToMruEntry(paneId)
-          } else handlers[id](variant)
+          } else (personalAgent.open ? agentChatHandlers : handlers)[id](variant)
           setFocusToken(value => value + 1)
         },
       })
     }
   }
+  const actionEntryCount = paletteEntries.length
   paletteEntries.push({ id: 'sessions.show', title: '세션 히스토리', detail: '지난 에이전트 세션 목록·검색·재개', keywords: 'session history resume 세션 기록 재개', run: () => rightPanel.show('sessions') })
   paletteEntries.push({ id: 'repo.add', title: '레포 등록', detail: '폴더 선택', keywords: 'add repository register', run: () => setModalOpen(true) })
   // 설정 섹션 — 내비와 같은 레지스트리(K1ⓒ). 옛 「단축키 설정」 항목은 「설정 › 단축키」 로 간다.
@@ -2973,6 +3097,20 @@ export function App(): React.JSX.Element {
     } })
   }
 
+  // CORR-47 C6 — 에이전트 화면에서 팔레트의 이동·생성 항목은 에이전트 화면을 나가 그 목적지로 간다. 오른쪽 패널 항목은 흐린다(영속 선호 — C5).
+  // 설정 섹션·레포 등록은 덮인 화면을 바꾸지 않으므로 그대로 돈다. 새 worktree 는 모달이 만들기 성공 때 나간다(사이드바 길과 같다 — R3-claude-4).
+  if (personalAgent.open)
+    for (const entry of paletteEntries.slice(actionEntryCount)) {
+      if (entry.id === 'sessions.show') entry.disabled = AGENT_CHAT_PALETTE_DISABLED
+      else if (!entry.id.startsWith('settings.section:') && !entry.id.startsWith('worktree.create:') && entry.id !== 'repo.add') {
+        const run = entry.run
+        entry.run = () => {
+          leaveAgent()
+          run()
+        }
+      }
+    }
+
   // 사이드바 토글의 단축키 표시 — 비운 칸(null, fix2 R2-01)이면 툴팁에 단축키를 싣지 않는다.
   const sidebarToggleShortcut = ((binding) => (binding == null ? null : formatBinding(binding)))(bindingsFor('sidebar.toggle', keymap.overrides)[0])
   const rightPanelToggleShortcut = ((binding) => (binding == null ? null : formatBinding(binding)))(bindingsFor('rightPanel.toggle', keymap.overrides)[0])
@@ -2990,7 +3128,10 @@ export function App(): React.JSX.Element {
     <BindingLabels.Provider value={keymap.overrides}>
     <div className="app">
       <div className="app-stack">
-      <div className={`app-body${settingsView === null ? '' : ' is-covered'}`} inert={paletteOpen || quickOpenOpen || settingsView !== null}>
+      <div
+        className={`app-body${settingsView === null ? '' : ' is-covered'}`}
+        inert={paletteOpen || quickOpenOpen || settingsView !== null}
+      >
         {/* LIFE-527 D4·D5 — 사이드바 칸 = 머리(36px, 신호등·앱 이름·토글) + 사이드바. 접히면 머리만 왼쪽 위에 떠서 첫 탭 줄과 겹친다
             (Orca `AppWorkspaceShell.tsx` — 폭 0 칸 안의 absolute 머리). 머리는 DOM 에서 main-area 보다 앞이다 — drag 히트테스트 순서가 Orca 와 같다. */}
         {sidebarCollapsed ? (
@@ -3060,6 +3201,18 @@ export function App(): React.JSX.Element {
           cards={{ ...cardActions.sidebarCards, unread, deleteShortcut: ((binding) => (binding == null ? null : formatBinding(binding)))(bindingsFor('workspace.delete', keymap.overrides)[0]) }}
           onOpenShortcuts={() => openSettings('shortcuts')}
           onOpenSettings={() => openSettings()}
+          agentSection={
+            <PersonalAgentSection
+              agent={agentRow}
+              retained={agentRetainedRows({ agent: agentRow, retained: state.retainedAgents })}
+              activeTabId={personalAgent.open ? personalAgent.tabId : null}
+              opening={personalAgent.opening}
+              onEnter={enterAgentChat}
+              onNewChat={personalAgent.newChat}
+              onDismissRetained={(paneId) => void window.corral.dismissRetained({ paneId })}
+            />
+          }
+          leaveAgentChat={() => leaveAgent()}
           groupGlyphOf={(worktreePath) => {
             // R17-2 공백 2 — 영속 스키마(R3-h)가 영역 수를 그대로 주므로 **넣는다**(비용 0).
             if (layout.groupCountOf(worktreePath) < 2) return null
@@ -3078,7 +3231,7 @@ export function App(): React.JSX.Element {
         </>}
         <div className="main-area" data-main-area>
           {/* LIFE-601 — 작업 페이지가 열리면 메인 영역 내용만 덮는다(visibility:hidden + inert, 상자는 그대로 — display:contents 래퍼라 배치도 그대로). */}
-          <div className={`main-area-content${tasksOpen ? ' is-covered' : ''}`} data-main-area-content="" inert={tasksOpen}>
+          <div className={`main-area-content${tasksOpen || personalAgent.open ? ' is-covered' : ''}`} data-main-area-content="" inert={tasksOpen || personalAgent.open}>
           {/* LIFE-527 D6 — 4px 드래그 띠 + 32px 영역 탭 줄 = 36px 기준선(Orca `TabGroupSplitLayout.tsx:316`). workspace-tools 줄(명령·단축키·
               사이드바 펼치기)과 앱 수준 알림 줄은 없앴다 — 팔레트는 사이드바 Search 줄·⌘K, 단축키는 하단 ? 메뉴, 펼치기는 떠 있는 머리(D7·D8·D5). */}
           <div className="top-drag-strip" data-top-drag-strip="" />
@@ -3103,8 +3256,8 @@ export function App(): React.JSX.Element {
           {/* LIFE-485 r1 R1-01 — 재연결 중은 격자를 걷지 않고 배너만 겹친다. */}
           <BackendBanner status={state.backend} />
 
-          {/* ③ MRU — scrim 이 없어 아래 터미널이 계속 보인다 (핸드오프 O). 행 클릭도 확정이다. */}
-          {mru === null ? null : (
+          {/* ③ MRU — scrim 이 없어 아래 터미널이 계속 보인다 (핸드오프 O). 행 클릭도 확정이다. 에이전트 화면이면 덮개 밖(아래)에 그린다. */}
+          {mru === null || personalAgent.open ? null : (
             <MruSwitcher
               rows={mruRows}
               selectedIndex={mruSelectedIndex}
@@ -3116,6 +3269,30 @@ export function App(): React.JSX.Element {
             />
           )}
           </div>
+          {personalAgent.open ? (
+            <AgentChatView
+              chat={agentChat}
+              title={agentChat === null ? null : (chatRows(agentRow?.workspace ?? null).find((row) => row.tabId === agentChat.tabId)?.title ?? null)}
+              groupState={state.terminalGroups.find((group) => group.groupId === AGENT_GROUP_ID) ?? null}
+              cell={cell}
+              boxRef={termSync.boxRef(AGENT_GROUP_ID)}
+              diagnostics={state.diagnostics}
+              focusable={!paletteOpen && !quickOpenOpen && !modalBlocked && !tasksModalOpen}
+              focusToken={focusToken}
+              onResize={(input) => void resizePaneAt(input)}
+            />
+          ) : null}
+          {personalAgent.open && mru !== null ? (
+            <MruSwitcher
+              rows={mruRows}
+              selectedIndex={mruSelectedIndex}
+              moreCount={Math.max(0, mru.order.length - MRU_LIMIT)}
+              onPick={(paneId) => {
+                setMru(null)
+                goToMruEntry(paneId)
+              }}
+            />
+          ) : null}
           <TasksPage
             open={tasksOpen}
             repos={state.repos}
@@ -3137,14 +3314,15 @@ export function App(): React.JSX.Element {
               revealPane(paneId)
             }}
             focus={tasksFocus}
-            detailPanel={{ slot: detailSlot, shown: rightPanel.open && rightPanel.view === 'detail', show: () => rightPanel.show('detail'), hide: rightPanel.hide, openPage: openTasks }}
+            detailPanel={{ slot: detailSlot, shown: panelShown && rightPanel.view === 'detail', show: () => rightPanel.show('detail'), hide: rightPanel.hide, openPage: openTasks }}
             onModalChange={setTasksModalOpen}
             onItemWritten={(connectionId) => { if (!tasksOpen) setTitleReread((current) => new Map(current).set(connectionId, (current.get(connectionId) ?? 0) + 1)) }}
             headTail={rightPanel.ready && !rightPanel.open ? <RightPanelToggle label="오른쪽 패널 열기" shortcut={rightPanelToggleShortcut} onToggle={rightPanel.toggle} placement="tasks" /> : null}
           />
         </div>
         <RightPanel
-          open={rightPanel.open}
+          // CORR-47 C5 — 에이전트 화면 동안은 렌더에서만 닫는다. 영속 선호(`rightPanelOpen`)는 그대로라 나오면 들어가기 전 모양으로 돌아온다.
+          open={panelShown}
           view={rightPanel.view}
           shortcutOf={(view) => {
             const action = RIGHT_PANEL_VIEWS.find((entry) => entry.id === view)?.action ?? null
@@ -3277,7 +3455,12 @@ export function App(): React.JSX.Element {
       {lifecycle.worktreeModal === null ? null : (
         <CreateWorktreeModal
           repoRoot={lifecycle.worktreeModal.repoRoot}
-          create={lifecycle.createWorktree}
+          create={async (input) => {
+            const result = await lifecycle.createWorktree(input)
+            // R2-claude-1 — 새 worktree 가 열려 활성이 되면 레포 화면으로 가는 길이다(만들기 실패·취소면 머문다).
+            if (result.ok && result.workspaceId !== null) leaveAgent()
+            return result
+          }}
           onClose={lifecycle.closeWorktreeModal}
           onDone={(message) => {
             lifecycle.closeWorktreeModal()

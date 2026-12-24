@@ -51,6 +51,8 @@ export function useLifecycleActions(state: AppState | null): {
    */
   pendingRevealTab: string | null
   revealTabHandled: () => void
+  /** 사용자 활성 의도 순번(`intentSeq`) 읽기 — 활성을 바꾸는 사용자 동작(행·세션·pane 고르기, 탭 만들기, 열기·생성 요청)만 올린다. 자동 승격은 안 올린다(CORR-47 S3). */
+  intentMark: () => number
   createShell: () => void
   /** ⌘⌥T 의 에이전트 갈래(LIFE-515) — ⌘T 와 같은 대상 workspace 에 `launchAgent`(워치독 포함). 대상이 없으면 no-op. */
   createAgentTab: (input: { kind: Exclude<AgentKind, 'shell'>; label: string }) => void
@@ -494,6 +496,7 @@ export function useLifecycleActions(state: AppState | null): {
     [createRow, watchLaunch],
   )
   const revealTabHandled = useCallback((): void => setPendingRevealTab(null), [])
+  const intentMark = useCallback((): number => intentSeq.current, [])
 
   /**
    * ⌘T (mac) / Ctrl+T — 선택/최근 workspace 에 **빈 탭** (게이트 ① G2). 대상이 없으면 no-op.
@@ -654,6 +657,7 @@ export function useLifecycleActions(state: AppState | null): {
     reserveCreatedRow,
     pendingRevealTab,
     revealTabHandled,
+    intentMark,
     activeWorkspaceId,
     lifecycleNotice,
     dismissNotice,

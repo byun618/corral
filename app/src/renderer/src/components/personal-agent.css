@@ -11,6 +11,13 @@
 .personal-agent-notice { margin: 0 12px 4px 18px; font-size: var(--fs-agent-meta); line-height: 1.4; color: var(--st-error-hi); }
 .personal-agent-chats { display: flex; flex-direction: column; gap: 1px; padding: 0 8px 0 14px; }
 .personal-agent-chat { width: 100%; border: 0 solid; background: none; text-align: left; }
+/* CORR-50 C1 — 대화 행 닫기(✕)는 행 오른쪽 끝에 겹쳐 서고, 행에 올리거나 행·단추에 포커스가 있을 때만 보인다(레포 세션 행의 닫기와 같은 결). */
+.personal-agent-chat-item { position: relative; display: flex; min-width: 0; }
+.personal-agent-chat-item .personal-agent-chat { padding-right: 22px; }
+.personal-agent-chat-close { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); opacity: 0; }
+.personal-agent-chat-item:hover .personal-agent-chat-close,
+.personal-agent-chat-item:focus-within .personal-agent-chat-close { opacity: 1; }
+.personal-agent-chat-close:focus-visible { opacity: 1; outline: 1px solid var(--line-strong); outline-offset: -1px; }
 .personal-agent-chat:focus-visible { outline: 1px solid var(--line-strong); outline-offset: -1px; }
 .personal-agent-dot-gap { flex: 0 0 auto; width: 14px; height: 14px; }
 .personal-agent-empty { margin: 0; padding: 4px 4px 6px; font-size: var(--fs-agent-meta); line-height: 1.5; color: var(--fg-muted); }

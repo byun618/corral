@@ -42,6 +42,7 @@ function render(input: { agent: AgentHomeRow | null; retained?: RetainedAgentRow
         activeTabId={input.activeTabId ?? null}
         opening={input.opening ?? false}
         onEnter={(tabId) => calls.push(`enter:${tabId}`)}
+        onClose={(tabId) => calls.push(`close:${tabId}`)}
         onNewChat={() => calls.push('new')}
         onDismissRetained={(paneId) => calls.push(`dismiss:${paneId}`)}
       />,
@@ -114,5 +115,21 @@ describe('C9 끝난 대화 행', () => {
     expect(q('[data-agent-retained-row="p-gone"]')?.textContent).toContain('끝난 대화')
     press('[data-agent-retained-dismiss="p-gone"]')
     expect(calls).toEqual(['dismiss:p-gone'])
+  })
+})
+
+describe('CORR-50 C1①·C8 대화 닫기 단추', () => {
+  it('대화 행마다 닫기 단추 — 이름에 「대화 닫기」, 누르면 그 탭만 닫기(들어가기 0)', () => {
+    render({ agent: agentWith([tab('ta', 0, 'idle'), tab('tb', 1, 'done')]) })
+    expect(all('[data-agent-chat-close]').map((element) => element.getAttribute('aria-label'))).toEqual(['대화 닫기 — 대화 1', '대화 닫기 — 대화 2'])
+    press('[data-agent-chat-close="tb"]')
+    expect(calls).toEqual(['close:tb'])
+    press('[data-agent-chat-row="ta"]')
+    expect(calls).toEqual(['close:tb', 'enter:ta'])
+  })
+  it('닫기 단추는 행(들어가기) 단추 안에 있지 않다 — 형제', () => {
+    render({ agent: agentWith([tab('ta', 0, 'idle')]) })
+    expect(q('[data-agent-chat-row="ta"] [data-agent-chat-close]')).toBeNull()
+    expect(q('[data-agent-chat-item="ta"] > [data-agent-chat-close="ta"]')).not.toBeNull()
   })
 })

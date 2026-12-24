@@ -70,6 +70,12 @@ class FakeClient extends EventEmitter {
     this.inputs.push({ paneId, count: events.length })
   }
 
+  readonly shellFocus: boolean[] = []
+
+  reportShellFocus(focused: boolean): void {
+    this.shellFocus.push(focused)
+  }
+
   close(): void {}
 
   emitSurface(surface: EndpointSurface): void {
@@ -387,5 +393,16 @@ describe('일반 endpoint 명령의 시간 초과는 세션을 닫는다 (기존
       vi.useRealTimers()
     }
     await expect(session.focusTab({ tabId: 't2', paneId: 'p3' })).rejects.toThrow('group session is closed')
+  })
+})
+
+describe('CORR-50 C4 — 바깥 창 포커스 보고', () => {
+  it('붙은 연결은 reportWindowFocus 를 그대로 클라이언트에 넘기고, 닫힌 뒤에는 보내지 않는다', async () => {
+    const { client, session } = await attachedSession({ panes: [{ paneId: 'p1', x: 0, width: 20, text: 'a' }] })
+    session.reportWindowFocus(false)
+    session.reportWindowFocus(true)
+    session.close()
+    session.reportWindowFocus(false)
+    expect(client.shellFocus).toEqual([false, true])
   })
 })

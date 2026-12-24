@@ -49,6 +49,8 @@ class FakeClient extends EventEmitter {
   sendPaneInput(paneId: string, events: unknown[]): void {
     this.inputs.push({ paneId, count: events.length })
   }
+  reportShellFocus(): void {}
+
   close(): void {}
 }
 

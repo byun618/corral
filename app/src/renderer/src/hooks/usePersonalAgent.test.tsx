@@ -31,7 +31,7 @@ let view: PersonalAgentView
 let answer: (result: OpenAgentChatResult) => void
 
 function Harness({ agentHomes }: { agentHomes: AgentHomeRow[] }): null {
-  view = usePersonalAgent({ agentHomes, notify: () => undefined, onShow: () => undefined, intentMark: () => 0 })
+  view = usePersonalAgent({ agentHomes, notify: () => undefined, onShow: () => undefined, intentMark: () => 0, closeTab: () => undefined })
   return null
 }
 

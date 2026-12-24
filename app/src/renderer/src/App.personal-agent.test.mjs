@@ -85,7 +85,7 @@ function recorder() {
   return { calls, of }
 }
 
-async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = false, retainedAgents = [], workLink = null, p3 = {}, groupLayouts = null, rightPanelView = 'scm', splitOk = false } = {}) {
+async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = false, retainedAgents = [], workLink = null, p3 = {}, groupLayouts = null, rightPanelView = 'scm', splitOk = false, closeTabsReply = null } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'c47-app-'))
   const store = new KeybindingStore(folder)
   store.load()
@@ -132,7 +132,8 @@ async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = 
     // `splitOk` — 분할 성공(새 pane p9, R4-claude-1). 기본은 거절.
     splitPane: async (input) => { rec.calls.push(['splitPane', input]); return splitOk ? { ok: true, paneId: 'p9', tabId: 't1', error: null } : { ok: false, error: 'fake split refused' } },
     // 탭 닫기 — 닫았다고 답한다(실제 제거는 시험이 push 로 한다, R4-claude-3).
-    closeTabs: async (input) => { rec.calls.push(['closeTabs', input]); return { outcome: 'closed', closed: input.tabIds } },
+    // CORR-50 — `closeTabsReply(input)` 가 있으면 그 답(확인 필요·거절·예외)을 쓴다.
+    closeTabs: async (input) => { rec.calls.push(['closeTabs', input]); return closeTabsReply === null ? { outcome: 'closed', closed: input.tabIds } : closeTabsReply(input) },
     openAgentChat: () => {
       rec.calls.push(['openAgentChat', null])
       return new Promise((resolve, reject) => openQueue.push({ resolve, reject }))
@@ -464,14 +465,14 @@ describe('C6 나가는 길·단축키', () => {
     await app.key({ key: 'PageDown', ctrlKey: true })
     expect(app.repoShape()).not.toEqual(shape)
   })
-  it('단축키 표 대표 행 — ⌘T·⌘W·⌘D·⌘⌥D·⌃PageDown(탭 순환)·⌃2 는 삼킴(레포 무변화), ⌘I 는 나가서 「작업」, ⌘K 는 에이전트 화면 위 팔레트', async () => {
+  // CORR-50 C1② — ⌘W 는 삼킴에서 「보는 대화 닫기」 로 바뀌었다(아래 「CORR-50」 시험) — 이 행에서 뺀다.
+  it('단축키 표 대표 행 — ⌘T·⌘D·⌘⌥D·⌃PageDown(탭 순환)·⌃2 는 삼킴(레포 무변화), ⌘I 는 나가서 「작업」, ⌘K 는 에이전트 화면 위 팔레트', async () => {
     const app = await mount()
     await app.settle()
     const shape = app.repoShape()
     await app.click('[data-agent-chat-row="ta"]')
     const before = app.rec.calls.length
     await app.key({ key: 't', metaKey: true })
-    await app.key({ key: 'w', metaKey: true })
     await app.key({ key: 'd', metaKey: true })
     await app.key({ key: 'd', metaKey: true, altKey: true })
     await app.key({ key: 'PageDown', ctrlKey: true })
@@ -1233,5 +1234,271 @@ describe('수정 r4 — 리뷰 r4 채택(목적지 표 22·23·15·24)', () => {
     expect(app.repoShape().selected).toBe('p1')
     await respond(app)
     expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+})
+
+// CORR-50 — 대화 닫기(C1·S-C1~S-C5)·카드 강조(C2)·요청 없는 상태 오감(S-N2)·레포 쪽 그대로(C9).
+describe('CORR-50', () => {
+  const THREE = () => [agentHome([agentTab('ta', 1, [agentPane('pa1', 'ta', 'working')]), agentTab('tb', 2, [agentPane('pb1', 'tb', 'done')]), agentTab('tc', 3, [agentPane('pc1', 'tc', 'idle')])])]
+  const without = (app, tabId) => app.state.agentHomes.map((row) => ({ ...row, workspace: { ...row.workspace, tabs: row.workspace.tabs.filter((entry) => entry.tabId !== tabId) } }))
+  const closes = (app) => app.rec.of('closeTabs').map((input) => input.tabIds)
+  const cardMarks = (app) => app.all('[data-repo-list] [data-worktree-card-active]').length + app.all('[data-repo-list] .worktree-block.is-selected').length
+
+  it('C1① 대화 행마다 「대화 닫기」 단추 — 누르면 그 탭 id 로 닫기 요청 1회, 들어가기(enter)는 안 부른다', async () => {
+    const app = await mount()
+    await app.settle()
+    const close = app.q('[data-agent-chat-close="tb"]')
+    expect(close?.getAttribute('aria-label')).toContain('대화 닫기')
+    expect(app.all('[data-agent-chat-close]').map((element) => element.getAttribute('data-agent-chat-close'))).toEqual(['ta', 'tb'])
+    const selectsBefore = app.selects().length
+    await app.click('[data-agent-chat-close="tb"]')
+    expect(closes(app)).toEqual([['tb']])
+    expect(app.rec.of('closeTabs')[0]).toMatchObject({ confirmed: false })
+    expect(app.view().agent).toBe(false)
+    expect(app.selects().slice(selectsBefore)).toEqual([])
+  })
+
+  it('C1② 에이전트 화면의 ⌘W 는 보는 대화를 닫는다 · S-C1 그 탭이 사라지면 목록의 다음 대화로', async () => {
+    const app = await mount({ agentHomes: THREE() })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    expect(closes(app)).toEqual([['ta']])
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view()).toMatchObject({ agent: true, covered: true, chatPane: 'pb1' })
+    expect(agentGroup(app.lastSync())).toMatchObject({ tabId: 'tb', activePaneId: 'pb1', active: true })
+  })
+
+  it('S-C1 마지막 줄 대화를 닫으면 앞 대화로', async () => {
+    const app = await mount({ agentHomes: THREE() })
+    await app.click('[data-agent-chat-row="tc"]')
+    await app.click('[data-agent-chat-close="tc"]')
+    await app.push({ agentHomes: without(app, 'tc') })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
+  })
+
+  it('S-C1 닫기 요청 뒤 사라지기 전에 다른 대화를 고르면 그 대화가 그대로(이웃으로 옮기지 않는다)', async () => {
+    const app = await mount({ agentHomes: THREE() })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    await app.click('[data-agent-chat-row="tc"]')
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+
+  it('S-C1 닫기 요청 뒤 사라지기 전에 나가면(레포 카드) 나간 그대로', async () => {
+    const app = await mount({ agentHomes: THREE() })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    await app.click('[data-worktree="/r-b"] [data-worktree-card-surface]')
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view().agent).toBe(false)
+  })
+
+  it('C1② 보는 대화가 없으면(빈 안내) ⌘W 는 아무 요청도 안 낸다 · 덮인 레포 탭도 안 닫는다', async () => {
+    const app = await mount()
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.push({ agentHomes: without(app, 'ta') })
+    // 다른 길(S7)로 사라졌다 — 이웃으로 옮기지 않고 빈 안내.
+    expect(app.view()).toMatchObject({ agent: true, empty: true })
+    await app.key({ key: 'w', metaKey: true })
+    expect(closes(app)).toEqual([])
+  })
+
+  it('S-C2 보지 않는 대화를 닫으면 화면·보는 대화·레포 선택 무변화 — 그 행만 사라진다', async () => {
+    const app = await mount({ agentHomes: THREE() })
+    await app.click('[data-agent-chat-row="ta"]')
+    const shape = app.repoShape()
+    const selects = app.selects().length
+    await app.click('[data-agent-chat-close="tb"]')
+    await app.push({ agentHomes: without(app, 'tb') })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+    expect(app.all('[data-agent-chat-row]').map((row) => row.getAttribute('data-agent-chat-row'))).toEqual(['ta', 'tc'])
+    expect(app.repoShape()).toEqual(shape)
+    expect(app.selects().slice(selects)).toEqual([])
+  })
+
+  it('S-C2 레포 화면에서 대화를 닫아도 레포 화면 그대로', async () => {
+    const app = await mount()
+    await app.settle()
+    const shape = app.repoShape()
+    await app.click('[data-agent-chat-close="ta"]')
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view().agent).toBe(false)
+    expect(app.repoShape()).toEqual(shape)
+  })
+
+  it('S-C3 마지막 대화를 닫으면 에이전트 화면에 머물고 빈 상태 — 레포 화면으로 튀지 않는다', async () => {
+    const app = await mount({ agentHomes: [agentHome([agentTab('ta', 1, [agentPane('pa1', 'ta', 'idle')])])] })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view()).toMatchObject({ agent: true, covered: true, empty: true })
+    expect(app.q('[data-personal-agent-empty]')).not.toBeNull()
+  })
+
+  it('C1③·S-C4 확인 규칙은 레포 탭 닫기와 같다 — 같은 답(실행 중)에 둘 다 확인을 묻고, 취소면 요청 1회·화면 무변화', async () => {
+    const running = (input) => ({ outcome: 'needs-confirm', closed: [], running: input.tabIds.map((tabId) => ({ tabId, paneId: `p-${tabId}`, foreground: ['claude'] })) })
+    const app = await mount({ closeTabsReply: (input) => (input.confirmed ? { outcome: 'closed', closed: input.tabIds } : running(input)) })
+    await app.settle()
+    // 레포 화면 ⌘W(선택 탭 t1) — 확인이 뜬다.
+    await app.key({ key: 'w', metaKey: true })
+    expect(app.q('[data-confirm-close-modal]')).not.toBeNull()
+    await app.click('[data-close-confirm-cancel]')
+    expect(app.q('[data-confirm-close-modal]')).toBeNull()
+    // 에이전트 화면 ⌘W(보는 대화 ta) — 같은 답이면 같은 확인.
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    expect(app.q('[data-confirm-close-modal]')).not.toBeNull()
+    await app.click('[data-close-confirm-cancel]')
+    expect(closes(app)).toEqual([['t1'], ['ta']])
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+    expect(app.all('[data-agent-chat-row]').map((row) => row.getAttribute('data-agent-chat-row'))).toEqual(['ta', 'tb'])
+  })
+
+  it('S-C4 닫기 거절·예외 — 처리되지 않은 rejection 0, 화면·보는 대화·행 무변화, 안내', async () => {
+    const unhandled = []
+    const onUnhandled = (reason) => unhandled.push(reason)
+    process.on('unhandledRejection', onUnhandled)
+    cleanups.push(() => process.off('unhandledRejection', onUnhandled))
+    let reply = 'rejected'
+    const app = await mount({ closeTabsReply: async (input) => {
+      if (reply === 'throw') throw new Error('fake ipc closed')
+      return { outcome: 'rejected', closed: [], rejection: { code: 'fake', message: 'fake refused' } }
+    } })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    expect(app.q('[data-lifecycle-notice]')?.textContent).toContain('fake refused')
+    reply = 'throw'
+    await app.click('[data-agent-chat-close="ta"]')
+    await app.settle()
+    expect(closes(app)).toEqual([['ta'], ['ta']])
+    expect(unhandled).toEqual([])
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+    expect(app.all('[data-agent-chat-row]').map((row) => row.getAttribute('data-agent-chat-row'))).toEqual(['ta', 'tb'])
+    expect(app.q('[data-lifecycle-notice]')).not.toBeNull()
+  })
+
+  it('S-C5 「새 대화」 응답 대기 중 보던 대화를 닫아도 — 이웃으로 갔다가 응답이 오면 새 대화로(닫기는 다른 목적지가 아니다)', async () => {
+    const app = await mount({ agentHomes: THREE() })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.click('[data-agent-new-chat]')
+    await app.key({ key: 'w', metaKey: true })
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
+    await app.answer({ kind: 'opened', agentId: 'default', workspaceId: 'wa', tabId: 'tn', paneId: 'pn1', createdWorkspace: false })
+    await app.push({ agentHomes: app.state.agentHomes.map((row) => ({ ...row, workspace: { ...row.workspace, tabs: [...row.workspace.tabs, agentTab('tn', 4, [agentPane('pn1', 'tn', 'working')])] } })) })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pn1' })
+  })
+
+  it('S-C5 「새 대화」 응답 대기 중 보지 않는 대화를 닫아도 응답이 오면 새 대화로', async () => {
+    const app = await mount({ agentHomes: THREE() })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.click('[data-agent-new-chat]')
+    await app.click('[data-agent-chat-close="tc"]')
+    await app.push({ agentHomes: without(app, 'tc') })
+    await app.answer({ kind: 'opened', agentId: 'default', workspaceId: 'wa', tabId: 'tn', paneId: 'pn1', createdWorkspace: false })
+    await app.push({ agentHomes: app.state.agentHomes.map((row) => ({ ...row, workspace: { ...row.workspace, tabs: [...row.workspace.tabs, agentTab('tn', 4, [agentPane('pn1', 'tn', 'working')])] } })) })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pn1' })
+  })
+
+  it('S-N2 요청 없이 재배치·다른 workspace 탭 생성이 와도 보는 대화·에이전트 화면 열림 무변화 · 행은 새 순서', async () => {
+    const app = await mount({ agentHomes: THREE() })
+    await app.click('[data-agent-chat-row="tb"]')
+    const reordered = app.state.agentHomes.map((row) => ({ ...row, workspace: { ...row.workspace, tabs: [agentTab('tc', 1, [agentPane('pc1', 'tc', 'idle')]), agentTab('ta', 2, [agentPane('pa1', 'ta', 'working')]), agentTab('tb', 3, [agentPane('pb1', 'tb', 'done')])] } }))
+    const repos = app.state.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => row.workspace?.workspaceId === 'w2' ? { ...row, workspace: { ...row.workspace, tabs: [...row.workspace.tabs, tab('t9', 'w2', 2, [pane('p9', 't9', 'w2')])] } } : row) }))
+    await app.push({ agentHomes: reordered, repos })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
+    expect(app.all('[data-agent-chat-row]').map((row) => row.getAttribute('data-agent-chat-row'))).toEqual(['tc', 'ta', 'tb'])
+    expect(app.q('[data-agent-chat-row="tb"]')?.getAttribute('aria-current')).toBe('true')
+  })
+
+  it('C2 에이전트 화면 동안 레포 카드 강조·선택 세션 행 0 — 레포 활성 값은 그대로, 나오면 돌아온다', async () => {
+    const app = await mount()
+    await app.push({ repos: app.state.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => row.workspace?.workspaceId === 'w1' ? { ...row, workspace: { ...row.workspace, tabs: [tab('t1', 'w1', 1, [pane('p1', 't1', 'w1', { agent: 'claude' })]), ...row.workspace.tabs.slice(1)] } } : row) })) })
+    expect(cardMarks(app)).toBeGreaterThan(0)
+    expect(app.q('[data-worktree="/r"] [data-worktree-card-active]')).not.toBeNull()
+    expect(app.all('[data-repo-list] [data-focused-agent-pane]').length).toBe(1)
+    const shape = app.repoShape()
+    const repoGroups = app.lastSync().filter((group) => group.groupId !== 'personal-agent').map((group) => group.tabId)
+    await app.click('[data-agent-chat-row="ta"]')
+    expect(cardMarks(app)).toBe(0)
+    expect(app.all('[data-repo-list] [data-focused-agent-pane]').length).toBe(0)
+    expect(app.repoShape()).toEqual(shape)
+    expect(app.lastSync().filter((group) => group.groupId !== 'personal-agent').map((group) => group.tabId)).toEqual(repoGroups)
+    expect(app.rec.of('activateWorkspace')).toEqual([])
+    // 나가는 길(「작업」 열기) — 강조가 돌아오고(「작업」 페이지 동안 강조 유지는 base 그대로), 닫아도 그대로.
+    await app.click('[data-tasks-open]')
+    expect(app.view()).toMatchObject({ agent: false, tasks: true })
+    expect(cardMarks(app)).toBeGreaterThan(0)
+    expect(app.all('[data-repo-list] [data-focused-agent-pane]').length).toBe(1)
+  })
+
+  it('C9① 레포 화면의 ⌘W 는 레포 탭을 닫는다 — 대화를 닫지 않는다', async () => {
+    const app = await mount()
+    await app.settle()
+    await app.key({ key: 'w', metaKey: true })
+    expect(closes(app)).toEqual([['t1']])
+  })
+})
+
+// CORR-50 C6ⓐ 재현 시도 — 「클릭 없이 가운데 대화가 바뀜」. 보는 대화를 바꾸는 길(view-writers.md)은 행 클릭(enter)·「새 대화」 응답 적용뿐이다.
+// 각 장면에서 보는 대화의 흐름을 단계마다 적어 단언한다 — 요청·클릭 밖에서 바뀌면 재현이다.
+describe('CORR-50 C6 재현 시도', () => {
+  const sleep = (ms) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)) })
+  const addTab = (app, tabId, paneId, order) => app.state.agentHomes.map((row) => ({ ...row, workspace: { ...row.workspace, tabs: [...row.workspace.tabs, { ...agentTab(tabId, order + 1, [agentPane(paneId, tabId, 'working')]), order }] } }))
+  const reorder = (app, ids) => app.state.agentHomes.map((row) => ({ ...row, workspace: { ...row.workspace, tabs: ids.map((id, index) => ({ ...row.workspace.tabs.find((entry) => entry.tabId === id), order: index })) } }))
+
+  it('C6 장면1 — 200ms 간격 「새 대화」 3회(새 탭이 처음엔 앞 자리로 왔다가 재동기로 끝으로 — base main 모양): 보는 대화는 응답 순서대로만 바뀐다', async () => {
+    const app = await mount()
+    const trail = []
+    for (const [index, id] of ['n1', 'n2', 'n3'].entries()) {
+      await app.click('[data-agent-new-chat]')
+      await app.answer({ kind: 'opened', agentId: 'default', workspaceId: 'wa', tabId: `t${id}`, paneId: `p${id}`, createdWorkspace: false })
+      await app.push({ agentHomes: addTab(app, `t${id}`, `p${id}`, -1) })
+      trail.push(app.view().chatPane)
+      await app.push({ agentHomes: reorder(app, ['ta', 'tb', ...['n1', 'n2', 'n3'].slice(0, index + 1).map((value) => `t${value}`)]) })
+      trail.push(app.view().chatPane)
+      await sleep(200)
+      trail.push(app.view().chatPane)
+    }
+    expect(trail).toEqual(['pn1', 'pn1', 'pn1', 'pn2', 'pn2', 'pn2', 'pn3', 'pn3', 'pn3'])
+  })
+
+  it('C6 장면2 — 행 클릭 직후 재배치 push: 누른 대화가 그대로', async () => {
+    const app = await mount({ agentHomes: [agentHome([agentTab('ta', 1, [agentPane('pa1', 'ta')]), agentTab('tb', 2, [agentPane('pb1', 'tb')]), agentTab('tc', 3, [agentPane('pc1', 'tc')])])] })
+    await app.click('[data-agent-chat-row="tc"]')
+    await app.push({ agentHomes: reorder(app, ['tc', 'ta', 'tb']) })
+    expect(app.view().chatPane).toBe('pc1')
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.push({ agentHomes: reorder(app, ['tb', 'tc', 'ta']) })
+    await app.push({ agentHomes: reorder(app, ['ta', 'tb', 'tc']) })
+    expect(app.view().chatPane).toBe('pa1')
+  })
+
+  it('C6 장면3 — 「새 대화」 응답 대기 중 재동기·재배치 push 가 와도 보는 대화 무변화, 응답이 오면 새 대화로', async () => {
+    const app = await mount()
+    await app.click('[data-agent-chat-row="tb"]')
+    await app.click('[data-agent-new-chat]')
+    await app.push({ agentHomes: reorder(app, ['tb', 'ta']) })
+    await app.push({ agentHomes: reorder(app, ['ta', 'tb']) })
+    expect(app.view().chatPane).toBe('pb1')
+    await app.push({ agentHomes: addTab(app, 'tn', 'pn1', 2) })
+    expect(app.view().chatPane).toBe('pb1')
+    await app.answer({ kind: 'opened', agentId: 'default', workspaceId: 'wa', tabId: 'tn', paneId: 'pn1', createdWorkspace: false })
+    expect(app.view().chatPane).toBe('pn1')
+  })
+
+  it('C6 장면4 — 창 포커스 되찾음(window focus 이벤트) 뒤 재동기 push 가 연달아 와도 보는 대화 무변화', async () => {
+    const app = await mount({ agentHomes: [agentHome([agentTab('ta', 1, [agentPane('pa1', 'ta')]), agentTab('tb', 2, [agentPane('pb1', 'tb')]), agentTab('tc', 3, [agentPane('pc1', 'tc')])])] })
+    await app.click('[data-agent-chat-row="tc"]')
+    const trail = []
+    for (let round = 0; round < 3; round += 1) {
+      await act(async () => { window.dispatchEvent(new window.Event('blur')); window.dispatchEvent(new window.Event('focus')) })
+      await app.push({ agentHomes: reorder(app, ['ta', 'tb', 'tc']) })
+      await sleep(100)
+      trail.push(app.view().chatPane)
+    }
+    expect(trail).toEqual(['pc1', 'pc1', 'pc1'])
   })
 })

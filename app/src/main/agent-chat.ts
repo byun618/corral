@@ -2,10 +2,14 @@
 //
 // # 어느 workspace 가 에이전트의 것인가 (매칭 규칙 — 재기동 뒤 다시 붙기, A7)
 // 저장한 workspace id 를 쓰지 않는다 — herdr 는 닫힌 workspace id 를 다른 workspace 에 다시 준다(잘못 붙음).
-// 대신 **지금 store 의 pane 안정 cwd**(herdr `cwd` — 전경 프로세스 cwd 를 접지 않은 값, `PaneRow.stableCwd`)로 가린다:
-// 안정 cwd 가 집 폴더 안인 pane 이 **하나 이상**이고, 레포 카드에 바인딩된 workspace(골격의 `openWorkspaceId`)가 **아닌** workspace.
-// 그래서 ① 닫힌 workspace 는 store 에 없어 null ② 같은 id 라도 pane 들의 cwd 가 집 밖이면 안 붙고 ③ 집 밖 workspace(레포 카드 것 포함)도 안 붙는다.
-// 전경 명령·셸 탭이 집 밖으로 가도(전경 cwd) 풀리지 않는다(리뷰 r1 R1-C — 옛 규칙은 접힌 cwd 「전부 집 안」 이라 풀렸다).
+// 대신 **지금 store 의 pane 안정 cwd**(herdr `cwd` — 전경 프로세스 cwd 를 접지 않은 값, `PaneRow.stableCwd`)로 가린다. 증거는 둘이다:
+//   · 강한 증거 — pane 이 하나 이상이고 **모든** pane 의 안정 cwd 를 알며 전부 집 안. 레포 카드 바인딩보다 앞선다(바인딩이 낡아 herdr 가
+//     다시 쓴 id 를 가리킬 수 있다 — 리뷰 r2 R2-B ⓑ). 그런 workspace 는 레포 카드에 붙지 않는다(`joinTree` 의 `agentWorkspaceIds`).
+//   · 약한 증거 — 안정 cwd 가 집 안인 pane 이 하나 이상(전경 명령·집 밖 셸 탭이 섞여도 유지 — R1-C). 레포 카드에 바인딩된 workspace 는
+//     안 가져가고, **바인딩을 모르면**(골격이 지금 소켓의 것이 아니거나 아직 없다 — `cardlessGate` 와 같은 근거) 약한 증거로는 고르지 않고
+//     강한 증거도 하나뿐일 때만 고른다(R2-B ⓐ).
+// 그래서 ① 닫힌 workspace 는 store 에 없어 null ② 같은 id 라도 pane 들의 cwd 가 집 밖이면 안 붙고 ③ 집 밖 workspace·레포 카드 workspace 도 안 붙는다.
+// 잘못 붙느니 안 붙는다.
 // 프로세스 기억이 없으니 새 프로세스(앱 재기동)도 같은 답을 낸다. 둘 이상이 맞으면 store 순서의 첫째 하나만 에이전트 것이다 —
 // 나머지는 보통 workspace 처럼 카드 밖으로 남아 리소스 화면에서 닫을 수 있다.
 //
@@ -19,14 +23,36 @@ import { isInsideHome, type PrepareAgentHomeResult } from './agent-home.js'
 
 export const OPEN_AGENT_CHAT_CHANNEL = 'corral:openAgentChat'
 
-/** 에이전트 workspace — 위 매칭 규칙. 없으면 null. `boundWorkspaceIds` = 레포 카드에 바인딩된 workspace id(골격). */
-export function findAgentWorkspace(input: { workspaces: readonly WorkspaceRow[]; homes: readonly string[]; boundWorkspaceIds: ReadonlySet<string> }): WorkspaceRow | null {
-  for (const workspace of input.workspaces) {
-    if (input.boundWorkspaceIds.has(workspace.workspaceId)) continue
-    const panes = workspace.tabs.flatMap((tab) => tab.panes)
-    if (panes.some((pane) => typeof pane.stableCwd === 'string' && isInsideHome({ cwd: pane.stableCwd, homes: input.homes }))) return workspace
-  }
-  return null
+/** 레포 카드 바인딩 — 골격이 지금 소켓으로 만든 것일 때만 안다(`agent-view.ts bindingsOf`). */
+export type Bindings = { known: true; ids: ReadonlySet<string> } | { known: false }
+
+/** pane 안정 cwd 로 본 그 workspace 의 증거 — 위 매칭 규칙. */
+function evidenceOf(input: { workspace: WorkspaceRow; homes: readonly string[] }): 'strong' | 'weak' | 'none' {
+  const panes = input.workspace.tabs.flatMap((tab) => tab.panes)
+  const inside = (pane: (typeof panes)[number]): boolean => typeof pane.stableCwd === 'string' && isInsideHome({ cwd: pane.stableCwd, homes: input.homes })
+  if (panes.length > 0 && panes.every(inside)) return 'strong'
+  return panes.some(inside) ? 'weak' : 'none'
+}
+
+/**
+ * 에이전트 workspace — 위 매칭 규칙. 없으면 null. 고르는 순서(앞이 이긴다, 같은 칸 안은 store 순서):
+ *   바인딩을 알 때 — ① 강한·바인딩 아님 ② 약한·바인딩 아님 ③ 강한·바인딩(낡은 바인딩이 다시 쓴 id — **하나뿐일 때만**)
+ *   바인딩을 모를 때 — 강한 증거 **하나뿐일 때만**(둘 이상이면 어느 것이 레포 것인지 몰라 고르지 않는다)
+ */
+export function findAgentWorkspace(input: { workspaces: readonly WorkspaceRow[]; homes: readonly string[]; bindings: Bindings }): WorkspaceRow | null {
+  const { bindings } = input
+  const scored = input.workspaces.map((workspace) => ({
+    workspace,
+    evidence: evidenceOf({ workspace, homes: input.homes }),
+    bound: bindings.known && bindings.ids.has(workspace.workspaceId),
+  }))
+  const only = (items: typeof scored): WorkspaceRow | null => (items.length === 1 ? (items[0]?.workspace ?? null) : null)
+  if (!bindings.known) return only(scored.filter((item) => item.evidence === 'strong'))
+  return (
+    scored.find((item) => item.evidence === 'strong' && !item.bound)?.workspace ??
+    scored.find((item) => item.evidence === 'weak' && !item.bound)?.workspace ??
+    only(scored.filter((item) => item.evidence === 'strong' && item.bound))
+  )
 }
 
 /** 상태 조각 한 행 — `currentState` 가 내보낼 때마다 부른다. 읽기만 한다(`tool` 은 부르는 쪽이 읽어 넘긴다). */
@@ -36,9 +62,9 @@ export function agentHomeRowOf(input: {
   homes: readonly string[]
   tool: AgentToolRead
   workspaces: readonly WorkspaceRow[]
-  boundWorkspaceIds: ReadonlySet<string>
+  bindings: Bindings
 }): AgentHomeRow {
-  return { agentId: input.agentId, home: input.home, tool: input.tool, workspace: findAgentWorkspace({ workspaces: input.workspaces, homes: input.homes, boundWorkspaceIds: input.boundWorkspaceIds }) }
+  return { agentId: input.agentId, home: input.home, tool: input.tool, workspace: findAgentWorkspace({ workspaces: input.workspaces, homes: input.homes, bindings: input.bindings }) }
 }
 
 /** 조각에 실린 에이전트 workspace id — 카드 밖·`tree.unregistered` 판정에서 뺀다. */
@@ -54,7 +80,8 @@ function kindOf(tool: AgentTool): Exclude<AgentKind, 'shell'> {
   }
 }
 
-type Launched = { ok: true; workspaceId: string; tabId: string | null; paneId: string } | { ok: false; error: string; tabId: string | null }
+/** 실패면 남은 것 — `tabId`(탭은 생겼는데 기동 거절) · `workspaceId`(workspace 는 생겼는데 첫 pane 기동 거절 — 셸 workspace 가 남는다). */
+type Launched = { ok: true; workspaceId: string; tabId: string | null; paneId: string } | { ok: false; error: string; tabId: string | null; workspaceId: string | null }
 
 export type AgentChatDeps = {
   agentId: string
@@ -64,9 +91,9 @@ export type AgentChatDeps = {
   prepare: (input: { root: string; agentId: string }) => PrepareAgentHomeResult
   socketPath: () => string | null
   workspaces: () => readonly WorkspaceRow[]
-  /** 레포 카드에 바인딩된 workspace id(골격) — 매칭에서 뺀다. */
-  boundWorkspaceIds: () => ReadonlySet<string>
-  /** 실패면 `tabId` — `workspace.create` 는 만든 workspace 를 남길 수 있어 결과에 싣지 않는다(셸 pane 이 집에 남으면 다음 열기가 거기 탭을 더한다). */
+  /** 레포 카드 바인딩(지금 소켓의 골격일 때만 안다). */
+  bindings: () => Bindings
+  /** 실패면 남은 workspace id — 다음 열기가 그 셸 workspace 에 탭을 더하게 기억한다(R2-A). */
   openWorkspace: (input: { socketPath: string; cwd: string; kind: Exclude<AgentKind, 'shell'> }) => Promise<Launched>
   /** 실패면 만든 탭 id(`tab.create` 는 됐는데 `agent.start` 가 거절) — 없으면 null. */
   createTab: (input: { socketPath: string; workspaceId: string; cwd: string; kind: Exclude<AgentKind, 'shell'> }) => Promise<Launched>
@@ -77,8 +104,9 @@ export type AgentChatDeps = {
 
 export function createAgentChatOpener(deps: AgentChatDeps): { open: () => Promise<OpenAgentChatResult> } {
   let chain: Promise<unknown> = Promise.resolve()
-  // 방금 만든 에이전트 workspace — store 가 그것을 에이전트 workspace 로 보이기 전까지만 쓴다(R1-B).
-  const memory: { recent: string | null } = { recent: null }
+  // 방금 만든 에이전트 workspace — store 가 그것을 에이전트 workspace 로 보이기 전까지만 쓴다(R1-B). 만든 세션 소켓과 같이 둔다 —
+  // 세션이 바뀌면 다른 herdr 서버의 같은 id 는 남의 workspace 다.
+  const memory: Memory = { recent: null }
   const open = (): Promise<OpenAgentChatResult> => {
     const next = chain.then(() => openOnce({ deps, memory }))
     chain = next.catch(() => undefined)
@@ -87,27 +115,38 @@ export function createAgentChatOpener(deps: AgentChatDeps): { open: () => Promis
   return { open }
 }
 
+type Memory = { recent: { socketPath: string; workspaceId: string } | null }
+
 /**
- * 탭을 더할 workspace — store 의 에이전트 workspace, 없으면 방금 만든 것(store 가 아직 그 id 를 모를 때만).
- * store 가 그 id 를 아는데 에이전트 workspace 가 아니면(닫힌 뒤 다른 workspace 가 그 id 를 받음 등) 기억을 버린다.
+ * 탭을 더할 workspace — store 의 에이전트 workspace, 없으면 방금 만든 것.
+ * 기억은 **양성 증거가 있을 때만** 버린다(R2-A): 세션 소켓이 다르다 · store 가 그 workspace 의 pane 안정 cwd 를 알고 그것이 전부 집 밖이다
+ * (닫힌 뒤 다른 workspace 가 그 id 를 받음). store 에 없거나·탭 0·안정 cwd 모름(push 지연·봉투 순서)이면 유지한다 —
+ * 그 사이 닫혔으면 `tab.create` 실패로 알게 되고 그때 버린다.
  */
-function targetWorkspace(input: { deps: AgentChatDeps; memory: { recent: string | null }; homes: readonly string[] }): { workspaceId: string; remembered: boolean } | null {
+function targetWorkspace(input: { deps: AgentChatDeps; memory: Memory; homes: readonly string[]; socketPath: string }): { workspaceId: string; remembered: boolean } | null {
   const { deps, memory } = input
   const rows = deps.workspaces()
-  const found = findAgentWorkspace({ workspaces: rows, homes: input.homes, boundWorkspaceIds: deps.boundWorkspaceIds() })
+  const found = findAgentWorkspace({ workspaces: rows, homes: input.homes, bindings: deps.bindings() })
   if (found !== null) {
     memory.recent = null
     return { workspaceId: found.workspaceId, remembered: false }
   }
-  if (memory.recent === null) return null
-  if (rows.some((row) => row.workspaceId === memory.recent)) {
+  const recent = memory.recent
+  if (recent === null) return null
+  if (recent.socketPath !== input.socketPath) {
     memory.recent = null
     return null
   }
-  return { workspaceId: memory.recent, remembered: true }
+  const row = rows.find((item) => item.workspaceId === recent.workspaceId)
+  const known = (row?.tabs ?? []).flatMap((tab) => tab.panes).flatMap((pane) => (typeof pane.stableCwd === 'string' ? [pane.stableCwd] : []))
+  if (known.length > 0 && known.every((cwd) => !isInsideHome({ cwd, homes: input.homes }))) {
+    memory.recent = null
+    return null
+  }
+  return { workspaceId: recent.workspaceId, remembered: true }
 }
 
-async function openOnce(input: { deps: AgentChatDeps; memory: { recent: string | null } }): Promise<OpenAgentChatResult> {
+async function openOnce(input: { deps: AgentChatDeps; memory: Memory }): Promise<OpenAgentChatResult> {
   const { deps, memory } = input
   const socketPath = deps.socketPath()
   if (socketPath === null) return { kind: 'rejected', reason: 'no_session', message: '붙은 herdr 세션이 없다' }
@@ -118,7 +157,7 @@ async function openOnce(input: { deps: AgentChatDeps; memory: { recent: string |
   }
   const kind = kindOf(prepared.tool)
   const homes = deps.homesOf(prepared.home)
-  const target = targetWorkspace({ deps, memory, homes })
+  const target = targetWorkspace({ deps, memory, homes, socketPath })
   if (target !== null) {
     const tab = await deps.createTab({ socketPath, workspaceId: target.workspaceId, cwd: prepared.home, kind })
     if (tab.ok) {
@@ -137,10 +176,12 @@ async function openOnce(input: { deps: AgentChatDeps; memory: { recent: string |
   }
   const created = await deps.openWorkspace({ socketPath, cwd: prepared.home, kind })
   if (!created.ok) {
-    deps.log('agent_chat.workspace_failed', { error: created.error })
+    deps.log('agent_chat.workspace_failed', { error: created.error, workspaceId: created.workspaceId })
+    // 셸 workspace 가 집에 남았으면 기억한다 — 다음 열기가 또 만들지 않고 거기 탭을 더한다(R2-A).
+    if (created.workspaceId !== null) memory.recent = { socketPath, workspaceId: created.workspaceId }
     return { kind: 'rejected', reason: 'launch_failed', message: created.error }
   }
-  memory.recent = created.workspaceId
+  memory.recent = { socketPath, workspaceId: created.workspaceId }
   deps.log('agent_chat.workspace_opened', { workspaceId: created.workspaceId, paneId: created.paneId })
   return { kind: 'opened', agentId: deps.agentId, workspaceId: created.workspaceId, tabId: created.tabId, paneId: created.paneId, createdWorkspace: true }
 }

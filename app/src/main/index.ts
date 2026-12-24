@@ -35,7 +35,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type {
   AddRepoResult,
   AgentKind,
-  AgentHomeRow,
   AppState,
   BrowseReposResult,
   CardActionError,
@@ -113,9 +112,10 @@ import { pickSessionName, pinnedSessions } from './pick-session.js'
 import { BackendRetry, BackendStarter, boundSessionName, decideBackend, makeBeforeSpawn, DEFAULT_SESSION, isOwnSession, needsRestoreCount, nextScanErrorStreak, type BackendInput } from './backend-start.js'
 import { RepoRegistry } from './registry.js'
 import { RegistryGeneration, removeObserved } from './registry-generation.js'
-import { attachDigests, buildSkeleton, cardlessGate, collectSessionRefs, joinTree, readClaimedWorkspaceIds, viewablePaneIds, boundWorkspaceIds, type RepoSkeleton } from './tree.js'
+import { attachDigests, buildSkeleton, cardlessGate, collectSessionRefs, joinTree, readClaimedWorkspaceIds, viewablePaneIds, type RepoSkeleton } from './tree.js'
 import { AGENT_ID, agentHomePath, agentsRoot, prepareAgentHome, readAgentTool } from './agent-home.js'
-import { agentHomeRowOf, agentWorkspaceIds, createAgentChatOpener, registerAgentChatIpc } from './agent-chat.js'
+import { createAgentChatOpener, registerAgentChatIpc } from './agent-chat.js'
+import { agentHomeSpellings, agentViewOf, type AgentView } from './agent-view.js'
 import { createRebuildScheduler, skeletonHealth } from './rebuild-retry.js'
 import { clearTranscriptCache, digestsEqual, readSessionDigests } from './transcript.js'
 import { SessionHistory, defaultHistoryRoots, registerSessionRowIpc, resumeSession, revealSession } from './session-history.js'
@@ -550,8 +550,8 @@ function dropStreamIfPaneGone(): void {
  */
 function renderablePaneIds(): Set<string> {
   const rows = link.store.rows()
-  const agentHomes = agentHomeRows(rows)
-  return viewablePaneIds({ repos: joinTree(skeleton, rows, {}, { agentWorkspaceIds: agentWorkspaceIds(agentHomes) }).repos, agentHomes })
+  const view = agentView(rows)
+  return viewablePaneIds({ repos: joinTree(skeleton, rows, {}, { agentWorkspaceIds: view.agentWorkspaceIds }).repos, agentHomes: view.agentHomes })
 }
 
 /**
@@ -561,14 +561,12 @@ function renderablePaneIds(): Set<string> {
 const AGENTS_ROOT = agentsRoot({ env: process.env, homedir: os.homedir(), platform: process.platform })
 const AGENT_HOME = agentHomePath({ root: AGENTS_ROOT, agentId: AGENT_ID })
 
-/** 집 경로 표기들 — 원래 경로와 실경로(herdr cwd 는 실경로다. 집이 아직 없으면 실경로는 원래 경로와 같다). */
-function agentHomeSpellings(home: string): string[] {
-  return [...new Set([home, canonicalPath(home)])]
-}
-
-/** 상태 조각 — 내보낼 때마다 store 행으로 새로 만든다(재기동 뒤에도 같은 규칙으로 다시 붙는다 — `agent-chat.ts` 매칭 규칙). */
-function agentHomeRows(rows: readonly WorkspaceRow[]): AgentHomeRow[] {
-  return [agentHomeRowOf({ agentId: AGENT_ID, home: AGENT_HOME, homes: agentHomeSpellings(AGENT_HOME), tool: readAgentTool(AGENT_HOME), workspaces: rows, boundWorkspaceIds: boundWorkspaceIds(skeleton) })]
+/**
+ * 개인 에이전트 조각·바인딩 가드·보존 인자 — 합성은 `agent-view.ts agentViewOf` 한 곳(시험이 같은 함수를 돈다). 여기는 지금 값을 넘기기만 한다.
+ * 내보낼 때마다 store 행으로 새로 만든다(재기동 뒤에도 같은 규칙으로 다시 붙는다 — `agent-chat.ts` 매칭 규칙).
+ */
+function agentView(rows: readonly WorkspaceRow[]): AgentView {
+  return agentViewOf({ agentId: AGENT_ID, home: AGENT_HOME, tool: readAgentTool(AGENT_HOME), workspaces: rows, skeleton, skeletonSocket, socketPath: currentSocketPath() })
 }
 
 /**
@@ -638,8 +636,8 @@ function registryMetadata(): Record<string, WorktreeMetadataRecord> {
 
 function currentState(): AppState {
   const rows = attachDigests(link.store.rows(), digests)
-  const agentHomes = agentHomeRows(rows)
-  const joined = joinTree(skeleton, rows, registryMetadata(), { agentWorkspaceIds: agentWorkspaceIds(agentHomes) })
+  const { agentHomes, agentWorkspaceIds } = agentView(rows)
+  const joined = joinTree(skeleton, rows, registryMetadata(), { agentWorkspaceIds })
   // LIFE-603 — 작업 링크를 싣는다(명시 · 자동 · 예외의 해석은 `shared/work-link.ts` 한 곳).
   const tree = workLinks === null ? joined : { ...joined, repos: workLinks.annotate(joined.repos) }
   // 등록 목록과 그 세대는 **같은 읽기**에서 낸다 — 렌더러가 둘을 한 순간의 값으로 믿는다(R3-01).
@@ -711,7 +709,7 @@ function cardlessGateNow(): ReturnType<typeof cardlessGate> {
     ownSession: isOwnSession({ selected: selectedSession, env: process.env }),
     workspaces: link.store.rows(),
     firstSeenAt: workspaceFirstSeen,
-    agentWorkspaceIds: agentWorkspaceIds(agentHomeRows(link.store.rows())),
+    agentWorkspaceIds: agentView(link.store.rows()).agentWorkspaceIds,
   })
 }
 
@@ -728,7 +726,7 @@ link.store.setRetentionPolicy(({ workspaceId, cwd, stableCwd }) => {
     homes: homesOf(homeDirReal()),
     isDirectory: directoryNow,
     isDeadSlot: deadSlotNow,
-    agentHomes: agentHomeSpellings(AGENT_HOME),
+    agentHomes: agentView(link.store.rows()).retentionHomes,
   })
   // 정책은 실제로 보존될 pane 에만 불리므로 false 는 곧 「보존하지 않았다」 다.
   if (!keep) log('retained.skip_ownerless', { workspaceId, cwd })
@@ -2228,18 +2226,18 @@ app.whenReady().then(async () => {
     prepare: prepareAgentHome,
     socketPath: currentSocketPath,
     workspaces: () => link.store.rows(),
-    boundWorkspaceIds: () => boundWorkspaceIds(skeleton),
+    bindings: () => agentView(link.store.rows()).bindings,
     openWorkspace: async ({ socketPath, cwd, kind }) => {
       const opened = await openAgentWorkspace(socketPath, { cwd, kind })
       scheduleEmit()
-      return opened.ok ? { ok: true, workspaceId: opened.workspaceId, tabId: opened.tabId, paneId: opened.paneId } : { ok: false, error: opened.error, tabId: null }
+      return opened.ok ? { ok: true, workspaceId: opened.workspaceId, tabId: opened.tabId, paneId: opened.paneId } : { ok: false, error: opened.error, tabId: null, workspaceId: opened.workspaceId }
     },
     createTab: async ({ socketPath, workspaceId, cwd, kind }) => {
       const created = await createRow(socketPath, { workspaceId, kind, cwd })
       scheduleEmit()
       return created.ok && created.paneId !== null
         ? { ok: true, workspaceId, tabId: created.tabId, paneId: created.paneId }
-        : { ok: false, error: created.error ?? 'tab.create 실패', tabId: created.tabId }
+        : { ok: false, error: created.error ?? 'tab.create 실패', tabId: created.tabId, workspaceId: null }
     },
     closeTab: async ({ socketPath, tabId }) => {
       const closed = await closeTab(socketPath, tabId)

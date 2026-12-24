@@ -111,6 +111,17 @@ describe('r1 F7 — 닫은 뒤 이웃으로 옮길 때 입력 포커스 신호(f
     expect([view.tabId, focusCalls]).toEqual(['t-p3', 1])
   })
 
+  it('r3 L2 확인 없이 끝난 닫기 뒤 목록이 바뀌고 같은 대화를 다시 닫으면 — 이웃은 두 번째 요청 때 행 순서의 다음(리뷰 RV3-claude-10)', () => {
+    act(() => root.render(<Closing agentHomes={home(['p1', 'p2', 'p3'])} />))
+    act(() => view.enter('t-p1'))
+    act(() => view.close('t-p1'))
+    act(() => root.render(<Closing agentHomes={home(['p1', 'pn', 'p2', 'p3'])} />))
+    act(() => view.close('t-p1'))
+    act(() => closeRequests[1]?.onClosed(['t-p1']))
+    act(() => root.render(<Closing agentHomes={home(['pn', 'p2', 'p3'])} />))
+    expect([view.tabId, focusCalls]).toEqual(['t-pn', 1])
+  })
+
   it('닫힘 확인 없이 사라짐(S7) → 빈 상태, focusChat 0', () => {
     act(() => root.render(<Closing agentHomes={home(['p1', 'p2'])} />))
     act(() => view.enter('t-p1'))

@@ -75,7 +75,7 @@ export function usePersonalAgent(input: {
   focusChatRef.current = input.focusChat
   /**
    * 보던 대화를 닫는 중(S-C1) — 요청 때 표지·대화 행 순서, 닫힘 확인이 왔나(`closed`), 확인 전에 그 탭이 사라져 선택을 비웠나(`vacated`).
-   * 이웃 이동은 `closed` 일 때만 한다. 다음 닫기·행 클릭·나가기가 덮거나 지운다.
+   * 이웃 이동은 `closed` 일 때만 한다. 같은 대화의 다음 닫기는 이 기록을 잇고(행 순서만 그때 것으로), 다른 대화의 닫기·행 클릭·나가기가 덮거나 지운다.
    */
   const closingRef = useRef<{ tabId: string; mark: number; order: readonly string[]; closed: boolean; vacated: boolean } | null>(null)
   /** 목적지 표지 — 두 순번 다 단조 증가라 합이 같으면 둘 다 그대로다. */
@@ -177,17 +177,16 @@ export function usePersonalAgent(input: {
       const viewing = current.open && current.tabId === tabId
       // r2 G1 — 같은 대화를 또 닫으면(닫힘 응답 전 ⌘W 두 번·확인 창 중 재요청) 앞 기록을 이어 쓴다: 두 번째 요청은 이미 닫히는 탭이라
       // 닫힘 확인이 안 온다(빈 닫힘·조용히 버려짐) — 덮으면 첫 요청의 확인이 무시돼 이웃 이동이 사라진다. 다른 대화의 닫기는 덮는다.
+      // 이어 쓸 때도 행 순서는 지금 것으로 — 첫 요청이 확인 없이 끝난 뒤 목록이 바뀌었으면 이웃은 지금 순서의 다음이다(r3 L2).
       const existing = closingRef.current
-      const record = !viewing ? null : existing !== null && existing.tabId === tabId ? existing : { tabId, mark: markNow(), order: chatRows(agentRef.current?.workspace ?? null).map((row) => row.tabId), closed: false, vacated: false }
+      const order = chatRows(agentRef.current?.workspace ?? null).map((row) => row.tabId)
+      const record = !viewing ? null : existing !== null && existing.tabId === tabId ? Object.assign(existing, { order }) : { tabId, mark: markNow(), order, closed: false, vacated: false }
       if (record !== null) closingRef.current = record
       closeTabRef.current({
         tabId,
         onClosed: (closed) => {
-          if (record === null || closingRef.current !== record) return
-          if (!closed.includes(tabId)) {
-            if (!record.closed) closingRef.current = null
-            return
-          }
+          // 닫힘 확인은 이 탭 하나로만 온다(`closeTarget` 은 `[tabId]` 요청의 닫힌 id 가 있을 때만 부른다) — 그 탭이 없는 확인은 무시한다(r3 L3).
+          if (record === null || closingRef.current !== record || !closed.includes(tabId)) return
           record.closed = true
           settleClosing()
         },

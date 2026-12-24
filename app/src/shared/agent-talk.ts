@@ -38,6 +38,64 @@ export type TalkRefusal = 'bad_input' | 'not_agent_pane' | 'not_ready' | 'empty'
 export type TalkRequestResult = { ok: true } | { ok: false; reason: TalkRefusal }
 
 export type TalkSendInput = { requestId: string; paneId: string; text: string }
+
+/**
+ * CORR-52 C8 — 입력창 Enter 보내기 시도의 진단 기록(렌더러 → main 로그 한 줄). 글 내용은 싣지 않는다 — 길이(글자 수)만.
+ *   · `key` — Enter 한 번이 어느 갈래로 끝났나(닫힌 목록): 조합 중 · 잠김 · 빈 초안 · 앞 보내기 진행 중 · 슬래시 · 제출
+ *   · `result` — 제출의 IPC 결과: 받아들임 · 거절(사유) · 통로 거부
+ */
+export type SendKeyBranch = 'composing' | 'locked' | 'empty' | 'sending' | 'slash' | 'submitted'
+export type TalkSendTrace =
+  | { step: 'key'; paneId: string; branch: SendKeyBranch; length: number }
+  | { step: 'result'; paneId: string; outcome: 'accepted' | 'ipc_error'; reason: null }
+  | { step: 'result'; paneId: string; outcome: 'refused'; reason: TalkRefusal }
+
+function sendKeyBranch(value: unknown): SendKeyBranch | null {
+  switch (value) {
+    case 'composing':
+    case 'locked':
+    case 'empty':
+    case 'sending':
+    case 'slash':
+    case 'submitted':
+      return value
+    default:
+      return null
+  }
+}
+
+function talkRefusal(value: unknown): TalkRefusal | null {
+  switch (value) {
+    case 'bad_input':
+    case 'not_agent_pane':
+    case 'not_ready':
+    case 'empty':
+    case 'too_large':
+    case 'slash':
+      return value
+    default:
+      return null
+  }
+}
+
+/** 렌더러가 보낸 진단 기록을 닫힌 목록으로만 읽는다 — 모르는 칸·값이면 null(로그 0). 글 내용 칸은 받지 않는다. */
+export function readTalkSendTrace(value: unknown): TalkSendTrace | null {
+  if (!isRecord(value)) return null
+  const paneId = value.paneId
+  if (typeof paneId !== 'string' || paneId.length === 0 || paneId.length > 128) return null
+  const step = value.step
+  if (step === 'key') {
+    const branch = sendKeyBranch(value.branch)
+    const length = value.length
+    if (branch === null || typeof length !== 'number' || !Number.isInteger(length) || length < 0) return null
+    return { step, paneId, branch, length }
+  }
+  if (step !== 'result') return null
+  const outcome = value.outcome
+  if (outcome === 'accepted' || outcome === 'ipc_error') return { step, paneId, outcome, reason: null }
+  const reason = talkRefusal(value.reason)
+  return outcome === 'refused' && reason !== null ? { step, paneId, outcome, reason } : null
+}
 export type TalkAnswerInput = { requestId: string; paneId: string; question: number; call: string | null; digest: string; answers: { choices: number[]; other: string | null }[] }
 export type TalkStopInput = { requestId: string; paneId: string }
 

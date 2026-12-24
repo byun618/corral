@@ -164,6 +164,7 @@ function setup(input: { paPane?: Partial<PaneRow> } = {}) {
   const events: TalkEvent[] = []
   const inputs: TalkInputState[] = []
   const logs: string[] = []
+  const logLines: { tag: string; fields: Record<string, unknown> | undefined }[] = []
   const revealed: string[] = []
   const talk = new AgentTalk({
     state: () => state.talk,
@@ -171,7 +172,10 @@ function setup(input: { paPane?: Partial<PaneRow> } = {}) {
     backend: () => backend,
     pushEvent: (event) => events.push(event),
     pushInput: (pushed) => inputs.push(pushed),
-    log: (tag) => logs.push(tag),
+    log: (tag, fields) => {
+      logs.push(tag)
+      logLines.push({ tag, fields })
+    },
     reveal: (target) => revealed.push(target),
     exists: (target) => target.endsWith('.md') || target.endsWith('/inbox'),
     sleep: async () => {},
@@ -197,7 +201,7 @@ function setup(input: { paPane?: Partial<PaneRow> } = {}) {
     }
     return items
   }
-  return { talk, backend, file, events, inputs, logs, revealed, until, settled, itemsOf, setState: (next: ReturnType<typeof talkState>) => (state = next) }
+  return { talk, backend, file, events, inputs, logs, logLines, revealed, until, settled, itemsOf, setState: (next: ReturnType<typeof talkState>) => (state = next) }
 }
 
 describe('C10 채널 — 에이전트 탭의 pane 만', () => {
@@ -557,5 +561,40 @@ describe('C1④ 파일 링크 — 그 대화 집 안 파일만 Finder 에서', (
 describe('기기 이름', () => {
   it('데스크톱 대화 요청은 폰 기기와 다른 이름 하나로 묶인다', () => {
     expect(TALK_DEVICE).toBe('desktop-agent')
+  })
+})
+
+// CORR-52 C8 — 입력창 Enter 보내기 시도의 진단 기록(렌더러 → main 로그). 닫힌 목록만, 글 내용 0.
+describe('CORR-52 C8 보내기 진단 기록', () => {
+  const MARK = '지어낸표지-가나다-7731'
+  it('갈래마다 main 로그 한 줄(agent_talk.send_key) · 제출 결과 한 줄(agent_talk.send_result)', () => {
+    const t = setup()
+    for (const branch of ['composing', 'locked', 'empty', 'sending', 'slash', 'submitted']) t.talk.trace({ step: 'key', paneId: 'pa1', branch, length: 4 })
+    t.talk.trace({ step: 'result', paneId: 'pa1', outcome: 'accepted', reason: null })
+    t.talk.trace({ step: 'result', paneId: 'pa1', outcome: 'refused', reason: 'not_ready' })
+    t.talk.trace({ step: 'result', paneId: 'pa1', outcome: 'ipc_error', reason: null })
+    const lines = t.logLines.filter((line) => line.tag.startsWith('agent_talk.send_'))
+    expect(lines.filter((line) => line.tag === 'agent_talk.send_key').map((line) => line.fields)).toEqual(
+      ['composing', 'locked', 'empty', 'sending', 'slash', 'submitted'].map((branch) => ({ paneId: 'pa1', branch, length: 4 })),
+    )
+    expect(lines.filter((line) => line.tag === 'agent_talk.send_result').map((line) => line.fields)).toEqual([
+      { paneId: 'pa1', outcome: 'accepted', reason: null },
+      { paneId: 'pa1', outcome: 'refused', reason: 'not_ready' },
+      { paneId: 'pa1', outcome: 'ipc_error', reason: null },
+    ])
+    expect(t.backend.located).toEqual([])
+  })
+  it('닫힌 목록 밖·모양이 틀린 기록은 버린다(로그 0) — 글 칸을 실어 보내도 로그에 글 0', () => {
+    const t = setup()
+    t.talk.trace({ step: 'key', paneId: 'pa1', branch: 'typed', length: 1 })
+    t.talk.trace({ step: 'key', paneId: 'pa1', branch: 'empty', length: -1 })
+    t.talk.trace({ step: 'result', paneId: 'pa1', outcome: 'refused', reason: 'made_up' })
+    t.talk.trace({ step: 'text', paneId: 'pa1', text: MARK })
+    t.talk.trace(null)
+    expect(t.logLines.filter((line) => line.tag.startsWith('agent_talk.send_'))).toEqual([])
+    t.talk.trace({ step: 'key', paneId: 'pa1', branch: 'submitted', length: MARK.length, text: MARK })
+    const lines = t.logLines.filter((line) => line.tag.startsWith('agent_talk.send_'))
+    expect(lines).toHaveLength(1)
+    expect(JSON.stringify(lines)).not.toContain(MARK)
   })
 })

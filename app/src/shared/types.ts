@@ -21,7 +21,7 @@ import type { ExplorerDrop, ExplorerOpInput, ExplorerOpResult } from './explorer
 import type { ResourceCloseResult, ResourceOrphanCloseResult, ResourceCloseRoute, ResourceSnapshot } from './resource.js'
 import type { ScmReadInput, ScmReadResult } from './scm.js'
 import type { DiffNotesSendInput, DiffNotesSendResult, DiffNotesState } from './diff-notes.js'
-import type { SkipResult, TalkAnswerInput, TalkEvent, TalkInputState, TalkOpenResult, TalkRequestResult, TalkSendInput, TalkStopInput, TrustChoice, TrustResult, TrustScreen } from './agent-talk.js'
+import type { SkipResult, TalkAnswerInput, TalkEvent, TalkInputState, TalkOpenResult, TalkRequestResult, TalkSendInput, TalkSendTrace, TalkStopInput, TrustChoice, TrustResult, TrustScreen } from './agent-talk.js'
 import type { ScmWriteInput, ScmWriteResult } from './scm-write.js'
 import type { ScmRemoteAction, ScmRemoteInput, ScmRemoteResult } from './scm-remote.js'
 import type { PrBranchesResult, PrItemRefreshResult } from './pr-status.js'
@@ -1157,7 +1157,8 @@ export type CorralApi = {
    * 탭 여럿을 **게이트 한 번**으로 닫는다 (LIFE-495). 실행 중 판정을 다 모아 한 번에 돌려주고, `confirmed` 로 다시 부르면 전부 닫는다.
    * `alwaysConfirm` 이면 실행 중이 아니어도 `needs-confirm` 으로 멈춘다(핀 탭 닫기 확인 — 실행 중이면 같은 응답에 실린다).
    */
-  closeTabs: (input: { tabIds: string[]; confirmed?: boolean; alwaysConfirm?: boolean; confirmedPaneIds?: string[] }) => Promise<CloseTabsResult>
+  /** `quietPaneIds` — CORR-52 T1: 실행 중이어도 묻지 않을 pane(쉬는 개인 에이전트 대화). */
+  closeTabs: (input: { tabIds: string[]; confirmed?: boolean; alwaysConfirm?: boolean; confirmedPaneIds?: string[]; quietPaneIds?: string[] }) => Promise<CloseTabsResult>
   /**
    * 탭 이름을 사용자가 준 이름으로 바꾼다 (I-7). herdr `tab.rename` 한 번 — corral 은 이름을
    * 따로 저장하지 않는다(herdr 가 들고 있고 재기동해도 남는다).
@@ -1238,6 +1239,8 @@ export type CorralApi = {
   agentTalkStop: (input: TalkStopInput) => Promise<TalkRequestResult>
   /** 대기 중인 보내기 취소(넣기 시작 전만). */
   agentTalkCancel: (input: { requestId: string }) => void
+  /** CORR-52 C8 — 입력창 Enter 보내기 시도의 진단 기록(main 로그 한 줄, 글 내용 0). */
+  agentTalkTrace: (input: TalkSendTrace) => void
   onAgentTalkInput: (listener: (state: TalkInputState) => void) => () => void
   /** 그 pane 화면이 Claude 폴더 신뢰 창인가. */
   agentTalkScreen: (input: { paneId: string }) => Promise<TrustScreen>

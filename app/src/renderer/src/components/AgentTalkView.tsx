@@ -3,10 +3,11 @@
 // 표시는 전부 **그 대화(탭 id + pane id)** 에 묶인다(C8) — 기록은 `useAgentTalk` 가 지금 pane 의 구독 것만, 초안·대기 글·안내는 `talkStore` 의 그 탭 칸만.
 // 상태 표 행(S1~S10)의 세우고·지우는 규칙은 `../agent-talk.ts` 머리 주석. 이 파일은 그 판정을 그리고, 입력(보내기·답·멈추기·신뢰 키)을 main 에 청한다.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { answerableQuestion, isSlashCommand, type TalkItem, type TrustChoice, type TrustScreen } from '../../../shared/agent-talk.js'
+import { answerableQuestion, isSlashCommand, type SendKeyBranch, type TalkItem, type TrustChoice, type TrustScreen } from '../../../shared/agent-talk.js'
 import type { PaneRow } from '../../../shared/types.js'
-import { composerKey, currentTurn, endedTurnPrompt, formatElapsed, newRequestId, openQuestion, runningTool, talkStore, toolSummary, TOOL_STATUS_LABEL, turnMarks, turnStartAt, type TalkStore, type TurnMark } from '../agent-talk.js'
+import { blockedGraceEnd, composerKey, coveredInterrupts, currentTurn, endedTurnPrompt, formatElapsed, newRequestId, openQuestion, runningTool, talkStore, toolSummary, TOOL_STATUS_LABEL, turnMarks, turnStartAt, type TalkStore, type TurnMark } from '../agent-talk.js'
 import { useAgentTalk } from '../hooks/useAgentTalk.js'
+import { useGraceClock } from '../hooks/useGraceClock.js'
 import { MarkdownView } from './MarkdownView.js'
 
 export const TALK_TEXT = {
@@ -24,6 +25,8 @@ export const TALK_TEXT = {
   terminalHint: '「터미널」 로 가서 답하세요 — 답하면 여기 입력창이 다시 열립니다',
   checkingHint: '신뢰 창인지 확인하는 동안 잠시 입력을 막아 둡니다',
   trustStuck: '키를 보냈는데 화면이 아직 그대로예요 — 「터미널」 에서 확인하세요',
+  /** CORR-52 C7(H7) — 답할 수 있는 질문 카드에만. */
+  skipHint: '건너뛰면 Claude 가 이번 답을 멈추고 다음 말을 기다려요',
 }
 
 type Props = {
@@ -118,11 +121,17 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
   }, [trustActive, paneId, trustPollMs, trustReads])
   const trustScreen = trustActive && trust !== null && trust.paneId === paneId ? trust.screen : null
   const trustShown = trustScreen?.kind === 'trust'
-  // S2(r1 G7) — 막혔는데 아직 화면을 못 읽었으면(신뢰 창일 수 있다) 잠근다 — 짧은 창.
-  const trustPending = trustActive && trustScreen === null && question === null
-  // C4⑥ — 막혔는데 기록에 짝 없는 질문이 없고 신뢰 창도 아니다(판독 끝) → 터미널에서 답하라고 안내.
-  const blockedOther = status === 'blocked' && question === null && trustScreen?.kind === 'none'
-  const locked = question !== null || trustShown || blockedOther || trustPending
+  // CORR-52 T2 — 막힘 유예: 그 `blocked` 발행 자신의 시각(`observedAt`)부터 `BLOCKED_GRACE_MS` 동안은 질문 기록이 늦게 오는 창이다(CORR-51 F1).
+  // 그동안 입력은 잠그되(S2 — 신뢰 창일 수 있다) 「확인 중」 안내·「터미널에서 답하세요」 카드는 그리지 않는다. 신뢰 창 판독(`trust`)·질문 기록은 유예를 기다리지 않는다.
+  const graceEnd = blockedGraceEnd(pane)
+  useGraceClock({ ends: [graceEnd], now })
+  const inGrace = graceEnd !== null && now() < graceEnd
+  const holding = trustActive && !trustShown && inGrace
+  // S2(r1 G7) — 막혔는데 아직 화면을 못 읽었으면(신뢰 창일 수 있다) 잠근다 — 짧은 창. 유예 동안은 잠금만(안내 없음).
+  const trustPending = trustActive && trustScreen === null && question === null && !inGrace
+  // C4⑥ — 막혔는데 기록에 짝 없는 질문이 없고 신뢰 창도 아니다(판독 끝) → 터미널에서 답하라고 안내. 유예가 지난 뒤에만.
+  const blockedOther = status === 'blocked' && question === null && trustScreen?.kind === 'none' && !inGrace
+  const locked = question !== null || trustShown || blockedOther || trustPending || holding
 
   // S4 — 경과는 1초마다 다시 그린다(시작은 기록 자기 시각).
   const [, setTick] = useState(0)
@@ -147,6 +156,7 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
   const notice = store.noticeOf(tabId)
   const answering = store.answeringOf(tabId)
   const marks = turnMarks({ items, live: working || status === 'blocked' })
+  const covered = coveredInterrupts({ items, marks })
 
   // 새 말풍선이 오면 아래로.
   useEffect(() => {
@@ -238,13 +248,15 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
       })
   }, [paneId, store, tabId])
 
-  const submit = useCallback(() => {
+  // CORR-52 C8 — 돌려주는 값 = 이 Enter 가 끝난 갈래(진단 기록). 제출이면 IPC 결과도 한 줄 남긴다(글 내용 0).
+  const submit = useCallback((): SendKeyBranch => {
     const text = store.draftOf(tabId)
-    if (text.trim().length === 0 || sendingRef.current) return
+    if (text.trim().length === 0) return 'empty'
+    if (sendingRef.current) return 'sending'
     // C2④ — 슬래시 명령은 보내지 않는다(초안은 그대로).
     if (isSlashCommand(text)) {
       store.setNotice({ tabId, text: TALK_TEXT.slash })
-      return
+      return 'slash'
     }
     sendingRef.current = true
     const requestId = newRequestId('send')
@@ -252,14 +264,17 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
       .agentTalkSend({ requestId, paneId, text })
       .then((result) => {
         sendingRef.current = false
+        window.corral.agentTalkTrace(result.ok ? { step: 'result', paneId, outcome: 'accepted', reason: null } : { step: 'result', paneId, outcome: 'refused', reason: result.reason })
         if (result.ok) store.accepted({ tabId, requestId, op: 'send', text, question: null })
         else store.setNotice({ tabId, text: result.reason === 'slash' ? TALK_TEXT.slash : `보내지 못했습니다 (${result.reason})` })
       })
       .catch(() => {
         // R1-4 — 통로가 거부돼도 다음 보내기를 막지 않는다(초안은 그대로).
         sendingRef.current = false
+        window.corral.agentTalkTrace({ step: 'result', paneId, outcome: 'ipc_error', reason: null })
         store.setNotice({ tabId, text: '보내지 못했습니다 (ipc)' })
       })
+    return 'submitted'
   }, [paneId, store, tabId])
 
   const answer = useCallback(
@@ -302,7 +317,8 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
 
   const lockText = question !== null ? TALK_TEXT.questionLock : trustShown ? TALK_TEXT.trustLock : blockedOther ? TALK_TEXT.terminalLock : trustPending ? TALK_TEXT.checking : null
   // C17-d1 — 잠금 종류마다 그 상태에 맞는 안내(입력창이 잠겼는데 보내기 안내가 남지 않게).
-  const hint = question !== null ? TALK_TEXT.questionHint : trustShown ? TALK_TEXT.trustHint : blockedOther ? TALK_TEXT.terminalHint : trustPending ? TALK_TEXT.checkingHint : working || sends.length > 0 ? TALK_TEXT.workingHint : TALK_TEXT.hint
+  // CORR-52 T4(H4) — 「작업 중에 보내면…」 은 그 pane 이 `working` 으로 발행됐을 때만. 쉬는 중 보내는 동안(대기 글)은 보통 안내.
+  const hint = question !== null ? TALK_TEXT.questionHint : trustShown ? TALK_TEXT.trustHint : blockedOther ? TALK_TEXT.terminalHint : trustPending ? TALK_TEXT.checkingHint : working ? TALK_TEXT.workingHint : TALK_TEXT.hint
 
   return (
     <div className="agent-talk" data-agent-talk={paneId} ref={rootRef} tabIndex={-1} onKeyDown={onRootKey}>
@@ -310,7 +326,7 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
         <div className="agent-talk-column">
           {items.length === 0 && !trustShown ? <EmptyState feed={feed} /> : null}
           {items.map((item) => (
-            <ItemView key={item.id} item={item} mark={marks.get(item.id) ?? null} onOpenPath={openPath} />
+            <ItemView key={item.id} item={item} mark={marks.get(item.id) ?? null} covered={covered.has(item.id)} onOpenPath={openPath} />
           ))}
           {working ? (
             <div className="agent-talk-working" data-agent-talk-working="">
@@ -381,10 +397,14 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
             onChange={(event) => store.setDraft({ tabId, text: event.target.value })}
             onKeyDown={(event) => {
               const action = composerKey({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })
+              // CORR-52 C8 — Enter 보내기 시도만 기록한다(보통 글자·⇧Enter 는 0). 조합 중 Enter 는 보내지 않고 `composing` 으로 남긴다.
+              const length = store.draftOf(tabId).length
+              if (action === 'none' && event.key === 'Enter' && !event.shiftKey) window.corral.agentTalkTrace({ step: 'key', paneId, branch: 'composing', length })
               if (action !== 'send') return
               event.preventDefault()
               // S2 — 잠금 중에는 보내지 않는다(disabled 직전에 들어온 키 포함).
-              if (!locked) submit()
+              const branch = locked ? 'locked' : submit()
+              window.corral.agentTalkTrace({ step: 'key', paneId, branch, length })
             }}
           />
           <div className="agent-talk-hint" data-agent-talk-hint="">
@@ -419,10 +439,11 @@ function clippedSuffix(clipped: number | null): string {
   return clipped === null ? '' : '\n\n… (길어서 잘랐어요 — 전체는 「터미널」 에서)'
 }
 
-function ItemView({ item, mark, onOpenPath }: { item: TalkItem; mark: TurnMark | null; onOpenPath: (path: string) => void }): React.JSX.Element {
+function ItemView({ item, mark, covered, onOpenPath }: { item: TalkItem; mark: TurnMark | null; covered: boolean; onOpenPath: (path: string) => void }): React.JSX.Element {
   return (
     <>
-      <ItemBody item={item} onOpenPath={onOpenPath} />
+      {/* CORR-52 C2 — 그 턴 끝 표지가 「중단됨」 을 그리면 중단 기록 말풍선은 숨긴다(턴당 한 줄). */}
+      {covered ? null : <ItemBody item={item} onOpenPath={onOpenPath} />}
       {mark === null ? null : (
         <div className="agent-talk-turn-end" data-agent-talk-turn-end={mark.kind}>
           {mark.kind === 'interrupted' ? '중단됨' : mark.seconds === null ? '완료' : `완료 · ${mark.seconds}초`}
@@ -653,14 +674,19 @@ function QuestionCard({
         </div>
       ))}
       {answerable ? (
-        <div className="agent-talk-card-actions">
-          <button type="button" className="agent-talk-secondary" data-agent-talk-skip="" disabled={busy} onClick={onSkip}>
-            건너뛰기
-          </button>
-          <button type="button" className="agent-talk-primary" data-agent-talk-answer="" disabled={busy || answers === null} onClick={submit}>
-            {busy ? '보내는 중…' : '답하기'}
-          </button>
-        </div>
+        <>
+          <div className="agent-talk-muted" data-agent-talk-skip-hint="">
+            {TALK_TEXT.skipHint}
+          </div>
+          <div className="agent-talk-card-actions">
+            <button type="button" className="agent-talk-secondary" data-agent-talk-skip="" disabled={busy} onClick={onSkip}>
+              건너뛰기
+            </button>
+            <button type="button" className="agent-talk-primary" data-agent-talk-answer="" disabled={busy || answers === null} onClick={submit}>
+              {busy ? '보내는 중…' : '답하기'}
+            </button>
+          </div>
+        </>
       ) : (
         <div className="agent-talk-card-actions">
           <span className="agent-talk-muted">이 질문은 대화 화면에서 답할 수 없어요</span>

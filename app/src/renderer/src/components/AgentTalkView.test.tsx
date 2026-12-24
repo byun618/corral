@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { emptyAgentState } from '../../../shared/agent-state.js'
 import type { SkipResult, TalkEvent, TalkFrame, TalkInputState, TalkItem, TalkRequestResult, TrustResult, TrustScreen } from '../../../shared/agent-talk.js'
 import { EMPTY_SESSION_DIGEST, type AgentStatus, type PaneRow, type TabRow } from '../../../shared/types.js'
-import { TalkStore, talkStore } from '../agent-talk.js'
+import { BLOCKED_GRACE_MS, TalkStore, talkStore } from '../agent-talk.js'
 import { AgentChatView } from './AgentChatView.js'
 import { AgentTalkView, TALK_TEXT } from './AgentTalkView.js'
 
@@ -101,6 +101,7 @@ beforeEach(() => {
       return requestReply
     },
     agentTalkCancel: (input: unknown) => calls.push({ kind: 'cancel', input }),
+    agentTalkTrace: (input: unknown) => calls.push({ kind: 'trace', input }),
     onAgentTalkInput: (listener: (state: TalkInputState) => void) => {
       inputListeners.push(listener)
       return () => undefined
@@ -872,5 +873,235 @@ describe('C7·S10 [대화 | 터미널] 전환', () => {
     await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
     await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }), focusToken: 2 })
     expect(document.activeElement).toBe(q('[data-agent-talk-question]'))
+  })
+})
+
+// CORR-52 — 대화 화면 다듬기. 상태 표 T2·T4(01-criteria) · 기준 C2·C3·C4·C7·C8. 말풍선·질문은 지어낸 것.
+describe('CORR-52', () => {
+  const note = (id: number, at: number | null): TalkItem => ({ id, kind: 'note', at, note: 'interrupted', text: null })
+  const interruptCount = (): number => host.textContent?.split('중단됨').length - 1
+
+  describe('C2 「중단됨」 은 중단된 턴당 한 줄', () => {
+    it('ⓐ 건너뛰기로 끝난 턴(질문 닫힘 + 중단 기록) — 「중단됨」 1번', async () => {
+      await render({ pane: pane({ paneId: 'pa1', status: 'idle', observedAt: 2 }) })
+      await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '고를 것 물어봐 줘'), QUESTION('closed'), note(6, T + 3000)] })
+      expect(interruptCount()).toBe(1)
+      expect(all('[data-agent-talk-turn-end="interrupted"]')).toHaveLength(1)
+    })
+    it('ⓑ Esc 멈추기로 끝난 턴(도구 + 중단 기록) — 「중단됨」 1번', async () => {
+      await render({ pane: pane({ paneId: 'pa1', status: 'idle', observedAt: 2 }) })
+      await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '오래 걸리는 일'), { id: 2, kind: 'tools', at: T, tools: [{ name: 'Bash', target: 'sleep', status: 'unknown' }], count: 1 }, note(3, T + 5000)] })
+      expect(interruptCount()).toBe(1)
+    })
+    it('ⓒ 중단 뒤 같은 턴에 말풍선이 더 붙은 턴 — 「중단됨」 1번, 다음 턴의 「완료 · N초」 그대로', async () => {
+      await render({ pane: pane({ paneId: 'pa1', status: 'idle', observedAt: 2 }) })
+      await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '첫 지시'), note(2, T + 1000), reply(3, T + 2000, '멈춘 뒤 덧붙인 답'), prompt(4, T + 10_000, '둘째 지시'), reply(5, T + 13_000, '둘째 답')] })
+      expect(interruptCount()).toBe(1)
+      expect(all('[data-agent-talk-turn-end]').map((element) => element.textContent)).toEqual(['중단됨', '완료 · 3초'])
+    })
+    it('작업 중인 마지막 턴(끝 표지 없음)의 중단 기록은 말풍선이 그대로 그린다 — 0번이 되지 않는다', async () => {
+      await render({ pane: pane({ paneId: 'pa1', status: 'working', observedAt: 2 }) })
+      await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '지시'), note(2, T + 1000)] })
+      expect(interruptCount()).toBe(1)
+      expect(q('[data-agent-talk-turn-end]')).toBeNull()
+    })
+  })
+
+  describe('C3·T2 질문 카드 직전 유예 (시작 = 그 blocked 발행 자신의 시각)', () => {
+    const T0 = T + 600_000
+    let clock = T0
+    const now = (): number => clock
+    const flashed: string[] = []
+    let observer: MutationObserver | null = null
+    // 매 렌더(가짜 시계 표본 사이의 DOM 변화 포함)에 「확인 중」 안내·「터미널에서 답하세요」 카드가 한 번이라도 서면 기록한다.
+    const watch = (): void => {
+      const look = (): void => {
+        const text = host.textContent ?? ''
+        if (text.includes(TALK_TEXT.checkingHint)) flashed.push('checkingHint')
+        if (q('[data-agent-talk-blocked]') !== null) flashed.push('blocked-card')
+        const input = q('[data-agent-talk-textarea]')
+        if (input instanceof HTMLTextAreaElement && input.placeholder === TALK_TEXT.checking) flashed.push('checking')
+      }
+      observer = new MutationObserver(look)
+      observer.observe(host, { subtree: true, childList: true, characterData: true, attributes: true })
+      look()
+    }
+    beforeEach(() => {
+      clock = T0
+      flashed.splice(0)
+    })
+    afterEach(() => {
+      observer?.disconnect()
+      observer = null
+    })
+    const blockedAt = (observedAt: number): PaneRow => pane({ paneId: 'pa1', status: 'blocked', observedAt })
+
+    it('ⓐ blocked(t0) → 판독 none → 질문 기록(t0+1000) — 그 사이 매 렌더에 확인 중 안내·터미널 카드 0, 입력창은 t0 부터 잠김', async () => {
+      screen = { kind: 'none' }
+      watch()
+      await render({ pane: blockedAt(T0), now })
+      expect(of('screen').length).toBeGreaterThan(0)
+      expect(textarea().disabled).toBe(true)
+      for (let step = 1; step < 10; step += 1) {
+        clock = T0 + step * 100
+        await render({ pane: blockedAt(T0), now })
+        expect(textarea().disabled).toBe(true)
+      }
+      clock = T0 + 1000
+      await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T0 - 5000, '골라 줘'), QUESTION('pending')] })
+      expect(q('[data-agent-talk-question]')).not.toBeNull()
+      expect(flashed).toEqual([])
+      expect(textarea().placeholder).toBe(TALK_TEXT.questionLock)
+    })
+    it('ⓑ 판독이 trust 면 유예를 기다리지 않고 신뢰 카드', async () => {
+      screen = { kind: 'trust', selected: 'exit' }
+      await render({ pane: blockedAt(T0), now })
+      expect(q('[data-agent-talk-trust]')).not.toBeNull()
+      expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.trustHint)
+    })
+    it('ⓒ 질문도 trust 도 없이 유예 만료 — 요청(다시 그리기) 없이 지금 동작(「터미널에서 답하세요」 카드·안내)으로', async () => {
+      screen = { kind: 'none' }
+      // 유예 끝 타이머는 끝 시각이 정해진 렌더의 시계로 건다 — 가짜 시계를 끝 30ms 전에 두고 연다.
+      clock = T0 + BLOCKED_GRACE_MS - 30
+      await render({ pane: blockedAt(T0), now })
+      expect(q('[data-agent-talk-blocked]')).toBeNull()
+      expect(textarea().disabled).toBe(true)
+      clock = T0 + BLOCKED_GRACE_MS + 1
+      // 새 렌더를 청하지 않는다 — 유예 끝 타이머가 다시 그린다.
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, 80))
+      })
+      expect(q('[data-agent-talk-blocked]')?.textContent).toContain('터미널에서 답하세요')
+      expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.terminalHint)
+    })
+    it('ⓒ 판독 전 유예 만료 — 그때부터 「확인 중」 안내(지금 동작)', async () => {
+      screenReply = () => new Promise(() => undefined)
+      await render({ pane: blockedAt(T0), now })
+      expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.hint)
+      expect(textarea().disabled).toBe(true)
+      clock = T0 + BLOCKED_GRACE_MS
+      await render({ pane: blockedAt(T0), now })
+      expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.checkingHint)
+      expect(textarea().placeholder).toBe(TALK_TEXT.checking)
+    })
+    it('ⓓ 오래전(유예보다 앞) observedAt 의 blocked 대화를 새로 열면 유예 없이 바로 지금 동작 — 마운트 시각으로 메우지 않는다', async () => {
+      screen = { kind: 'none' }
+      await render({ pane: blockedAt(T0 - 60_000), now })
+      expect(q('[data-agent-talk-blocked]')).not.toBeNull()
+    })
+    it('T2 지움 — 유예 안에 blocked 아닌 발행이 오면(요청 없이) 잠금도 풀린다', async () => {
+      screen = { kind: 'none' }
+      await render({ pane: blockedAt(T0), now })
+      expect(textarea().disabled).toBe(true)
+      clock = T0 + 500
+      await render({ pane: pane({ paneId: 'pa1', status: 'working', observedAt: T0 + 500 }), now })
+      expect(textarea().disabled).toBe(false)
+      expect(q('[data-agent-talk-blocked]')).toBeNull()
+    })
+    it('T2 적용 시점 — 유예 중 다른 blocked 발행(새 observedAt)이 오면 유예는 그 발행 시각부터 다시', async () => {
+      screen = { kind: 'none' }
+      await render({ pane: blockedAt(T0), now })
+      clock = T0 + 1500
+      await render({ pane: pane({ paneId: 'pa1', status: 'working', observedAt: T0 + 1400 }), now })
+      await render({ pane: blockedAt(T0 + 1500), now })
+      clock = T0 + BLOCKED_GRACE_MS + 100
+      await render({ pane: blockedAt(T0 + 1500), now })
+      expect(q('[data-agent-talk-blocked]')).toBeNull()
+      expect(textarea().disabled).toBe(true)
+    })
+  })
+
+  describe('C4·T4 「작업 중에 보내면…」 은 working 발행일 때만', () => {
+    it('ⓐ idle 에서 보냄이 받아들여져 대기 글이 있는 동안 — 보통 안내', async () => {
+      await render({ pane: pane({ paneId: 'pa1', status: 'idle', observedAt: 2 }) })
+      await type(textarea(), '쉬는 중에 보내는 글')
+      await key(textarea(), { key: 'Enter' })
+      expect(store.sendsOf('ta')).toHaveLength(1)
+      expect(q('[data-agent-talk-pending]')).not.toBeNull()
+      expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.hint)
+    })
+    it('ⓑ working 이면 「작업 중에 보내면…」 · ⓒ 요청 없이 working → idle 발행(대기 글 남음) → 보통 안내로', async () => {
+      await render({ pane: pane({ paneId: 'pa1', status: 'working', observedAt: 2 }) })
+      await type(textarea(), '작업 중에 보내는 글')
+      await key(textarea(), { key: 'Enter' })
+      expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.workingHint)
+      await render({ pane: pane({ paneId: 'pa1', status: 'idle', observedAt: 3 }) })
+      expect(store.sendsOf('ta')).toHaveLength(1)
+      expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.hint)
+      await render({ pane: pane({ paneId: 'pa1', status: 'working', observedAt: 4 }) })
+      expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.workingHint)
+    })
+  })
+
+  describe('C7 건너뛰기 안내', () => {
+    it('답할 수 있는 질문 카드에만 한 줄 — 「터미널에서 답하기」 카드에는 없다', async () => {
+      await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+      await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+      expect(q('[data-agent-talk-question] [data-agent-talk-skip-hint]')?.textContent).toBe(TALK_TEXT.skipHint)
+      expect(TALK_TEXT.skipHint).toContain('건너뛰면')
+      await frame('pa1', { kind: 'page', reset: true, items: [{ ...QUESTION('pending'), clipped: true }] })
+      expect(q('[data-agent-talk-terminal]')).not.toBeNull()
+      expect(q('[data-agent-talk-skip-hint]')).toBeNull()
+    })
+  })
+
+  describe('C8 보내기 진단 기록 — 갈래마다 1줄, 글 내용 0', () => {
+    const MARK = '지어낸표지-가나다-7731'
+    const traces = (): unknown[] => of('trace')
+    const keys = (): unknown[] => traces().filter((input) => Reflect.get(Object(input), 'step') === 'key')
+    it('submitted + IPC 받아들임 — key 1줄(length 만) + result accepted 1줄', async () => {
+      await render()
+      await type(textarea(), MARK)
+      await key(textarea(), { key: 'Enter' })
+      expect(traces()).toEqual([
+        { step: 'key', paneId: 'pa1', branch: 'submitted', length: MARK.length },
+        { step: 'result', paneId: 'pa1', outcome: 'accepted', reason: null },
+      ])
+      expect(JSON.stringify(traces())).not.toContain(MARK)
+    })
+    it('거절 — result refused(사유) · 통로 거부 — result ipc_error', async () => {
+      requestReply = { ok: false, reason: 'not_ready' }
+      await render()
+      await type(textarea(), MARK)
+      await key(textarea(), { key: 'Enter' })
+      sendReply = async () => {
+        throw new Error('fake channel closed')
+      }
+      await key(textarea(), { key: 'Enter' })
+      expect(traces().filter((input) => Reflect.get(Object(input), 'step') === 'result')).toEqual([
+        { step: 'result', paneId: 'pa1', outcome: 'refused', reason: 'not_ready' },
+        { step: 'result', paneId: 'pa1', outcome: 'ipc_error', reason: null },
+      ])
+      expect(JSON.stringify(traces())).not.toContain(MARK)
+    })
+    it('empty · slash · composing · sending · locked — 각각 key 1줄, result 0', async () => {
+      await render()
+      await key(textarea(), { key: 'Enter' })
+      await type(textarea(), `/${MARK}`)
+      await key(textarea(), { key: 'Enter' })
+      await type(textarea(), MARK)
+      await key(textarea(), { key: 'Enter', isComposing: true })
+      await key(textarea(), { key: 'Enter', keyCode: 229 })
+      let release: (value: TalkRequestResult) => void = () => undefined
+      sendReply = () => new Promise((done) => (release = done))
+      await key(textarea(), { key: 'Enter' })
+      await key(textarea(), { key: 'Enter' })
+      expect(keys().map((input) => Reflect.get(Object(input), 'branch'))).toEqual(['empty', 'slash', 'composing', 'composing', 'submitted', 'sending'])
+      await act(async () => release({ ok: true }))
+      await flush()
+      await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+      await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+      await key(textarea(), { key: 'Enter' })
+      expect(keys().at(-1)).toMatchObject({ branch: 'locked' })
+      expect(of('send')).toHaveLength(1)
+      expect(JSON.stringify(traces())).not.toContain(MARK)
+    })
+    it('ⓓ 보통 글자 입력·⇧Enter 에는 기록 0', async () => {
+      await render()
+      await type(textarea(), MARK)
+      for (const letter of ['가', 'a', ' ']) await key(textarea(), { key: letter })
+      await key(textarea(), { key: 'Enter', shiftKey: true })
+      expect(traces()).toEqual([])
+    })
   })
 })

@@ -11,7 +11,7 @@
 // · electron 을 모른다 — 상태·백엔드·push·로그를 주입받는다(시험이 가짜 백엔드로 돈다).
 import path from 'node:path'
 import { normalizeBody } from '../runtime/terminal/agent.js'
-import { isSlashCommand, readTalkFrame, readTalkInputState, TALK_FINAL, TALK_TEXT_MAX, type TalkEvent, type TalkInputState, type TalkOpenResult, type SkipResult, type TalkRequestResult, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
+import { isSlashCommand, readTalkFrame, readTalkInputState, readTalkSendTrace, TALK_FINAL, TALK_TEXT_MAX, type TalkEvent, type TalkInputState, type TalkOpenResult, type SkipResult, type TalkRequestResult, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
 import { isRequestId } from '../shared/diff-notes.js'
 import { isRecord } from '../shared/json.js'
 import type { AgentHomeRow, PaneRow } from '../shared/types.js'
@@ -230,6 +230,17 @@ export class AgentTalk {
     this.deps.log('agent_talk.send', { bytes: Buffer.byteLength(text) })
     this.hub.send({ device: TALK_DEVICE, id: requestId, channel: paneId, text })
     return { ok: true }
+  }
+
+  /**
+   * CORR-52 C8 — 입력창 Enter 보내기 시도의 진단 기록을 main 로그에 한 줄로. 닫힌 목록 밖이면 버린다. 글 내용은 받지도 남기지도 않는다(길이만).
+   * 첫 보내기가 앱에 안 닿은 관찰(묶음 재확인 r2-send-1)이 다시 보이면 끊긴 곳(키 갈래·IPC 결과)이 로그에 남게 하는 것이다.
+   */
+  trace(input: unknown): void {
+    const trace = readTalkSendTrace(input)
+    if (trace === null) return
+    if (trace.step === 'key') this.deps.log('agent_talk.send_key', { paneId: trace.paneId, branch: trace.branch, length: trace.length })
+    else this.deps.log('agent_talk.send_result', { paneId: trace.paneId, outcome: trace.outcome, reason: trace.reason })
   }
 
   /** 질문 답(C4③) — 폰 `question.answer` 와 같은 경로. 데스크톱은 키를 만들지 않는다 — 고른 번호·직접 입력 글만 넘긴다. */

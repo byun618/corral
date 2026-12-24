@@ -7,7 +7,7 @@
 //   · 파생(corral 것) — `AGENTS.md`(공통) + 실행 도구별 파일(claude: `CLAUDE.md`·`.claude/settings.json`). 열 때마다 원자적으로 덮는다.
 // 실행 도구 값이 채우지 않은 값이거나 `agent.json` 이 깨졌으면 **아무것도 쓰지 않고** 거절한다 — 원본을 바꾸지 않는다(A3).
 // 상태 계산(`readAgentTool`)은 읽기만 한다 — 앱 기동·상태 내보내기로는 집 루트가 생기지 않는다(A4). 만드는 것은 `prepareAgentHome` 뿐이다.
-// `~/.claude.json`(trust)은 읽지도 쓰지도 않는다 — trust 창은 사람이 가운데 터미널에서 한 번 치운다.
+// Claude Code 의 전역 trust 기록 파일은 읽지도 쓰지도 않는다 — trust 창은 사람이 가운데 터미널에서 한 번 치운다.
 
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'

@@ -47,7 +47,7 @@ function pane(input: { paneId: string; status?: AgentStatus; observedAt?: number
 
 const prompt = (id: number, at: number | null, text: string): TalkItem => ({ id, kind: 'prompt', at, body: { text, clipped: null } })
 const reply = (id: number, at: number | null, text: string): TalkItem => ({ id, kind: 'reply', at, body: { text, clipped: null } })
-const QUESTION = (state: 'pending' | 'answered' | 'closed'): TalkItem => ({
+const QUESTION = (state: 'pending' | 'answered' | 'closed'): Extract<TalkItem, { kind: 'question' }> => ({
   id: 5,
   kind: 'question',
   at: T + 2000,
@@ -161,7 +161,9 @@ const click = async (selector: string): Promise<void> => {
 const type = async (target: HTMLTextAreaElement | HTMLInputElement, text: string): Promise<void> => {
   const proto = target instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
   await act(async () => {
-    Reflect.apply(Reflect.get(Object.getOwnPropertyDescriptor(proto, 'value') ?? {}, 'set'), target, [text])
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
+    if (setter === undefined) throw new Error('value setter 없음')
+    setter.call(target, text)
     target.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
@@ -380,7 +382,7 @@ describe('C4 질문 카드', () => {
   })
   it('C4① 못 그리는 모양(덜어 낸 질문)은 「터미널에서 답하기」', async () => {
     await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
-    await frame('pa1', { kind: 'page', reset: true, items: [{ ...QUESTION('pending'), clipped: true } satisfies TalkItem] })
+    await frame('pa1', { kind: 'page', reset: true, items: [{ ...QUESTION('pending'), clipped: true }] })
     expect(q('[data-agent-talk-option]')).toBeNull()
     await click('[data-agent-talk-terminal]')
     expect(terminalCalls).toBe(1)

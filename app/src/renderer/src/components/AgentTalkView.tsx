@@ -80,7 +80,8 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
   // `observedAt` 을 안 바꿔 발행 열쇠로는 화면 교체를 못 본다). 막힘이 아니게 발행되면 판독 없이 지운다. 결과는 그 pane 의 막힘 동안 읽은 것만 적용한다.
   // r2 R2-7 — 질문 카드가 서 있는 동안은 읽지 않는다(신뢰 창은 세션 전이라 대기 질문과 겹칠 수 없다).
   const trustActive = status === 'blocked' && question === null
-  const [trust, setTrust] = useState<{ paneId: string; screen: TrustScreen; gen: number } | null>(null)
+  const [trust, setTrust] = useState<{ paneId: string; screen: TrustScreen; gen: number; no: number } | null>(null)
+  const readNoRef = useRef(0)
   const [trustReads, setTrustReads] = useState(0)
   const rereadTrust = useCallback(() => setTrustReads((value) => value + 1), [])
   useEffect(() => {
@@ -100,7 +101,8 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
         .then((screen) => {
           if (!live || no < applied) return
           applied = no
-          setTrust({ paneId, screen, gen: trustReads })
+          readNoRef.current += 1
+          setTrust({ paneId, screen, gen: trustReads, no: readNoRef.current })
         })
         .catch(() => undefined)
     }
@@ -154,21 +156,38 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
   // r2 R2-3 — 대칭: 카드가 지면(다른 카드로 바뀌지 않고) 포커스가 방금 지운 카드 자리(body)나 이 화면 안이었을 때만 입력창으로(잠금이면 화면 루트).
   const cardId = question !== null ? `q:${question.id}` : trustShown ? 'trust' : blockedOther ? 'blocked' : null
   const prevCardRef = useRef<string | null>(null)
+  // r3 R3-1 — 카드가 졌는데 잠금이 남아 루트로 보냈으면 「입력창으로 돌려줄 몫」 을 들고 있다가, 잠금이 풀리는 시점에 포커스가 아직 루트·body 면 입력창으로.
+  const owedInputRef = useRef(false)
   useEffect(() => {
     const previous = prevCardRef.current
     prevCardRef.current = cardId
+    if (cardId !== null) owedInputRef.current = false
     if (!focusable) return
     const active = document.activeElement
     const root = rootRef.current
     const ours = active === null || active === document.body || (root !== null && root.contains(active))
     if (!ours) return
     if (cardId !== null) cardRef.current?.focus()
-    else if (previous !== null) (locked ? rootRef.current : inputRef.current)?.focus()
+    else if (previous !== null) {
+      if (locked) {
+        rootRef.current?.focus()
+        owedInputRef.current = true
+      } else inputRef.current?.focus()
+    }
     // 의존은 카드 id 뿐 — 카드가 서거나 질 때만 옮기고, 포커스 가능 여부·잠금이 바뀐 것만으로는 옮기지 않는다.
   }, [cardId])
+  useEffect(() => {
+    if (locked || !owedInputRef.current) return
+    owedInputRef.current = false
+    const active = document.activeElement
+    if (focusable && (active === null || active === document.body || active === rootRef.current)) inputRef.current?.focus()
+  }, [locked])
 
   // r2 R2-7 — 건너뛰기 실패 안내는 카드·상태가 바뀌면 지운다(질문이 이미 떠 있는데 「아직 안 떴어요」 가 남지 않게).
   const skipNoticeRef = useRef<string | null>(null)
+  // r3 R3-3 — 건너뛰기 응답이 올 때 카드·상태가 요청 때와 다르면 그 응답의 안내는 이미 낡았다 — 걸지 않는다.
+  const skipStateRef = useRef('')
+  skipStateRef.current = `${cardId ?? ''}\u0000${status}`
   useEffect(() => {
     if (skipNoticeRef.current !== null && store.noticeOf(tabId) === skipNoticeRef.current) store.setNotice({ tabId, text: null })
     skipNoticeRef.current = null
@@ -198,7 +217,9 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
   const skip = useCallback(() => {
     if (skippingRef.current) return
     skippingRef.current = true
+    const asked = skipStateRef.current
     const fail = (reason: string): void => {
+      if (skipStateRef.current !== asked) return
       const text = skipNotice(reason)
       skipNoticeRef.current = text
       store.setNotice({ tabId, text })
@@ -305,7 +326,7 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
           {question !== null ? (
             <QuestionCard key={question.id} item={question} busy={answering?.question === question.id} cardRef={cardRef} onAnswer={(answers) => answer({ item: question, answers })} onSkip={skip} onTerminal={onTerminal} />
           ) : null}
-          {trustShown ? <TrustCard paneId={paneId} home={home} userHome={userHome} cardRef={cardRef} onTerminal={onTerminal} onSettled={rereadTrust} trustGen={trustReads} readGen={trust?.gen ?? -1} /> : null}
+          {trustShown ? <TrustCard paneId={paneId} home={home} userHome={userHome} cardRef={cardRef} onTerminal={onTerminal} onSettled={rereadTrust} trustGen={trustReads} readGen={trust?.gen ?? -1} readNo={trust?.no ?? 0} /> : null}
           {blockedOther ? (
             <div className="agent-talk-card" data-agent-talk-blocked="" ref={cardRef} tabIndex={-1}>
               <div className="agent-talk-card-kicker">● 터미널에서 답하세요</div>
@@ -657,6 +678,7 @@ function TrustCard({
   onSettled,
   trustGen,
   readGen,
+  readNo,
 }: {
   paneId: string
   home: string
@@ -668,18 +690,30 @@ function TrustCard({
   trustGen: number
   /** 이 카드를 세운 판독의 세대. */
   readGen: number
+  /** 적용된 판독 번호(판독마다 +1). */
+  readNo: number
 }): React.JSX.Element {
   // S7 — 키는 처음 고른 pane 에만 간다(요청에 pane id 를 박는다). 결과 표시는 이 카드가 아직 그 pane 의 것일 때만.
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   // r2 R2-4 — 성공 뒤 재판독(다음 세대)이 아직 신뢰 창이면 카드가 남는다 — 단추를 되살리고 안내.
+  // r3 R3-2 — 성공 직후 첫 재판독은 Claude 가 화면을 지우기 전일 수 있다: 성공 뒤 **둘째** 판독까지 신뢰 창일 때만.
   const [awaitGen, setAwaitGen] = useState<number | null>(null)
+  const afterRef = useRef<{ gen: number; seen: Set<number> } | null>(null)
   useEffect(() => {
-    if (awaitGen === null || readGen < awaitGen) return
+    if (awaitGen === null) {
+      afterRef.current = null
+      return
+    }
+    if (readGen < awaitGen) return
+    const after = afterRef.current?.gen === awaitGen ? afterRef.current : { gen: awaitGen, seen: new Set<number>() }
+    afterRef.current = after
+    after.seen.add(readNo)
+    if (after.seen.size < 2) return
     setAwaitGen(null)
     setBusy(false)
     setFailed(TALK_TEXT.trustStuck)
-  }, [awaitGen, readGen])
+  }, [awaitGen, readGen, readNo])
   const live = useRef(paneId)
   live.current = paneId
   const shown = home.startsWith(`${userHome}/`) ? `~${home.slice(userHome.length)}` : home

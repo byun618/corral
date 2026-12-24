@@ -461,6 +461,18 @@ describe('C4 질문 카드', () => {
     await key(card, { key: 'Escape' })
     expect(of('skip')).toHaveLength(2)
   })
+  it('r3 R3-3 — 건너뛰기 응답이 상태가 바뀐 뒤에 오면(working → blocked) 낡은 실패 안내를 걸지 않는다', async () => {
+    let resolve: (value: SkipResult) => void = () => undefined
+    skipReply = () => new Promise((done) => (resolve = done))
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '지시'), QUESTION('pending')] })
+    await key(q('[data-agent-talk-question]')!, { key: 'Escape' })
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await act(async () => resolve({ ok: false, reason: 'not_waiting' }))
+    await flush()
+    expect(q('[data-agent-talk-question]')).not.toBeNull()
+    expect(q('[data-agent-talk-notice]')).toBeNull()
+  })
   it('r2 R2-7 — 건너뛰기 실패 안내는 카드·상태가 바뀌면 지운다', async () => {
     skipReply = async () => ({ ok: false, reason: 'not_waiting' })
     await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
@@ -597,15 +609,42 @@ describe('C6 신뢰 카드', () => {
     expect(of('trust')).toHaveLength(1)
     expect(q('[data-agent-talk-trust-failed]')).toBeNull()
   })
-  it('C6 r2 R2-4 — 신뢰 성공 응답인데 다시 읽은 화면이 아직 신뢰 창이면 단추를 되살리고 안내', async () => {
+  it('C6 r2 R2-4·r3 R3-2 — 신뢰 성공 응답인데 성공 뒤 둘째 판독까지 신뢰 창이면 단추를 되살리고 안내(첫 판독만으론 아직)', async () => {
     screen = { kind: 'trust', selected: 'exit' }
-    await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 10 }) })
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 10 }), trustPollMs: 30 })
     await click('[data-agent-talk-trust-yes]')
     await flush()
+    // 성공 직후 첫 재판독(trust) — 아직 안내 없음·단추 잠김.
+    expect(q('[data-agent-talk-trust-failed]')).toBeNull()
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 50))
+    })
     const yes = q('[data-agent-talk-trust-yes]')
     expect(yes instanceof HTMLButtonElement && !yes.disabled).toBe(true)
     expect(q('[data-agent-talk-trust-failed]')?.textContent).toContain(TALK_TEXT.trustStuck)
     expect(of('trust')).toHaveLength(1)
+  })
+  it('C6 r3 R3-2 — 신뢰 성공 + 첫 재판독 trust · 둘째 재판독 none → 안내 없이 카드가 내려간다', async () => {
+    screen = { kind: 'trust', selected: 'exit' }
+    let after = 0
+    trustReply = async () => {
+      screenReply = async () => {
+        after += 1
+        return after >= 2 ? { kind: 'none' } : { kind: 'trust', selected: 'trust' }
+      }
+      return { ok: true }
+    }
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 10 }), trustPollMs: 30 })
+    await click('[data-agent-talk-trust-yes]')
+    await flush()
+    expect(q('[data-agent-talk-trust]')).not.toBeNull()
+    expect(q('[data-agent-talk-trust-failed]')).toBeNull()
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 50))
+    })
+    expect(after).toBeGreaterThanOrEqual(2)
+    expect(q('[data-agent-talk-trust]')).toBeNull()
+    expect(q('[data-agent-talk-trust-failed]')).toBeNull()
   })
   it('S6 r2 G-r2-2 — 늦게 끝난 옛 판독(trust)이 그 뒤 시작한 빠른 판독(none)을 덮지 않는다', async () => {
     let slow: (value: TrustScreen) => void = () => undefined
@@ -775,6 +814,23 @@ describe('C7·S10 [대화 | 터미널] 전환', () => {
     await frame('pa1', { kind: 'items', items: [{ ...QUESTION('answered'), id: 9, call: 'call-2', digest: 'dg-2' }] })
     expect(document.activeElement).toBe(outside)
     outside.remove()
+  })
+  it('r3 R3-1 — 카드가 질 때 잠금이 남아 루트로 갔으면, 잠금이 풀릴 때 입력창으로(기록이 herdr 보다 먼저 풀리는 순서)', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await act(async () => textarea().focus())
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+    expect(document.activeElement).toBe(q('[data-agent-talk-question]'))
+    let resolve: (value: TrustScreen) => void = () => undefined
+    screenReply = () => new Promise((done) => (resolve = done))
+    await frame('pa1', { kind: 'items', items: [QUESTION('answered')] })
+    expect(textarea().disabled).toBe(true)
+    expect(document.activeElement).toBe(q('[data-agent-talk]'))
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await act(async () => resolve({ kind: 'none' }))
+    await flush()
+    expect(textarea().disabled).toBe(false)
+    expect(document.activeElement).toBe(textarea())
   })
   it('r1 G4 — 같은 pane 에서 세션이 바뀌면(이어 가기·/clear) 새로 구독하고 옛 구독의 늦은 프레임은 버린다', async () => {
     await render({ pane: pane({ paneId: 'pa1', session: 's-old' }) })

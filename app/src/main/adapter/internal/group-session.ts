@@ -359,14 +359,16 @@ export class GroupSession {
    * herdr 는 턴이 끝날 때 그 pane 이 **서버 정규 활성 탭**이고 foreground 클라이언트의 바깥 포커스가 `false` 가 아니면
    * 「본 것」(`idle`)으로 친다. corral 이 아무 pane 도 안 보여 줄 때(레포 선택 pane 없이 에이전트 화면을 나감) 정규 활성 탭은
    * 마지막에 포커스한 탭에 남으므로, 그 연결에 `false` 를 보내야 그 대화의 다음 턴 끝이 `done` 으로 선다.
-   * 연결이 닫히거나 아직 안 붙었으면 보내지 않는다(보낼 곳이 없다 — 그 경우 효과도 없다).
+   * 연결이 닫히거나 아직 안 붙었으면 보내지 않는다(보낼 곳이 없다). **실제로 보냈는지**를 돌려준다 — 못 보냈으면 호출자가 붙은 뒤 다시 보낸다(r1 F2).
    */
-  reportWindowFocus(focused: boolean): void {
-    if (this.closed || this.attachedTabId === null) return
+  reportWindowFocus(focused: boolean): boolean {
+    if (this.closed || this.attachedTabId === null) return false
     try {
       this.client.reportShellFocus(focused)
+      return true
     } catch (error: unknown) {
       this.logger.warn('window focus report failed', { focused, error: error instanceof Error ? error.message : String(error) })
+      return false
     }
   }
 

@@ -78,11 +78,16 @@ export class TerminalStreams {
    */
   private lastFocused: GroupSession | null = null
   /**
-   * 바깥 포커스 `false` 를 보낸 연결 (CORR-50 C4). **다음 포커스까지 살아 있어야 효과가 있다** — 닫히면 herdr 의
-   * foreground 가 사라져 「본 것」 판정이 돌아온다(실측 `raw/claude/c4/blur-close.json`). 그래서 영역 선언에서 빠져도
-   * 닫지 않고 `parked` 로 들고 있다가, 다음 `pane.focus` 를 보내기 직전에 푼다(`releaseBlur`).
+   * 영역 선언에서 빠졌지만 닫지 않고 든 연결 (CORR-50 C4 · r1 F1) — 늘 `lastFocused` 다. 바깥 포커스 `false` 는 **연결이 살아 있어야** 효과가 있다
+   * (닫히면 herdr 의 foreground 가 사라져 「본 것」 판정이 돌아온다 — 실측 `raw/claude/c4/blur-close.json`). 렌더러의 `selectPane(null)` 과
+   * 영역 선언은 다른 IPC 라 도착 순서가 정해져 있지 않다 — 그래서 마지막에 포커스한 연결은 선언에서 빠져도 **다음 `pane.focus` 까지** 들고 있다가
+   * 그 직전(`beforeFocus`)이나 `closeAll` 에 닫는다. 상한은 연결 1개.
    */
-  private blurred: { session: GroupSession; parked: boolean } | null = null
+  private kept: GroupSession | null = null
+  /** 바깥 포커스 `false` 를 건 연결 (CORR-50 C4). `sent` 는 실제로 보냈는가(r1 F2 — 못 보냈으면 되돌릴 것도 없다). */
+  private blurred: { session: GroupSession; sent: boolean } | null = null
+  /** 포커스 요청 순번 — 줄 서 기다리는 「포커스 없음」 이 그 사이 온 포커스에 밀렸는지 본다. */
+  private focusSeq = 0
   /** 선언 처리 중복 방지 — attach 는 비동기라 앞선 sync 가 끝나기 전에 다음이 올 수 있다. */
   private syncChain: Promise<void> = Promise.resolve()
   private lastError: string | null = null
@@ -167,13 +172,13 @@ export class TerminalStreams {
 
   private async applySync(socketPath: string, groups: readonly TerminalGroupRequest[]): Promise<void> {
     const wanted = new Map(groups.map((group) => [group.groupId, group]))
-    // ① 사라진 영역의 연결을 닫는다 (S4 — 유휴 연결 누수 0). 바깥 포커스 `false` 를 쥔 연결만은 다음 포커스까지 보관한다(C4).
+    // ① 사라진 영역의 연결을 닫는다 (S4 — 유휴 연결 누수 0). 마지막에 포커스한 연결만은 다음 포커스까지 든다(C4 — `kept`).
     for (const [groupId, entry] of [...this.groups]) {
       if (wanted.has(groupId)) continue
       this.groups.delete(groupId)
-      if (this.blurred !== null && this.blurred.session === entry.session && !entry.session.isClosed) {
-        log('stream.park', { groupId, tabId: entry.tabId })
-        this.blurred.parked = true
+      if (entry.session === this.lastFocused && !entry.session.isClosed) {
+        log('stream.park', { groupId, tabId: entry.tabId, blurred: this.blurred?.session === entry.session })
+        this.kept = entry.session
         continue
       }
       log('stream.close', { groupId, tabId: entry.tabId })
@@ -334,8 +339,13 @@ export class TerminalStreams {
    */
   focusPane(paneId: string | null): void {
     this.focusedPaneId = paneId
+    // 「포커스 없음」 은 영역 선언과 같은 줄에 선다(r1 F1·F2) — 앞서 온 선언·attach 가 끝난 뒤에 돌아 보낼 연결(마지막 포커스)이 정해져 있고 붙어 있다.
+    // 그 사이 다른 포커스가 오면 버린다(뒤에 온 사용자 동작이 이긴다).
+    const seq = ++this.focusSeq
     if (paneId === null) {
-      this.blur()
+      this.syncChain = this.syncChain.then(() => {
+        if (seq === this.focusSeq) this.blur()
+      })
       return
     }
     const entry = this.entryForPane(paneId)
@@ -356,34 +366,31 @@ export class TerminalStreams {
   private blur(): void {
     const session = this.lastFocused
     if (session === null || session.isClosed) {
-      log('stream.blur', { sent: false })
+      log('stream.blur', { sent: false, reason: session === null ? 'no-connection' : 'closed' })
       return
     }
     if (this.blurred?.session === session) return
-    this.releaseBlur()
-    session.reportWindowFocus(false)
-    this.blurred = { session, parked: false }
-    log('stream.blur', { sent: true })
+    const sent = session.reportWindowFocus(false)
+    this.blurred = { session, sent }
+    log('stream.blur', sent ? { sent } : { sent, reason: 'report-failed' })
   }
 
-  /** 곧 `pane.focus` 를 보낸다 — 걸어 둔 「포커스 없음」 을 풀고 그 연결을 foreground 후보로 적는다. */
+  /**
+   * 곧 `pane.focus` 를 보낸다 — 걸어 둔 「포커스 없음」 을 풀고 그 연결을 foreground 후보로 적는다.
+   * 든 연결(`kept`)은 닫고, 영역에 남은 연결에 보낸 `false` 는 `true` 로 되돌린다(같은 연결로 다시 보면 「본 것」 — 실측 `blur-restore`).
+   */
   private beforeFocus(session: GroupSession): void {
-    this.releaseBlur()
-    this.lastFocused = session
-  }
-
-  /** 보관한 연결은 닫고, 아직 영역에 있는 연결이면 바깥 포커스를 `true` 로 되돌린다(같은 연결로 다시 보면 「본 것」 — 실측 `blur-restore`). */
-  private releaseBlur(): void {
     const blurred = this.blurred
-    if (blurred === null) return
+    const kept = this.kept
     this.blurred = null
-    if (blurred.parked) {
+    this.kept = null
+    if (kept !== null && kept !== session) {
       log('stream.unpark', {})
-      blurred.session.close()
-      if (this.lastFocused === blurred.session) this.lastFocused = null
-      return
+      kept.close()
+    } else if (blurred !== null && blurred.sent) {
+      blurred.session.reportWindowFocus(true)
     }
-    blurred.session.reportWindowFocus(true)
+    this.lastFocused = session
   }
 
   /** 새로 붙은 뷰어에 마지막 화면을 다시 그린다 (S6 — 탭 전환 뒤 빈 화면 방지). */
@@ -499,8 +506,10 @@ export class TerminalStreams {
     }
     this.groups.clear()
     this.focusedPaneId = null
-    if (this.blurred?.parked === true) this.blurred.session.close()
+    this.kept?.close()
+    this.kept = null
     this.blurred = null
+    this.focusSeq += 1
     this.lastFocused = null
   }
 }

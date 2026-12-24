@@ -31,7 +31,7 @@ let view: PersonalAgentView
 let answer: (result: OpenAgentChatResult) => void
 
 function Harness({ agentHomes }: { agentHomes: AgentHomeRow[] }): null {
-  view = usePersonalAgent({ agentHomes, notify: () => undefined, onShow: () => undefined, intentMark: () => 0, closeTab: () => undefined })
+  view = usePersonalAgent({ agentHomes, notify: () => undefined, onShow: () => undefined, intentMark: () => 0, closeTab: () => undefined, focusChat: () => undefined })
   return null
 }
 
@@ -63,5 +63,35 @@ describe('S2 기한', () => {
     act(() => vi.advanceTimersByTime(PENDING_CHAT_MS + 1))
     act(() => root.render(<Harness agentHomes={home(['p1', 'p2'])} />))
     expect([view.open, view.tabId]).toEqual([false, null])
+  })
+})
+
+describe('r1 F7 — 닫은 뒤 이웃으로 옮길 때 입력 포커스 신호(focusChat)를 행 클릭과 같이 낸다', () => {
+  let focusCalls = 0
+  let closeRequests: Array<{ tabId: string; onClosed: (closed: readonly string[]) => void }> = []
+  function Closing({ agentHomes }: { agentHomes: AgentHomeRow[] }): null {
+    view = usePersonalAgent({ agentHomes, notify: () => undefined, onShow: () => undefined, intentMark: () => 0, closeTab: (request) => { closeRequests.push(request) }, focusChat: () => { focusCalls += 1 } })
+    return null
+  }
+  beforeEach(() => {
+    focusCalls = 0
+    closeRequests = []
+  })
+
+  it('닫힘 확인 + 사라짐 → 이웃으로, focusChat 1회', () => {
+    act(() => root.render(<Closing agentHomes={home(['p1', 'p2'])} />))
+    act(() => view.enter('t-p1'))
+    act(() => view.close('t-p1'))
+    act(() => closeRequests[0]?.onClosed(['t-p1']))
+    act(() => root.render(<Closing agentHomes={home(['p2'])} />))
+    expect([view.open, view.tabId, focusCalls]).toEqual([true, 't-p2', 1])
+  })
+
+  it('닫힘 확인 없이 사라짐(S7) → 빈 상태, focusChat 0', () => {
+    act(() => root.render(<Closing agentHomes={home(['p1', 'p2'])} />))
+    act(() => view.enter('t-p1'))
+    act(() => view.close('t-p1'))
+    act(() => root.render(<Closing agentHomes={home(['p2'])} />))
+    expect([view.open, view.tabId, focusCalls]).toEqual([true, null, 0])
   })
 })

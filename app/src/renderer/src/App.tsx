@@ -328,8 +328,8 @@ export function App(): React.JSX.Element {
   // CORR-47 — 개인 에이전트 화면(가운데 대화). 레포 활성(`activeWorkspaceId`·layout)과 따로 든다 — 「작업」 처럼 레포 화면을 덮는다.
   // R1-claude-2 — 에이전트 화면이 열리는 모든 길(대화 행·「새 대화」 응답)이 「작업」 을 닫는다(서로 배타).
   // CORR-50 C1 — 대화 닫기는 레포 탭 닫기와 같은 길(`closeTabsByUser` — 확인·보존 억제)이다. 그 함수가 아래에서 정의되므로 거울로 잇는다.
-  const closeAgentTabRef = useRef<(tabId: string) => void>(() => undefined)
-  const personalAgent = usePersonalAgent({ agentHomes: state?.agentHomes, notify, onShow: () => setTasksOpen(false), intentMark: lifecycle.intentMark, closeTab: (tabId) => closeAgentTabRef.current(tabId) })
+  const closeAgentTabRef = useRef<(request: { tabId: string; onClosed: (closed: readonly string[]) => void }) => void>(() => undefined)
+  const personalAgent = usePersonalAgent({ agentHomes: state?.agentHomes, notify, onShow: () => setTasksOpen(false), intentMark: lifecycle.intentMark, closeTab: (request) => closeAgentTabRef.current(request), focusChat: () => setFocusToken((value) => value + 1) })
   /** 에이전트 화면을 나갈 때 herdr 포커스를 돌려줄 레포 쪽 선택 pane(C6) — 나가는 길이 effect·IPC 콜백에서도 오므로 거울로 읽는다. */
   const repoSelectedPaneRef = useRef<string | null>(null)
   /** 레포 트리에 살아 있는 pane 인가 — 나가는 길·IPC 콜백이 최신 상태로 읽는다. */
@@ -1597,7 +1597,7 @@ export function App(): React.JSX.Element {
     })
   }
 
-  closeAgentTabRef.current = (tabId) => closeTabsByUser({ tabIds: [tabId] })
+  closeAgentTabRef.current = ({ tabId, onClosed }) => closeTabsByUser({ tabIds: [tabId], onClosed })
 
   /**
    * 「다른/오른쪽/왼쪽 탭 닫기」 — 영역에 파일 탭이 섞여 있으면 **종류별로 나눠** 닫는다: 터미널 탭만 herdr 닫기(어댑터)로, 파일 탭은 배치에서만(LIFE-590 — 파일 탭은 herdr 를 부르지 않는다).

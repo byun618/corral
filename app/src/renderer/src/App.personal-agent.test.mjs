@@ -85,12 +85,12 @@ function recorder() {
   return { calls, of }
 }
 
-async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = false, retainedAgents = [], workLink = null, p3 = {}, groupLayouts = null, rightPanelView = 'scm', splitOk = false, closeTabsReply = null } = {}) {
+async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = false, retainedAgents = [], workLink = null, p3 = {}, groupLayouts = null, rightPanelView = 'scm', splitOk = false, closeTabsReply = null, prefsExtra = {} } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'c47-app-'))
   const store = new KeybindingStore(folder)
   store.load()
   const base = new UiPrefsStore(folder).get()
-  const prefs = { ...base, sidebarCollapsed: false, rightPanelOpen, rightPanelView, groupLayouts: groupLayouts ?? base.groupLayouts }
+  const prefs = { ...base, sidebarCollapsed: false, rightPanelOpen, rightPanelView, groupLayouts: groupLayouts ?? base.groupLayouts, ...prefsExtra }
   let state = {
     revision: 1, sessions: [], sessionsError: null, selectedSession: null, sessionNote: null, link: { phase: 'live' }, backend: { kind: 'ok' },
     registry: { file: path.join(folder, 'registry'), roots: ['/r'], lastError: null }, registryGeneration: 0,
@@ -1379,6 +1379,70 @@ describe('CORR-50', () => {
     expect(app.q('[data-lifecycle-notice]')).not.toBeNull()
   })
 
+  // r1 F4 — 닫힘 확인이 오지 않은 닫기(확인 취소·거절·예외·안 나간 요청)는 이웃 이동을 허가하지 않는다: 그 뒤 그 탭이 외부로 사라지면 CORR-47 S7(선택만 비움).
+  const running = (input) => ({ outcome: 'needs-confirm', closed: [], running: input.tabIds.map((tabId) => ({ tabId, paneId: `p-${tabId}`, foreground: ['claude'] })) })
+  it('S-C4 확인 취소 뒤 그 탭이 외부로 사라짐 → 이웃이 아니라 S7(빈 상태) — 리뷰 재현 RV1-claude-08', async () => {
+    const app = await mount({ agentHomes: THREE(), closeTabsReply: (input) => (input.confirmed ? { outcome: 'closed', closed: input.tabIds } : running(input)) })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    await app.click('[data-close-confirm-cancel]')
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view()).toMatchObject({ agent: true, empty: true })
+  })
+
+  it('S-C4 거절·예외 뒤 그 탭이 외부로 사라짐 → S7(빈 상태)', async () => {
+    let reply = 'rejected'
+    const app = await mount({ agentHomes: THREE(), closeTabsReply: async () => {
+      if (reply === 'throw') throw new Error('fake ipc closed')
+      return { outcome: 'rejected', closed: [], rejection: { code: 'fake', message: 'fake refused' } }
+    } })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view()).toMatchObject({ agent: true, empty: true })
+    reply = 'throw'
+    await app.click('[data-agent-chat-row="tb"]')
+    await app.click('[data-agent-chat-close="tb"]')
+    await app.settle()
+    await app.push({ agentHomes: without(app, 'tb') })
+    expect(app.view()).toMatchObject({ agent: true, empty: true })
+  })
+
+  it('S-C4 확인 창이 떠 있어 요청이 안 나간 닫기 뒤 그 탭이 외부로 사라짐 → S7(빈 상태)', async () => {
+    const app = await mount({ agentHomes: THREE(), closeTabsReply: (input) => (input.confirmed ? { outcome: 'closed', closed: input.tabIds } : running(input)) })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.click('[data-agent-chat-close="tb"]')
+    expect(app.q('[data-confirm-close-modal]')).not.toBeNull()
+    await app.click('[data-agent-chat-close="ta"]')
+    expect(closes(app)).toEqual([['tb']])
+    await app.click('[data-close-confirm-cancel]')
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view()).toMatchObject({ agent: true, empty: true })
+  })
+
+  it('S-C1 닫힘 확인보다 상태 push 가 먼저 와도 — 확인이 오면 이웃으로(두 사건 도착 순서 무관)', async () => {
+    let finish = () => undefined
+    const app = await mount({ agentHomes: THREE(), closeTabsReply: (input) => new Promise((resolve) => { finish = () => resolve({ outcome: 'closed', closed: input.tabIds }) }) })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view()).toMatchObject({ agent: true, empty: true })
+    await act(async () => { finish() })
+    await app.settle()
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
+  })
+
+  it('r1 F7 닫은 뒤 이웃 대화로 옮기면 입력 포커스가 그 대화 터미널에 있다(행 클릭과 같은 길)', async () => {
+    const app = await mount({ agentHomes: THREE() })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    await app.push({ agentHomes: without(app, 'ta') })
+    await app.settle()
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
+    expect(app.focusedPane()).toBe('pb1')
+  })
+
   it('S-C5 「새 대화」 응답 대기 중 보던 대화를 닫아도 — 이웃으로 갔다가 응답이 오면 새 대화로(닫기는 다른 목적지가 아니다)', async () => {
     const app = await mount({ agentHomes: THREE() })
     await app.click('[data-agent-chat-row="ta"]')
@@ -1432,6 +1496,18 @@ describe('CORR-50', () => {
     expect(app.view()).toMatchObject({ agent: false, tasks: true })
     expect(cardMarks(app)).toBeGreaterThan(0)
     expect(app.all('[data-repo-list] [data-focused-agent-pane]').length).toBe(1)
+  })
+
+  it('C2 r1 F6 — full-list(카드 에이전트 3줄 행 AgentFullRow)의 선택 세션 행도 에이전트 화면 동안 0, 나오면 돌아온다', async () => {
+    const app = await mount({ prefsExtra: { sidebarAgentActivityLayout: 'full' } })
+    await app.push({ repos: app.state.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => row.workspace?.workspaceId === 'w1' ? { ...row, workspace: { ...row.workspace, tabs: [tab('t1', 'w1', 1, [pane('p1', 't1', 'w1', { agent: 'claude' })]), ...row.workspace.tabs.slice(1)] } } : row) })) })
+    const focusedRows = () => app.all('[data-repo-list] [data-focused-agent-pane]')
+    expect(focusedRows().length).toBe(1)
+    expect(focusedRows()[0].hasAttribute('data-agent-full-row')).toBe(true)
+    await app.click('[data-agent-chat-row="ta"]')
+    expect(focusedRows().length).toBe(0)
+    await app.click('[data-tasks-open]')
+    expect(focusedRows().length).toBe(1)
   })
 
   it('C9① 레포 화면의 ⌘W 는 레포 탭을 닫는다 — 대화를 닫지 않는다', async () => {

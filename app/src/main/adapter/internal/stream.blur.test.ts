@@ -4,11 +4,18 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const events: string[] = []
+/** `stream.*` 로그 — `stream.blur` 의 `sent` 가 실제 전송과 맞는지 본다(r1 F2). */
+const logs: Array<{ tag: string; data: Record<string, unknown> }> = []
+/** 설정하면 다음 attach 가 이 약속이 풀릴 때까지 붙지 않는다(붙는 중 나가기 — r1 F2). */
+let attachGate: Promise<void> | null = null
+
+vi.mock('../../log.js', () => ({ log: (tag: string, data: Record<string, unknown>) => logs.push({ tag, data }) }))
 
 vi.mock('./group-session.js', () => {
   class GroupSession {
     private paneIds: string[] = []
     private closed = false
+    private attached = false
     readonly zoomedPane: string | null = null
     readonly name: string
     constructor() {
@@ -19,6 +26,10 @@ vi.mock('./group-session.js', () => {
       return this.closed
     }
     async attach(input: { tabId: string; paneId: string }): Promise<void> {
+      const gate = attachGate
+      attachGate = null
+      if (gate !== null) await gate
+      this.attached = true
       this.paneIds = [input.paneId]
       events.push(`${this.name} focus ${input.paneId}`)
     }
@@ -29,8 +40,10 @@ vi.mock('./group-session.js', () => {
     async focusPane(paneId: string): Promise<void> {
       events.push(`${this.name} focus ${paneId}`)
     }
-    reportWindowFocus(focused: boolean): void {
+    reportWindowFocus(focused: boolean): boolean {
+      if (this.closed || !this.attached) return false
       events.push(`${this.name} window ${focused}`)
+      return true
     }
     hasPane(paneId: string): boolean {
       return !this.closed && this.paneIds.includes(paneId)
@@ -60,7 +73,11 @@ function streams() {
 
 beforeEach(() => {
   events.length = 0
+  logs.length = 0
+  attachGate = null
 })
+
+const blurLogs = () => logs.filter((entry) => entry.tag === 'stream.blur').map((entry) => entry.data)
 
 describe('C4③ S-L1 — 레포 선택 pane 이 없을 때 에이전트 화면에서 나감', () => {
   it('S-L1 — focusPane(null) 은 마지막에 포커스한 연결(에이전트 대화)에 바깥 포커스 false 를 보내고, 영역 선언에서 빠져도 그 연결을 닫지 않는다', async () => {
@@ -100,15 +117,29 @@ describe('C4③ S-L1 — 레포 선택 pane 이 없을 때 에이전트 화면�
     stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'g-repo', tabId: 'w1:t1', paneId: 'w1:p1', active: true })] })
     await settle()
     stream.focusPane(null)
+    await settle()
     stream.focusPane('w1:p1')
     await settle()
     expect(events).toEqual(['new s1', 's1 focus w1:p1', 's1 window false', 's1 window true', 's1 focus w1:p1'])
   })
 
-  it('S-L1 — 연결이 하나도 없으면 보낼 곳이 없다(아무것도 안 보내고 던지지 않는다)', () => {
+  it('S-L1 — 연결이 하나도 없으면 보낼 곳이 없다(아무것도 안 보내고 던지지 않는다)', async () => {
     const stream = streams()
     stream.focusPane(null)
+    await settle()
     expect(events).toEqual([])
+    expect(blurLogs()).toEqual([{ sent: false, reason: 'no-connection' }])
+  })
+
+  it('줄 서 기다리던 「포커스 없음」 은 그 사이 온 pane 포커스에 밀려 버려진다(뒤 동작이 이긴다)', async () => {
+    const stream = streams()
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'g-repo', tabId: 'w1:t1', paneId: 'w1:p1', active: true })] })
+    await settle()
+    stream.focusPane(null)
+    stream.focusPane('w1:p1')
+    await settle()
+    expect(events).toEqual(['new s1', 's1 focus w1:p1', 's1 focus w1:p1'])
+    expect(blurLogs()).toEqual([])
   })
 
   it('closeAll 은 보관 연결도 닫는다', async () => {
@@ -132,5 +163,100 @@ describe('C4② S-L2 — 레포 선택 pane 이 있을 때 나감 = base 그대�
     stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'g-repo', tabId: 'w1:t1', paneId: 'w1:p1', active: true })] })
     await settle()
     expect(events).toEqual(['new s1', 's1 focus w1:p1', 'new s2', 's2 focus w7:p1', 's1 focus w1:p1', 's2 close'])
+  })
+})
+
+describe('r1 F1 — 「포커스 없음」 은 selectPane(null) 과 영역 선언의 도착 순서에 기대지 않는다', () => {
+  it('S-L1 선언 먼저 — 에이전트 영역이 빠진 선언이 먼저 와도 그 연결(마지막 포커스)을 닫지 않고, 뒤이은 focusPane(null) 이 false 를 보낸다', async () => {
+    const stream = streams()
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'personal-agent', tabId: 'w7:t1', paneId: 'w7:p1', active: true })] })
+    await settle()
+    stream.sync({ clientSocketPath: SOCK, groups: [] })
+    await settle()
+    stream.focusPane(null)
+    await settle()
+    expect(events).toEqual(['new s1', 's1 focus w7:p1', 's1 window false'])
+    expect(blurLogs()).toEqual([{ sent: true }])
+  })
+
+  it('S-L1 선언 먼저 + 레포 영역 선언 유지 — 레포 연결에는 아무것도 안 보낸다', async () => {
+    const stream = streams()
+    const repo = group({ groupId: 'g-repo', tabId: 'w1:t1', paneId: 'w1:p1', active: false })
+    stream.sync({ clientSocketPath: SOCK, groups: [repo, group({ groupId: 'personal-agent', tabId: 'w7:t1', paneId: 'w7:p1', active: true })] })
+    await settle()
+    stream.sync({ clientSocketPath: SOCK, groups: [repo] })
+    await settle()
+    stream.focusPane(null)
+    await settle()
+    expect(events).toEqual(['new s1', 's1 focus w1:p1', 'new s2', 's2 focus w7:p1', 's2 window false'])
+  })
+
+  it('나가지 않았는데 영역이 빠짐(보던 대화 닫힘 → 빈 상태) — 「포커스 없음」 을 걸지 않는다: false 0, 다음 포커스 직전에 그 연결을 닫는다', async () => {
+    const stream = streams()
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'personal-agent', tabId: 'w7:t1', paneId: 'w7:p1', active: true })] })
+    await settle()
+    stream.sync({ clientSocketPath: SOCK, groups: [] })
+    await settle()
+    expect(events).toEqual(['new s1', 's1 focus w7:p1'])
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'personal-agent', tabId: 'w7:t2', paneId: 'w7:p2', active: true })] })
+    await settle()
+    expect(events).toEqual(['new s1', 's1 focus w7:p1', 'new s2', 's1 close', 's2 focus w7:p2'])
+  })
+
+  it('대화 바꾸기(같은 영역 다른 탭)는 영역이 빠지지 않는다 — false 0, 연결 닫기 0', async () => {
+    const stream = streams()
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'personal-agent', tabId: 'w7:t1', paneId: 'w7:p1', active: true })] })
+    await settle()
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'personal-agent', tabId: 'w7:t2', paneId: 'w7:p2', active: true })] })
+    await settle()
+    expect(events).toEqual(['new s1', 's1 focus w7:p1', 's1 focus w7:p2'])
+  })
+})
+
+describe('r1 F2 — 붙는 중에 나가면 붙은 뒤에 false 를 보내고, 로그 sent 는 실제 전송과 같다', () => {
+  it('attach 가 끝나기 전 focusPane(null) — 「포커스 없음」 은 그 attach 뒤로 줄 서고, 붙은 뒤 false 1회(sent:true)', async () => {
+    let release: () => void = () => undefined
+    attachGate = new Promise<void>((resolve) => { release = resolve })
+    const stream = streams()
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'personal-agent', tabId: 'w7:t1', paneId: 'w7:p1', active: true })] })
+    await settle()
+    stream.focusPane(null)
+    await settle()
+    expect(events).toEqual(['new s1'])
+    expect(blurLogs()).toEqual([])
+    release()
+    await settle()
+    await settle()
+    expect(events).toEqual(['new s1', 's1 focus w7:p1', 's1 window false'])
+    expect(blurLogs()).toEqual([{ sent: true }])
+  })
+
+  it('붙는 중 나갔다가 곧 레포 영역이 선언되면 — 선언도 같은 줄이라 false 가 먼저, 레포 포커스 직전에 그 연결을 닫는다(사용자 동작 순서 그대로)', async () => {
+    let release: () => void = () => undefined
+    attachGate = new Promise<void>((resolve) => { release = resolve })
+    const stream = streams()
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'personal-agent', tabId: 'w7:t1', paneId: 'w7:p1', active: true })] })
+    await settle()
+    stream.focusPane(null)
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'g-repo', tabId: 'w1:t1', paneId: 'w1:p1', active: true })] })
+    release()
+    await settle()
+    await settle()
+    await settle()
+    expect(events).toEqual(['new s1', 's1 focus w7:p1', 's1 window false', 'new s2', 's1 close', 's2 focus w1:p1'])
+  })
+
+  it('보고를 실제로 못 보냈으면(붙지 못한 연결) sent:false 와 이유를 남기고, 다음 포커스 때 true 를 보내지 않는다', async () => {
+    attachGate = Promise.reject(new Error('connect failed'))
+    attachGate.catch(() => undefined)
+    const stream = streams()
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'personal-agent', tabId: 'w7:t1', paneId: 'w7:p1', active: true })] })
+    stream.focusPane(null)
+    await settle()
+    await settle()
+    expect(blurLogs()).toEqual([{ sent: false, reason: 'report-failed' }])
+    stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'g-repo', tabId: 'w1:t1', paneId: 'w1:p1', active: true })] })
+    await settle()
+    expect(events.filter((event) => event.includes('window'))).toEqual([])
   })
 })

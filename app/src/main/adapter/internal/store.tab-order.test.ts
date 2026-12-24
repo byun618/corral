@@ -67,6 +67,22 @@ describe('C3 S-N1 — 새 대화 행은 처음 나타날 때부터 최종 자리
   })
 })
 
+describe('r1 F9 — 닫힘 뒤 희소해진 order 에서도 새 탭은 끝에 붙는다', () => {
+  it('가운데 대화를 닫아 order 가 [0, 2] 가 된 뒤 낱개 tab_created — 새 탭이 끝 「대화 3」, 재동기 뒤에도 같다', () => {
+    const store = new WorkspaceStore()
+    const first = { id: 'w7:t1', ws: 'w7', number: 1 }
+    const third = { id: 'w7:t3', ws: 'w7', number: 3 }
+    store.applySnapshot(snapshot({ tabs: [...REPO, ...AGENT, third] }))
+    store.applyEvent({ event: 'tab_closed', data: { tab_id: 'w7:t2', workspace_id: 'w7' } })
+    expect(store.rows().find((row) => row.workspaceId === 'w7')?.tabs.map((tab) => tab.order)).toEqual([0, 2])
+    const fresh = { id: 'w7:t4', ws: 'w7', number: 4 }
+    created(store, fresh)
+    expect(agentRows(store)).toEqual(['w7:t1 대화 1', 'w7:t3 대화 2', 'w7:t4 대화 3'])
+    store.reconcile(snapshot({ tabs: [...REPO, first, third, fresh] }), Date.now())
+    expect(agentRows(store)).toEqual(['w7:t1 대화 1', 'w7:t3 대화 2', 'w7:t4 대화 3'])
+  })
+})
+
 describe('C3 S-N2 — 요청 없는 재동기·tab_moved·다른 workspace 탭 생성이 대화 행 순서·이름을 바꾸지 않는다', () => {
   it('S-N2 — 다른 workspace 의 tab_created 는 대화 행을 안 건드린다', () => {
     const store = new WorkspaceStore()

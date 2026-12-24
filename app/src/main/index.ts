@@ -35,6 +35,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type {
   AddRepoResult,
   AgentKind,
+  AgentHomeRow,
   AppState,
   BrowseReposResult,
   CardActionError,
@@ -65,6 +66,7 @@ import {
   closeTab,
   closeWorkspace,
   createRow,
+  openAgentWorkspace,
   createWorktree,
   listSessions,
   isExecutableFile,
@@ -111,7 +113,9 @@ import { pickSessionName, pinnedSessions } from './pick-session.js'
 import { BackendRetry, BackendStarter, boundSessionName, decideBackend, makeBeforeSpawn, DEFAULT_SESSION, isOwnSession, needsRestoreCount, nextScanErrorStreak, type BackendInput } from './backend-start.js'
 import { RepoRegistry } from './registry.js'
 import { RegistryGeneration, removeObserved } from './registry-generation.js'
-import { attachDigests, buildSkeleton, cardlessGate, collectSessionRefs, joinTree, readClaimedWorkspaceIds, type RepoSkeleton } from './tree.js'
+import { attachDigests, buildSkeleton, cardlessGate, collectSessionRefs, joinTree, readClaimedWorkspaceIds, viewablePaneIds, type RepoSkeleton } from './tree.js'
+import { AGENT_ID, agentHomePath, agentsRoot, prepareAgentHome, readAgentTool } from './agent-home.js'
+import { agentHomeRowOf, agentWorkspaceIds, createAgentChatOpener, registerAgentChatIpc } from './agent-chat.js'
 import { createRebuildScheduler, skeletonHealth } from './rebuild-retry.js'
 import { clearTranscriptCache, digestsEqual, readSessionDigests } from './transcript.js'
 import { SessionHistory, defaultHistoryRoots, registerSessionRowIpc, resumeSession, revealSession } from './session-history.js'
@@ -545,16 +549,26 @@ function dropStreamIfPaneGone(): void {
  * "state.repos 트리 안에 그 paneId 가 있다" 이므로, 여기서도 같은 트리로 센다.
  */
 function renderablePaneIds(): Set<string> {
-  const ids = new Set<string>()
-  for (const repo of joinTree(skeleton, link.store.rows()).repos) {
-    for (const worktree of repo.worktrees) {
-      if (worktree.workspace === null) continue
-      for (const tab of worktree.workspace.tabs) {
-        for (const pane of tab.panes) ids.add(pane.paneId)
-      }
-    }
-  }
-  return ids
+  const rows = link.store.rows()
+  const agentHomes = agentHomeRows(rows)
+  return viewablePaneIds({ repos: joinTree(skeleton, rows, {}, { agentWorkspaceIds: agentWorkspaceIds(agentHomes) }).repos, agentHomes })
+}
+
+/**
+ * 개인 에이전트 (CORR-46) — 집 루트는 기동 때 한 번 정한다(`CORRAL_AGENTS_ROOT` 덮어쓰기). 여기서는 경로만 계산한다 — 만들지 않는다(A4).
+ * 집을 만드는 것은 여는 요청(`agentChat.open`)뿐이다.
+ */
+const AGENTS_ROOT = agentsRoot({ env: process.env, homedir: os.homedir() })
+const AGENT_HOME = agentHomePath({ root: AGENTS_ROOT, agentId: AGENT_ID })
+
+/** 집 경로 표기들 — 원래 경로와 실경로(herdr cwd 는 실경로다. 집이 아직 없으면 실경로는 원래 경로와 같다). */
+function agentHomeSpellings(home: string): string[] {
+  return [...new Set([home, canonicalPath(home)])]
+}
+
+/** 상태 조각 — 내보낼 때마다 store 행으로 새로 만든다(재기동 뒤에도 같은 규칙으로 다시 붙는다 — `agent-chat.ts` 매칭 규칙). */
+function agentHomeRows(rows: readonly WorkspaceRow[]): AgentHomeRow[] {
+  return [agentHomeRowOf({ agentId: AGENT_ID, home: AGENT_HOME, homes: agentHomeSpellings(AGENT_HOME), tool: readAgentTool(AGENT_HOME), workspaces: rows })]
 }
 
 /**
@@ -623,7 +637,9 @@ function registryMetadata(): Record<string, WorktreeMetadataRecord> {
 }
 
 function currentState(): AppState {
-  const joined = joinTree(skeleton, attachDigests(link.store.rows(), digests), registryMetadata())
+  const rows = attachDigests(link.store.rows(), digests)
+  const agentHomes = agentHomeRows(rows)
+  const joined = joinTree(skeleton, rows, registryMetadata(), { agentWorkspaceIds: agentWorkspaceIds(agentHomes) })
   // LIFE-603 — 작업 링크를 싣는다(명시 · 자동 · 예외의 해석은 `shared/work-link.ts` 한 곳).
   const tree = workLinks === null ? joined : { ...joined, repos: workLinks.annotate(joined.repos) }
   // 등록 목록과 그 세대는 **같은 읽기**에서 낸다 — 렌더러가 둘을 한 순간의 값으로 믿는다(R3-01).
@@ -658,6 +674,7 @@ function currentState(): AppState {
     // LIFE-507 — live 일 때의 store 는 스냅샷 + 이후 이벤트라 herdr 세션 전체다. 재접속 중엔 비어 있을 수 있어 null(모른다)로 낸다.
     // 폴백으로 남의 세션에 붙었을 때도 null — 그 목록으로 제 세션의 핀·색·번호·배치를 지우지 않는다(fix1 R1-M1).
     herdrTabIds: link.linkState().phase === 'live' && isOwnSession({ selected: selectedSession, env: process.env }) ? link.store.rows().flatMap((workspace) => workspace.tabs.map((tab) => tab.tabId)) : null,
+    agentHomes,
   }
 }
 
@@ -694,6 +711,7 @@ function cardlessGateNow(): ReturnType<typeof cardlessGate> {
     ownSession: isOwnSession({ selected: selectedSession, env: process.env }),
     workspaces: link.store.rows(),
     firstSeenAt: workspaceFirstSeen,
+    agentWorkspaceIds: agentWorkspaceIds(agentHomeRows(link.store.rows())),
   })
 }
 
@@ -709,6 +727,7 @@ link.store.setRetentionPolicy(({ workspaceId, cwd }) => {
     homes: homesOf(homeDirReal()),
     isDirectory: directoryNow,
     isDeadSlot: deadSlotNow,
+    agentHomes: agentHomeSpellings(AGENT_HOME),
   })
   // 정책은 실제로 보존될 pane 에만 불리므로 false 는 곧 「보존하지 않았다」 다.
   if (!keep) log('retained.skip_ownerless', { workspaceId, cwd })
@@ -2199,6 +2218,31 @@ app.whenReady().then(async () => {
   }))
   void agentDetector.ensure()
   registerAgentDetectionIpc({ handle: (channel, listener) => ipcMain.handle(channel, listener), allowed: fromOurWindow, detector: () => agentDetector })
+
+  // 개인 에이전트 대화 열기 (CORR-46) — 집 준비 → 에이전트 workspace 가 없으면 집에서 열고, 있으면 새 탭(새 대화).
+  const agentChat = createAgentChatOpener({
+    agentId: AGENT_ID,
+    root: AGENTS_ROOT,
+    homesOf: agentHomeSpellings,
+    prepare: prepareAgentHome,
+    socketPath: currentSocketPath,
+    workspaces: () => link.store.rows(),
+    openWorkspace: async ({ socketPath, cwd, kind }) => {
+      const opened = await openAgentWorkspace(socketPath, { cwd, kind })
+      scheduleEmit()
+      return opened.ok ? { ok: true, workspaceId: opened.workspaceId, tabId: opened.tabId, paneId: opened.paneId } : { ok: false, error: opened.error }
+    },
+    createTab: async ({ socketPath, workspaceId, cwd, kind }) => {
+      const created = await createRow(socketPath, { workspaceId, kind, cwd })
+      scheduleEmit()
+      return created.ok && created.paneId !== null ? { ok: true, workspaceId, tabId: created.tabId, paneId: created.paneId } : { ok: false, error: created.error ?? 'tab.create 실패' }
+    },
+    sleep: (ms) => delay(ms),
+    waitIntervalMs: 100,
+    waitTries: 50,
+    log,
+  })
+  registerAgentChatIpc({ handle: (channel, listener) => ipcMain.handle(channel, listener), allowed: fromOurWindow, open: agentChat.open })
 
   // 상태바 사용량 (LIFE-636) — 스냅숏은 창별 사용률·초기화 시각·상태 문구뿐이다(토큰·계정 값 없음, E6ⓒ).
   ipcMain.handle('corral:usageGet', (event) => (fromOurWindow(event) ? (usage?.snapshot() ?? EMPTY_USAGE_SNAPSHOT) : null))

@@ -17,7 +17,7 @@
 // 그래서 비싼 쪽만 캐시하고(`buildSkeleton`), 행은 **내보낼 때마다 새로 붙인다**(`joinTree`).
 
 import path from 'node:path'
-import type { AgentSessionRef, GitStatusSummary, LinkPhase, RepoRow, SessionDigest, WorkspaceRow } from '../shared/types.js'
+import type { AgentHomeRow, AgentSessionRef, GitStatusSummary, LinkPhase, RepoRow, SessionDigest, WorkspaceRow } from '../shared/types.js'
 import type { WorktreeMetadataRecord } from './registry.js'
 import { readOpenWorkspaces, type OpenWorkspaceMap } from './adapter/index.js'
 import { getGitStatus } from './git-status.js'
@@ -120,9 +120,10 @@ export function attachDigests(
  * 카드 밖 workspace (LIFE-628 S1) — 어느 worktree 카드에도 귀속되지 않은 workspace. `joinTree` 가 `tree.unregistered` 로
  * 로그만 남기는 것과 같은 집합이다: `joinTree` 는 골격의 `openWorkspaceId` 가 가리키는 workspace 를 (이중 바인딩이면 가장 긴 경로
  * 하나에) 붙이므로, 귀속 = 골격 어딘가의 `openWorkspaceId` 다. 로그를 남기지 않는 순수 함수라 주기 수집이 불러도 된다.
+ * 개인 에이전트 workspace(`agentWorkspaceIds`, CORR-46)는 카드에 안 붙어도 주인이 있다 — 카드 밖으로 세지 않는다(리소스 화면·닫기에 안 나온다).
  */
-export function cardlessWorkspaces(input: { skeleton: readonly RepoSkeleton[]; workspaces: readonly WorkspaceRow[] }): WorkspaceRow[] {
-  const claimed = new Set<string>()
+export function cardlessWorkspaces(input: { skeleton: readonly RepoSkeleton[]; workspaces: readonly WorkspaceRow[]; agentWorkspaceIds?: ReadonlySet<string> }): WorkspaceRow[] {
+  const claimed = new Set<string>(input.agentWorkspaceIds)
   for (const repo of input.skeleton) for (const worktree of repo.worktrees) if (worktree.openWorkspaceId !== null) claimed.add(worktree.openWorkspaceId)
   return input.workspaces.filter((workspace) => !claimed.has(workspace.workspaceId))
 }
@@ -147,13 +148,15 @@ export function cardlessGate(input: {
   ownSession: boolean
   workspaces: readonly WorkspaceRow[]
   firstSeenAt: ReadonlyMap<string, number>
+  /** 개인 에이전트 workspace — 카드 밖 목록에서 뺀다(CORR-46). */
+  agentWorkspaceIds?: ReadonlySet<string>
 }): { rows: WorkspaceRow[]; fresh: number } | null {
   if (input.socketPath === null || input.skeletonSocket !== input.socketPath || input.skeletonStartedAt === null) return null
   if (input.linkPhase !== 'live' || !input.ownSession) return null
   if (input.skeleton.some((repo) => repo.gitError !== null || repo.openError !== null)) return null
   const rows: WorkspaceRow[] = []
   let fresh = 0
-  for (const workspace of cardlessWorkspaces({ skeleton: input.skeleton, workspaces: input.workspaces })) {
+  for (const workspace of cardlessWorkspaces({ skeleton: input.skeleton, workspaces: input.workspaces, agentWorkspaceIds: input.agentWorkspaceIds })) {
     const seen = input.firstSeenAt.get(workspace.workspaceId)
     if (seen === undefined || seen > input.skeletonStartedAt) fresh += 1
     else rows.push(workspace)
@@ -194,8 +197,14 @@ export function parentPathOf(parentWorktreeId: string | null | undefined): strin
 /**
  * 싼 쪽 — 골격에 지금 저장소의 행을 붙인다. 내보낼 때마다 부른다.
  * `metadata` = 레지스트리 워크트리 메타(LIFE-478) — 내보낼 때마다 새로 읽은 값이라 CLI `worktree set` 도 다음 내보내기에 보인다.
+ * `options.agentWorkspaceIds` = 개인 에이전트 workspace(CORR-46) — 레포에 안 붙는 것이 정상이라 `tree.unregistered` 로 세지 않는다.
  */
-export function joinTree(skeleton: readonly RepoSkeleton[], workspaces: readonly WorkspaceRow[], metadata: Readonly<Record<string, WorktreeMetadataRecord>> = {}): Tree {
+export function joinTree(
+  skeleton: readonly RepoSkeleton[],
+  workspaces: readonly WorkspaceRow[],
+  metadata: Readonly<Record<string, WorktreeMetadataRecord>> = {},
+  options: { agentWorkspaceIds?: ReadonlySet<string> } = {},
+): Tree {
   const byWorkspaceId = new Map<string, WorkspaceRow>()
   for (const workspace of workspaces) byWorkspaceId.set(workspace.workspaceId, workspace)
 
@@ -227,7 +236,8 @@ export function joinTree(skeleton: readonly RepoSkeleton[], workspaces: readonly
     name: repo.name,
     error: repo.error,
     worktrees: repo.worktrees.map((worktree) => {
-      const id = worktree.openWorkspaceId
+      // 개인 에이전트 workspace(CORR-46)는 카드에 붙이지 않는다 — 낡은 골격 바인딩이 herdr 가 다시 쓴 id 로 에이전트 workspace 를 가리킬 수 있다.
+      const id = worktree.openWorkspaceId !== null && options.agentWorkspaceIds?.has(worktree.openWorkspaceId) === true ? null : worktree.openWorkspaceId
       const wins = id !== null && winnerPathByWs.get(id) === worktree.path
       if (id !== null && !wins) dropped.push({ workspaceId: id, worktree: worktree.path, boundTo: winnerPathByWs.get(id) ?? '?' })
       const workspace = wins ? (byWorkspaceId.get(id) ?? null) : null
@@ -263,9 +273,23 @@ export function joinTree(skeleton: readonly RepoSkeleton[], workspaces: readonly
    * 대신 **말없이 사라지지는 않게** 로그는 남긴다: 어긋남은 `tree.unregistered` 로 진단할 수
    * 있고, 화면에만 안 실린다. 그래서 이 필터는 계속 돈다.
    */
-  const unregistered = workspaces.filter((workspace) => !claimed.has(workspace.workspaceId))
+  const unregistered = workspaces.filter((workspace) => !claimed.has(workspace.workspaceId) && options.agentWorkspaceIds?.has(workspace.workspaceId) !== true)
   if (unregistered.length > 0) {
     log('tree.unregistered', { count: unregistered.length, ids: unregistered.map((item) => item.workspaceId) })
   }
   return { repos }
+}
+
+/**
+ * **화면에 그려질 수 있는** pane id 들 — 레포 트리(렌더러 `TerminalPanel` 이 마운트 판정에 쓰는 것과 같은 트리) + 개인 에이전트 조각(CORR-46).
+ * 에이전트 pane 은 `repos` 에 없지만 볼 수 있는 pane 이다 — 빼면 트리 재빌드·바인딩 갱신마다 그 대화 스트림이 회수된다.
+ */
+export function viewablePaneIds(input: { repos: readonly RepoRow[]; agentHomes: readonly AgentHomeRow[] }): Set<string> {
+  const ids = new Set<string>()
+  const workspaces = [
+    ...input.repos.flatMap((repo) => repo.worktrees.flatMap((worktree) => (worktree.workspace === null ? [] : [worktree.workspace]))),
+    ...input.agentHomes.flatMap((row) => (row.workspace === null ? [] : [row.workspace])),
+  ]
+  for (const workspace of workspaces) for (const tab of workspace.tabs) for (const pane of tab.panes) ids.add(pane.paneId)
+  return ids
 }

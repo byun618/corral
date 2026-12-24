@@ -1005,7 +1005,49 @@ export type AppState = {
    * herdr 0.9.0 은 닫힌 워크스페이스의 id 를 재기동 뒤 새 워크스페이스에 다시 쓰므로(00-analysis F2) 남겨 둔 옛 칸이 새 탭에 붙는다.
    */
   herdrTabIds: string[] | null
+  /**
+   * 개인 에이전트 조각 (CORR-46) — 에이전트마다 한 행(지금은 하나). `repos` 와 섞지 않는다: 에이전트 집은 git 레포가 아니라
+   * 카드·폰 목록·작업 링크 같은 `repos` 소비자에 실리면 안 된다. 그 workspace·pane 은 여기에만 있다.
+   */
+  agentHomes: AgentHomeRow[]
 }
+
+/** 에이전트 집의 실행 도구 (`agent.json` 의 `tool`). 채운 것은 claude 하나 — 값이 늘면 여기와 그 `switch` 들만 는다. */
+export type AgentTool = 'claude'
+
+/**
+ * `agent.json` 읽기 결과. `missing` = 아직 집이 없거나 파일이 없다(열 때 `claude` 로 만든다).
+ * `unsupported` = 읽혔는데 채우지 않은 도구 값 · `broken` = JSON 이 아니거나 `tool` 칸이 문자열이 아니다.
+ */
+export type AgentToolRead =
+  | { kind: 'ok'; tool: AgentTool }
+  | { kind: 'missing' }
+  | { kind: 'unsupported'; value: string }
+  | { kind: 'broken'; reason: string }
+
+/** 상태 조각 한 행 (CORR-46). `workspace` 는 그 에이전트 집에서 열린 herdr workspace(탭·pane·상태 포함) — 없으면 null. */
+export type AgentHomeRow = {
+  agentId: string
+  /** 집 폴더 절대경로(집 루트 아래 `<agentId>`). 상태 계산은 이 폴더를 만들지 않는다. */
+  home: string
+  tool: AgentToolRead
+  workspace: WorkspaceRow | null
+}
+
+/**
+ * 에이전트 대화 열기 결과 (CORR-46 `corral:openAgentChat`). 성공이면 연 pane 을 가리킨다 —
+ * `createdWorkspace` true = 에이전트 workspace 를 새로 열었다, false = 있던 workspace 에 새 탭(새 대화)을 더했다.
+ */
+export type OpenAgentChatResult =
+  | { kind: 'opened'; agentId: string; workspaceId: string; tabId: string | null; paneId: string; createdWorkspace: boolean }
+  | { kind: 'rejected'; reason: OpenAgentChatRejection; message: string }
+
+/**
+ * 거절 사유. `unsupported_tool`·`broken_agent_json` 은 집 파일을 하나도 쓰지 않고 pane 도 만들지 않는다.
+ * `not_allowed` = 우리 창이 아닌 발신자 · `no_session` = 붙은 herdr 세션 없음 · `home_failed` = 집 준비(파일 쓰기) 실패 ·
+ * `launch_failed` = herdr 가 workspace·탭·에이전트 기동을 거절했다.
+ */
+export type OpenAgentChatRejection = 'not_allowed' | 'unsupported_tool' | 'broken_agent_json' | 'no_session' | 'home_failed' | 'launch_failed'
 
 /**
  * 워커 pane 하나의 계보 (LIFE-459). `paneId`·`parentPaneId` 는 `PaneRow.paneId` 와 같은 이름공간이다 —
@@ -1097,6 +1139,11 @@ export type CorralApi = {
   // --- 라이프사이클 (R3) ---
   /** 열린 workspace 에 새 행을 만든다 (tab.create → agent.start 재시도). */
   createRow: (input: { workspaceId: string; kind: AgentKind; cwd?: string; label?: string }) => Promise<CreateRowResult>
+  /**
+   * 개인 에이전트와 대화를 연다 (CORR-46). 집을 준비하고, 에이전트 workspace 가 없으면 집에서 새로 열어 실행 도구 pane 을 띄우고,
+   * 있으면 그 workspace 에 새 탭(새 대화)을 더한다. 인자 없음 — 에이전트는 하나다.
+   */
+  openAgentChat: () => Promise<OpenAgentChatResult>
   /** 행(탭)을 닫는다. 판별자는 herdr process_info. `confirmed` 면 확인 걸음을 건너뛴다. */
   closeRow: (input: { tabId: string; confirmed?: boolean }) => Promise<CloseRowResult>
   /**

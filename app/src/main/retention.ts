@@ -20,6 +20,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { RetainedAgentRow, WorkspaceRow } from '../shared/types.js'
 import { deadSlotRoot } from '../shared/worktree-slot.js'
+import { isInsideHome } from './agent-home.js'
 
 /** 자리 뿌리의 파일시스템 상태 — `dead` 만 죽은 자리로 센다. */
 export type SlotState = 'dead' | 'alive' | 'unknown'
@@ -68,16 +69,23 @@ export function confirmedDeadSlot(input: { path: string; worktreePaths: readonly
  *   판정 가능(`cardless` 가 null 이 아님) · 그 workspace 가 카드 밖 · 그 pane 의 cwd 가 주인 없는 쪽
  *   (HOME · 디렉터리 없음(`isDirectory` false 만 — 확인 불가 null 은 있음 쪽) · 확인된 죽은 자리(`isDeadSlot`)).
  * cwd 가 없으면 판정 근거가 없어 보존한다(Resource 「경로 모름」 과 같은 자리).
+ * 개인 에이전트 pane(안정 cwd — 없으면 cwd — 가 `agentHomes` 안, CORR-46)은 늘 보존한다 — 카드 밖 판정·집 폴더 존재와 무관하게.
  */
 export function keepRetention(input: {
   workspaceId: string
   cwd: string | null
+  /** herdr 안정 cwd(`PaneRow.stableCwd`) — 에이전트 pane 판정에 쓴다(전경 cwd 가 집 밖이어도). */
+  stableCwd?: string | null
   cardless: readonly WorkspaceRow[] | null
   homes: readonly string[]
   isDirectory: (path: string) => boolean | null
   isDeadSlot: (path: string) => boolean
+  /** 개인 에이전트 집 경로의 표기들(원래·실경로). */
+  agentHomes?: readonly string[]
 }): boolean {
   if (input.cardless === null) return true
+  const agentCwd = input.stableCwd ?? input.cwd
+  if (agentCwd !== null && isInsideHome({ cwd: agentCwd, homes: input.agentHomes ?? [] })) return true
   if (!input.cardless.some((workspace) => workspace.workspaceId === input.workspaceId)) return true
   if (input.cwd === null) return true
   const ownerless = input.homes.includes(input.cwd) || input.isDirectory(input.cwd) === false || input.isDeadSlot(input.cwd)

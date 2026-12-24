@@ -4,7 +4,11 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { RuntimeError } from './contracts.js';
 export function defaultUserData(): string {
-    return process.env.CORRAL_USER_DATA ?? (process.platform === 'darwin' ? path.join(os.homedir(), 'Library/Application Support/corral') : process.platform === 'win32' ? path.join(process.env.APPDATA ?? os.homedir(), 'corral') : path.join(process.env.XDG_CONFIG_HOME ?? path.join(os.homedir(), '.config'), 'corral'));
+    return process.env.CORRAL_USER_DATA ?? platformUserData({ platform: process.platform, homedir: os.homedir(), env: process.env });
+}
+/** `CORRAL_USER_DATA` 없이 정해지는 플랫폼 기본 userData (CORR-46 — 집 루트가 「분리 userData 인가」 를 이 값과 견준다). */
+export function platformUserData(input: { platform: NodeJS.Platform; homedir: string; env: Readonly<Record<string, string | undefined>> }): string {
+    return input.platform === 'darwin' ? path.join(input.homedir, 'Library/Application Support/corral') : input.platform === 'win32' ? path.join(input.env.APPDATA ?? input.homedir, 'corral') : path.join(input.env.XDG_CONFIG_HOME ?? path.join(input.homedir, '.config'), 'corral');
 }
 export function privateDirectory(directory: string): void {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });

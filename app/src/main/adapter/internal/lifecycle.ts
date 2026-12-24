@@ -9,7 +9,7 @@
 // busy 재시도(L2)만 여기서 흡수한다: `agent.start` 는 셸이 프롬프트에 못 오르면 `agent_pane_busy`
 // 를 주는데 소켓은 재시도를 안 해 준다(승계 팩트). 시간으로 못 막으므로(레이스) 코드로 되건다.
 
-import { readNumber, readRecord, readString } from '../../../shared/json.js'
+import { isRecord, readNumber, readRecord, readString } from '../../../shared/json.js'
 import type { AgentKind } from '../../../shared/types.js'
 import { log } from '../../log.js'
 import { paneEnv } from './pane-env.js'
@@ -80,6 +80,16 @@ export async function createRow(
     return { ok: true, paneId, tabId, retries: 0, error: null }
   }
 
+  const started = await startAgentInPane(socketPath, { paneId, kind: input.kind, args: input.args })
+  return { ok: started.ok, paneId, tabId, retries: started.retries, error: started.error }
+}
+
+/** `agent.start` (busy 되걸기) — `createRow` 와 `openAgentWorkspace` 가 같이 쓴다. */
+async function startAgentInPane(
+  socketPath: string,
+  input: { paneId: string; kind: Exclude<AgentKind, 'shell'>; args?: string[] },
+): Promise<{ ok: boolean; retries: number; error: string | null }> {
+  const { paneId } = input
   const name = agentNameFor(paneId)
   const startedAt = Date.now()
   let retries = 0
@@ -93,17 +103,45 @@ export async function createRow(
     )
     if (!started.error) {
       log('lifecycle.agent_started', { paneId, kind: input.kind, retries })
-      return { ok: true, paneId, tabId, retries, error: null }
+      return { ok: true, retries, error: null }
     }
     // busy 만 되건다 — 다른 실패(미지원 kind·이름 규칙)는 되걸어도 같은 결과다.
     if (started.error.code !== 'agent_pane_busy' || Date.now() - startedAt > BUSY_RETRY_TIMEOUT_MS) {
       log('lifecycle.agent_start_failed', { paneId, code: started.error.code, retries })
-      return { ok: false, paneId, tabId, retries, error: `${started.error.code}: ${started.error.message}` }
+      return { ok: false, retries, error: `${started.error.code}: ${started.error.message}` }
     }
     retries += 1
     log('lifecycle.agent_busy_retry', { paneId, retries, elapsedMs: Date.now() - startedAt })
     await sleep(BUSY_RETRY_INTERVAL_MS)
   }
+}
+
+export type AgentWorkspaceOutcome =
+  | { ok: true; workspaceId: string; tabId: string | null; paneId: string; retries: number }
+  | { ok: false; workspaceId: string | null; paneId: string | null; error: string }
+
+/**
+ * 새 workspace 를 `cwd` 에서 열고 그 첫 pane 에 에이전트를 띄운다 (CORR-46 — 개인 에이전트 집). `workspace.create` 의 첫 pane 은 셸이라
+ * 탭을 하나 더 만들지 않고 그 pane 에 `agent.start` 를 건다. 기동이 거절되면 workspace 는 열린 채 남는다(셸 pane) — 결과에 id 를 싣는다.
+ */
+export async function openAgentWorkspace(
+  socketPath: string,
+  input: { cwd: string; kind: Exclude<AgentKind, 'shell'> },
+): Promise<AgentWorkspaceOutcome> {
+  const created = await request(socketPath, 'workspace.create', { cwd: input.cwd, focus: false, env: paneEnv() }, { reason: 'open-agent-workspace' })
+  if (created.error) return { ok: false, workspaceId: null, paneId: null, error: `${created.error.code}: ${created.error.message}` }
+  const result = isRecord(created.result) ? created.result : {}
+  const workspace = readRecord(result, 'workspace')
+  const pane = readRecord(result, 'root_pane')
+  const tab = readRecord(result, 'tab')
+  const workspaceId = workspace === null ? null : readString(workspace, 'workspace_id')
+  const paneId = pane === null ? null : readString(pane, 'pane_id')
+  const tabId = tab === null ? null : readString(tab, 'tab_id')
+  log('lifecycle.agent_workspace_created', { workspaceId, paneId, tabId })
+  if (workspaceId === null || paneId === null) return { ok: false, workspaceId, paneId, error: 'workspace.create 응답에 workspace_id·root_pane.pane_id 가 없다' }
+  const started = await startAgentInPane(socketPath, { paneId, kind: input.kind })
+  if (!started.ok) return { ok: false, workspaceId, paneId, error: started.error ?? 'agent.start 실패' }
+  return { ok: true, workspaceId, tabId, paneId, retries: started.retries }
 }
 
 export type ForegroundProbe = {

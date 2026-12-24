@@ -258,6 +258,11 @@ export type PaneRow = {
   /** 상태의 부가 정보 — 사유·관측 시각·완료 시각·이력 (LIFE-456 S1·S15). */
   agentState: AgentState
   cwd: string | null
+  /**
+   * herdr pane 의 안정 `cwd` — `cwd` 칸(전경 프로세스 cwd 를 먼저 접은 값)과 달리 전경 명령·`cd` 로 흔들리지 않는 pane 자신의 자리(CORR-46 리뷰 r1 R1-C).
+   * 개인 에이전트 workspace 매칭만 쓴다. 없으면(herdr 가 안 줌·store 밖에서 만든 행) 모른다.
+   */
+  stableCwd?: string | null
   focused: boolean
   /** 에이전트가 밝힌 세션 참조. 셸 탭·통합 미설치·보고 전에는 null. */
   agentSession: AgentSessionRef | null

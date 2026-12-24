@@ -27,15 +27,31 @@ describe('A6 — 상태 조각을 herdr 이벤트로 채운 store 에서 만든�
       ],
     })
     const statusNow = (): AgentStatus | undefined =>
-      agentHomeRowOf({ agentId: AGENT_ID, home: HOME, homes: [HOME], tool: { kind: 'ok', tool: 'claude' }, workspaces: store.rows() }).workspace?.tabs[0]?.panes[0]?.agentStatus
+      agentHomeRowOf({ agentId: AGENT_ID, home: HOME, homes: [HOME], tool: { kind: 'ok', tool: 'claude' }, workspaces: store.rows(), boundWorkspaceIds: new Set(['w1']) }).workspace?.tabs[0]?.panes[0]?.agentStatus
     const seen: Array<AgentStatus | undefined> = [statusNow()]
     for (const status of ['working', 'done', 'blocked'] as const) {
       store.applyEvent({ event: 'pane_agent_status_changed', data: { pane_id: 'w2:p1', agent_status: status } })
       seen.push(statusNow())
     }
     expect(seen).toEqual(['idle', 'working', 'done', 'blocked'])
-    const row = agentHomeRowOf({ agentId: AGENT_ID, home: HOME, homes: [HOME], tool: { kind: 'ok', tool: 'claude' }, workspaces: store.rows() })
+    const row = agentHomeRowOf({ agentId: AGENT_ID, home: HOME, homes: [HOME], tool: { kind: 'ok', tool: 'claude' }, workspaces: store.rows(), boundWorkspaceIds: new Set(['w1']) })
     expect(row).toMatchObject({ agentId: AGENT_ID, home: HOME, tool: { kind: 'ok', tool: 'claude' } })
+    expect(row.workspace?.workspaceId).toBe('w2')
+  })
+})
+
+describe('R1-C — store 는 herdr 의 안정 cwd 를 전경 cwd 와 따로 든다', () => {
+  it('전경 cwd 가 집 밖이어도 cwd 칸(뜻 그대로 — 전경 우선)과 별개로 stableCwd 는 집이고 조각이 유지된다', () => {
+    const store = new WorkspaceStore()
+    store.applySnapshot({
+      workspaces: [{ workspace_id: 'w2', label: 'default', number: 1, focused: false, agent_status: 'unknown' }],
+      tabs: [{ tab_id: 'w2:t1', workspace_id: 'w2', label: '1', number: 1, agent_status: 'unknown' }],
+      panes: [{ pane_id: 'w2:p1', tab_id: 'w2:t1', workspace_id: 'w2', cwd: HOME, foreground_cwd: '/tmp', agent_status: 'working' }],
+    })
+    const pane = store.rows()[0]?.tabs[0]?.panes[0]
+    expect(pane?.cwd).toBe('/tmp')
+    expect(pane?.stableCwd).toBe(HOME)
+    const row = agentHomeRowOf({ agentId: AGENT_ID, home: HOME, homes: [HOME], tool: { kind: 'ok', tool: 'claude' }, workspaces: store.rows(), boundWorkspaceIds: new Set() })
     expect(row.workspace?.workspaceId).toBe('w2')
   })
 })

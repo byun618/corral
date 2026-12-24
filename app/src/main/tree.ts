@@ -236,8 +236,7 @@ export function joinTree(
     name: repo.name,
     error: repo.error,
     worktrees: repo.worktrees.map((worktree) => {
-      // 개인 에이전트 workspace(CORR-46)는 카드에 붙이지 않는다 — 낡은 골격 바인딩이 herdr 가 다시 쓴 id 로 에이전트 workspace 를 가리킬 수 있다.
-      const id = worktree.openWorkspaceId !== null && options.agentWorkspaceIds?.has(worktree.openWorkspaceId) === true ? null : worktree.openWorkspaceId
+      const id = worktree.openWorkspaceId
       const wins = id !== null && winnerPathByWs.get(id) === worktree.path
       if (id !== null && !wins) dropped.push({ workspaceId: id, worktree: worktree.path, boundTo: winnerPathByWs.get(id) ?? '?' })
       const workspace = wins ? (byWorkspaceId.get(id) ?? null) : null
@@ -278,6 +277,14 @@ export function joinTree(
     log('tree.unregistered', { count: unregistered.length, ids: unregistered.map((item) => item.workspaceId) })
   }
   return { repos }
+}
+
+/**
+ * 레포 카드에 바인딩된 workspace id(골격의 `openWorkspaceId`) — 개인 에이전트 매칭이 이것들을 가져가지 않는다(CORR-46 R1-C).
+ * 그래서 에이전트 workspace 는 레포 카드에 붙는 일이 없다(`joinTree` 가 따로 막을 것이 없다).
+ */
+export function boundWorkspaceIds(skeleton: readonly RepoSkeleton[]): Set<string> {
+  return new Set(skeleton.flatMap((repo) => repo.worktrees.flatMap((worktree) => (worktree.openWorkspaceId === null ? [] : [worktree.openWorkspaceId]))))
 }
 
 /**

@@ -60,6 +60,8 @@ type Pane = {
   agent: string | null
   title: string
   cwd: string | null
+  /** herdr 의 안정 `cwd`(전경 cwd 를 접지 않은 값 — CORR-46 R1-C). 봉투에 없으면 앞 값을 둔다. */
+  stableCwd: string | null
   focused: boolean
   /** 에이전트가 스스로 밝힌 세션 참조 (LIFE-366). 보고 전·셸 탭이면 null. */
   agentSession: AgentSessionRef | null
@@ -97,7 +99,7 @@ export const RETAINED_LIMIT = 20
 /** 닫힌 pane 의 마지막 기록 — 모양은 경계 타입 하나다(`shared/types.ts`). */
 export type RetainedAgent = RetainedAgentRow
 /** false = 그 pane 은 보존하지 않는다(LIFE-694 — 카드 밖 workspace 이고 그 cwd 가 주인 없음). 판정을 못 하면 true 를 돌려준다. */
-export type RetentionPolicy = (input: { workspaceId: string; cwd: string | null }) => boolean
+export type RetentionPolicy = (input: { workspaceId: string; cwd: string | null; stableCwd: string | null }) => boolean
 
 export type ApplyResult = {
   changed: boolean
@@ -716,6 +718,7 @@ export class WorkspaceStore {
         agentStatus: pane.agentStatus,
         agentState: pane.agentState,
         cwd: pane.cwd,
+        stableCwd: pane.stableCwd,
         focused: pane.focused,
         agentSession: effectiveSession(pane),
         digest: EMPTY_SESSION_DIGEST,
@@ -1033,6 +1036,7 @@ export class WorkspaceStore {
         readString(value, 'terminal_title_stripped') ??
         id,
       cwd: readString(value, 'foreground_cwd') ?? readString(value, 'cwd'),
+      stableCwd: readString(value, 'cwd') ?? before?.stableCwd ?? null,
       focused: value['focused'] === true,
       ...session,
       attach: keyed ? ATTACH_NONE : attachAfterAgentChange({ attach: before?.attach ?? ATTACH_NONE, before: before?.agent ?? null, next: agent }),
@@ -1125,7 +1129,7 @@ export class WorkspaceStore {
     if (this.retentionSuppressed.has(pane.tabId)) return
     if (this.retentionSuppressed.has(pane.workspaceId)) return
     // LIFE-694 — 실제로 보존될 pane 만 묻는다(F2). 묻는 것은 그 pane 자신의 cwd 다.
-    if (this.retentionPolicy !== null && !this.retentionPolicy({ workspaceId: pane.workspaceId, cwd: pane.cwd })) return
+    if (this.retentionPolicy !== null && !this.retentionPolicy({ workspaceId: pane.workspaceId, cwd: pane.cwd, stableCwd: pane.stableCwd })) return
     this.retained = [
       { paneId: pane.paneId, tabId: pane.tabId, workspaceId: pane.workspaceId, title: pane.title,
         agent: pane.agent, agentStatus: pane.agentStatus, agentState: pane.agentState, cwd: pane.cwd, retainedAt: at,

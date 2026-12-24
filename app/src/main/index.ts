@@ -113,7 +113,7 @@ import { pickSessionName, pinnedSessions } from './pick-session.js'
 import { BackendRetry, BackendStarter, boundSessionName, decideBackend, makeBeforeSpawn, DEFAULT_SESSION, isOwnSession, needsRestoreCount, nextScanErrorStreak, type BackendInput } from './backend-start.js'
 import { RepoRegistry } from './registry.js'
 import { RegistryGeneration, removeObserved } from './registry-generation.js'
-import { attachDigests, buildSkeleton, cardlessGate, collectSessionRefs, joinTree, readClaimedWorkspaceIds, viewablePaneIds, type RepoSkeleton } from './tree.js'
+import { attachDigests, buildSkeleton, cardlessGate, collectSessionRefs, joinTree, readClaimedWorkspaceIds, viewablePaneIds, boundWorkspaceIds, type RepoSkeleton } from './tree.js'
 import { AGENT_ID, agentHomePath, agentsRoot, prepareAgentHome, readAgentTool } from './agent-home.js'
 import { agentHomeRowOf, agentWorkspaceIds, createAgentChatOpener, registerAgentChatIpc } from './agent-chat.js'
 import { createRebuildScheduler, skeletonHealth } from './rebuild-retry.js'
@@ -558,7 +558,7 @@ function renderablePaneIds(): Set<string> {
  * 개인 에이전트 (CORR-46) — 집 루트는 기동 때 한 번 정한다(`CORRAL_AGENTS_ROOT` → `<CORRAL_USER_DATA>/agents` → `~/.corral/agents` — `agentsRoot`). 여기서는 경로만 계산한다 — 만들지 않는다(A4).
  * 집을 만드는 것은 여는 요청(`agentChat.open`)뿐이다.
  */
-const AGENTS_ROOT = agentsRoot({ env: process.env, homedir: os.homedir() })
+const AGENTS_ROOT = agentsRoot({ env: process.env, homedir: os.homedir(), platform: process.platform })
 const AGENT_HOME = agentHomePath({ root: AGENTS_ROOT, agentId: AGENT_ID })
 
 /** 집 경로 표기들 — 원래 경로와 실경로(herdr cwd 는 실경로다. 집이 아직 없으면 실경로는 원래 경로와 같다). */
@@ -568,7 +568,7 @@ function agentHomeSpellings(home: string): string[] {
 
 /** 상태 조각 — 내보낼 때마다 store 행으로 새로 만든다(재기동 뒤에도 같은 규칙으로 다시 붙는다 — `agent-chat.ts` 매칭 규칙). */
 function agentHomeRows(rows: readonly WorkspaceRow[]): AgentHomeRow[] {
-  return [agentHomeRowOf({ agentId: AGENT_ID, home: AGENT_HOME, homes: agentHomeSpellings(AGENT_HOME), tool: readAgentTool(AGENT_HOME), workspaces: rows })]
+  return [agentHomeRowOf({ agentId: AGENT_ID, home: AGENT_HOME, homes: agentHomeSpellings(AGENT_HOME), tool: readAgentTool(AGENT_HOME), workspaces: rows, boundWorkspaceIds: boundWorkspaceIds(skeleton) })]
 }
 
 /**
@@ -719,10 +719,11 @@ function cardlessGateNow(): ReturnType<typeof cardlessGate> {
  * corral 밖에서 닫힌 pane 을 보존할지 (LIFE-694 ①) — store 가 그 pane 을 보존하려는 순간에만 묻는다(r1 리뷰 F2). 판정은 `retention.ts`.
  * 처음 본 시각은 여기서 적지 않는다 — 모르는 workspace 는 신선한 것으로 보아 카드 밖 목록에 안 들고, 그래서 보존된다(모르면 남기는 쪽).
  */
-link.store.setRetentionPolicy(({ workspaceId, cwd }) => {
+link.store.setRetentionPolicy(({ workspaceId, cwd, stableCwd }) => {
   const keep = keepRetention({
     workspaceId,
     cwd,
+    stableCwd,
     cardless: cardlessGateNow()?.rows ?? null,
     homes: homesOf(homeDirReal()),
     isDirectory: directoryNow,
@@ -2227,19 +2228,24 @@ app.whenReady().then(async () => {
     prepare: prepareAgentHome,
     socketPath: currentSocketPath,
     workspaces: () => link.store.rows(),
+    boundWorkspaceIds: () => boundWorkspaceIds(skeleton),
     openWorkspace: async ({ socketPath, cwd, kind }) => {
       const opened = await openAgentWorkspace(socketPath, { cwd, kind })
       scheduleEmit()
-      return opened.ok ? { ok: true, workspaceId: opened.workspaceId, tabId: opened.tabId, paneId: opened.paneId } : { ok: false, error: opened.error }
+      return opened.ok ? { ok: true, workspaceId: opened.workspaceId, tabId: opened.tabId, paneId: opened.paneId } : { ok: false, error: opened.error, tabId: null }
     },
     createTab: async ({ socketPath, workspaceId, cwd, kind }) => {
       const created = await createRow(socketPath, { workspaceId, kind, cwd })
       scheduleEmit()
-      return created.ok && created.paneId !== null ? { ok: true, workspaceId, tabId: created.tabId, paneId: created.paneId } : { ok: false, error: created.error ?? 'tab.create 실패' }
+      return created.ok && created.paneId !== null
+        ? { ok: true, workspaceId, tabId: created.tabId, paneId: created.paneId }
+        : { ok: false, error: created.error ?? 'tab.create 실패', tabId: created.tabId }
     },
-    sleep: (ms) => delay(ms),
-    waitIntervalMs: 100,
-    waitTries: 50,
+    closeTab: async ({ socketPath, tabId }) => {
+      const closed = await closeTab(socketPath, tabId)
+      if (closed.outcome !== 'closed') log('agent_chat.tab_close_rejected', { tabId, outcome: closed.outcome })
+      scheduleEmit()
+    },
     log,
   })
   registerAgentChatIpc({ handle: (channel, listener) => ipcMain.handle(channel, listener), allowed: fromOurWindow, open: agentChat.open })

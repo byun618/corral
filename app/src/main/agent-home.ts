@@ -1,8 +1,9 @@
 // 개인 에이전트의 집 폴더 (CORR-46) — 만들기·채우기·실행 도구 읽기.
 //
-// 집 = `<집 루트>/<agentId>/`. 집 루트는 기본 `~/.corral/agents` — `CORRAL_AGENTS_ROOT` 로 덮고, 그게 없고 분리 userData(`CORRAL_USER_DATA`)로 뜬
-// 실행(dev·격리)이면 `<userData>/agents` 다. dev 실행 블록(`dev-run:start`)은 `CORRAL_*` 를 지우고 `CORRAL_USER_DATA` 만 다시 넣으므로, 그 실행이
-// 사용자 집 루트를 만들지 않게 하는 것은 둘째 갈래다.
+// 집 = `<집 루트>/<agentId>/`. 집 루트는 기본 `~/.corral/agents` — `CORRAL_AGENTS_ROOT` 로 덮고, 그게 없고 `CORRAL_USER_DATA` 가 **플랫폼 기본
+// userData 와 다른**(분리 userData — dev·격리) 실행이면 `<userData>/agents` 다. dev 실행 블록(`dev-run:start`)은 `CORRAL_*` 를 지우고
+// `CORRAL_USER_DATA` 만 다시 넣으므로, 그 실행이 사용자 집 루트를 만들지 않게 하는 것은 둘째 갈래다. `corral open` 은 설치본을 띄울 때도
+// `CORRAL_USER_DATA` 에 기본 userData 를 늘 넣는다(`runtime/desktop-launch.ts desktopEnv`) — 그래서 「있으면」 이 아니라 「기본과 다르면」 이다(리뷰 r1 R1-A).
 // 파일은 두 갈래다:
 //   · 원본(사용자 것) — `SOUL.md`·`MEMORY.md`·`memory/`·`inbox/`·`agent.json`. **없을 때만** 만들고 절대 덮지 않는다.
 //     에이전트가 「기억해 둬」 로 `MEMORY.md` 를 고치면 그대로 쌓인다(00-analysis N4).
@@ -16,6 +17,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { isRecord } from '../shared/json.js'
 import type { AgentTool, AgentToolRead } from '../shared/types.js'
+import { platformUserData } from '../runtime/storage.js'
+import { canonicalPath } from './canonical-path.js'
 
 /** 에이전트는 하나다 — id 는 재기동 사이 안정해야 한다(집 폴더 이름). */
 export const AGENT_ID = 'default'
@@ -23,16 +26,30 @@ export const AGENT_ID = 'default'
 /** 집 루트 덮어쓰기 환경변수 — dev 실행·시험·통합 하네스가 격리 집 루트를 준다. */
 export const AGENTS_ROOT_ENV = 'CORRAL_AGENTS_ROOT'
 
-/** 분리 userData 환경변수(main `app.setPath('userData', …)` 와 같은 값) — 있으면 집 루트도 그 아래로 간다. */
+/** userData 환경변수(main `app.setPath('userData', …)` 와 같은 값) — 플랫폼 기본과 다르면(분리 userData) 집 루트도 그 아래로 간다. */
 export const USER_DATA_ENV = 'CORRAL_USER_DATA'
 
-/** 집 루트 — `CORRAL_AGENTS_ROOT` → `<CORRAL_USER_DATA>/agents` → `<홈>/.corral/agents` 순서(빈 값은 없는 것). 아무것도 만들지 않는다. */
-export function agentsRoot(input: { env: Readonly<Record<string, string | undefined>>; homedir: string }): string {
+/**
+ * 집 루트 — `CORRAL_AGENTS_ROOT` → (`CORRAL_USER_DATA` 가 플랫폼 기본 userData 와 실경로로 다를 때) `<CORRAL_USER_DATA>/agents` → `<홈>/.corral/agents`.
+ * 빈 값은 없는 것. 아무것도 만들지 않는다.
+ */
+export function agentsRoot(input: { env: Readonly<Record<string, string | undefined>>; homedir: string; platform: NodeJS.Platform }): string {
   const override = input.env[AGENTS_ROOT_ENV]
   if (override !== undefined && override.length > 0) return path.resolve(override)
   const userData = input.env[USER_DATA_ENV]
-  if (userData !== undefined && userData.length > 0) return path.join(path.resolve(userData), 'agents')
+  if (userData !== undefined && userData.length > 0) {
+    const platformDefault = platformUserData({ platform: input.platform, homedir: input.homedir, env: input.env })
+    if (canonicalPath(userData) !== canonicalPath(platformDefault)) return path.join(path.resolve(userData), 'agents')
+  }
   return path.join(input.homedir, '.corral', 'agents')
+}
+
+/** `cwd` 가 집 폴더(그 자신 또는 그 아래)인가. `homes` = 집 경로의 표기들(원래 경로·실경로 — herdr 는 실경로를 준다). */
+export function isInsideHome(input: { cwd: string; homes: readonly string[] }): boolean {
+  return input.homes.some((home) => {
+    const base = home.endsWith(path.sep) ? home.slice(0, -1) : home
+    return input.cwd === base || input.cwd.startsWith(base + path.sep)
+  })
 }
 
 export function agentHomePath(input: { root: string; agentId: string }): string {
@@ -56,13 +73,24 @@ function toAgentTool(value: string): AgentTool | null {
 
 const codeOf = (error: unknown): unknown => (error instanceof Error && 'code' in error ? error.code : undefined)
 
-/** `agent.json` 을 읽는다 — 읽기만 한다. 파일·집이 없으면 `missing`. */
+/** 그 자리에 항목(끊긴 심링크 포함)이 있는가. lstat 이 ENOENT·ENOTDIR 가 아닌 오류면 있는 쪽으로 본다(못 읽는 것은 없는 것이 아니다). */
+function entryExists(target: string): boolean {
+  try {
+    fs.lstatSync(target)
+    return true
+  } catch (error) {
+    return !(codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR')
+  }
+}
+
+/** `agent.json` 을 읽는다 — 읽기만 한다. 항목이 없으면 `missing`. 항목은 있는데 못 읽으면(끊긴 심링크 포함 — 리뷰 r1 R1-D) `broken`. */
 export function readAgentTool(home: string): AgentToolRead {
+  const file = path.join(home, AGENT_JSON)
   let text: string
   try {
-    text = fs.readFileSync(path.join(home, AGENT_JSON), 'utf8')
+    text = fs.readFileSync(file, 'utf8')
   } catch (error) {
-    if (codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') return { kind: 'missing' }
+    if ((codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') && !entryExists(file)) return { kind: 'missing' }
     return { kind: 'broken', reason: `agent.json 을 읽지 못했다 (${String(codeOf(error) ?? error)})` }
   }
   let parsed: unknown
@@ -133,39 +161,52 @@ function ensurePrivateDir(dir: string): void {
   }
 }
 
-function writeTemp(file: string, content: string): string {
-  const tmp = `${file}.${randomUUID()}.tmp`
+function writeTemp(input: { file: string; content: string }): string {
+  const tmp = `${input.file}.${randomUUID()}.tmp`
   const fd = fs.openSync(tmp, 'wx', 0o600)
   try {
-    fs.writeFileSync(fd, content)
+    fs.writeFileSync(fd, input.content)
     fs.fsyncSync(fd)
-  } finally {
+  } catch (error) {
     fs.closeSync(fd)
+    fs.rmSync(tmp, { force: true }) // 쓰기 실패(ENOSPC 등)면 반쯤 쓴 임시 파일을 남기지 않는다(리뷰 r1 R1-G)
+    throw error
   }
+  fs.closeSync(fd)
   return tmp
 }
 
-/** 파생 파일 — 임시 파일 → rename. rename 은 심링크를 따라가지 않고 그 자리를 바꾼다. */
-function writeDerived(file: string, content: string): void {
-  const tmp = writeTemp(file, content)
+/** 심링크면 따라가지 않고 거절한다 — 파생 쓰기가 링크 너머(집 밖일 수 있다)를 덮지 않게(리뷰 r1 R1-F). 없으면 통과. */
+function refuseSymlink(target: string): void {
+  let stat: fs.Stats
   try {
-    fs.renameSync(tmp, file)
+    stat = fs.lstatSync(target)
+  } catch (error) {
+    if (codeOf(error) === 'ENOENT') return
+    throw error
+  }
+  if (stat.isSymbolicLink()) throw new Error(`${path.basename(target)} 이 심링크라 덮지 않는다 — 링크를 치우고 다시 열면 corral 판으로 만든다`)
+}
+
+/** 파생 파일 — 임시 파일 → rename. 대상이 심링크면 거절한다. */
+function writeDerived(input: { file: string; content: string }): void {
+  refuseSymlink(input.file)
+  const tmp = writeTemp(input)
+  try {
+    fs.renameSync(tmp, input.file)
   } finally {
     fs.rmSync(tmp, { force: true })
   }
 }
 
-/** 원본 — 없을 때만. 임시 파일을 hard link 로 거는 것은 원자적이고 이미 있으면 EEXIST 로 실패한다(덮지 않는다). */
-function createIfMissing(file: string, content: string): void {
+/**
+ * 원본 — 없을 때만. 임시 파일을 hard link 로 거는 것은 원자적이고 이미 있으면 EEXIST 로 실패한다(덮지 않는다 — 그 판정이 유일한 문이다.
+ * 미리 lstat 하지 않는다: 확인과 쓰기 사이에 생긴 파일도 link 가 막는다). rename·copy 로 바꾸면 반쯤 쓴 원본이 보이거나 있는 파일을 덮는다(리뷰 r1 R1-G — 유지).
+ */
+function createIfMissing(input: { file: string; content: string }): void {
+  const tmp = writeTemp(input)
   try {
-    fs.lstatSync(file)
-    return
-  } catch (error) {
-    if (codeOf(error) !== 'ENOENT') throw error
-  }
-  const tmp = writeTemp(file, content)
-  try {
-    fs.linkSync(tmp, file)
+    fs.linkSync(tmp, input.file)
   } catch (error) {
     if (codeOf(error) !== 'EEXIST') throw error
   } finally {
@@ -204,7 +245,12 @@ function rejectionOf(read: Exclude<AgentToolRead, { kind: 'ok' } | { kind: 'miss
  *   ③ `agent.json` 을 다시 읽어(그 사이 다른 쪽이 만들었을 수 있다) 실행 도구를 정하고
  *   ④ 파생 파일을 원자적으로 덮는다 — 공통 `AGENTS.md` + 실행 도구별 파일(`switch`)
  */
-export function prepareAgentHome(input: { root: string; agentId: string }): PrepareAgentHomeResult {
+export function prepareAgentHome(input: {
+  root: string
+  agentId: string
+  /** 시험 전용 틈 — 원본을 만든 뒤·`agent.json` 을 다시 읽기 전에 부른다(그 사이 다른 쪽이 집을 바꾸는 경합을 재현). */
+  afterOriginals?: () => void
+}): PrepareAgentHomeResult {
   const home = agentHomePath(input)
   const before = readAgentTool(home)
   if (before.kind === 'unsupported' || before.kind === 'broken') return rejectionOf(before)
@@ -213,12 +259,13 @@ export function prepareAgentHome(input: { root: string; agentId: string }): Prep
     ensurePrivateDir(home)
     createDirIfMissing(path.join(home, 'memory'))
     createDirIfMissing(path.join(home, 'inbox'))
-    createIfMissing(path.join(home, 'SOUL.md'), SOUL_MD)
-    createIfMissing(path.join(home, 'MEMORY.md'), MEMORY_MD)
-    createIfMissing(path.join(home, AGENT_JSON), AGENT_JSON_DEFAULT)
+    createIfMissing({ file: path.join(home, 'SOUL.md'), content: SOUL_MD })
+    createIfMissing({ file: path.join(home, 'MEMORY.md'), content: MEMORY_MD })
+    createIfMissing({ file: path.join(home, AGENT_JSON), content: AGENT_JSON_DEFAULT })
   } catch (error) {
     return { kind: 'rejected', reason: 'home_failed', message: `집을 만들지 못했다: ${String(error)}` }
   }
+  input.afterOriginals?.()
   const after = readAgentTool(home)
   switch (after.kind) {
     case 'unsupported':
@@ -230,7 +277,7 @@ export function prepareAgentHome(input: { root: string; agentId: string }): Prep
       break
   }
   try {
-    writeDerived(path.join(home, 'AGENTS.md'), AGENTS_MD)
+    writeDerived({ file: path.join(home, 'AGENTS.md'), content: AGENTS_MD })
     writeToolFiles({ home, tool: after.tool })
   } catch (error) {
     return { kind: 'rejected', reason: 'home_failed', message: `집 파일을 쓰지 못했다: ${String(error)}` }
@@ -242,9 +289,10 @@ export function prepareAgentHome(input: { root: string; agentId: string }): Prep
 function writeToolFiles(input: { home: string; tool: AgentTool }): void {
   switch (input.tool) {
     case 'claude':
-      writeDerived(path.join(input.home, 'CLAUDE.md'), CLAUDE_MD)
+      writeDerived({ file: path.join(input.home, 'CLAUDE.md'), content: CLAUDE_MD })
+      refuseSymlink(path.join(input.home, '.claude')) // 심링크 폴더면 그 너머의 settings.json 을 덮게 된다(R1-F)
       ensurePrivateDir(path.join(input.home, '.claude'))
-      writeDerived(path.join(input.home, '.claude', 'settings.json'), CLAUDE_SETTINGS_JSON)
+      writeDerived({ file: path.join(input.home, '.claude', 'settings.json'), content: CLAUDE_SETTINGS_JSON })
       return
   }
 }

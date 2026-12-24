@@ -117,9 +117,9 @@ export function coveredInterrupts(input: { items: readonly TalkItem[]; marks: Re
 /**
  * herdr `blocked` 발행이 Claude 의 질문 기록·사유보다 먼저 온다(CORR-51 F1 — 묶음 재확인 실측 간격 약 1초). 그 짧은 창 동안 「확인 중」 안내·
  * 「터미널에서 답하세요」 카드·행 「막힘」 을 보이지 않는다(입력 잠금은 바로 — CORR-51 S2). 유예의 시작은 그 `blocked` 발행 **자신의 시각**
- * (`agentState.observedAt` — coding.md 셋째 줄) — 렌더·마운트 시각으로 메우지 않는다. 값 근거는 worklog(실측 ~1초의 두 배).
+ * (`agentState.observedAt` — coding.md 셋째 줄) — 렌더·마운트 시각으로 메우지 않는다. 값 근거는 worklog(재확인 1초 표본으로 본 창 (0, 2.0s) + 기록 꼬리 폴링 250ms 에 여유).
  */
-export const BLOCKED_GRACE_MS = 2000
+export const BLOCKED_GRACE_MS = 3000
 
 /** 그 pane 의 막힘 유예가 끝나는 시각 — `blocked` 가 아니면 null. 지났는지는 부르는 쪽이 지금 시각과 견준다. */
 export function blockedGraceEnd(pane: { agentStatus: string; agentState: { observedAt: number } }): number | null {

@@ -1,0 +1,585 @@
+// @vitest-environment happy-dom
+// 개인 에이전트 대화 화면 렌더 (CORR-51 C1~C8·C10 · 상태 표 S1~S10) — 가짜 `window.corral` 로 기록 프레임·입력 결과·신뢰 창 판독을 넣는다.
+// 말풍선·질문·경로는 전부 지어낸 것(시안 문구 수준). 키는 실제 DOM 이벤트로 넣는다.
+import { act } from 'react'
+import { createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { emptyAgentState } from '../../../shared/agent-state.js'
+import type { TalkEvent, TalkFrame, TalkInputState, TalkItem, TalkRequestResult, TrustResult, TrustScreen } from '../../../shared/agent-talk.js'
+import { EMPTY_SESSION_DIGEST, type AgentStatus, type PaneRow, type TabRow } from '../../../shared/types.js'
+import { TalkStore, talkStore } from '../agent-talk.js'
+import { AgentChatView } from './AgentChatView.js'
+import { AgentTalkView, TALK_TEXT } from './AgentTalkView.js'
+
+Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+
+const T = Date.parse('2026-12-01T01:00:00.000Z')
+const HOME = '/Users/Shared/c51-home/agents/default'
+const USER_HOME = '/Users/Shared/c51-home'
+
+type Calls = { kind: string; input: unknown }[]
+let calls: Calls
+let eventListeners: ((event: TalkEvent) => void)[]
+let inputListeners: ((state: TalkInputState) => void)[]
+let screen: TrustScreen
+let trustReply: () => Promise<TrustResult>
+let requestReply: TalkRequestResult
+let root: Root
+let host: HTMLElement
+
+function pane(input: { paneId: string; status?: AgentStatus; observedAt?: number }): PaneRow {
+  return {
+    paneId: input.paneId,
+    tabId: `t-${input.paneId}`,
+    workspaceId: 'wa',
+    title: '',
+    agent: 'claude',
+    agentStatus: input.status ?? 'idle',
+    agentState: emptyAgentState(input.observedAt ?? 1),
+    cwd: HOME,
+    stableCwd: HOME,
+    focused: true,
+    agentSession: { kind: 'id', agent: 'claude', source: 'herdr', id: `s-${input.paneId}` },
+    digest: EMPTY_SESSION_DIGEST,
+  }
+}
+
+const prompt = (id: number, at: number | null, text: string): TalkItem => ({ id, kind: 'prompt', at, body: { text, clipped: null } })
+const reply = (id: number, at: number | null, text: string): TalkItem => ({ id, kind: 'reply', at, body: { text, clipped: null } })
+const QUESTION = (state: 'pending' | 'answered' | 'closed'): TalkItem => ({
+  id: 5,
+  kind: 'question',
+  at: T + 2000,
+  call: 'call-dir',
+  digest: 'dg-1',
+  questions: [{ question: '어떤 방향으로 줄일까요?', header: '방향', multiSelect: false, options: [{ label: '성과 중심', description: '숫자로 말할 수 있는 결과 두 개만' }, { label: '한 줄 요약', description: '첫 문단을 한 줄로' }] }],
+  state,
+  answer: state === 'answered' ? '성과 중심' : null,
+  clipped: false,
+})
+
+beforeEach(() => {
+  calls = []
+  eventListeners = []
+  inputListeners = []
+  screen = { kind: 'none' }
+  trustReply = async () => ({ ok: true })
+  requestReply = { ok: true }
+  const api = {
+    onAgentTalkEvent: (listener: (event: TalkEvent) => void) => {
+      eventListeners.push(listener)
+      return () => {
+        eventListeners = eventListeners.filter((one) => one !== listener)
+      }
+    },
+    agentTalkSubscribe: async (input: { subId: string; paneId: string }) => {
+      calls.push({ kind: 'subscribe', input })
+      return { ok: true, subId: input.subId }
+    },
+    agentTalkUnsubscribe: (input: unknown) => calls.push({ kind: 'unsubscribe', input }),
+    agentTalkSend: async (input: unknown) => {
+      calls.push({ kind: 'send', input })
+      return requestReply
+    },
+    agentTalkAnswer: async (input: unknown) => {
+      calls.push({ kind: 'answer', input })
+      return requestReply
+    },
+    agentTalkStop: async (input: unknown) => {
+      calls.push({ kind: 'stop', input })
+      return requestReply
+    },
+    agentTalkCancel: (input: unknown) => calls.push({ kind: 'cancel', input }),
+    onAgentTalkInput: (listener: (state: TalkInputState) => void) => {
+      inputListeners.push(listener)
+      return () => undefined
+    },
+    agentTalkScreen: async (input: unknown) => {
+      calls.push({ kind: 'screen', input })
+      return screen
+    },
+    agentTalkTrust: async (input: unknown) => {
+      calls.push({ kind: 'trust', input })
+      return trustReply()
+    },
+    agentTalkReveal: async (input: unknown) => {
+      calls.push({ kind: 'reveal', input })
+      return { ok: true }
+    },
+  }
+  Reflect.set(window, 'corral', new Proxy(api, { get: (target, key) => (typeof key === 'string' && key in target ? Reflect.get(target, key) : () => () => undefined) }))
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+})
+
+const q = (selector: string): HTMLElement | null => host.querySelector(selector)
+const all = (selector: string): HTMLElement[] => [...host.querySelectorAll<HTMLElement>(selector)]
+const flush = (): Promise<void> => act(async () => {
+  await new Promise((done) => setTimeout(done, 0))
+})
+const of = (kind: string): unknown[] => calls.filter((call) => call.kind === kind).map((call) => call.input)
+const subIdOf = (paneId: string): string => {
+  const found = [...of('subscribe')].reverse().find((input) => Reflect.get(Object(input), 'paneId') === paneId)
+  const subId = Reflect.get(Object(found), 'subId')
+  if (typeof subId !== 'string') throw new Error(`구독 없음 ${paneId}`)
+  return subId
+}
+const frame = async (paneId: string, value: TalkFrame, subId = subIdOf(paneId)): Promise<void> => {
+  await act(async () => {
+    for (const listener of eventListeners) listener({ subId, frame: value })
+  })
+}
+const result = async (state: TalkInputState): Promise<void> => {
+  await act(async () => {
+    for (const listener of inputListeners) listener(state)
+  })
+}
+const key = async (target: Element, init: KeyboardEventInit & { keyCode?: number }): Promise<KeyboardEvent> => {
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
+  if (init.keyCode !== undefined) Object.defineProperty(event, 'keyCode', { value: init.keyCode })
+  await act(async () => {
+    target.dispatchEvent(event)
+  })
+  await flush()
+  return event
+}
+const click = async (selector: string): Promise<void> => {
+  const element = q(selector)
+  if (element === null) throw new Error(`없음 ${selector}`)
+  await act(async () => {
+    element.click()
+  })
+  await flush()
+}
+const type = async (target: HTMLTextAreaElement | HTMLInputElement, text: string): Promise<void> => {
+  const proto = target instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+  await act(async () => {
+    Reflect.apply(Reflect.get(Object.getOwnPropertyDescriptor(proto, 'value') ?? {}, 'set'), target, [text])
+    target.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+const textarea = (): HTMLTextAreaElement => {
+  const element = q('[data-agent-talk-textarea]')
+  if (!(element instanceof HTMLTextAreaElement)) throw new Error('입력창 없음')
+  return element
+}
+
+type ViewProps = { tabId?: string; pane?: PaneRow; store?: TalkStore; now?: () => number; onTerminal?: () => void; focusToken?: number }
+let store: TalkStore
+let terminalCalls = 0
+async function render(props: ViewProps = {}): Promise<void> {
+  await act(async () => {
+    root.render(
+      createElement(AgentTalkView, {
+        tabId: props.tabId ?? 'ta',
+        pane: props.pane ?? pane({ paneId: 'pa1' }),
+        home: HOME,
+        userHome: USER_HOME,
+        focusable: true,
+        focusToken: props.focusToken ?? 0,
+        onTerminal: props.onTerminal ?? (() => (terminalCalls += 1)),
+        store: props.store ?? store,
+        now: props.now ?? (() => T),
+      }),
+    )
+  })
+  await flush()
+}
+
+beforeEach(() => {
+  store = new TalkStore()
+  terminalCalls = 0
+})
+
+describe('C1 대화 그리기', () => {
+  it('C1①~⑤ 사용자 말풍선 · 답 마크다운(목록·코드·링크) · 도구 접힌 한 줄(펼치기) · 파일 링크 · 턴 끝 「완료 · 14초」', async () => {
+    await render()
+    await frame('pa1', {
+      kind: 'page',
+      reset: true,
+      items: [
+        prompt(1, T, 'inbox 에 던져 둔 거랑 내일 일정 보고 오늘 할 일 정리해 줘'),
+        { id: 2, kind: 'tools', at: T + 1000, tools: [{ name: 'Read', target: 'inbox/a.md', status: 'ok' }, { name: 'Glob', target: 'inbox/*', status: 'error' }], count: 2 },
+        reply(3, T + 14_000, '오늘은 세 가지만 하면 돼요.\n\n- 오후 3시 치과\n- 영수증 두 장 정리\n\n```\n코드 줄\n```\n\n「목요일 저녁은 운동」 을 `MEMORY.md` 에 적어 뒀어요. [안내](https://example.com/guide)'),
+      ],
+    })
+    expect(q('[data-agent-talk-item="prompt"]')?.textContent).toBe('inbox 에 던져 둔 거랑 내일 일정 보고 오늘 할 일 정리해 줘')
+    const replyBox = q('[data-agent-talk-item="reply"]')
+    expect(replyBox?.querySelectorAll('li')).toHaveLength(2)
+    expect(replyBox?.querySelector('pre code')?.textContent).toContain('코드 줄')
+    expect(replyBox?.querySelector('a[data-md-link="external"]')?.textContent).toBe('안내')
+    // ③ 접힌 한 줄 — 누르면 도구마다 이름·대상·결과.
+    expect(q('[data-agent-talk-tool-toggle]')?.textContent).toContain('Glob inbox/* · 도구 2개')
+    expect(q('[data-agent-talk-tool-list]')).toBeNull()
+    await click('[data-agent-talk-tool-toggle]')
+    expect(all('[data-agent-talk-tool-list] li').map((li) => li.textContent)).toEqual(['Readinbox/a.md완료', 'Globinbox/*오류'])
+    // ④ 파일 링크 — 누르면 main 에 그 경로(보인 모양 그대로)로 Finder 보이기를 청한다.
+    expect(q('[data-md-path="MEMORY.md"]')).not.toBeNull()
+    expect(q('pre [data-md-path]')).toBeNull()
+    await click('[data-md-path="MEMORY.md"]')
+    expect(of('reveal')).toEqual([{ paneId: 'pa1', path: 'MEMORY.md' }])
+    // ⑤ 턴 끝.
+    expect(q('[data-agent-talk-turn-end]')?.textContent).toBe('완료 · 14초')
+  })
+  it('C1 살아 있는 갱신 — 바뀐 말풍선 프레임이 오면 그 자리에서 다시 그린다', async () => {
+    await render()
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '첫 지시')] })
+    await frame('pa1', { kind: 'items', items: [reply(2, T + 3000, '첫 답')] })
+    expect(all('[data-agent-talk-item]').map((element) => element.getAttribute('data-agent-talk-item'))).toEqual(['prompt', 'reply'])
+  })
+  it('C1 세션이 아직 없으면(기동 직후·신뢰 창) 오류 없이 시작 중 안내', async () => {
+    await render()
+    expect(q('[data-agent-talk-empty]')?.getAttribute('data-agent-talk-empty')).toBe('loading')
+    await frame('pa1', { kind: 'unavailable', reason: 'no_session', retrying: true })
+    expect(q('[data-agent-talk-empty]')?.textContent).toBe('Claude Code 를 시작하는 중이에요')
+  })
+})
+
+describe('C2 입력창', () => {
+  it('C2① Enter 보내기 · ⇧Enter 줄바꿈 · IME 조합 중 Enter 는 보내지 않는다', async () => {
+    await render()
+    await type(textarea(), '한글 조합')
+    await key(textarea(), { key: 'Enter', isComposing: true })
+    await key(textarea(), { key: 'Enter', keyCode: 229 })
+    const shift = await key(textarea(), { key: 'Enter', shiftKey: true })
+    expect(shift.defaultPrevented).toBe(false)
+    expect(of('send')).toEqual([])
+    await key(textarea(), { key: 'Enter' })
+    expect(of('send')).toMatchObject([{ paneId: 'pa1', text: '한글 조합' }])
+    // S9 — 받아들여지면 초안이 빈다.
+    expect(textarea().value).toBe('')
+  })
+  it('C2② 빈 글·공백만은 보내지 않는다', async () => {
+    await render()
+    await type(textarea(), '   \n  ')
+    await key(textarea(), { key: 'Enter' })
+    expect(of('send')).toEqual([])
+  })
+  it('C2④ `/` 로 시작하는 글은 보내지 않고 「터미널」 로 안내(초안은 남는다)', async () => {
+    await render()
+    await type(textarea(), '/clear')
+    await key(textarea(), { key: 'Enter' })
+    expect(of('send')).toEqual([])
+    expect(q('[data-agent-talk-notice]')?.textContent).toContain(TALK_TEXT.slash)
+    expect(textarea().value).toBe('/clear')
+    await click('[data-agent-talk-notice] button')
+    expect(terminalCalls).toBe(1)
+  })
+  it('C2⑤·S9 초안은 대화마다 — 다른 대화로 갔다 와도 남고, 거절이면 그대로', async () => {
+    await render({ tabId: 'ta', pane: pane({ paneId: 'pa1' }) })
+    await type(textarea(), 'A 에 쓰던 글')
+    await render({ tabId: 'tb', pane: pane({ paneId: 'pb1' }) })
+    expect(textarea().value).toBe('')
+    await render({ tabId: 'ta', pane: pane({ paneId: 'pa1' }) })
+    expect(textarea().value).toBe('A 에 쓰던 글')
+    requestReply = { ok: false, reason: 'not_ready' }
+    await key(textarea(), { key: 'Enter' })
+    expect(textarea().value).toBe('A 에 쓰던 글')
+    expect(q('[data-agent-talk-notice]')?.textContent).toContain('보내지 못했습니다')
+  })
+})
+
+describe('C3 작업 중 표시·멈추기', () => {
+  it('C3①·S4·S5 「작업 중 · m:ss」(시작 = 그 턴 사용자 기록 시각) + 진행 중 도구 한 줄', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }), now: () => T + 72_000 })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '교토 숙소 비교해 줘'), { id: 2, kind: 'tools', at: T + 1000, tools: [{ name: 'WebSearch', target: '료칸 1박 가격', status: 'running' }], count: 1 }] })
+    expect(q('[data-agent-talk-working]')?.textContent).toContain('작업 중 · 1:12')
+    expect(q('[data-agent-talk-running]')?.textContent).toBe('WebSearch 료칸 1박 가격')
+    // 턴이 진행 중이라 턴 끝 표지는 없다.
+    expect(q('[data-agent-talk-turn-end]')).toBeNull()
+  })
+  it('S4 그 턴 사용자 기록에 시각이 없으면 경과를 그리지 않는다(메우지 않음)', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }), now: () => T + 72_000 })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, null, '시각 없는 지시')] })
+    expect(q('[data-agent-talk-elapsed]')?.getAttribute('data-agent-talk-elapsed')).toBe('')
+    expect(q('[data-agent-talk-working]')?.textContent).not.toContain(':')
+  })
+  it('C3② 초안이 없으면 Esc 로 멈추기 1회 · 멈추기 단추도 같은 길', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await key(textarea(), { key: 'Escape' })
+    expect(of('stop')).toMatchObject([{ paneId: 'pa1' }])
+    await click('[data-agent-talk-stop]')
+    expect(of('stop')).toHaveLength(2)
+  })
+  it('C3② 해석 — 입력창에 초안이 있으면 첫 Esc 는 입력창에서 빠지기만(초안 유지), 다음 Esc 가 멈춘다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await type(textarea(), '쓰던 글')
+    await act(async () => textarea().focus())
+    await key(textarea(), { key: 'Escape' })
+    expect(of('stop')).toEqual([])
+    expect(textarea().value).toBe('쓰던 글')
+    expect(document.activeElement).toBe(q('[data-agent-talk]'))
+    await key(q('[data-agent-talk]')!, { key: 'Escape' })
+    expect(of('stop')).toHaveLength(1)
+  })
+  it('C3③·S8 작업 중 보냄 — 대기 글로 남고 「이번 답이 끝난 뒤」 안내, 들어감이 오면 사라진다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.workingHint)
+    await type(textarea(), '가격은 1박 기준으로')
+    await key(textarea(), { key: 'Enter' })
+    const requestId = String(Reflect.get(Object(of('send')[0]), 'requestId'))
+    await result({ requestId, op: 'send', state: 'queued', wait: 'turn', reason: null })
+    expect(q('[data-agent-talk-pending]')?.textContent).toContain('가격은 1박 기준으로')
+    await click('[data-agent-talk-pending] button')
+    expect(of('cancel')).toEqual([{ requestId }])
+    await result({ requestId, op: 'send', state: 'delivered', wait: null, reason: null })
+    expect(q('[data-agent-talk-pending]')).toBeNull()
+  })
+})
+
+describe('C4 질문 카드', () => {
+  const pendingQuestion = async (): Promise<void> => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '자기소개 첫 문단을 더 짧게 다듬어 줘'), reply(2, T + 1000, '방향을 골라 주세요.'), QUESTION('pending')] })
+  }
+  it('C4①·S1 카드 — 머리글·문항·선택지 라벨+설명·「직접 입력…」·[건너뛰기][답하기] · S2 입력창 잠금(초안 유지)', async () => {
+    store.setDraft({ tabId: 'ta', text: '잠금 전에 쓰던 글' })
+    await pendingQuestion()
+    const card = q('[data-agent-talk-question]')
+    expect(card?.textContent).toContain('● 답을 기다리는 중')
+    expect(card?.textContent).toContain('방향')
+    expect(card?.textContent).toContain('어떤 방향으로 줄일까요?')
+    expect(all('[data-agent-talk-option]').map((option) => option.textContent)).toEqual(['○성과 중심숫자로 말할 수 있는 결과 두 개만', '○한 줄 요약첫 문단을 한 줄로'])
+    expect(q('.agent-talk-other-input')?.getAttribute('placeholder')).toBe('직접 입력…')
+    expect(q('[data-agent-talk-skip]')?.textContent).toBe('건너뛰기')
+    expect(q('[data-agent-talk-answer]')?.textContent).toBe('답하기')
+    expect(textarea().disabled).toBe(true)
+    expect(textarea().placeholder).toBe(TALK_TEXT.questionLock)
+    expect(textarea().value).toBe('잠금 전에 쓰던 글')
+    expect(q('[data-agent-talk-hint]')?.textContent).toContain(TALK_TEXT.questionHint)
+  })
+  it('C4②③ ↓ 고르기 · Enter 답하기 → 폰과 같은 답 경로(질문 id·호출 id·지문 + 고른 번호) · S3 보내는 중', async () => {
+    await pendingQuestion()
+    const card = q('[data-agent-talk-question]')!
+    await key(card, { key: 'ArrowDown' })
+    await key(card, { key: 'Enter' })
+    expect(of('answer')).toMatchObject([{ paneId: 'pa1', question: 5, call: 'call-dir', digest: 'dg-1', answers: [{ choices: [1], other: null }] }])
+    expect(q('[data-agent-talk-answer]')?.textContent).toBe('보내는 중…')
+  })
+  it('C4 직접 입력 — 글을 쓰고 Enter 면 other 로 답한다', async () => {
+    await pendingQuestion()
+    const input = q('.agent-talk-other-input')
+    if (!(input instanceof HTMLInputElement)) throw new Error('직접 입력 없음')
+    await act(async () => input.focus())
+    await type(input, '두 문장으로')
+    await key(input, { key: 'Enter' })
+    expect(of('answer')).toMatchObject([{ answers: [{ choices: [], other: '두 문장으로' }] }])
+  })
+  it('C4④ Esc 건너뛰기 = 멈추기 키 경로', async () => {
+    await pendingQuestion()
+    await key(q('[data-agent-talk-question]')!, { key: 'Escape' })
+    expect(of('stop')).toMatchObject([{ paneId: 'pa1' }])
+    expect(of('answer')).toEqual([])
+  })
+  it('C4① 못 그리는 모양(덜어 낸 질문)은 「터미널에서 답하기」', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [{ ...QUESTION('pending'), clipped: true } satisfies TalkItem] })
+    expect(q('[data-agent-talk-option]')).toBeNull()
+    await click('[data-agent-talk-terminal]')
+    expect(terminalCalls).toBe(1)
+  })
+  it('C4⑥ 막혔는데 기록에 짝 없는 질문이 없고 신뢰 창도 아니면 「터미널에서 답하세요」 + [터미널]', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '지시')] })
+    expect(q('[data-agent-talk-blocked]')?.textContent).toContain('터미널에서 답하세요')
+    expect(textarea().disabled).toBe(true)
+    await click('[data-agent-talk-blocked] button')
+    expect(terminalCalls).toBe(1)
+  })
+})
+
+describe('C5 요청 없이 닫힘', () => {
+  it('C5ⓐ·S1·S2 폰에서 답함 — 데스크톱 요청 0, 기록에 답만 오면 카드·잠금이 풀린다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '지시'), QUESTION('pending')] })
+    expect(q('[data-agent-talk-question]')).not.toBeNull()
+    await frame('pa1', { kind: 'items', items: [QUESTION('answered')] })
+    await render({ pane: pane({ paneId: 'pa1', status: 'working', observedAt: 2 }) })
+    expect(q('[data-agent-talk-question]')).toBeNull()
+    expect(textarea().disabled).toBe(false)
+    expect(of('answer')).toEqual([])
+    expect(q('[data-agent-talk-question-state="answered"]')?.textContent).toContain('성과 중심')
+  })
+  it('C5ⓑ 터미널에서 직접 답함 — 상태가 막힘 그대로여도 기록의 답으로 카드가 닫힌다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+    await frame('pa1', { kind: 'items', items: [QUESTION('answered')] })
+    expect(q('[data-agent-talk-question]')).toBeNull()
+    expect(of('answer')).toEqual([])
+  })
+  it('C5ⓒ·S3 데스크톱 답 보내는 중 다른 경로 답이 먼저 기록되면 카드는 되살아나지 않고 결과만 받는다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+    await key(q('[data-agent-talk-question]')!, { key: 'ArrowDown' })
+    await click('[data-agent-talk-answer]')
+    const requestId = String(Reflect.get(Object(of('answer')[0]), 'requestId'))
+    await frame('pa1', { kind: 'items', items: [QUESTION('answered')] })
+    expect(q('[data-agent-talk-question]')).toBeNull()
+    await result({ requestId, op: 'answer', state: 'failed', wait: null, reason: 'question_closed' })
+    expect(q('[data-agent-talk-question]')).toBeNull()
+    expect(q('[data-agent-talk-notice]')?.textContent).toContain('질문이 이미 닫혔습니다')
+    expect(store.answeringOf('ta')).toBeNull()
+  })
+  it('C5ⓓ·S4·S5 터미널에서 Esc 로 턴 중단 — 작업 중 표시·진행 중 도구가 지워진다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '지시'), { id: 2, kind: 'tools', at: T, tools: [{ name: 'Bash', target: 'ls', status: 'running' }], count: 1 }] })
+    expect(q('[data-agent-talk-running]')).not.toBeNull()
+    await frame('pa1', { kind: 'items', items: [{ id: 2, kind: 'tools', at: T, tools: [{ name: 'Bash', target: 'ls', status: 'unknown' }], count: 1 }, { id: 3, kind: 'note', at: T + 5000, note: 'interrupted', text: null }] })
+    await render({ pane: pane({ paneId: 'pa1', status: 'idle', observedAt: 2 }) })
+    expect(q('[data-agent-talk-working]')).toBeNull()
+    expect(q('[data-agent-talk-running]')).toBeNull()
+    expect(q('[data-agent-talk-turn-end]')?.textContent).toBe('중단됨')
+    expect(of('stop')).toEqual([])
+  })
+  it('C5ⓔ·S6 신뢰 창을 터미널에서 직접 치움 — 상태 발행 때 다시 읽어 카드가 지워진다', async () => {
+    screen = { kind: 'trust', selected: 'exit' }
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 10 }) })
+    expect(q('[data-agent-talk-trust]')).not.toBeNull()
+    expect(textarea().placeholder).toBe(TALK_TEXT.trustLock)
+    // 같은 막힘이 새로 발행됐는데(관측 시각이 바뀜) 화면은 더는 신뢰 창이 아니다 — 요청 없이 다시 읽는다.
+    screen = { kind: 'none' }
+    const reads = of('screen').length
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 11 }) })
+    expect(of('screen').length).toBeGreaterThan(reads)
+    expect(q('[data-agent-talk-trust]')).toBeNull()
+    // 막힘이 아닌 상태가 발행되면 판독 없이 지워진다.
+    screen = { kind: 'trust', selected: 'exit' }
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 12 }) })
+    expect(q('[data-agent-talk-trust]')).not.toBeNull()
+    await render({ pane: pane({ paneId: 'pa1', status: 'idle', observedAt: 13 }) })
+    expect(q('[data-agent-talk-trust]')).toBeNull()
+  })
+})
+
+describe('C6 신뢰 카드', () => {
+  it('C6② 시안 문구 · 집 경로(~ 로 줄임) · [나가기][신뢰하고 시작] · 설정 파일을 고치지 않는다는 안내', async () => {
+    screen = { kind: 'trust', selected: 'exit' }
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    const card = q('[data-agent-talk-trust]')
+    expect(card?.textContent).toContain('● Claude Code 가 묻는 중')
+    expect(card?.textContent).toContain('이 폴더를 신뢰할까요?')
+    expect(card?.textContent).toContain('~/agents/default')
+    expect(card?.textContent).toContain('고른 답은 그 터미널에 그대로 전해진다 — corral 은 Claude 설정 파일을 고치지 않는다')
+    expect(card?.textContent).toContain('「나가기」 를 고르면 이 대화의 Claude Code 가 끝나요.')
+  })
+  it('C6③ 「신뢰하고 시작」 → 그 pane 에 trust · 재판독 실패면 터미널로 안내 · C6④ 「나가기」 → exit', async () => {
+    screen = { kind: 'trust', selected: 'exit' }
+    trustReply = async () => ({ ok: false, reason: 'not_selected' })
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await click('[data-agent-talk-trust-yes]')
+    expect(of('trust')).toEqual([{ paneId: 'pa1', choice: 'trust' }])
+    expect(q('[data-agent-talk-trust-failed]')?.textContent).toContain('「터미널」 에서 고르세요')
+    await click('[data-agent-talk-trust-failed] button')
+    expect(terminalCalls).toBe(1)
+    trustReply = async () => ({ ok: true })
+    await click('[data-agent-talk-trust-exit]')
+    expect(of('trust')).toEqual([
+      { paneId: 'pa1', choice: 'trust' },
+      { paneId: 'pa1', choice: 'exit' },
+    ])
+  })
+  it('S7 신뢰 결과는 그 카드가 아직 그 pane 의 것일 때만 보인다 — 다른 대화로 옮긴 뒤 온 실패는 버린다', async () => {
+    screen = { kind: 'trust', selected: 'exit' }
+    let resolve: (value: TrustResult) => void = () => undefined
+    trustReply = () => new Promise((done) => (resolve = done))
+    await act(async () => {
+      root.render(createElement(AgentChatView, chatProps({ tabId: 'ta', paneId: 'pa1', status: 'blocked' })))
+    })
+    await flush()
+    await click('[data-agent-talk-trust-yes]')
+    await act(async () => {
+      root.render(createElement(AgentChatView, chatProps({ tabId: 'tb', paneId: 'pb1', status: 'blocked' })))
+    })
+    await flush()
+    await act(async () => resolve({ ok: false, reason: 'not_selected' }))
+    await flush()
+    expect(of('trust')).toEqual([{ paneId: 'pa1', choice: 'trust' }])
+    expect(q('[data-agent-talk-trust-failed]')).toBeNull()
+  })
+})
+
+describe('C8 대화끼리 안 섞임 · C10 구독 해제', () => {
+  it('C8 A → B 로 옮기면 A 의 말풍선·초안이 B 에 없고, 옮긴 뒤 도착한 A 의 프레임은 B 에 적용되지 않는다', async () => {
+    await render({ tabId: 'ta', pane: pane({ paneId: 'pa1' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, 'A 의 지시')] })
+    await type(textarea(), 'A 초안')
+    const subA = subIdOf('pa1')
+    await render({ tabId: 'tb', pane: pane({ paneId: 'pb1' }) })
+    expect(host.textContent).not.toContain('A 의 지시')
+    expect(textarea().value).toBe('')
+    // 늦은 응답 — A 구독의 프레임이 B 로 옮긴 뒤 온다.
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(9, T, 'A 의 늦은 말풍선')] }, subA)
+    expect(host.textContent).not.toContain('A 의 늦은 말풍선')
+    await frame('pb1', { kind: 'page', reset: true, items: [prompt(1, T, 'B 의 지시')] })
+    expect(q('[data-agent-talk-item="prompt"]')?.textContent).toBe('B 의 지시')
+  })
+  it('C10 pane 이 바뀌면 옛 구독을 끊고 새로 구독, 화면을 닫으면 구독을 끊는다', async () => {
+    await render({ tabId: 'ta', pane: pane({ paneId: 'pa1' }) })
+    const subA = subIdOf('pa1')
+    await render({ tabId: 'tb', pane: pane({ paneId: 'pb1' }) })
+    expect(of('unsubscribe')).toEqual([{ subId: subA }])
+    const subB = subIdOf('pb1')
+    await act(async () => root.render(createElement('div')))
+    expect(of('unsubscribe')).toEqual([{ subId: subA }, { subId: subB }])
+  })
+})
+
+function chatProps(input: { tabId: string; paneId: string; status?: AgentStatus }) {
+  const row = pane({ paneId: input.paneId, status: input.status })
+  const chat: TabRow = { tabId: input.tabId, workspaceId: 'wa', label: '', number: 1, order: 0, agentStatus: row.agentStatus, focused: true, panes: [row], digest: EMPTY_SESSION_DIGEST }
+  return {
+    chat,
+    title: '대화 제목',
+    home: HOME,
+    userHome: USER_HOME,
+    groupState: null,
+    cell: { width: 8, height: 16 },
+    boxRef: () => undefined,
+    diagnostics: false,
+    focusable: true,
+    focusToken: 0,
+    onResize: () => undefined,
+  }
+}
+
+describe('C7·S10 [대화 | 터미널] 전환', () => {
+  it('C7① 기본 대화 — 터미널은 숨긴 채(inert) 같은 pane 으로 마운트, 토글로 터미널 · 모드는 대화마다 남는다', async () => {
+    await act(async () => {
+      root.render(createElement(AgentChatView, chatProps({ tabId: 'tm-a', paneId: 'pm1' })))
+    })
+    await flush()
+    expect(q('[data-agent-chat-body]')?.getAttribute('data-agent-chat-body')).toBe('chat')
+    expect(q('[data-agent-talk]')?.getAttribute('data-agent-talk')).toBe('pm1')
+    expect(q('[data-term-pane-box="pm1"]')).not.toBeNull()
+    expect(q('[data-term-group]')?.hasAttribute('inert')).toBe(true)
+    await click('[data-agent-chat-mode="terminal"]')
+    expect(q('[data-agent-chat-body]')?.getAttribute('data-agent-chat-body')).toBe('terminal')
+    expect(q('[data-agent-talk]')).toBeNull()
+    expect(q('[data-term-group]')?.hasAttribute('inert')).toBe(false)
+    // 다른 대화는 기본 대화 모드, 돌아오면 터미널 그대로.
+    await act(async () => {
+      root.render(createElement(AgentChatView, chatProps({ tabId: 'tm-b', paneId: 'pm2' })))
+    })
+    expect(q('[data-agent-chat-body]')?.getAttribute('data-agent-chat-body')).toBe('chat')
+    await act(async () => {
+      root.render(createElement(AgentChatView, chatProps({ tabId: 'tm-a', paneId: 'pm1' })))
+    })
+    expect(q('[data-agent-chat-body]')?.getAttribute('data-agent-chat-body')).toBe('terminal')
+    expect(talkStore.modeOf('tm-a')).toBe('terminal')
+  })
+  it('S10 포커스 신호 — 대화 모드는 입력창, 잠금(질문)이면 카드', async () => {
+    await render({ focusToken: 1 })
+    expect(document.activeElement).toBe(textarea())
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }), focusToken: 1 })
+    await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }), focusToken: 2 })
+    expect(document.activeElement).toBe(q('[data-agent-talk-question]'))
+  })
+})

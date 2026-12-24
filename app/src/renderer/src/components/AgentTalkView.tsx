@@ -1,0 +1,584 @@
+// 개인 에이전트 대화 화면 — [대화] 모드 (CORR-51 본문 1~5, 시안 `CORR-36-personal-agent/raw/design-chat/` Main·Working·Question·Trust).
+//
+// 표시는 전부 **그 대화(탭 id + pane id)** 에 묶인다(C8) — 기록은 `useAgentTalk` 가 지금 pane 의 구독 것만, 초안·대기 글·안내는 `talkStore` 의 그 탭 칸만.
+// 상태 표 행(S1~S10)의 세우고·지우는 규칙은 `../agent-talk.ts` 머리 주석. 이 파일은 그 판정을 그리고, 입력(보내기·답·멈추기·신뢰 키)을 main 에 청한다.
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { answerableQuestion, isSlashCommand, type TalkItem, type TrustChoice, type TrustScreen } from '../../../shared/agent-talk.js'
+import type { PaneRow } from '../../../shared/types.js'
+import { composerKey, formatElapsed, newRequestId, openQuestion, runningTool, talkStore, toolSummary, TOOL_STATUS_LABEL, turnMarks, turnStartAt, type TalkStore, type TurnMark } from '../agent-talk.js'
+import { useAgentTalk } from '../hooks/useAgentTalk.js'
+import { MarkdownView } from './MarkdownView.js'
+
+export const TALK_TEXT = {
+  placeholder: '메시지 보내기…',
+  hint: 'Enter 보내기 · ⇧Enter 줄바꿈 · 슬래시 명령은 「터미널」 에서',
+  workingHint: '작업 중에 보내면 이번 답이 끝난 뒤 이어서 전해진다',
+  questionLock: '위 질문에 먼저 답하세요',
+  questionHint: '↑↓ 고르기 · Enter 답하기 · Esc 건너뛰기 — 폰에서 답해도 같은 질문이 닫힌다',
+  trustLock: '폴더를 신뢰하면 대화를 시작할 수 있어요',
+  terminalLock: '「터미널」 에서 답하세요',
+  slash: '슬래시 명령은 「터미널」 에서 보내세요 — 대화 입력창은 보내지 않습니다',
+  badPath: '열 수 없는 경로입니다 — 이 대화 집 안에 있는 파일만 Finder 에서 보입니다',
+}
+
+type Props = {
+  tabId: string
+  pane: PaneRow
+  /** 그 대화 집(신뢰 카드에 보인다). */
+  home: string
+  /** 사용자 홈 — 집 경로를 `~` 로 줄여 보인다. */
+  userHome: string
+  focusable: boolean
+  focusToken: number
+  /** [터미널] 로 바꾼다. */
+  onTerminal: () => void
+  store?: TalkStore
+  /** 시험이 시계를 꽂는다. */
+  now?: () => number
+}
+
+const noop = (): void => {}
+
+export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusToken, onTerminal, store = talkStore, now = Date.now }: Props): React.JSX.Element {
+  const paneId = pane.paneId
+  const feed = useAgentTalk(paneId)
+  useSyncExternalStore(store.subscribe, store.getVersion)
+  useEffect(() => store.listen((listener) => window.corral.onAgentTalkInput(listener)), [store])
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  const cardRef = useRef<HTMLDivElement | null>(null)
+  const logRef = useRef<HTMLDivElement | null>(null)
+  const sendingRef = useRef(false)
+
+  const status = pane.agentStatus
+  const working = status === 'working'
+  const items = feed.items
+  const question = openQuestion(items)
+
+  // S6 — 신뢰 창 판독은 herdr 가 상태를 낼 때마다(그 pane 의 상태 + 처음 관측 시각) 다시 한다. 읽기 결과는 그 열쇠가 아직 지금일 때만 적용한다.
+  const trustKey = status === 'blocked' ? `${paneId}\u0000${pane.agentState.observedAt}` : null
+  const [trust, setTrust] = useState<{ key: string; screen: TrustScreen } | null>(null)
+  useEffect(() => {
+    if (trustKey === null) return
+    let live = true
+    const read = (): void => {
+      void window.corral.agentTalkScreen({ paneId }).then((screen) => {
+        if (live) setTrust({ key: trustKey, screen })
+      })
+    }
+    read()
+    // 상태가 막 바뀐 순간 화면이 아직 덜 그려졌을 수 있다 — 같은 발행에 한 번 더 읽는다.
+    const again = setTimeout(read, 1000)
+    return () => {
+      live = false
+      clearTimeout(again)
+    }
+  }, [trustKey, paneId])
+  const trustScreen = trust !== null && trust.key === trustKey ? trust.screen : null
+  const trustShown = trustScreen?.kind === 'trust'
+  // C4⑥ — 막혔는데 기록에 짝 없는 질문이 없고 신뢰 창도 아니다(판독 끝) → 터미널에서 답하라고 안내.
+  const blockedOther = status === 'blocked' && question === null && trustScreen?.kind === 'none'
+  const locked = question !== null || trustShown || blockedOther
+
+  // S4 — 경과는 1초마다 다시 그린다(시작은 기록 자기 시각).
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    if (!working) return
+    const timer = setInterval(() => setTick((value) => value + 1), 1000)
+    return () => clearInterval(timer)
+  }, [working])
+  const startAt = turnStartAt(items)
+  const running = working ? runningTool(items) : null
+
+  const draft = store.draftOf(tabId)
+  const sends = store.sendsOf(tabId)
+  const notice = store.noticeOf(tabId)
+  const answering = store.answeringOf(tabId)
+  const marks = turnMarks({ items, live: working || status === 'blocked' })
+
+  // 새 말풍선이 오면 아래로.
+  useEffect(() => {
+    const log = logRef.current
+    if (log !== null) log.scrollTop = log.scrollHeight
+  }, [items.length, question?.id, trustShown, working])
+
+  // S10 — 포커스 신호가 오면 대화 모드의 대상으로: 카드가 있으면 카드, 아니면 입력창. 신호(토큰) 때만 옮긴다 — 잠금이 바뀌었다고 포커스를 뺏지 않는다.
+  useEffect(() => {
+    if (!focusable || focusToken === 0) return
+    if (locked) (cardRef.current ?? rootRef.current)?.focus()
+    else inputRef.current?.focus()
+  }, [focusToken, focusable])
+
+  const stop = useCallback(() => {
+    const requestId = newRequestId('stop')
+    void window.corral.agentTalkStop({ requestId, paneId }).then((result) => {
+      if (result.ok) store.accepted({ tabId, requestId, op: 'stop', text: null, question: null })
+      else store.setNotice({ tabId, text: `멈추지 못했습니다 (${result.reason})` })
+    })
+  }, [paneId, store, tabId])
+
+  const submit = useCallback(() => {
+    const text = store.draftOf(tabId)
+    if (text.trim().length === 0 || sendingRef.current) return
+    // C2④ — 슬래시 명령은 보내지 않는다(초안은 그대로).
+    if (isSlashCommand(text)) {
+      store.setNotice({ tabId, text: TALK_TEXT.slash })
+      return
+    }
+    sendingRef.current = true
+    const requestId = newRequestId('send')
+    void window.corral.agentTalkSend({ requestId, paneId, text }).then((result) => {
+      sendingRef.current = false
+      if (result.ok) store.accepted({ tabId, requestId, op: 'send', text, question: null })
+      else store.setNotice({ tabId, text: result.reason === 'slash' ? TALK_TEXT.slash : `보내지 못했습니다 (${result.reason})` })
+    })
+  }, [paneId, store, tabId])
+
+  const answer = useCallback(
+    (input: { item: Extract<TalkItem, { kind: 'question' }>; answers: { choices: number[]; other: string | null }[] }) => {
+      const requestId = newRequestId('answer')
+      void window.corral.agentTalkAnswer({ requestId, paneId, question: input.item.id, call: input.item.call, digest: input.item.digest, answers: input.answers }).then((result) => {
+        if (result.ok) store.accepted({ tabId, requestId, op: 'answer', text: null, question: input.item.id })
+        else store.setNotice({ tabId, text: `답을 넣지 못했습니다 (${result.reason})` })
+      })
+    },
+    [paneId, store, tabId],
+  )
+
+  const openPath = useCallback(
+    (path: string) => {
+      void window.corral.agentTalkReveal({ paneId, path }).then((result) => {
+        if (!result.ok) store.setNotice({ tabId, text: TALK_TEXT.badPath })
+      })
+    },
+    [paneId, store, tabId],
+  )
+
+  const onRootKey = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'Escape' || event.nativeEvent.isComposing || locked || !working) return
+    // C3② 해석 — 입력창에 초안이 있으면 Esc 는 먼저 입력창에서 빠진다(초안은 그대로). 다음 Esc 가 멈춘다.
+    if (event.target === inputRef.current && store.draftOf(tabId).length > 0) {
+      event.preventDefault()
+      rootRef.current?.focus()
+      return
+    }
+    event.preventDefault()
+    stop()
+  }
+
+  const lockText = question !== null ? TALK_TEXT.questionLock : trustShown ? TALK_TEXT.trustLock : blockedOther ? TALK_TEXT.terminalLock : null
+  const hint = question !== null ? TALK_TEXT.questionHint : working || sends.length > 0 ? TALK_TEXT.workingHint : TALK_TEXT.hint
+
+  return (
+    <div className="agent-talk" data-agent-talk={paneId} ref={rootRef} tabIndex={-1} onKeyDown={onRootKey}>
+      <div className="agent-talk-log" data-agent-talk-log="" ref={logRef}>
+        <div className="agent-talk-column">
+          {items.length === 0 && !trustShown ? <EmptyState feed={feed} /> : null}
+          {items.map((item) => (
+            <ItemView key={item.id} item={item} mark={marks.get(item.id) ?? null} onOpenPath={openPath} />
+          ))}
+          {working ? (
+            <div className="agent-talk-working" data-agent-talk-working="">
+              <span className="agent-talk-working-dot" />
+              <span data-agent-talk-elapsed={startAt === null ? '' : 'yes'}>{startAt === null ? '작업 중' : `작업 중 · ${formatElapsed(now() - startAt)}`}</span>
+              {running === null ? null : (
+                <span className="agent-talk-running" data-agent-talk-running="">
+                  {[running.name ?? '도구', running.target].filter((part): part is string => part !== null && part.length > 0).join(' ')}
+                </span>
+              )}
+              <button type="button" className="agent-talk-stop" data-agent-talk-stop="" onClick={stop}>
+                멈추기
+              </button>
+              <span className="agent-talk-muted">Esc 로 멈추기</span>
+            </div>
+          ) : null}
+          {question !== null ? (
+            <QuestionCard key={question.id} item={question} busy={answering?.question === question.id} cardRef={cardRef} onAnswer={(answers) => answer({ item: question, answers })} onSkip={stop} onTerminal={onTerminal} />
+          ) : null}
+          {trustShown ? <TrustCard paneId={paneId} home={home} userHome={userHome} cardRef={cardRef} onTerminal={onTerminal} /> : null}
+          {blockedOther ? (
+            <div className="agent-talk-card" data-agent-talk-blocked="" ref={cardRef} tabIndex={-1}>
+              <div className="agent-talk-card-kicker">● 터미널에서 답하세요</div>
+              <div className="agent-talk-card-text">Claude Code 가 대화 화면으로 그릴 수 없는 것을 묻고 있어요.</div>
+              <div className="agent-talk-card-actions">
+                <button type="button" className="agent-talk-primary" onClick={onTerminal}>
+                  터미널
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+      <div className="agent-talk-input" data-agent-talk-input="">
+        <div className="agent-talk-column">
+          {sends.map((send) => (
+            <div key={send.requestId} className="agent-talk-pending" data-agent-talk-pending={send.state}>
+              <span className="agent-talk-muted">{send.state === 'queued' ? '대기 중' : '보내는 중'}</span>
+              <span className="agent-talk-pending-text">{send.text}</span>
+              {send.state === 'queued' ? (
+                <button type="button" className="agent-talk-link" onClick={() => window.corral.agentTalkCancel({ requestId: send.requestId })}>
+                  취소
+                </button>
+              ) : null}
+            </div>
+          ))}
+          {notice === null ? null : (
+            <div className="agent-talk-notice" data-agent-talk-notice="">
+              <span>{notice}</span>
+              {notice === TALK_TEXT.slash ? (
+                <button type="button" className="agent-talk-link" onClick={onTerminal}>
+                  터미널로
+                </button>
+              ) : null}
+              <button type="button" className="agent-talk-link" aria-label="안내 닫기" onClick={() => store.setNotice({ tabId, text: null })}>
+                ✕
+              </button>
+            </div>
+          )}
+          <textarea
+            ref={inputRef}
+            className="agent-talk-textarea"
+            data-agent-talk-textarea=""
+            rows={2}
+            value={draft}
+            disabled={locked}
+            placeholder={lockText ?? TALK_TEXT.placeholder}
+            onChange={(event) => store.setDraft({ tabId, text: event.target.value })}
+            onKeyDown={(event) => {
+              const action = composerKey({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })
+              if (action !== 'send') return
+              event.preventDefault()
+              submit()
+            }}
+          />
+          <div className="agent-talk-hint" data-agent-talk-hint="">
+            {lockText !== null && draft.length > 0 ? `${lockText} · ` : ''}
+            {hint}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function EmptyState({ feed }: { feed: ReturnType<typeof useAgentTalk> }): React.JSX.Element {
+  const text =
+    feed.status.kind === 'loading'
+      ? '대화를 불러오는 중…'
+      : feed.status.kind === 'ready'
+        ? '아직 대화가 없어요 — 아래에 메시지를 보내 시작하세요'
+        : feed.status.reason === 'no_session' || feed.status.reason === 'not_ready'
+          ? 'Claude Code 를 시작하는 중이에요'
+          : feed.status.reason === 'no_file'
+            ? '아직 대화가 없어요 — 아래에 메시지를 보내 시작하세요'
+            : '이 대화 기록을 읽을 수 없어요 — 「터미널」 에서 보세요'
+  return (
+    <div className="agent-talk-empty" data-agent-talk-empty={feed.status.kind === 'unavailable' ? feed.status.reason : feed.status.kind}>
+      {text}
+    </div>
+  )
+}
+
+function clippedSuffix(clipped: number | null): string {
+  return clipped === null ? '' : '\n\n… (길어서 잘랐어요 — 전체는 「터미널」 에서)'
+}
+
+function ItemView({ item, mark, onOpenPath }: { item: TalkItem; mark: TurnMark | null; onOpenPath: (path: string) => void }): React.JSX.Element {
+  return (
+    <>
+      <ItemBody item={item} onOpenPath={onOpenPath} />
+      {mark === null ? null : (
+        <div className="agent-talk-turn-end" data-agent-talk-turn-end={mark.kind}>
+          {mark.kind === 'interrupted' ? '중단됨' : mark.seconds === null ? '완료' : `완료 · ${mark.seconds}초`}
+        </div>
+      )}
+    </>
+  )
+}
+
+function ItemBody({ item, onOpenPath }: { item: TalkItem; onOpenPath: (path: string) => void }): React.JSX.Element | null {
+  switch (item.kind) {
+    case 'prompt':
+      return (
+        <div className="agent-talk-user" data-agent-talk-item="prompt">
+          {item.body.text}
+          {clippedSuffix(item.body.clipped)}
+        </div>
+      )
+    case 'reply':
+      return (
+        <div className="agent-talk-reply" data-agent-talk-item="reply">
+          <MarkdownView source={item.body.text + clippedSuffix(item.body.clipped)} keyPattern={null} onOpenKey={noop} onOpenPath={onOpenPath} />
+        </div>
+      )
+    case 'tools':
+      return <ToolRow item={item} />
+    case 'question':
+      if (item.state === 'pending') return null
+      return (
+        <div className="agent-talk-muted agent-talk-qdone" data-agent-talk-item="question" data-agent-talk-question-state={item.state}>
+          {item.state === 'answered' ? `답함 — ${item.answer ?? ''}` : '질문이 닫혔어요'}
+        </div>
+      )
+    case 'note':
+      return (
+        <div className="agent-talk-muted" data-agent-talk-item="note" data-agent-talk-note={item.note}>
+          {item.note === 'interrupted' ? '중단됨' : item.note === 'failed' ? `실패${item.text === null ? '' : ` — ${item.text}`}` : '이전 대화를 요약했어요'}
+        </div>
+      )
+  }
+}
+
+function ToolRow({ item }: { item: Extract<TalkItem, { kind: 'tools' }> }): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="agent-talk-tools" data-agent-talk-item="tools" data-open={open ? 'true' : 'false'}>
+      <button type="button" className="agent-talk-tool-line" data-agent-talk-tool-toggle="" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <span className="agent-talk-tool-caret">{open ? '▾' : '▸'}</span>
+        <span>{toolSummary(item)}</span>
+      </button>
+      {open ? (
+        <ul className="agent-talk-tool-list" data-agent-talk-tool-list="">
+          {item.tools.map((tool, index) => (
+            <li key={index}>
+              <span className="agent-talk-tool-name">{tool.name ?? '도구'}</span>
+              {tool.target === null ? null : <span className="agent-talk-tool-target">{tool.target}</span>}
+              <span className="agent-talk-muted" data-agent-talk-tool-status={tool.status}>
+                {TOOL_STATUS_LABEL[tool.status]}
+              </span>
+            </li>
+          ))}
+          {item.count > item.tools.length ? <li className="agent-talk-muted">앞의 {item.count - item.tools.length}개는 줄였어요</li> : null}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
+/** 문항 하나의 고른 것 — 고른 선택지 번호(0부터) · 직접 입력 칸을 골랐나 · 그 글. */
+type Pick = { checked: number[]; other: boolean; text: string }
+
+export function answersOf(input: { item: Extract<TalkItem, { kind: 'question' }>; picks: readonly Pick[] }): { choices: number[]; other: string | null }[] | null {
+  const out: { choices: number[]; other: string | null }[] = []
+  for (const [index, question] of input.item.questions.entries()) {
+    const pick = input.picks[index]
+    if (pick === undefined) return null
+    const other = pick.other ? pick.text.trim() : null
+    if (other !== null && other.length === 0) return null
+    const choices = [...pick.checked].sort((a, b) => a - b)
+    if (question.multiSelect === true) {
+      if (choices.length + (other === null ? 0 : 1) === 0) return null
+    } else if (!((choices.length === 1 && other === null) || (choices.length === 0 && other !== null))) return null
+    out.push({ choices, other })
+  }
+  return out
+}
+
+function QuestionCard({
+  item,
+  busy,
+  cardRef,
+  onAnswer,
+  onSkip,
+  onTerminal,
+}: {
+  item: Extract<TalkItem, { kind: 'question' }>
+  busy: boolean
+  cardRef: React.RefObject<HTMLDivElement | null>
+  onAnswer: (answers: { choices: number[]; other: string | null }[]) => void
+  onSkip: () => void
+  onTerminal: () => void
+}): React.JSX.Element {
+  const answerable = answerableQuestion(item)
+  const [picks, setPicks] = useState<Pick[]>(() => item.questions.map(() => ({ checked: [], other: false, text: '' })))
+  const [cursor, setCursor] = useState<{ question: number; row: number }>({ question: 0, row: 0 })
+  const answers = answersOf({ item, picks })
+  const rowsOf = (index: number): number => {
+    const question = item.questions[index]
+    return question === undefined ? 0 : question.options.length + (question.preview === true ? 0 : 1)
+  }
+
+  const choose = (input: { question: number; row: number }): void => {
+    const question = item.questions[input.question]
+    if (question === undefined) return
+    setCursor(input)
+    setPicks((previous) =>
+      previous.map((pick, index) => {
+        if (index !== input.question) return pick
+        const isOther = input.row === question.options.length
+        if (question.multiSelect === true) {
+          if (isOther) return { ...pick, other: !pick.other }
+          return { ...pick, checked: pick.checked.includes(input.row) ? pick.checked.filter((row) => row !== input.row) : [...pick.checked, input.row] }
+        }
+        return isOther ? { ...pick, checked: [], other: true } : { ...pick, checked: [input.row], other: false }
+      }),
+    )
+  }
+
+  const submit = (): void => {
+    if (busy || answers === null) return
+    onAnswer(answers)
+  }
+
+  const onKey = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    const inText = event.target instanceof HTMLInputElement
+    switch (event.key) {
+      case 'Escape':
+        event.preventDefault()
+        event.stopPropagation()
+        if (!busy) onSkip()
+        return
+      case 'Enter':
+        event.preventDefault()
+        submit()
+        return
+      case 'ArrowDown':
+      case 'ArrowUp': {
+        if (inText || !answerable) return
+        event.preventDefault()
+        const step = event.key === 'ArrowDown' ? 1 : -1
+        let { question, row } = cursor
+        row += step
+        if (row >= rowsOf(question) && question + 1 < item.questions.length) {
+          question += 1
+          row = 0
+        } else if (row < 0 && question > 0) {
+          question -= 1
+          row = rowsOf(question) - 1
+        }
+        row = Math.max(0, Math.min(rowsOf(question) - 1, row))
+        const target = item.questions[question]
+        // 하나만 고르는 문항은 커서가 곧 고름이다(라디오) — 여럿 고르는 문항은 Space 로 뒤집는다.
+        if (target !== undefined && target.multiSelect !== true) choose({ question, row })
+        else setCursor({ question, row })
+        return
+      }
+      case ' ': {
+        if (inText || !answerable) return
+        const target = item.questions[cursor.question]
+        if (target?.multiSelect !== true) return
+        event.preventDefault()
+        choose(cursor)
+        return
+      }
+    }
+  }
+
+  return (
+    <div className="agent-talk-card agent-talk-question" data-agent-talk-question={item.id} ref={cardRef} tabIndex={0} onKeyDown={onKey}>
+      <div className="agent-talk-card-kicker">● 답을 기다리는 중</div>
+      {item.questions.map((question, qIndex) => (
+        <div key={qIndex} className="agent-talk-q" data-agent-talk-q={qIndex}>
+          {question.header === null ? null : <div className="agent-talk-q-header">{question.header}</div>}
+          <div className="agent-talk-card-text">{question.question}</div>
+          {answerable ? (
+            <div className="agent-talk-options" role={question.multiSelect === true ? 'group' : 'radiogroup'}>
+              {question.options.map((option, oIndex) => {
+                const pick = picks[qIndex]
+                const on = pick?.checked.includes(oIndex) === true
+                const here = cursor.question === qIndex && cursor.row === oIndex
+                return (
+                  <button
+                    key={oIndex}
+                    type="button"
+                    className={`agent-talk-option${on ? ' is-on' : ''}${here ? ' is-cursor' : ''}`}
+                    data-agent-talk-option={`${qIndex}:${oIndex}`}
+                    aria-pressed={on}
+                    disabled={busy}
+                    onClick={() => choose({ question: qIndex, row: oIndex })}
+                  >
+                    <span className="agent-talk-option-mark">{question.multiSelect === true ? (on ? '☑' : '☐') : on ? '●' : '○'}</span>
+                    <span className="agent-talk-option-label">{option.label}</span>
+                    {option.description === null ? null : <span className="agent-talk-option-desc">{option.description}</span>}
+                  </button>
+                )
+              })}
+              {question.preview === true ? null : (
+                <div className={`agent-talk-option agent-talk-other${picks[qIndex]?.other === true ? ' is-on' : ''}`} data-agent-talk-other={qIndex}>
+                  <input
+                    type="text"
+                    className="agent-talk-other-input"
+                    placeholder="직접 입력…"
+                    value={picks[qIndex]?.text ?? ''}
+                    disabled={busy}
+                    onFocus={() => {
+                      if (picks[qIndex]?.other !== true) choose({ question: qIndex, row: question.options.length })
+                    }}
+                    onChange={(event) => {
+                      const text = event.target.value
+                      setPicks((previous) => previous.map((pick, index) => (index === qIndex ? { ...pick, text, other: question.multiSelect === true ? pick.other || text.length > 0 : true, checked: question.multiSelect === true ? pick.checked : [] } : pick)))
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      ))}
+      {answerable ? (
+        <div className="agent-talk-card-actions">
+          <button type="button" className="agent-talk-secondary" data-agent-talk-skip="" disabled={busy} onClick={onSkip}>
+            건너뛰기
+          </button>
+          <button type="button" className="agent-talk-primary" data-agent-talk-answer="" disabled={busy || answers === null} onClick={submit}>
+            {busy ? '보내는 중…' : '답하기'}
+          </button>
+        </div>
+      ) : (
+        <div className="agent-talk-card-actions">
+          <span className="agent-talk-muted">이 질문은 대화 화면에서 답할 수 없어요</span>
+          <button type="button" className="agent-talk-primary" data-agent-talk-terminal="" onClick={onTerminal}>
+            터미널에서 답하기
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TrustCard({ paneId, home, userHome, cardRef, onTerminal }: { paneId: string; home: string; userHome: string; cardRef: React.RefObject<HTMLDivElement | null>; onTerminal: () => void }): React.JSX.Element {
+  // S7 — 키는 처음 고른 pane 에만 간다(요청에 pane id 를 박는다). 결과 표시는 이 카드가 아직 그 pane 의 것일 때만.
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  const live = useRef(paneId)
+  live.current = paneId
+  const shown = home.startsWith(`${userHome}/`) ? `~${home.slice(userHome.length)}` : home
+  const choose = (choice: TrustChoice): void => {
+    if (busy) return
+    const target = paneId
+    setBusy(true)
+    setFailed(null)
+    void window.corral.agentTalkTrust({ paneId: target, choice }).then((result) => {
+      if (live.current !== target) return
+      setBusy(false)
+      if (!result.ok) setFailed(result.reason === 'not_selected' ? '선택이 바뀐 것을 확인하지 못해 키를 더 보내지 않았어요 — 「터미널」 에서 고르세요' : `보내지 못했어요 (${result.reason})`)
+    })
+  }
+  return (
+    <div className="agent-talk-card agent-talk-trust" data-agent-talk-trust="" ref={cardRef} tabIndex={-1}>
+      <div className="agent-talk-card-kicker">● Claude Code 가 묻는 중</div>
+      <div className="agent-talk-card-title">이 폴더를 신뢰할까요?</div>
+      <div className="agent-talk-path">{shown}</div>
+      <div className="agent-talk-card-text">개인 에이전트의 집 폴더예요. 신뢰하면 Claude Code 가 이 폴더의 파일을 읽고 고칠 수 있어요. 처음 한 번만 묻습니다.</div>
+      <div className="agent-talk-card-actions">
+        <button type="button" className="agent-talk-secondary" data-agent-talk-trust-exit="" disabled={busy} title="Claude Code 가 끝나요 — 이 대화의 터미널이 닫힙니다" onClick={() => choose('exit')}>
+          나가기
+        </button>
+        <button type="button" className="agent-talk-primary" data-agent-talk-trust-yes="" disabled={busy} onClick={() => choose('trust')}>
+          신뢰하고 시작
+        </button>
+      </div>
+      <div className="agent-talk-muted">「나가기」 를 고르면 이 대화의 Claude Code 가 끝나요.</div>
+      <div className="agent-talk-muted">고른 답은 그 터미널에 그대로 전해진다 — corral 은 Claude 설정 파일을 고치지 않는다</div>
+      {failed === null ? null : (
+        <div className="agent-talk-notice" data-agent-talk-trust-failed="">
+          <span>{failed}</span>
+          <button type="button" className="agent-talk-link" onClick={onTerminal}>
+            터미널로
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

@@ -136,6 +136,7 @@ import { OrchestrationStore } from '../runtime/orchestration/store.js'
 import { MobileService } from './mobile/service.js'
 import { HerdrInputBackend } from './mobile/input-backend.js'
 import { DiffNotesSender } from './diff-notes-send.js'
+import { AgentTalk } from './agent-talk.js'
 import { readMacName } from './mobile/mac-name.js'
 import { persistedMachine } from './work/machine.js'
 import { KNOWN_TAILSCALE_LOCATIONS, locateTailscale, loginShellTailscale, runTailscale } from './mobile/tailscale.js'
@@ -188,6 +189,8 @@ let runtimeStopped = false
 let mobile: MobileService | null = null
 /** diff 메모 보내기 (LIFE-832) — 폰 허브의 데스크톱 전용 인스턴스. 모바일 켬·끔과 무관하게 앱 수명 동안 산다. */
 let diffNotes: DiffNotesSender | null = null
+/** 개인 에이전트 대화 화면 (CORR-51) — 폰 대화·지시 허브의 데스크톱 인스턴스. 모바일 켬·끔과 무관하게 앱 수명 동안 산다. */
+let agentTalk: AgentTalk | null = null
 /** 마지막으로 렌더러에 낸 상태 — 폰 목록이 같은 스냅샷을 읽는다(LIFE-580 F1). 아직 없으면 null. */
 let lastEmittedState: AppState | null = null
 /** 종료 때 serve 항목 제거에 주는 시간 — 넘기면 tailscale 자식을 죽이고 끝낸다(A6ⓕ 10초 안). 남은 항목은 다음 기동 reconcile 이 지운다. */
@@ -797,6 +800,8 @@ function scheduleEmit(): void {
     // 폰 목록(LIFE-580) — 방금 만든 상태를 그대로 쓴다(두 번 만들지 않는다). 구독자가 없으면 아무 일도 안 한다.
     lastEmittedState = state
     mobile?.listChanged()
+    // CORR-51 — 열린 개인 에이전트 대화의 세션이 바뀌었을 수 있다(이어 가기·`/clear`). 구독이 없으면 아무 일도 안 한다.
+    agentTalk?.changed()
     // LIFE-589 — 닫힌 worktree 의 탐색기 감시를 푼다(감시 자원은 열린 worktree 만).
     explorerHub?.prune()
   }, 0)
@@ -1829,11 +1834,13 @@ function createWindow(): void {
     dictation?.dispose()
     // LIFE-832 리뷰 r1 A3 — 그 창의 diff 메모 대기 요청은 보는 화면이 없다. 취소(넣는 중이면 결과만 버림).
     diffNotes?.rendererGone('window_closed')
+    agentTalk?.rendererGone('window_closed')
   })
   window.webContents.on('render-process-gone', () => {
     quitGate.setDirty([])
     dictation?.dispose()
     diffNotes?.rendererGone('render_process_gone')
+    agentTalk?.rendererGone('render_process_gone')
     // LIFE-830 수정 r1 A5 — 죽은 렌더러가 켜 둔 base 대비를 남기지 않는다(새 렌더러가 필요하면 다시 켠다).
     explorerHub?.clearBaseModes()
   })
@@ -1925,6 +1932,7 @@ function createWindow(): void {
     explorerHub?.clearBaseModes()
     // LIFE-832 리뷰 r1 A3 — 다시 불러오기 전 문서가 낸 diff 메모 요청은 새 문서가 모른다.
     diffNotes?.rendererGone('reload')
+    agentTalk?.rendererGone('reload')
     explorerFocused = false
     window?.webContents.setIgnoreMenuShortcuts(false)
   })
@@ -2047,6 +2055,27 @@ app.whenReady().then(async () => {
       if (window !== null && !window.isDestroyed()) window.webContents.send('corral:diffNotesState', state)
     },
     log,
+  })
+  // 개인 에이전트 대화 화면 (CORR-51) — diff 메모와 같은 guard 봉투·같은 조건(목록 세션이 guard 바인딩일 때만). 소켓이 바뀌면 새 백엔드.
+  let agentTalkBackend: { socket: string; backend: HerdrInputBackend } | null = null
+  agentTalk = new AgentTalk({
+    state: () => lastEmittedState,
+    read: () => (lastEmittedState === null ? null : { state: lastEmittedState, prefs: uiPrefs?.get() ?? null }),
+    backend: () => {
+      const socket = currentSocketPath()
+      if (socket === null || socket !== backendBinding()?.socket) return null
+      if (agentTalkBackend?.socket !== socket) agentTalkBackend = { socket, backend: new HerdrInputBackend(socket) }
+      return agentTalkBackend.backend
+    },
+    pushEvent: (event) => {
+      if (window !== null && !window.isDestroyed()) window.webContents.send('corral:agentTalkEvent', event)
+    },
+    pushInput: (state) => {
+      if (window !== null && !window.isDestroyed()) window.webContents.send('corral:agentTalkInput', state)
+    },
+    log,
+    reveal: (file) => shell.showItemInFolder(file),
+    exists: (file) => fs.existsSync(file),
   })
   const workStore = new WorkConnectionStore(app.getPath('userData'))
   workStore.load()
@@ -2282,6 +2311,46 @@ app.whenReady().then(async () => {
   ipcMain.on('corral:diffNotesCancel', (event, input: unknown) => {
     if (fromOurWindow(event)) diffNotes?.cancel(input)
   })
+
+  // 개인 에이전트 대화 화면 (CORR-51) — 입력은 unknown 으로 받아 `AgentTalk` 이 모양·대상(에이전트 탭의 pane)을 다시 본다. 본문은 로그에 남기지 않는다.
+  ipcMain.handle('corral:agentTalkSubscribe', (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'not_agent_pane' }
+    return agentTalk === null ? { ok: false, reason: 'not_ready' } : agentTalk.subscribe(input)
+  })
+  ipcMain.on('corral:agentTalkUnsubscribe', (event, input: unknown) => {
+    if (fromOurWindow(event)) agentTalk?.unsubscribe(input)
+  })
+  ipcMain.handle('corral:agentTalkSend', (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'bad_input' }
+    return agentTalk === null ? { ok: false, reason: 'not_ready' } : agentTalk.send(input)
+  })
+  ipcMain.handle('corral:agentTalkAnswer', (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'bad_input' }
+    return agentTalk === null ? { ok: false, reason: 'not_ready' } : agentTalk.answer(input)
+  })
+  ipcMain.handle('corral:agentTalkStop', (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'bad_input' }
+    return agentTalk === null ? { ok: false, reason: 'not_ready' } : agentTalk.stop(input)
+  })
+  ipcMain.on('corral:agentTalkCancel', (event, input: unknown) => {
+    if (fromOurWindow(event)) agentTalk?.cancel(input)
+  })
+  ipcMain.handle('corral:agentTalkScreen', async (event, input: unknown) => {
+    if (!fromOurWindow(event) || agentTalk === null) return { kind: 'none' }
+    return agentTalk.screen(input).catch((error: unknown) => {
+      log('agent_talk.screen_error', { error: String(error) })
+      return { kind: 'none' }
+    })
+  })
+  ipcMain.handle('corral:agentTalkTrust', async (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'bad_input' }
+    if (agentTalk === null) return { ok: false, reason: 'not_ready' }
+    return agentTalk.trust(input).catch((error: unknown) => {
+      log('agent_talk.trust_error', { error: String(error) })
+      return { ok: false, reason: 'refused' }
+    })
+  })
+  ipcMain.handle('corral:agentTalkReveal', (event, input: unknown) => (fromOurWindow(event) && agentTalk !== null ? agentTalk.reveal(input) : { ok: false }))
 
   // 설정 › 작업 연결 (LIFE-600) — 입력은 unknown 으로 받아 WorkService 가 손검증한다. 응답·push 에 토큰은 없다(끝 4자만).
   const workDeniedError: WorkError = { kind: 'invalid_request', message: '허용되지 않은 발신자', status: null }

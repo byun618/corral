@@ -11,6 +11,7 @@
 import { createContext, useContext, useMemo } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { pathLike } from '../../../shared/agent-talk.js'
 import { isRecord } from '../../../shared/json.js'
 import { linkAction, toggleCheckLine } from '../markdown.js'
 
@@ -85,7 +86,7 @@ function classOf(node: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
 }
 
-export function MarkdownView({ source, keyPattern, onOpenKey, onToggleCheck, checkReason, onBlockedLink, className }: {
+export function MarkdownView({ source, keyPattern, onOpenKey, onToggleCheck, checkReason, onBlockedLink, onOpenPath, className }: {
   source: string
   keyPattern: string | null
   onOpenKey: (key: string) => void
@@ -94,6 +95,11 @@ export function MarkdownView({ source, keyPattern, onOpenKey, onToggleCheck, che
   /** 체크 칸이 지금 막힌 이유(CORR-18 — 앞 변경 확인 중) — 읽기 전용 체크 칸의 툴팁. */
   checkReason?: string
   onBlockedLink?: (reason: string) => void
+  /**
+   * 파일 링크(CORR-51 C1④) — 주면 경로처럼 보이는 인라인 코드(`inbox/a.md`)와 상대 주소 링크(`[a](inbox/a.md)`)를 누를 수 있다.
+   * 경로를 보인 모양 그대로 넘긴다 — 무엇을 열지는 부르는 쪽(main)이 정한다. 없으면 그대로(기존 화면 동작 무변경).
+   */
+  onOpenPath?: (path: string) => void
   className?: string
 }): React.JSX.Element {
   const plugins = useMemo(() => [remarkGfm, remarkKeyLinks(keyPattern)], [keyPattern])
@@ -106,6 +112,11 @@ export function MarkdownView({ source, keyPattern, onOpenKey, onToggleCheck, che
         )
       }
       const action = linkAction(href)
+      if (onOpenPath !== undefined && action.kind !== 'external' && typeof href === 'string' && pathLike(href)) {
+        return (
+          <a className="md-link md-path" href="#" data-md-path={href} onClick={(event) => { event.preventDefault(); onOpenPath(href) }}>{children}</a>
+        )
+      }
       return (
         <a
           className="md-link"
@@ -123,6 +134,14 @@ export function MarkdownView({ source, keyPattern, onOpenKey, onToggleCheck, che
         </a>
       )
     },
+    code: ({ className: codeClass, children }) => {
+      // 인라인 코드만 — 코드 블록(언어 class·여러 줄)은 그대로 둔다.
+      const text = typeof children === 'string' ? children : null
+      if (onOpenPath === undefined || text === null || codeClass !== undefined || text.includes('\n') || !pathLike(text)) return <code className={codeClass}>{children}</code>
+      return (
+        <a className="md-link md-path" href="#" data-md-path={text} onClick={(event) => { event.preventDefault(); onOpenPath(text) }}><code>{text}</code></a>
+      )
+    },
     img: ({ alt, src }) => <span className="md-img" title={src ?? ''}>[이미지{alt ? `: ${alt}` : ''}]</span>,
     li: ({ node, children }) => {
       const task = classOf(node).includes('task-list-item')
@@ -131,7 +150,7 @@ export function MarkdownView({ source, keyPattern, onOpenKey, onToggleCheck, che
       return task ? <CheckLine.Provider value={line === null ? null : { line, mapped: toggleCheckLine({ source, line }) !== null }}>{item}</CheckLine.Provider> : item
     },
     input: ({ type, checked }) => (type === 'checkbox' ? <CheckBox checked={checked === true} onToggle={onToggleCheck} reason={checkReason} /> : null),
-  }), [onOpenKey, onToggleCheck, checkReason, onBlockedLink, source])
+  }), [onOpenKey, onToggleCheck, checkReason, onBlockedLink, onOpenPath, source])
   return (
     <div className={`md-rendered${className === undefined ? '' : ` ${className}`}`} data-md-rendered="">
       <Markdown remarkPlugins={plugins} components={components}>{source}</Markdown>

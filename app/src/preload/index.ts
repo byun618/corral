@@ -51,6 +51,7 @@ import type { FileListInput, FileListResult } from '../shared/file-list.js'
 import type { ContentSearchInput, ContentSearchResult } from '../shared/content-search.js'
 import type { ScmReadInput, ScmReadResult } from '../shared/scm.js'
 import { DICTATION_PRESS_KEYS_CHANNEL, type DictationEvent, type DictationInsertResult, type DictationPressKeys, type DictationStartResult } from '../shared/dictation.js'
+import { readTalkEvent, readTalkInputState, type TalkAnswerInput, type TalkEvent, type TalkInputState, type TalkOpenResult, type TalkRequestResult, type TalkSendInput, type TalkStopInput, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
 import { readDiffNotesState, type DiffNotesSendInput, type DiffNotesSendResult, type DiffNotesState } from '../shared/diff-notes.js'
 import type { ScmWriteInput, ScmWriteResult } from '../shared/scm-write.js'
 import type { ScmRemoteAction, ScmRemoteInput, ScmRemoteResult } from '../shared/scm-remote.js'
@@ -127,6 +128,17 @@ const EXPOSED = [
   'diffNotesSend',
   'diffNotesCancel',
   'onDiffNotesState',
+  'agentTalkSubscribe',
+  'agentTalkUnsubscribe',
+  'onAgentTalkEvent',
+  'agentTalkSend',
+  'agentTalkAnswer',
+  'agentTalkStop',
+  'agentTalkCancel',
+  'onAgentTalkInput',
+  'agentTalkScreen',
+  'agentTalkTrust',
+  'agentTalkReveal',
   'onFileEvent',
   'writeFile',
   'fileDialog',
@@ -364,6 +376,36 @@ const api: CorralApi = {
       ipcRenderer.removeListener('corral:diffNotesState', handler)
     }
   },
+  // CORR-51 — 개인 에이전트 대화 화면. main 이 모양·대상(에이전트 탭의 pane)을 다시 본다. push 는 읽개를 지난 것만 넘긴다.
+  agentTalkSubscribe: (input: { subId: string; paneId: string }): Promise<TalkOpenResult> => ipcRenderer.invoke('corral:agentTalkSubscribe', input),
+  agentTalkUnsubscribe: (input: { subId: string }) => ipcRenderer.send('corral:agentTalkUnsubscribe', input),
+  onAgentTalkEvent: (listener: (event: TalkEvent) => void) => {
+    const handler = (_event: unknown, push: unknown): void => {
+      const event = readTalkEvent(push)
+      if (event !== null) listener(event)
+    }
+    ipcRenderer.on('corral:agentTalkEvent', handler)
+    return () => {
+      ipcRenderer.removeListener('corral:agentTalkEvent', handler)
+    }
+  },
+  agentTalkSend: (input: TalkSendInput): Promise<TalkRequestResult> => ipcRenderer.invoke('corral:agentTalkSend', input),
+  agentTalkAnswer: (input: TalkAnswerInput): Promise<TalkRequestResult> => ipcRenderer.invoke('corral:agentTalkAnswer', input),
+  agentTalkStop: (input: TalkStopInput): Promise<TalkRequestResult> => ipcRenderer.invoke('corral:agentTalkStop', input),
+  agentTalkCancel: (input: { requestId: string }) => ipcRenderer.send('corral:agentTalkCancel', input),
+  onAgentTalkInput: (listener: (state: TalkInputState) => void) => {
+    const handler = (_event: unknown, push: unknown): void => {
+      const state = readTalkInputState(push)
+      if (state !== null) listener(state)
+    }
+    ipcRenderer.on('corral:agentTalkInput', handler)
+    return () => {
+      ipcRenderer.removeListener('corral:agentTalkInput', handler)
+    }
+  },
+  agentTalkScreen: (input: { paneId: string }): Promise<TrustScreen> => ipcRenderer.invoke('corral:agentTalkScreen', input),
+  agentTalkTrust: (input: { paneId: string; choice: TrustChoice }): Promise<TrustResult> => ipcRenderer.invoke('corral:agentTalkTrust', input),
+  agentTalkReveal: (input: { paneId: string; path: string }): Promise<{ ok: boolean }> => ipcRenderer.invoke('corral:agentTalkReveal', input),
   fileWatch: (input: { root: string; rels: string[] }): Promise<{ ok: boolean; count: number }> => ipcRenderer.invoke('corral:fileWatch', input),
   onFileEvent: (listener: (event: FileWatchPush) => void) => {
     const handler = (_event: unknown, push: FileWatchPush): void => listener(push)

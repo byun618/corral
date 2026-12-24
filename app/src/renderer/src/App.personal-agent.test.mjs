@@ -1433,6 +1433,31 @@ describe('CORR-50', () => {
     expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
   })
 
+  it('r2 G1 닫힘 응답 전 ⌘W 두 번(같은 대화) — 첫 요청이 닫히면 이웃으로(두 번째 요청은 빈 닫힘)', async () => {
+    const finishes = []
+    const app = await mount({ agentHomes: THREE(), closeTabsReply: (input) => new Promise((resolve) => { const first = finishes.length === 0; finishes.push(() => resolve({ outcome: 'closed', closed: first ? input.tabIds : [] })) }) })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    await app.key({ key: 'w', metaKey: true })
+    expect(closes(app)).toEqual([['ta'], ['ta']])
+    await act(async () => { for (const finish of finishes) finish() })
+    await app.settle()
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
+  })
+
+  it('r2 G1 확인 창이 떠 있는 동안 같은 대화를 또 닫아도(요청 안 나감) — 확인하면 이웃으로', async () => {
+    const app = await mount({ agentHomes: THREE(), closeTabsReply: (input) => (input.confirmed ? { outcome: 'closed', closed: input.tabIds } : running(input)) })
+    await app.click('[data-agent-chat-row="ta"]')
+    await app.key({ key: 'w', metaKey: true })
+    expect(app.q('[data-confirm-close-modal]')).not.toBeNull()
+    await app.click('[data-agent-chat-close="ta"]')
+    await app.click('[data-close-confirm-ok]')
+    await app.settle()
+    await app.push({ agentHomes: without(app, 'ta') })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pb1' })
+  })
+
   it('r1 F7 닫은 뒤 이웃 대화로 옮기면 입력 포커스가 그 대화 터미널에 있다(행 클릭과 같은 길)', async () => {
     const app = await mount({ agentHomes: THREE() })
     await app.click('[data-agent-chat-row="ta"]')

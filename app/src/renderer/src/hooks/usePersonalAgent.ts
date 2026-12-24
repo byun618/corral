@@ -174,14 +174,18 @@ export function usePersonalAgent(input: {
   const close = useCallback(
     (tabId: string): void => {
       const current = viewRef.current
-      const record = current.open && current.tabId === tabId ? { tabId, mark: markNow(), order: chatRows(agentRef.current?.workspace ?? null).map((row) => row.tabId), closed: false, vacated: false } : null
+      const viewing = current.open && current.tabId === tabId
+      // r2 G1 — 같은 대화를 또 닫으면(닫힘 응답 전 ⌘W 두 번·확인 창 중 재요청) 앞 기록을 이어 쓴다: 두 번째 요청은 이미 닫히는 탭이라
+      // 닫힘 확인이 안 온다(빈 닫힘·조용히 버려짐) — 덮으면 첫 요청의 확인이 무시돼 이웃 이동이 사라진다. 다른 대화의 닫기는 덮는다.
+      const existing = closingRef.current
+      const record = !viewing ? null : existing !== null && existing.tabId === tabId ? existing : { tabId, mark: markNow(), order: chatRows(agentRef.current?.workspace ?? null).map((row) => row.tabId), closed: false, vacated: false }
       if (record !== null) closingRef.current = record
       closeTabRef.current({
         tabId,
         onClosed: (closed) => {
           if (record === null || closingRef.current !== record) return
           if (!closed.includes(tabId)) {
-            closingRef.current = null
+            if (!record.closed) closingRef.current = null
             return
           }
           record.closed = true

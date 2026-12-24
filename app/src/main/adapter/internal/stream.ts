@@ -228,15 +228,20 @@ export class TerminalStreams {
 
   private async openGroup(socketPath: string, group: TerminalGroupRequest): Promise<void> {
     const groupId = group.groupId
-    // 훅은 groupId 로 명부를 되짚는다 — 세션과 entry 가 서로를 참조하는 매듭을 만들지 않는다.
-    const session = new GroupSession({
+    // 훅은 groupId 로 명부를 되짚는다 — 세션과 entry 가 서로를 참조하는 매듭을 만들지 않는다. 되짚은 entry 가 **이 세션의 것**일 때만 쓴다(r2 G2):
+    // 영역에서 빠져 든 연결(`kept`)은 같은 groupId 가 새 연결로 다시 선언된 뒤에 닫히고, 그 닫힘 이벤트가 새 entry 를 `failed` 로 바꾸면 안 된다.
+    const own = (): GroupEntry | undefined => {
+      const entry = this.groups.get(groupId)
+      return entry !== undefined && entry.session === session ? entry : undefined
+    }
+    const session: GroupSession = new GroupSession({
       socketPath,
       logger: this.logger,
       checkConsistency: this.measuring,
       hooks: {
         onFrame: (frame) => this.onFrame(groupId, frame),
         onLayout: (panes) => {
-          const entry = this.groups.get(groupId)
+          const entry = own()
           if (entry === undefined) return
           entry.panes = panes
           this.hooks.onState()
@@ -247,14 +252,14 @@ export class TerminalStreams {
         },
         onError: (message) => {
           log('stream.error', { groupId, error: message })
-          const entry = this.groups.get(groupId)
+          const entry = own()
           if (entry !== undefined) entry.lastError = message
           this.lastError = message
           this.hooks.onState()
         },
         onClose: () => {
           log('stream.closed', { groupId })
-          const entry = this.groups.get(groupId)
+          const entry = own()
           if (entry === undefined || entry.phase === 'idle') return
           entry.phase = 'failed'
           this.hooks.onState()

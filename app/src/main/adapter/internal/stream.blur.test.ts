@@ -18,7 +18,9 @@ vi.mock('./group-session.js', () => {
     private attached = false
     readonly zoomedPane: string | null = null
     readonly name: string
-    constructor() {
+    private readonly hooks: { onClose: () => void }
+    constructor(input: { hooks: { onClose: () => void } }) {
+      this.hooks = input.hooks
       this.name = `s${events.filter((event) => event.startsWith('new ')).length + 1}`
       events.push(`new ${this.name}`)
     }
@@ -56,6 +58,8 @@ vi.mock('./group-session.js', () => {
       if (this.closed) return
       this.closed = true
       events.push(`${this.name} close`)
+      // 실제 GroupSession 처럼 명시 close 뒤에도 소켓 close 이벤트가 비동기로 닫힘 훅을 부른다(r2 G2 — 벤더 sock.destroy 뒤 'close').
+      setTimeout(() => this.hooks.onClose(), 0)
     }
   }
   return { GroupSession }
@@ -258,5 +262,33 @@ describe('r1 F2 — 붙는 중에 나가면 붙은 뒤에 false 를 보내고, �
     stream.sync({ clientSocketPath: SOCK, groups: [group({ groupId: 'g-repo', tabId: 'w1:t1', paneId: 'w1:p1', active: true })] })
     await settle()
     expect(events.filter((event) => event.includes('window'))).toEqual([])
+  })
+})
+
+describe('r2 G2 — 든 연결의 닫힘 훅이 같은 groupId 로 다시 선언된 새 영역을 failed 로 만들지 않는다', () => {
+  it('나가기(null) → 영역 제거 → 같은 영역 재선언: 새 영역 상태는 connecting → streaming, failed 0', async () => {
+    const phases: string[] = []
+    const stream = new TerminalStreams({
+      hooks: { onFrame: () => undefined, onState: () => { for (const row of stream.groupStates()) if (row.groupId === 'personal-agent') phases.push(row.phase) }, onClipboard: () => undefined },
+      measuring: false,
+    })
+    const agent = group({ groupId: 'personal-agent', tabId: 'w7:t1', paneId: 'w7:p1', active: true })
+    stream.sync({ clientSocketPath: SOCK, groups: [agent] })
+    await settle()
+    stream.focusPane(null)
+    stream.sync({ clientSocketPath: SOCK, groups: [] })
+    await settle()
+    phases.length = 0
+    let release: () => void = () => undefined
+    attachGate = new Promise<void>((resolve) => { release = resolve })
+    stream.sync({ clientSocketPath: SOCK, groups: [agent] })
+    await settle()
+    await settle()
+    release()
+    await settle()
+    await settle()
+    expect(events).toContain('s1 close')
+    expect(phases).not.toContain('failed')
+    expect(stream.groupStates().find((row) => row.groupId === 'personal-agent')?.phase).toBe('streaming')
   })
 })

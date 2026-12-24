@@ -11,6 +11,8 @@ import './personal-agent.css'
 /** 섹션 머리 (C7 — 맨 「에이전트」 는 Claude·Codex 세션을 가리키는 기존 낱말과 부딪친다). */
 export const PERSONAL_AGENT_TITLE = '개인 에이전트'
 export const NEW_CHAT_LABEL = '새 대화'
+/** 대화 행 닫기 단추 이름 (CORR-50 C1·C8 — 「대화」 를 넣어 보존 행 「끝난 대화 걷기」 와 가른다). */
+export const CLOSE_CHAT_LABEL = '대화 닫기'
 
 /** 에이전트 행 이름 — 맨 「기본」 은 기존 칩(기본 worktree·기본 프리셋)과 글자가 같아 한정해 쓴다(C7). */
 function agentLabel(agent: AgentHomeRow): string {
@@ -36,6 +38,7 @@ export function PersonalAgentSection({
   activeTabId,
   opening,
   onEnter,
+  onClose,
   onNewChat,
   onDismissRetained,
 }: {
@@ -47,6 +50,8 @@ export function PersonalAgentSection({
   activeTabId: string | null
   opening: boolean
   onEnter: (tabId: string) => void
+  /** 대화 닫기(✕ — CORR-50 C1). 행 클릭(들어가기)과 따로다. */
+  onClose: (tabId: string) => void
   onNewChat: () => void
   onDismissRetained: (paneId: string) => void
 }): React.JSX.Element | null {
@@ -76,18 +81,30 @@ export function PersonalAgentSection({
           </p>
         ) : (
           rows.map((row) => (
-            <button
-              key={row.tabId}
-              type="button"
-              className={`session-row personal-agent-chat${row.tabId === activeTabId ? ' is-active' : ''}`}
-              data-agent-chat-row={row.tabId}
-              data-agent-chat-pane={row.paneId ?? ''}
-              aria-current={row.tabId === activeTabId ? 'true' : undefined}
-              onClick={() => onEnter(row.tabId)}
-            >
-              {row.dot === null ? <span className="personal-agent-dot-gap" /> : <AgentStateDot dot={row.dot} title={AGENT_DOT_LABEL[row.dot]} />}
-              <span className="session-row-text session-row-title">{row.title}</span>
-            </button>
+            // 행(들어가기)과 닫기는 형제 단추다 — 단추 안에 단추를 두지 않는다(닫기가 들어가기를 부르지 않게 — C1①).
+            <div key={row.tabId} className="personal-agent-chat-item" data-agent-chat-item={row.tabId}>
+              <button
+                type="button"
+                className={`session-row personal-agent-chat${row.tabId === activeTabId ? ' is-active' : ''}`}
+                data-agent-chat-row={row.tabId}
+                data-agent-chat-pane={row.paneId ?? ''}
+                aria-current={row.tabId === activeTabId ? 'true' : undefined}
+                onClick={() => onEnter(row.tabId)}
+              >
+                {row.dot === null ? <span className="personal-agent-dot-gap" /> : <AgentStateDot dot={row.dot} title={AGENT_DOT_LABEL[row.dot]} />}
+                <span className="session-row-text session-row-title">{row.title}</span>
+              </button>
+              <button
+                type="button"
+                className="personal-agent-dismiss personal-agent-chat-close"
+                data-agent-chat-close={row.tabId}
+                aria-label={`${CLOSE_CHAT_LABEL} — ${row.title}`}
+                title={CLOSE_CHAT_LABEL}
+                onClick={() => onClose(row.tabId)}
+              >
+                ✕
+              </button>
+            </div>
           ))
         )}
         {retained.map((row) => (

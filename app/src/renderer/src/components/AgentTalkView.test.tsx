@@ -672,6 +672,26 @@ describe('C6 신뢰 카드', () => {
     })
     expect(of('screen').length).toBe(reads)
   })
+  it('C17-d1 — 잠금 종류마다 입력창 아래 안내가 그 상태에 맞다(판독 전·신뢰·터미널에서 답하세요·질문)', async () => {
+    let resolve: (value: TrustScreen) => void = () => undefined
+    screenReply = () => new Promise((done) => (resolve = done))
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.checkingHint)
+    await act(async () => resolve({ kind: 'trust', selected: 'exit' }))
+    await flush()
+    expect(q('[data-agent-talk-trust]')).not.toBeNull()
+    expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.trustHint)
+    screenReply = async () => ({ kind: 'none' })
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }), trustPollMs: 20 })
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 50))
+    })
+    expect(q('[data-agent-talk-blocked]')).not.toBeNull()
+    expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.terminalHint)
+    await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+    expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.questionHint)
+    for (const text of [TALK_TEXT.checkingHint, TALK_TEXT.trustHint, TALK_TEXT.terminalHint]) expect(text).not.toBe(TALK_TEXT.hint)
+  })
   it('S2 r1 G7 — 막혔는데 화면 판독이 아직 안 왔으면 입력창을 잠근다(보내기 접수 0)', async () => {
     let resolve: (value: TrustScreen) => void = () => undefined
     screenReply = () => new Promise((done) => (resolve = done))

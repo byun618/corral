@@ -20,6 +20,9 @@ export const TALK_TEXT = {
   slash: '슬래시 명령은 「터미널」 에서 보내세요 — 대화 입력창은 보내지 않습니다',
   badPath: '열 수 없는 경로입니다 — 이 대화 집 안에 있는 파일만 Finder 에서 보입니다',
   checking: '터미널 화면을 확인하는 중이에요…',
+  trustHint: '위 카드에서 「신뢰하고 시작」 또는 「나가기」 를 고르세요 — 「터미널」 에서 골라도 됩니다',
+  terminalHint: '「터미널」 로 가서 답하세요 — 답하면 여기 입력창이 다시 열립니다',
+  checkingHint: '신뢰 창인지 확인하는 동안 잠시 입력을 막아 둡니다',
   trustStuck: '키를 보냈는데 화면이 아직 그대로예요 — 「터미널」 에서 확인하세요',
 }
 
@@ -298,7 +301,8 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
   }
 
   const lockText = question !== null ? TALK_TEXT.questionLock : trustShown ? TALK_TEXT.trustLock : blockedOther ? TALK_TEXT.terminalLock : trustPending ? TALK_TEXT.checking : null
-  const hint = question !== null ? TALK_TEXT.questionHint : working || sends.length > 0 ? TALK_TEXT.workingHint : TALK_TEXT.hint
+  // C17-d1 — 잠금 종류마다 그 상태에 맞는 안내(입력창이 잠겼는데 보내기 안내가 남지 않게).
+  const hint = question !== null ? TALK_TEXT.questionHint : trustShown ? TALK_TEXT.trustHint : blockedOther ? TALK_TEXT.terminalHint : trustPending ? TALK_TEXT.checkingHint : working || sends.length > 0 ? TALK_TEXT.workingHint : TALK_TEXT.hint
 
   return (
     <div className="agent-talk" data-agent-talk={paneId} ref={rootRef} tabIndex={-1} onKeyDown={onRootKey}>

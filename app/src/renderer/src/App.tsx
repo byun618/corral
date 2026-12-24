@@ -3283,6 +3283,8 @@ export function App(): React.JSX.Element {
             <AgentChatView
               chat={agentChat}
               title={agentChat === null ? null : (chatRows(agentRow?.workspace ?? null).find((row) => row.tabId === agentChat.tabId)?.title ?? null)}
+              home={agentRow?.home ?? null}
+              userHome={state.home}
               groupState={state.terminalGroups.find((group) => group.groupId === AGENT_GROUP_ID) ?? null}
               cell={cell}
               boxRef={termSync.boxRef(AGENT_GROUP_ID)}

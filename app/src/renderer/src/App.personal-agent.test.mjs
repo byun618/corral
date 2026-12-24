@@ -1362,7 +1362,7 @@ describe('CORR-50', () => {
     process.on('unhandledRejection', onUnhandled)
     cleanups.push(() => process.off('unhandledRejection', onUnhandled))
     let reply = 'rejected'
-    const app = await mount({ closeTabsReply: async (input) => {
+    const app = await mount({ closeTabsReply: async () => {
       if (reply === 'throw') throw new Error('fake ipc closed')
       return { outcome: 'rejected', closed: [], rejection: { code: 'fake', message: 'fake refused' } }
     } })

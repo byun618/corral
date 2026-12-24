@@ -5,6 +5,7 @@
 //   agent  = 그대로 돈다 — 에이전트 화면에 작용하거나 화면과 무관하게 전역으로 돈다(팔레트·설정·사이드바 접기, 포커스된 에이전트 터미널 찾기).
 //            MRU(⌃Tab)·빠른 열기(⌘P)도 여기다 — 에이전트 화면 위에 열리고 **확정 시점**에 나간다(취소면 머문다 — R1-claude-5).
 //            「작업」(⌘I)도 여기다 — 목적지 쪽 `openTasks` 가 스스로 나간다(문서 표 `shortcut-table.md` 는 「나가서 목적지로」 칸으로 따로 센다 — R2-claude-4)
+//            탭 닫기(⌘W)도 여기다 — App 의 에이전트 화면 처리기가 **보는 대화**를 닫는다(CORR-50 C1② — 덮인 레포 탭이 아니다)
 //   swallow = 삼킨다(키는 useKeybindings 가 이미 잡아 터미널로 새지 않는다) — 레포 화면·오른쪽 패널(영속 선호 — C5)에 작용하는 키
 // `Record<ActionId, …>` 라 ACTIONS 에 키가 늘면 여기 칸을 채우기 전에는 타입 검사가 통과하지 않는다.
 
@@ -21,6 +22,7 @@ export const AGENT_CHAT_KEYS: Record<ActionId, AgentChatKeyRoute> = {
   'mru.open': 'agent',
   'quickOpen.open': 'agent',
   'tasks.toggle': 'agent',
+  'terminal.close': 'agent',
   'terminal.new': 'swallow',
   'terminal.newAgent': 'swallow',
   'terminal.split': 'swallow',
@@ -28,7 +30,6 @@ export const AGENT_CHAT_KEYS: Record<ActionId, AgentChatKeyRoute> = {
   'terminal.focus': 'swallow',
   'group.close': 'swallow',
   'terminal.zoom': 'swallow',
-  'terminal.close': 'swallow',
   'group.maximize': 'swallow',
   'group.even': 'swallow',
   'workspace.rename': 'swallow',
@@ -53,3 +54,6 @@ export const AGENT_CHAT_KEYS: Record<ActionId, AgentChatKeyRoute> = {
 
 /** 팔레트에서 삼키는 키 항목에 다는 이유(흐림). */
 export const AGENT_CHAT_PALETTE_DISABLED = '개인 에이전트 화면에서는 쓸 수 없습니다'
+
+/** 에이전트 화면에서 보는 대화가 없을 때(빈 안내) 팔레트의 탭 닫기에 다는 이유 (CORR-50 C1②). */
+export const AGENT_CHAT_CLOSE_NONE = '닫을 대화가 없습니다'

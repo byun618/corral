@@ -259,8 +259,10 @@ export class WorkspaceStore {
     this.reset()
     const at = Date.now()
     for (const item of arrayOf(inner, 'workspaces')) this.putWorkspace(item, at)
-    // 탭은 **자리를 배열 순서에서 읽는다** (M5 실측) — 그래서 인덱스를 같이 넘긴다.
-    arrayOf(inner, 'tabs').forEach((item, index) => this.putTab(item, at, index))
+    // 탭은 **자리를 배열 순서에서 읽는다** (M5 실측) — 그 workspace 안 자리로 넘긴다(CORR-50 C3 — `tab_moved`·낱개 생성과 같은 척도).
+    const tabs = arrayOf(inner, 'tabs')
+    const orders = workspaceTabOrders(tabs)
+    tabs.forEach((item, index) => this.putTab(item, at, orders[index] ?? null))
     for (const item of arrayOf(inner, 'panes')) this.putPane({ value: item, at })
     return {
       changed: true,
@@ -364,12 +366,14 @@ export class WorkspaceStore {
       const had = this.workspaces.has(id)
       if (this.putWorkspace(item, at) && !had) added.workspaces.push(id)
     }
-    // 재동기는 **순서도 맞춘다** — 스냅샷 배열의 자리가 진실이다 (M5).
-    arrayOf(inner, 'tabs').forEach((item, index) => {
+    // 재동기는 **순서도 맞춘다** — 스냅샷 배열의 자리가 진실이다 (M5). 그 workspace 안 자리로 읽는다(CORR-50 C3).
+    const snapshotTabs = arrayOf(inner, 'tabs')
+    const snapshotOrders = workspaceTabOrders(snapshotTabs)
+    snapshotTabs.forEach((item, index) => {
       const id = idOf(item, 'tab_id')
       if (id === null) return
       const had = this.tabs.has(id)
-      if (this.putTab(item, at, index) && !had) added.tabs.push(id)
+      if (this.putTab(item, at, snapshotOrders[index] ?? null) && !had) added.tabs.push(id)
     })
     for (const item of arrayOf(inner, 'panes')) {
       const id = idOf(item, 'pane_id')
@@ -948,23 +952,32 @@ export class WorkspaceStore {
   }
 
   /**
-   * 낱개 `tab_created` 로 처음 알게 된 탭의 **초기 자리** (수정 2회차 L-5 — codex).
+   * 낱개 `tab_created` 로 처음 알게 된 탭의 **초기 자리** (수정 2회차 L-5 — codex · CORR-50 C3).
    *
-   * 이 봉투에는 자리가 안 실린다. 1회차는 도착순으로 끝에 붙였는데, 분석 §3 의 전제가
-   * **인과 순서 비보장**이라 빠르게 만든 두 탭의 `tab_created` 가 뒤집혀 오면 그 순서가
-   * 재동기까지 굳는다. `number` 는 자리가 아니지만(`tab.move` 가 안 바꾼다 — M5 실측)
-   * **생성 순서를 따라 커지는 표찰**이라 초기 힌트로는 도착순보다 낫다.
+   * 이 봉투에는 자리가 안 실린다. herdr 는 새 탭을 그 workspace 탭 목록 **끝에** 붙인다(0.9.0
+   * `workspace.rs` push — CORR-50 외부 서치 Q4). 그래서 끝 자리(그 workspace 의 마지막 `order` + 1)에 둔다.
+   * `order` 는 workspace 안 자리다 — 예전에는 `number`(고정 번호)를 그대로 `order` 로 써서, 세션 전체 인덱스를
+   * 가진 기존 탭들과 척도가 어긋나 새 탭이 앞에 끼었다가 다음 재동기에 끝으로 옮겨 갔다(CORR-50 F3).
+   *
+   * **인과 순서 비보장**(분석 §3): 빠르게 만든 두 탭의 `tab_created` 가 뒤집혀 오면, 끝쪽에 이어진 탭 중
+   * `number`(생성 순서를 따라 커지는 표찰)가 이 탭보다 큰 것들 **앞에** 끼우고 그 뒤를 한 칸씩 민다.
+   * 끝쪽 연속 구간만 본다 — 사용자가 앞으로 옮긴 큰 번호 탭(`tab_moved`) 앞에 끼지 않게.
    * 진짜 자리는 목록이 통째로 오는 세 자리(스냅샷·reconcile·`tab_moved`)가 곧 덮는다.
    */
   private initialTabOrder(value: Record<string, unknown>, workspaceId: string): number {
+    const peers = [...this.tabs.values()].filter((tab) => tab.workspaceId === workspaceId).sort((a, b) => a.order - b.order)
+    const end = (peers[peers.length - 1]?.order ?? -1) + 1
     const number = readNumber(value, 'number')
-    return number !== null && number > 0 ? number : this.nextTabOrder(workspaceId)
-  }
-
-  private nextTabOrder(workspaceId: string): number {
-    let max = -1
-    for (const tab of this.tabs.values()) if (tab.workspaceId === workspaceId) max = Math.max(max, tab.order)
-    return max + 1
+    if (number === null || number <= 0) return end
+    let insertAt = end
+    for (let index = peers.length - 1; index >= 0; index -= 1) {
+      const peer = peers[index]
+      if (peer === undefined || peer.number <= number) break
+      insertAt = peer.order
+    }
+    if (insertAt === end) return end
+    for (const peer of peers) if (peer.order >= insertAt) this.tabs.set(peer.tabId, { ...peer, order: peer.order + 1 })
+    return insertAt
   }
 
   /**
@@ -1516,6 +1529,22 @@ function readSnapshot(value: unknown): Record<string, unknown> | null {
   const inner = readRecord(value, 'snapshot') ?? value
   if (!SNAPSHOT_KEYS.every((key) => Array.isArray(inner[key]))) return null
   return inner
+}
+
+/**
+ * 세션 탭 배열의 각 항목이 **자기 workspace 안에서** 몇째인가 (CORR-50 C3).
+ * `session.snapshot` 의 탭 배열은 workspace 들을 이어 붙인 것이라, 배열 인덱스를 그대로 쓰면 `tab_moved`(workspace 안 인덱스)·
+ * 낱개 생성과 척도가 갈린다. workspace 를 모르는 항목은 null(`putTab` 이 어차피 버린다).
+ */
+function workspaceTabOrders(tabs: readonly unknown[]): Array<number | null> {
+  const seen = new Map<string, number>()
+  return tabs.map((item) => {
+    const workspaceId = idOf(item, 'workspace_id')
+    if (workspaceId === null) return null
+    const index = seen.get(workspaceId) ?? 0
+    seen.set(workspaceId, index + 1)
+    return index
+  })
 }
 
 function arrayOf(source: Record<string, unknown>, key: string): unknown[] {

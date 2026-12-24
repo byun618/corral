@@ -19,7 +19,7 @@ import { isInsideHome } from './agent-home.js'
 import { ChatHub, chatFileOf, questionSource, type ChatHubDeps, type ChatSubscription } from './mobile/chat.js'
 import { InputHub, type ChannelLookup, type InputBackend, type InputHubDeps } from './mobile/input.js'
 import { inputFileDeps } from './mobile/input-files.js'
-import { activeQuestion, KEY, screenPlain } from './mobile/keys.js'
+import { KEY, screenPlain } from './mobile/keys.js'
 import type { ListInput, MobileWaitKind } from './mobile/list.js'
 import { resolveTranscriptFile } from './transcript.js'
 
@@ -271,16 +271,20 @@ export class AgentTalk {
     if (typeof paneId !== 'string') return { ok: false, reason: 'bad_input' }
     const target = this.target(paneId)
     if (target !== null) return { ok: false, reason: target }
-    const backend = this.deps.backend()
-    if (backend === null) return { ok: false, reason: 'not_ready' }
-    const pane = await backend.locate(paneId)
-    if (pane === null) return { ok: false, reason: 'not_ready' }
-    const observed = await backend.observe(pane)
-    if (observed.status !== 'blocked') return this.skipped({ ok: false, reason: 'not_waiting' })
-    const active = activeQuestion({ kind: 'claude', screen: (await backend.screen(pane)).text })
-    if (active.kind === 'none') return this.skipped({ ok: false, reason: 'no_question' })
-    const sent = await backend.send(pane, { text: KEY.esc, seq: observed.seq, inputRevision: null, anyInputRevision: null })
-    return this.skipped(sent.kind === 'sent' ? { ok: true } : { ok: false, reason: 'refused' })
+    // r2 R2-1·R2-2 — 허브 안에서(채널별 `busy` 직렬화 · 자기 쓰기 사슬) 돈다. R2-6 — Claude 채널이 아니면 허브가 `not_listed`.
+    const result = await this.hub.skipQuestion({ channel: paneId })
+    if (result.ok) return this.skipped({ ok: true })
+    switch (result.reason) {
+      case 'not_listed':
+        return this.skipped({ ok: false, reason: 'not_agent_pane' })
+      case 'no_session':
+      case 'closed':
+        return this.skipped({ ok: false, reason: 'not_ready' })
+      case 'unknown':
+        return this.skipped({ ok: false, reason: 'refused' })
+      default:
+        return this.skipped({ ok: false, reason: result.reason })
+    }
   }
 
   private skipped(result: SkipResult): SkipResult {

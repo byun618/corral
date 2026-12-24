@@ -20,6 +20,7 @@ export const TALK_TEXT = {
   slash: '슬래시 명령은 「터미널」 에서 보내세요 — 대화 입력창은 보내지 않습니다',
   badPath: '열 수 없는 경로입니다 — 이 대화 집 안에 있는 파일만 Finder 에서 보입니다',
   checking: '터미널 화면을 확인하는 중이에요…',
+  trustStuck: '키를 보냈는데 화면이 아직 그대로예요 — 「터미널」 에서 확인하세요',
 }
 
 type Props = {
@@ -77,8 +78,9 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
 
   // S6 — 신뢰 창 판독: 막힘(`blocked`)인 동안 들어설 때 곧바로 + 주기마다 + 신뢰 키 결과 뒤(`rereadTrust`) 다시 읽는다(r1 G1 — 같은 상태 재발행은
   // `observedAt` 을 안 바꿔 발행 열쇠로는 화면 교체를 못 본다). 막힘이 아니게 발행되면 판독 없이 지운다. 결과는 그 pane 의 막힘 동안 읽은 것만 적용한다.
-  const trustActive = status === 'blocked'
-  const [trust, setTrust] = useState<{ paneId: string; screen: TrustScreen } | null>(null)
+  // r2 R2-7 — 질문 카드가 서 있는 동안은 읽지 않는다(신뢰 창은 세션 전이라 대기 질문과 겹칠 수 없다).
+  const trustActive = status === 'blocked' && question === null
+  const [trust, setTrust] = useState<{ paneId: string; screen: TrustScreen; gen: number } | null>(null)
   const [trustReads, setTrustReads] = useState(0)
   const rereadTrust = useCallback(() => setTrustReads((value) => value + 1), [])
   useEffect(() => {
@@ -87,11 +89,18 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
       return
     }
     let live = true
+    // r2 G-r2-2 — 판독이 겹쳐 늦게 온 옛 응답이 새것을 덮지 않게, 이 효과 안에서 가장 늦게 시작한 판독보다 앞선 것은 버린다.
+    let issued = 0
+    let applied = 0
     const read = (): void => {
+      issued += 1
+      const no = issued
       window.corral
         .agentTalkScreen({ paneId })
         .then((screen) => {
-          if (live) setTrust({ paneId, screen })
+          if (!live || no < applied) return
+          applied = no
+          setTrust({ paneId, screen, gen: trustReads })
         })
         .catch(() => undefined)
     }
@@ -142,14 +151,28 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
 
   // R1-1 — 카드가 새로 서면, 포커스가 이 대화 화면 안(곧 잠길 입력창 포함)이나 아무 데도 없을 때 카드로 옮긴다.
   // 다른 곳(사이드바·팔레트 등)에 있으면 뺏지 않는다.
+  // r2 R2-3 — 대칭: 카드가 지면(다른 카드로 바뀌지 않고) 포커스가 방금 지운 카드 자리(body)나 이 화면 안이었을 때만 입력창으로(잠금이면 화면 루트).
   const cardId = question !== null ? `q:${question.id}` : trustShown ? 'trust' : blockedOther ? 'blocked' : null
+  const prevCardRef = useRef<string | null>(null)
   useEffect(() => {
-    if (cardId === null || !focusable) return
+    const previous = prevCardRef.current
+    prevCardRef.current = cardId
+    if (!focusable) return
     const active = document.activeElement
     const root = rootRef.current
-    if (active === null || active === document.body || (root !== null && root.contains(active))) cardRef.current?.focus()
-    // 의존은 카드 id 뿐 — 카드가 새로 설 때만 옮기고, 포커스 가능 여부가 바뀐 것만으로는 옮기지 않는다.
+    const ours = active === null || active === document.body || (root !== null && root.contains(active))
+    if (!ours) return
+    if (cardId !== null) cardRef.current?.focus()
+    else if (previous !== null) (locked ? rootRef.current : inputRef.current)?.focus()
+    // 의존은 카드 id 뿐 — 카드가 서거나 질 때만 옮기고, 포커스 가능 여부·잠금이 바뀐 것만으로는 옮기지 않는다.
   }, [cardId])
+
+  // r2 R2-7 — 건너뛰기 실패 안내는 카드·상태가 바뀌면 지운다(질문이 이미 떠 있는데 「아직 안 떴어요」 가 남지 않게).
+  const skipNoticeRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (skipNoticeRef.current !== null && store.noticeOf(tabId) === skipNoticeRef.current) store.setNotice({ tabId, text: null })
+    skipNoticeRef.current = null
+  }, [cardId, status, store, tabId])
 
   // S10 — 포커스 신호가 오면 대화 모드의 대상으로: 카드가 있으면 카드, 아니면 입력창. 신호(토큰) 때만 옮긴다 — 잠금이 바뀌었다고 포커스를 뺏지 않는다.
   useEffect(() => {
@@ -170,13 +193,25 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
   }, [paneId, store, tabId])
 
   // C4④(r1 G3) — 건너뛰기는 멈추기와 다른 길: 막힘 + 화면의 질문 상자일 때만 Esc. 작업 중이면 키 0(턴을 끊지 않는다).
+  // r2 R2-1 — 진행 중이면 다음 건너뛰기를 보내지 않는다(Esc 연타·단추+Esc). main 허브도 겹치면 `busy` 로 거절한다.
+  const skippingRef = useRef(false)
   const skip = useCallback(() => {
+    if (skippingRef.current) return
+    skippingRef.current = true
+    const fail = (reason: string): void => {
+      const text = skipNotice(reason)
+      skipNoticeRef.current = text
+      store.setNotice({ tabId, text })
+    }
     window.corral
       .agentTalkSkip({ paneId })
       .then((result) => {
-        if (!result.ok) store.setNotice({ tabId, text: skipNotice(result.reason) })
+        if (!result.ok) fail(result.reason)
       })
-      .catch(() => store.setNotice({ tabId, text: skipNotice('ipc') }))
+      .catch(() => fail('ipc'))
+      .finally(() => {
+        skippingRef.current = false
+      })
   }, [paneId, store, tabId])
 
   const submit = useCallback(() => {
@@ -270,7 +305,7 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
           {question !== null ? (
             <QuestionCard key={question.id} item={question} busy={answering?.question === question.id} cardRef={cardRef} onAnswer={(answers) => answer({ item: question, answers })} onSkip={skip} onTerminal={onTerminal} />
           ) : null}
-          {trustShown ? <TrustCard paneId={paneId} home={home} userHome={userHome} cardRef={cardRef} onTerminal={onTerminal} onSettled={rereadTrust} /> : null}
+          {trustShown ? <TrustCard paneId={paneId} home={home} userHome={userHome} cardRef={cardRef} onTerminal={onTerminal} onSettled={rereadTrust} trustGen={trustReads} readGen={trust?.gen ?? -1} /> : null}
           {blockedOther ? (
             <div className="agent-talk-card" data-agent-talk-blocked="" ref={cardRef} tabIndex={-1}>
               <div className="agent-talk-card-kicker">● 터미널에서 답하세요</div>
@@ -613,10 +648,38 @@ function QuestionCard({
   )
 }
 
-function TrustCard({ paneId, home, userHome, cardRef, onTerminal, onSettled }: { paneId: string; home: string; userHome: string; cardRef: React.RefObject<HTMLDivElement | null>; onTerminal: () => void; onSettled: () => void }): React.JSX.Element {
+function TrustCard({
+  paneId,
+  home,
+  userHome,
+  cardRef,
+  onTerminal,
+  onSettled,
+  trustGen,
+  readGen,
+}: {
+  paneId: string
+  home: string
+  userHome: string
+  cardRef: React.RefObject<HTMLDivElement | null>
+  onTerminal: () => void
+  onSettled: () => void
+  /** 지금 판독 세대(신뢰 키 결과 뒤 재판독마다 +1). */
+  trustGen: number
+  /** 이 카드를 세운 판독의 세대. */
+  readGen: number
+}): React.JSX.Element {
   // S7 — 키는 처음 고른 pane 에만 간다(요청에 pane id 를 박는다). 결과 표시는 이 카드가 아직 그 pane 의 것일 때만.
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
+  // r2 R2-4 — 성공 뒤 재판독(다음 세대)이 아직 신뢰 창이면 카드가 남는다 — 단추를 되살리고 안내.
+  const [awaitGen, setAwaitGen] = useState<number | null>(null)
+  useEffect(() => {
+    if (awaitGen === null || readGen < awaitGen) return
+    setAwaitGen(null)
+    setBusy(false)
+    setFailed(TALK_TEXT.trustStuck)
+  }, [awaitGen, readGen])
   const live = useRef(paneId)
   live.current = paneId
   const shown = home.startsWith(`${userHome}/`) ? `~${home.slice(userHome.length)}` : home
@@ -631,6 +694,7 @@ function TrustCard({ paneId, home, userHome, cardRef, onTerminal, onSettled }: {
         if (live.current !== target) return
         // r1 R1-2 — 결과가 무엇이든 화면을 다시 읽는다(같은 `blocked` 가 이어지면 발행만으로는 카드가 안 진다). 성공이면 busy 를 풀지 않는다 —
         // 재판독이 카드를 내릴 때까지 두 번째 클릭(→ `not_trust` 실패 안내)을 막는다.
+        if (result.ok) setAwaitGen(trustGen + 1)
         onSettled()
         if (result.ok) return
         setBusy(false)

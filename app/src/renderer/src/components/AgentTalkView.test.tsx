@@ -24,7 +24,7 @@ let eventListeners: ((event: TalkEvent) => void)[]
 let inputListeners: ((state: TalkInputState) => void)[]
 let screen: TrustScreen
 let screenReply: () => Promise<TrustScreen>
-let skipReply: SkipResult
+let skipReply: () => Promise<SkipResult>
 let sendReply: () => Promise<TalkRequestResult>
 let trustReply: () => Promise<TrustResult>
 let requestReply: TalkRequestResult
@@ -68,7 +68,7 @@ beforeEach(() => {
   inputListeners = []
   screen = { kind: 'none' }
   screenReply = async () => screen
-  skipReply = { ok: true }
+  skipReply = async () => ({ ok: true })
   sendReply = async () => requestReply
   trustReply = async () => ({ ok: true })
   requestReply = { ok: true }
@@ -90,7 +90,7 @@ beforeEach(() => {
     },
     agentTalkSkip: async (input: unknown) => {
       calls.push({ kind: 'skip', input })
-      return skipReply
+      return skipReply()
     },
     agentTalkAnswer: async (input: unknown) => {
       calls.push({ kind: 'answer', input })
@@ -430,7 +430,7 @@ describe('C4 질문 카드', () => {
     expect(of('answer')).toEqual([])
   })
   it('C4④ r1 G3 — 카드는 기록으로 섰는데 herdr 는 아직 working: 건너뛰기가 멈추기(턴 중단)로 가지 않고 안내만', async () => {
-    skipReply = { ok: false, reason: 'not_waiting' }
+    skipReply = async () => ({ ok: false, reason: 'not_waiting' })
     await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
     await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '지시'), QUESTION('pending')] })
     expect(q('[data-agent-talk-question]')).not.toBeNull()
@@ -445,6 +445,29 @@ describe('C4 질문 카드', () => {
     await click('[data-agent-talk-question] [data-agent-talk-skip]')
     expect(of('skip')).toEqual([{ paneId: 'pa1' }])
     expect(of('stop')).toEqual([])
+    expect(q('[data-agent-talk-notice]')).toBeNull()
+  })
+  it('r2 R2-1 — 건너뛰기가 진행 중이면 Esc 를 또 눌러도(단추+Esc) 요청은 1회', async () => {
+    let resolve: (value: SkipResult) => void = () => undefined
+    skipReply = () => new Promise((done) => (resolve = done))
+    await pendingQuestion()
+    const card = q('[data-agent-talk-question]')!
+    await key(card, { key: 'Escape' })
+    await key(card, { key: 'Escape', repeat: true })
+    await click('[data-agent-talk-question] [data-agent-talk-skip]')
+    expect(of('skip')).toHaveLength(1)
+    await act(async () => resolve({ ok: true }))
+    await flush()
+    await key(card, { key: 'Escape' })
+    expect(of('skip')).toHaveLength(2)
+  })
+  it('r2 R2-7 — 건너뛰기 실패 안내는 카드·상태가 바뀌면 지운다', async () => {
+    skipReply = async () => ({ ok: false, reason: 'not_waiting' })
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [prompt(1, T, '지시'), QUESTION('pending')] })
+    await key(q('[data-agent-talk-question]')!, { key: 'Escape' })
+    expect(q('[data-agent-talk-notice]')?.textContent).toContain('질문이 아직 그 터미널에 뜨지 않았어요')
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
     expect(q('[data-agent-talk-notice]')).toBeNull()
   })
   it('C4① 못 그리는 모양(덜어 낸 질문)은 「터미널에서 답하기」', async () => {
@@ -574,6 +597,42 @@ describe('C6 신뢰 카드', () => {
     expect(of('trust')).toHaveLength(1)
     expect(q('[data-agent-talk-trust-failed]')).toBeNull()
   })
+  it('C6 r2 R2-4 — 신뢰 성공 응답인데 다시 읽은 화면이 아직 신뢰 창이면 단추를 되살리고 안내', async () => {
+    screen = { kind: 'trust', selected: 'exit' }
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: 10 }) })
+    await click('[data-agent-talk-trust-yes]')
+    await flush()
+    const yes = q('[data-agent-talk-trust-yes]')
+    expect(yes instanceof HTMLButtonElement && !yes.disabled).toBe(true)
+    expect(q('[data-agent-talk-trust-failed]')?.textContent).toContain(TALK_TEXT.trustStuck)
+    expect(of('trust')).toHaveLength(1)
+  })
+  it('S6 r2 G-r2-2 — 늦게 끝난 옛 판독(trust)이 그 뒤 시작한 빠른 판독(none)을 덮지 않는다', async () => {
+    let slow: (value: TrustScreen) => void = () => undefined
+    let first = true
+    screenReply = () => {
+      if (!first) return Promise.resolve({ kind: 'none' })
+      first = false
+      return new Promise((done) => (slow = done))
+    }
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }), trustPollMs: 20 })
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 50))
+    })
+    expect(q('[data-agent-talk-blocked]')).not.toBeNull()
+    await act(async () => slow({ kind: 'trust', selected: 'exit' }))
+    await flush()
+    expect(q('[data-agent-talk-trust]')).toBeNull()
+  })
+  it('S6 r2 R2-7 — 질문 카드가 서 있는 동안은 화면을 읽지 않는다', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }), trustPollMs: 20 })
+    await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+    const reads = of('screen').length
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 70))
+    })
+    expect(of('screen').length).toBe(reads)
+  })
   it('S2 r1 G7 — 막혔는데 화면 판독이 아직 안 왔으면 입력창을 잠근다(보내기 접수 0)', async () => {
     let resolve: (value: TrustScreen) => void = () => undefined
     screenReply = () => new Promise((done) => (resolve = done))
@@ -692,6 +751,28 @@ describe('C7·S10 [대화 | 터미널] 전환', () => {
     document.body.append(outside)
     await act(async () => outside.focus())
     await frame('pa1', { kind: 'items', items: [{ ...QUESTION('pending'), id: 9, call: 'call-2', digest: 'dg-2' }] })
+    expect(document.activeElement).toBe(outside)
+    outside.remove()
+  })
+  it('r2 R2-3 — 카드가 지면 포커스를 입력창으로 돌린다 · 바깥 포커스는 유지', async () => {
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await act(async () => textarea().focus())
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await frame('pa1', { kind: 'page', reset: true, items: [QUESTION('pending')] })
+    expect(document.activeElement).toBe(q('[data-agent-talk-question]'))
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await frame('pa1', { kind: 'items', items: [QUESTION('answered')] })
+    expect(q('[data-agent-talk-question]')).toBeNull()
+    expect(textarea().disabled).toBe(false)
+    expect(document.activeElement).toBe(textarea())
+    // 바깥에 포커스가 있으면 카드가 서고 져도 그대로.
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    await act(async () => outside.focus())
+    await render({ pane: pane({ paneId: 'pa1', status: 'blocked' }) })
+    await frame('pa1', { kind: 'items', items: [{ ...QUESTION('pending'), id: 9, call: 'call-2', digest: 'dg-2' }] })
+    await render({ pane: pane({ paneId: 'pa1', status: 'working' }) })
+    await frame('pa1', { kind: 'items', items: [{ ...QUESTION('answered'), id: 9, call: 'call-2', digest: 'dg-2' }] })
     expect(document.activeElement).toBe(outside)
     outside.remove()
   })

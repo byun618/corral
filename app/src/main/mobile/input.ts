@@ -224,6 +224,9 @@ type WriteOutcome = { kind: 'sent'; after: number } | { kind: 'refused' } | { ki
 /** 관측 revision 대조 — `ok` = 울타리 끝값 · `behind` = 사슬 중간(그 뒤 자기 쓰기가 있었다)이나 자기 쓰기 진행 중의 값(다시 본다) · `moved` = 접수 뒤 남의 입력. */
 type FenceRead = 'ok' | 'behind' | 'moved'
 
+/** `skipQuestion` 결과 — 기기 항목이 없어 push 대신 돌려준다. */
+export type SkipQuestionResult = { ok: true } | { ok: false; reason: 'busy' | 'not_listed' | 'no_session' | 'not_ready' | 'closed' | 'not_waiting' | 'no_question' | 'state_changed' | 'unknown' }
+
 type Entry = {
   device: string
   id: string
@@ -727,6 +730,45 @@ export class InputHub {
     const gone = this.gone(entry)
     if (gone !== null) return this.settle(entry, 'failed', gone)
     void this.exclusive(entry, () => this.runStop(entry))
+  }
+
+  /**
+   * Claude 질문 상자 건너뛰기(CORR-51 데스크톱 — 폰 경로는 부르지 않는다). 기기 항목·결과 push 를 만들지 않고 결과만 돌려준다.
+   * 그 채널의 허브 연산(`busy` — 답·중단·다른 건너뛰기)과 겹치면 `busy`, Esc 는 허브 자기 쓰기로 친다(쓰기 전에 사슬 고리 — 대기 지시가
+   * 이 키를 맥 입력으로 보지 않는다). 허용: Claude 채널 · 지금 `blocked` · 같은 guard 턴(seq)의 화면에 질문 상자. 사유·digest 는 보지 않는다.
+   */
+  async skipQuestion(input: { channel: string }): Promise<SkipQuestionResult> {
+    if (this.busy.has(input.channel)) return { ok: false, reason: 'busy' }
+    this.busy.add(input.channel)
+    try {
+      const located = this.locate(input.channel)
+      if (!located.ok) return { ok: false, reason: located.reason }
+      if (located.kind !== 'claude') return { ok: false, reason: 'not_listed' }
+      const backend = this.deps.backend()
+      if (backend === null) return { ok: false, reason: 'not_ready' }
+      const pane = await backend.locate(input.channel)
+      if (pane === null) return { ok: false, reason: 'closed' }
+      const observed = await backend.observe(pane)
+      if (observed.status !== 'blocked') return { ok: false, reason: 'not_waiting' }
+      const screen = await backend.screen(pane)
+      if (screen.seq !== null && screen.seq !== observed.seq) return { ok: false, reason: 'state_changed' }
+      if (activeQuestion({ kind: 'claude', screen: screen.text }).kind === 'none') return { ok: false, reason: 'no_question' }
+      const base = observed.input?.revision ?? null
+      const write = base === null ? null : this.beginWrite({ pane, before: base })
+      let sent: KeyResult = { kind: 'unknown' }
+      try {
+        sent = await backend.send(pane, { text: stopKey('claude'), seq: observed.seq, inputRevision: null, anyInputRevision: null })
+        if (write !== null && sent.kind === 'sent') {
+          if (sent.revision === null) await this.endUnreported({ write, backend, pane })
+          else this.endWrite(write, { kind: 'sent', after: sent.revision })
+        }
+      } finally {
+        if (write !== null) this.endWrite(write, sent.kind === 'refused' ? { kind: 'refused' } : { kind: 'unknown' })
+      }
+      return sent.kind === 'sent' ? { ok: true } : { ok: false, reason: sent.kind === 'refused' ? 'state_changed' : 'unknown' }
+    } finally {
+      this.busy.delete(input.channel)
+    }
   }
 
   // --- 큐 ---

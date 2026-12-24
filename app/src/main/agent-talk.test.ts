@@ -74,6 +74,12 @@ const answered = (choice: string): string =>
 
 class FakeBackend implements InputBackend {
   status = 'idle'
+  /** 에이전트 상태 seq — guard 처럼 `send` 가 기대 seq 와 다르면 거절한다(r2 G-r2-3). */
+  seq = 1
+  /** 화면을 읽을 때 부르는 갈고리 — 판독과 키 사이 상태가 바뀌는 장면을 만든다. */
+  onScreen: (() => void) | null = null
+  /** 키 응답 전에 기다릴 것 — 겹친 호출 장면. */
+  sendGate: Promise<void> | null = null
   screenText = EMPTY
   /** 화면 차례 — 있으면 읽을 때마다 앞에서 하나씩 꺼낸다(마지막 것은 남긴다). */
   screens: string[] = []
@@ -97,7 +103,7 @@ class FakeBackend implements InputBackend {
 
   async observe(): Promise<PaneObservation> {
     // 조용함 = 한가(준비 관문) — 작업 중·막힘이면 넣지 않고 기다린다.
-    return { status: this.status, seq: 1, quiet: this.status === 'idle', unmanaged: false, input: this.input, anyInput: null, session: this.observed }
+    return { status: this.status, seq: this.seq, quiet: this.status === 'idle', unmanaged: false, input: this.input, anyInput: null, session: this.observed }
   }
 
   unmanagedPrompt(): boolean {
@@ -109,8 +115,9 @@ class FakeBackend implements InputBackend {
   }
 
   async screen(): Promise<ScreenRead> {
+    this.onScreen?.()
     const text = this.screens.length > 1 ? this.screens.shift()! : (this.screens[0] ?? this.screenText)
-    return { text, input: this.input, anyInput: null, seq: 1 }
+    return { text, input: this.input, anyInput: null, seq: this.seq }
   }
 
   async prompt(pane: TerminalIdentity, input: { text: string; inputRevision: number }): Promise<SendResult> {
@@ -121,7 +128,10 @@ class FakeBackend implements InputBackend {
     return 'sent'
   }
 
-  async send(pane: TerminalIdentity, input: { text: string; inputRevision: number | null }): Promise<KeyResult> {
+  async send(pane: TerminalIdentity, input: { text: string; seq: number | null; inputRevision: number | null }): Promise<KeyResult> {
+    if (this.sendGate !== null) await this.sendGate
+    // guard 울타리 — 기대 seq·(주면) 입력 revision 이 지금과 다르면 쓰지 않는다.
+    if ((input.seq !== null && input.seq !== this.seq) || (input.inputRevision !== null && input.inputRevision !== this.input.revision)) return { kind: 'refused' }
     this.input = { ...this.input, revision: this.input.revision + 1 }
     this.keys.push({ paneId: pane.paneId, text: input.text })
     const line = this.keyLine?.(input.text) ?? null
@@ -398,6 +408,52 @@ describe('C4④ 건너뛰기 — 멈추기와 다른 길 (r1 G3)', () => {
     t.backend.status = 'blocked'
     t.backend.screens = [EMPTY]
     expect(await t.talk.skip({ paneId: 'pa1' })).toEqual({ ok: false, reason: 'no_question' })
+    expect(t.backend.keys).toEqual([])
+  })
+  it('r2 R2-1 — 같은 pane 에 건너뛰기가 겹치면 키는 1회(둘째는 busy)', async () => {
+    const t = setup()
+    t.backend.status = 'blocked'
+    t.backend.screens = [QUESTION_SCREEN]
+    let open: () => void = () => undefined
+    t.backend.sendGate = new Promise((done) => (open = done))
+    const both = Promise.all([t.talk.skip({ paneId: 'pa1' }), t.talk.skip({ paneId: 'pa1' })])
+    await new Promise((done) => setTimeout(done, 10))
+    open()
+    expect(await both).toEqual([{ ok: true }, { ok: false, reason: 'busy' }])
+    expect(t.backend.keys).toEqual([{ paneId: 'pa1', text: KEY.esc }])
+  })
+  it('r2 R2-2 — 대기 글 + 건너뛰기 → 상태 풀림 → 그 글이 delivered(건너뛰기 Esc 를 맥 입력으로 보지 않는다)', async () => {
+    const t = setup()
+    t.backend.status = 'blocked'
+    t.backend.screens = [QUESTION_SCREEN]
+    expect(t.talk.send({ requestId: 'wait-1', paneId: 'pa1', text: '대기 중 보낸 글' })).toEqual({ ok: true })
+    await t.until(() => t.inputs.find((pushed) => pushed.requestId === 'wait-1' && pushed.state === 'queued'))
+    expect(await t.talk.skip({ paneId: 'pa1' })).toEqual({ ok: true })
+    t.backend.status = 'idle'
+    t.backend.screens = [EMPTY]
+    expect(await t.settled('wait-1')).toMatchObject({ state: 'delivered' })
+    expect(t.backend.prompts).toEqual([{ paneId: 'pa1', text: '대기 중 보낸 글' }])
+    expect(t.backend.keys).toEqual([{ paneId: 'pa1', text: KEY.esc }])
+  })
+  it('r2 G-r2-1② — 판독(observe)과 화면 읽기 사이 상태 seq 가 바뀌면 키 0 · state_changed', async () => {
+    const t = setup()
+    t.backend.status = 'blocked'
+    t.backend.screens = [QUESTION_SCREEN]
+    t.backend.onScreen = () => {
+      t.backend.seq += 1
+    }
+    expect(await t.talk.skip({ paneId: 'pa1' })).toEqual({ ok: false, reason: 'state_changed' })
+    expect(t.backend.keys).toEqual([])
+    // 양성 — seq 가 그대로면 Esc 1회.
+    t.backend.onScreen = null
+    expect(await t.talk.skip({ paneId: 'pa1' })).toEqual({ ok: true })
+    expect(t.backend.keys).toEqual([{ paneId: 'pa1', text: KEY.esc }])
+  })
+  it('r2 R2-6 — 셸 pane(Claude 아님)에 건너뛰기 → 키 0', async () => {
+    const t = setup({ paPane: { agent: null } })
+    t.backend.status = 'blocked'
+    t.backend.screens = [QUESTION_SCREEN]
+    expect(await t.talk.skip({ paneId: 'pa1' })).toMatchObject({ ok: false })
     expect(t.backend.keys).toEqual([])
   })
   it('레포 pane·없는 pane·모양 틀림 → 거절, 백엔드 호출 0', async () => {

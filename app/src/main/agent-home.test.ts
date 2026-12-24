@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { AGENTS_ROOT_ENV, AGENT_ID, AGENT_JSON, CLAUDE_MD, agentHomePath, agentsRoot, prepareAgentHome, readAgentTool } from './agent-home.js'
+import { AGENTS_ROOT_ENV, AGENT_ID, AGENT_JSON, CLAUDE_MD, USER_DATA_ENV, agentHomePath, agentsRoot, prepareAgentHome, readAgentTool } from './agent-home.js'
 
 let scratch = ''
 beforeEach(() => {
@@ -154,8 +154,14 @@ describe('A4 — 집 루트 기본값·덮어쓰기, 읽기만으로는 만들�
     expect(agentsRoot({ env: { [AGENTS_ROOT_ENV]: '' }, homedir: '/fake-home' })).toBe(path.join('/fake-home', '.corral', 'agents'))
   })
 
-  it('덮어쓰기가 있으면 그 경로', () => {
+  it('덮어쓰기가 있으면 그 경로 — 분리 userData 보다 앞선다', () => {
     expect(agentsRoot({ env: { [AGENTS_ROOT_ENV]: path.join(scratch, 'iso') }, homedir: '/fake-home' })).toBe(path.join(scratch, 'iso'))
+    expect(agentsRoot({ env: { [AGENTS_ROOT_ENV]: path.join(scratch, 'iso'), [USER_DATA_ENV]: path.join(scratch, 'ud') }, homedir: '/fake-home' })).toBe(path.join(scratch, 'iso'))
+  })
+
+  it('덮어쓰기가 없고 분리 userData 로 뜬 실행(dev-run 블록은 CORRAL_* 중 이것만 남긴다)이면 <userData>/agents', () => {
+    expect(agentsRoot({ env: { [USER_DATA_ENV]: path.join(scratch, 'ud') }, homedir: '/fake-home' })).toBe(path.join(scratch, 'ud', 'agents'))
+    expect(agentsRoot({ env: { [USER_DATA_ENV]: '' }, homedir: '/fake-home' })).toBe(path.join('/fake-home', '.corral', 'agents'))
   })
 
   it('readAgentTool(상태 계산)은 없는 집 루트를 만들지 않는다', () => {

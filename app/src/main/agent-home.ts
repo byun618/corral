@@ -1,6 +1,8 @@
 // 개인 에이전트의 집 폴더 (CORR-46) — 만들기·채우기·실행 도구 읽기.
 //
-// 집 = `<집 루트>/<agentId>/`. 집 루트는 기본 `~/.corral/agents`, `CORRAL_AGENTS_ROOT` 로 덮는다(dev·시험 — 사용자 집을 안 건드리게).
+// 집 = `<집 루트>/<agentId>/`. 집 루트는 기본 `~/.corral/agents` — `CORRAL_AGENTS_ROOT` 로 덮고, 그게 없고 분리 userData(`CORRAL_USER_DATA`)로 뜬
+// 실행(dev·격리)이면 `<userData>/agents` 다. dev 실행 블록(`dev-run:start`)은 `CORRAL_*` 를 지우고 `CORRAL_USER_DATA` 만 다시 넣으므로, 그 실행이
+// 사용자 집 루트를 만들지 않게 하는 것은 둘째 갈래다.
 // 파일은 두 갈래다:
 //   · 원본(사용자 것) — `SOUL.md`·`MEMORY.md`·`memory/`·`inbox/`·`agent.json`. **없을 때만** 만들고 절대 덮지 않는다.
 //     에이전트가 「기억해 둬」 로 `MEMORY.md` 를 고치면 그대로 쌓인다(00-analysis N4).
@@ -21,10 +23,15 @@ export const AGENT_ID = 'default'
 /** 집 루트 덮어쓰기 환경변수 — dev 실행·시험·통합 하네스가 격리 집 루트를 준다. */
 export const AGENTS_ROOT_ENV = 'CORRAL_AGENTS_ROOT'
 
-/** 집 루트 — 덮어쓰기(비어 있지 않은 절대·상대 경로)가 있으면 그것, 없으면 `<홈>/.corral/agents`. 아무것도 만들지 않는다. */
+/** 분리 userData 환경변수(main `app.setPath('userData', …)` 와 같은 값) — 있으면 집 루트도 그 아래로 간다. */
+export const USER_DATA_ENV = 'CORRAL_USER_DATA'
+
+/** 집 루트 — `CORRAL_AGENTS_ROOT` → `<CORRAL_USER_DATA>/agents` → `<홈>/.corral/agents` 순서(빈 값은 없는 것). 아무것도 만들지 않는다. */
 export function agentsRoot(input: { env: Readonly<Record<string, string | undefined>>; homedir: string }): string {
   const override = input.env[AGENTS_ROOT_ENV]
   if (override !== undefined && override.length > 0) return path.resolve(override)
+  const userData = input.env[USER_DATA_ENV]
+  if (userData !== undefined && userData.length > 0) return path.join(path.resolve(userData), 'agents')
   return path.join(input.homedir, '.corral', 'agents')
 }
 

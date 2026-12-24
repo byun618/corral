@@ -555,7 +555,7 @@ function renderablePaneIds(): Set<string> {
 }
 
 /**
- * 개인 에이전트 (CORR-46) — 집 루트는 기동 때 한 번 정한다(`CORRAL_AGENTS_ROOT` 덮어쓰기). 여기서는 경로만 계산한다 — 만들지 않는다(A4).
+ * 개인 에이전트 (CORR-46) — 집 루트는 기동 때 한 번 정한다(`CORRAL_AGENTS_ROOT` → `<CORRAL_USER_DATA>/agents` → `~/.corral/agents` — `agentsRoot`). 여기서는 경로만 계산한다 — 만들지 않는다(A4).
  * 집을 만드는 것은 여는 요청(`agentChat.open`)뿐이다.
  */
 const AGENTS_ROOT = agentsRoot({ env: process.env, homedir: os.homedir() })

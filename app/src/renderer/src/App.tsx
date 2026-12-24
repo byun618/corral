@@ -2866,8 +2866,8 @@ export function App(): React.JSX.Element {
                     diagnostics={state.diagnostics}
                     focusable={isActiveGroup && !paletteOpen && !quickOpenOpen && !modalBlocked && !tasksModalOpen && !tasksOpen && !personalAgent.open}
                     focusToken={isActiveGroup && !paletteOpen && !quickOpenOpen && !modalBlocked && !tasksModalOpen && !tasksOpen && !personalAgent.open ? focusToken : 0}
-                    /* 비활성 영역은 herdr 세션 포커스를 가져가지 않는다 (S2-b — PaneLayout 과 같은 규칙). */
-                    announceFocus={isActiveGroup}
+                    /* 비활성 영역은 herdr 세션 포커스를 가져가지 않는다 (S2-b — PaneLayout 과 같은 규칙). CORR-47 — 개인 에이전트 화면이 덮는 동안도(그 pane 이 본 것). */
+                    announceFocus={isActiveGroup && !personalAgent.open}
                   />
                 </div>
               </div>

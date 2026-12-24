@@ -330,6 +330,18 @@ describe('C3 상태 표', () => {
     expect(app.repoShape()).toEqual(shape)
     expect(app.selects().length).toBe(selects)
   })
+  it('S9 에이전트 화면 동안 레포 쪽 선택이 저절로 바뀌어도(선택 탭 닫힘 → 승격) herdr 포커스는 에이전트 pane 에 남는다', async () => {
+    const app = await mount()
+    await app.click('[data-agent-chat-row="ta"]')
+    const selects = app.selects().length
+    const repos = app.state.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => (row.path === '/r' ? { ...row, workspace: { ...row.workspace, tabs: row.workspace.tabs.filter((entry) => entry.tabId !== 't1') } } : row)) }))
+    await app.push({ repos })
+    expect(app.repoShape().selected).toBe('p2')
+    expect(app.selects().slice(selects)).toEqual([])
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pa1' })
+    await app.click('[data-worktree="/r"] [data-worktree-card-surface]')
+    expect(app.selects().slice(selects)).toContain('p2')
+  })
   it('S10 나가면 오른쪽 패널은 들어가기 전, herdr 포커스는 레포 선택 pane, 레포 터미널 포커스 복귀', async () => {
     const app = await mount({ rightPanelOpen: true })
     await app.click('[data-agent-chat-row="ta"]')

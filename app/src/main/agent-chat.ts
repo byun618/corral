@@ -90,6 +90,10 @@ export type AgentChatDeps = {
   homesOf: (home: string) => string[]
   prepare: (input: { root: string; agentId: string }) => PrepareAgentHomeResult
   socketPath: () => string | null
+  /** 링크가 live 인가 — 아니면 store 가 비었거나 덜 찼다(스냅샷 전). 열기를 `not_ready` 로 돌려보낸다(R3-A). */
+  linkLive: () => boolean
+  /** 지금 시각(ms) — 기억 시한(R3-B). */
+  now: () => number
   workspaces: () => readonly WorkspaceRow[]
   /** 레포 카드 바인딩(지금 소켓의 골격일 때만 안다). */
   bindings: () => Bindings
@@ -115,11 +119,19 @@ export function createAgentChatOpener(deps: AgentChatDeps): { open: () => Promis
   return { open }
 }
 
-type Memory = { recent: { socketPath: string; workspaceId: string } | null }
+type Memory = { recent: { socketPath: string; workspaceId: string; at: number } | null }
+
+/**
+ * 기억 시한(R3-B) — 기억이 덮을 것은 「`workspace.create` 응답 뒤 store 가 그 workspace 의 pane 안정 cwd 를 받기까지」 push 지연 창 하나다.
+ * herdr 는 만든 직후 같은 구독 소켓으로 workspace·pane 이벤트를 밀어 주므로 그 창은 수십 ms 다. 5 초는 그 두 자릿수 위 여유이고,
+ * 사람이 그 id 를 닫고 다른 workspace 가 그 id 를 받기(재사용)까지 걸리는 동작보다 짧다. 지나면 매칭만 본다 —
+ * 만든 workspace 는 pane 안정 cwd 가 집이라 매칭에 잡힌다.
+ */
+export const AGENT_CHAT_MEMORY_TTL_MS = 5_000
 
 /**
  * 탭을 더할 workspace — store 의 에이전트 workspace, 없으면 방금 만든 것.
- * 기억은 **양성 증거가 있을 때만** 버린다(R2-A): 세션 소켓이 다르다 · store 가 그 workspace 의 pane 안정 cwd 를 알고 그것이 전부 집 밖이다
+ * 기억은 **양성 증거가 있을 때만** 버린다(R2-A): 세션 소켓이 다르다 · 시한이 지났다(R3-B) · store 가 그 workspace 의 pane 안정 cwd 를 알고 그것이 전부 집 밖이다
  * (닫힌 뒤 다른 workspace 가 그 id 를 받음). store 에 없거나·탭 0·안정 cwd 모름(push 지연·봉투 순서)이면 유지한다 —
  * 그 사이 닫혔으면 `tab.create` 실패로 알게 되고 그때 버린다.
  */
@@ -133,7 +145,7 @@ function targetWorkspace(input: { deps: AgentChatDeps; memory: Memory; homes: re
   }
   const recent = memory.recent
   if (recent === null) return null
-  if (recent.socketPath !== input.socketPath) {
+  if (recent.socketPath !== input.socketPath || deps.now() - recent.at > AGENT_CHAT_MEMORY_TTL_MS) {
     memory.recent = null
     return null
   }
@@ -150,6 +162,12 @@ async function openOnce(input: { deps: AgentChatDeps; memory: Memory }): Promise
   const { deps, memory } = input
   const socketPath = deps.socketPath()
   if (socketPath === null) return { kind: 'rejected', reason: 'no_session', message: '붙은 herdr 세션이 없다' }
+  // 준비 안 된 창(R3-A) — 스냅샷 전 store·바인딩 모름(첫 골격 전·세션 전환 직후)이면 있는 에이전트 workspace 를 못 알아봐 둘째를 만들 수 있다.
+  // 잘못 붙거나 둘째를 만드느니 안 연다 — 집·herdr 를 건드리기 전에 돌려보낸다(재시도로 풀린다).
+  if (!deps.linkLive() || !deps.bindings().known) {
+    deps.log('agent_chat.rejected', { reason: 'not_ready' })
+    return { kind: 'rejected', reason: 'not_ready', message: 'herdr 세션 상태를 아직 다 받지 못했다 — 잠시 뒤 다시 연다' }
+  }
   const prepared = deps.prepare({ root: deps.root, agentId: deps.agentId })
   if (prepared.kind === 'rejected') {
     deps.log('agent_chat.rejected', { reason: prepared.reason })
@@ -178,10 +196,10 @@ async function openOnce(input: { deps: AgentChatDeps; memory: Memory }): Promise
   if (!created.ok) {
     deps.log('agent_chat.workspace_failed', { error: created.error, workspaceId: created.workspaceId })
     // 셸 workspace 가 집에 남았으면 기억한다 — 다음 열기가 또 만들지 않고 거기 탭을 더한다(R2-A).
-    if (created.workspaceId !== null) memory.recent = { socketPath, workspaceId: created.workspaceId }
+    if (created.workspaceId !== null) memory.recent = { socketPath, workspaceId: created.workspaceId, at: deps.now() }
     return { kind: 'rejected', reason: 'launch_failed', message: created.error }
   }
-  memory.recent = { socketPath, workspaceId: created.workspaceId }
+  memory.recent = { socketPath, workspaceId: created.workspaceId, at: deps.now() }
   deps.log('agent_chat.workspace_opened', { workspaceId: created.workspaceId, paneId: created.paneId })
   return { kind: 'opened', agentId: deps.agentId, workspaceId: created.workspaceId, tabId: created.tabId, paneId: created.paneId, createdWorkspace: true }
 }

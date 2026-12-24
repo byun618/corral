@@ -1,4 +1,4 @@
-// 개인 에이전트 조각의 합성 (CORR-46 리뷰 r2 R2-B·R2-D ②) — `index.ts` 가 내보낼 때·카드 밖 문·보존 정책·여는 경로에서 부르는 한 곳.
+// 개인 에이전트 조각의 합성 (CORR-46 리뷰 r2 R2-B·R2-D ②) — `index.ts` 가 내보낼 때·카드 밖 문·여는 경로에서 부르는 한 곳(보존 정책은 집 표기만 — `agentHomeSpellings`).
 //
 // 입력은 store 행·골격과 그 골격을 만든 소켓·지금 소켓뿐이다(부수 효과 없음 — 시험이 같은 함수를 돈다).
 // 바인딩 가드: 골격이 지금 소켓으로 만든 것일 때만 레포 카드 바인딩을 안다(`cardlessGate` 와 같은 근거 — 세션 전환 직후·첫 골격 전엔 모름).
@@ -25,8 +25,6 @@ export type AgentView = {
   agentHomes: AgentHomeRow[]
   /** 조각의 workspace id — `joinTree`(레포 카드 바인딩·`tree.unregistered`)·`cardlessGate` 에 넘긴다. */
   agentWorkspaceIds: Set<string>
-  /** 보존 정책(`keepRetention` 의 `agentHomes`)에 넘길 집 경로 표기들. */
-  retentionHomes: string[]
   /** 여는 경로(`createAgentChatOpener` 의 `bindings`)가 같은 판단을 쓰게. */
   bindings: Bindings
 }
@@ -43,5 +41,5 @@ export function agentViewOf(input: {
   const homes = agentHomeSpellings(input.home)
   const bindings = bindingsOf(input)
   const agentHomes = [agentHomeRowOf({ agentId: input.agentId, home: input.home, homes, tool: input.tool, workspaces: input.workspaces, bindings })]
-  return { agentHomes, agentWorkspaceIds: agentWorkspaceIds(agentHomes), retentionHomes: homes, bindings }
+  return { agentHomes, agentWorkspaceIds: agentWorkspaceIds(agentHomes), bindings }
 }

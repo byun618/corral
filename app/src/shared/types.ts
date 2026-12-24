@@ -1050,9 +1050,10 @@ export type OpenAgentChatResult =
 /**
  * 거절 사유. `unsupported_tool`·`broken_agent_json` 은 집 파일을 하나도 쓰지 않고 pane 도 만들지 않는다.
  * `not_allowed` = 우리 창이 아닌 발신자 · `no_session` = 붙은 herdr 세션 없음 · `home_failed` = 집 준비(파일 쓰기) 실패 ·
- * `launch_failed` = herdr 가 workspace·탭·에이전트 기동을 거절했다.
+ * `launch_failed` = herdr 가 workspace·탭·에이전트 기동을 거절했다 · `not_ready` = 링크가 live 전이거나 레포 카드 바인딩을 아직 모른다
+ * (집·herdr 무접촉 — 재시도로 풀린다).
  */
-export type OpenAgentChatRejection = 'not_allowed' | 'unsupported_tool' | 'broken_agent_json' | 'no_session' | 'home_failed' | 'launch_failed'
+export type OpenAgentChatRejection = 'not_allowed' | 'unsupported_tool' | 'broken_agent_json' | 'no_session' | 'not_ready' | 'home_failed' | 'launch_failed'
 
 /**
  * 워커 pane 하나의 계보 (LIFE-459). `paneId`·`parentPaneId` 는 `PaneRow.paneId` 와 같은 이름공간이다 —

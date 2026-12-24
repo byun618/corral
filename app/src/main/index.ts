@@ -726,7 +726,7 @@ link.store.setRetentionPolicy(({ workspaceId, cwd, stableCwd }) => {
     homes: homesOf(homeDirReal()),
     isDirectory: directoryNow,
     isDeadSlot: deadSlotNow,
-    agentHomes: agentView(link.store.rows()).retentionHomes,
+    agentHomes: agentHomeSpellings(AGENT_HOME),
   })
   // 정책은 실제로 보존될 pane 에만 불리므로 false 는 곧 「보존하지 않았다」 다.
   if (!keep) log('retained.skip_ownerless', { workspaceId, cwd })
@@ -2225,6 +2225,8 @@ app.whenReady().then(async () => {
     homesOf: agentHomeSpellings,
     prepare: prepareAgentHome,
     socketPath: currentSocketPath,
+    linkLive: () => link.linkState().phase === 'live',
+    now: Date.now,
     workspaces: () => link.store.rows(),
     bindings: () => agentView(link.store.rows()).bindings,
     openWorkspace: async ({ socketPath, cwd, kind }) => {

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { emptyAgentState } from '../shared/agent-state.js'
 import { EMPTY_SESSION_DIGEST, type OpenAgentChatResult, type PaneRow, type WorkspaceRow } from '../shared/types.js'
-import { OPEN_AGENT_CHAT_CHANNEL, agentHomeRowOf, agentWorkspaceIds, createAgentChatOpener, findAgentWorkspace, registerAgentChatIpc, type AgentChatDeps, type Bindings } from './agent-chat.js'
+import { AGENT_CHAT_MEMORY_TTL_MS, OPEN_AGENT_CHAT_CHANNEL, agentHomeRowOf, agentWorkspaceIds, createAgentChatOpener, findAgentWorkspace, registerAgentChatIpc, type AgentChatDeps, type Bindings } from './agent-chat.js'
 import { AGENT_ID, AGENT_JSON, agentHomePath, prepareAgentHome, readAgentTool } from './agent-home.js'
 
 const HOME = '/agents-root/default'
@@ -68,6 +68,13 @@ describe('A7 — 매칭 규칙: 다시 붙고, 잘못 붙지 않는다', () => {
     expect(find([], UNKNOWN)).toBeNull()
   })
 
+  it('R3-C m1 — 탭 0(pane 없음) workspace 는 증거가 아니다 — 바인딩을 알든 모르든', () => {
+    const empty: WorkspaceRow = { ...workspace({ id: 'w5', panes: [] }), tabs: [] }
+    expect(find([empty], NONE)).toBeNull()
+    expect(find([empty], UNKNOWN)).toBeNull()
+    expect(find([empty, workspace({ id: 'w7', panes: [at(HOME)] })], UNKNOWN)).toBe('w7')
+  })
+
   it('① workspace 가 닫혀 store 에 없으면 null', () => {
     const row = (rows: WorkspaceRow[]) => agentHomeRowOf({ agentId: AGENT_ID, home: HOME, homes: [HOME], tool: { kind: 'ok', tool: 'claude' }, workspaces: rows, bindings: NONE })
     expect(row([workspace({ id: 'w3', panes: [at(HOME)] })]).workspace?.workspaceId).toBe('w3')
@@ -108,11 +115,15 @@ type FakeState = {
   failStartOn: Set<string>
   /** 새 workspace 의 첫 pane `agent.start` 가 거절된다(셸 workspace 가 남는다). */
   failWorkspaceStart: boolean
+  /** 링크 live 여부·레포 카드 바인딩·가짜 시계(ms) — R3-A·B. */
+  live: boolean
+  bindings: Bindings
+  clock: number
 }
-function fakeHerdr(): { truth: WorkspaceRow[]; calls: string[]; state: FakeState; deps: Pick<AgentChatDeps, 'openWorkspace' | 'createTab' | 'closeTab' | 'workspaces' | 'bindings'> } {
+function fakeHerdr(): { truth: WorkspaceRow[]; calls: string[]; state: FakeState; deps: Pick<AgentChatDeps, 'openWorkspace' | 'createTab' | 'closeTab' | 'workspaces' | 'bindings' | 'linkLive' | 'now'> } {
   const truth: WorkspaceRow[] = []
   const calls: string[] = []
-  const state: FakeState = { visible: true, view: null, failStartOn: new Set<string>(), failWorkspaceStart: false }
+  const state: FakeState = { visible: true, view: null, failStartOn: new Set<string>(), failWorkspaceStart: false, live: true, bindings: NONE, clock: 0 }
   let next = 7
   return {
     truth,
@@ -120,7 +131,9 @@ function fakeHerdr(): { truth: WorkspaceRow[]; calls: string[]; state: FakeState
     state,
     deps: {
       workspaces: () => (!state.visible ? [] : state.view === null ? truth : state.view(truth)),
-      bindings: () => NONE,
+      bindings: () => state.bindings,
+      linkLive: () => state.live,
+      now: () => state.clock,
       openWorkspace: async ({ cwd, kind }) => {
         await new Promise((resolve) => setTimeout(resolve, 5))
         const id = `w${next++}`
@@ -256,6 +269,80 @@ describe('A5 — 여는 경로', () => {
     socket = '/b.sock'
     expect(await chat.open()).toMatchObject({ kind: 'opened', workspaceId: 'w8', createdWorkspace: true })
     expect(herdr.calls).toEqual(['workspace.create claude', 'workspace.create claude'])
+  })
+
+  it('R3-C m2 — 기억한 workspace 의 pane 이 집 안·집 밖 섞여 있으면(매칭은 바인딩 때문에 못 고름) 기억을 유지한다', async () => {
+    const herdr = fakeHerdr()
+    const chat = opener({ root: path.join(scratch, 'agents'), herdr })
+    await chat.open()
+    herdr.state.bindings = bound('w7')
+    herdr.state.view = (truth) => truth.map((row) => workspace({ id: row.workspaceId, panes: [at(row.tabs[0]?.panes[0]?.stableCwd ?? null), at('/tmp')] }))
+    expect(await chat.open()).toMatchObject({ kind: 'opened', workspaceId: 'w7', createdWorkspace: false })
+    expect(herdr.truth).toHaveLength(1)
+  })
+
+  it('R3-B — 시한 안이면 store 가 그 id 를 탭 0 으로 보여도 기억대로 탭을 더한다', async () => {
+    const herdr = fakeHerdr()
+    herdr.state.view = (truth) => truth.map((row) => ({ ...row, tabs: [] }))
+    const chat = opener({ root: path.join(scratch, 'agents'), herdr })
+    await chat.open()
+    herdr.state.clock = AGENT_CHAT_MEMORY_TTL_MS
+    expect(await chat.open()).toMatchObject({ kind: 'opened', workspaceId: 'w7', createdWorkspace: false })
+  })
+
+  it('R3-B — 시한이 지나면 기억을 버리고 매칭만 본다 — 재사용 행(탭 0)이면 새 workspace', async () => {
+    const herdr = fakeHerdr()
+    herdr.state.view = (truth) => truth.map((row) => ({ ...row, tabs: [] }))
+    const chat = opener({ root: path.join(scratch, 'agents'), herdr })
+    await chat.open()
+    herdr.state.clock = AGENT_CHAT_MEMORY_TTL_MS + 1
+    expect(await chat.open()).toMatchObject({ kind: 'opened', workspaceId: 'w8', createdWorkspace: true })
+    expect(herdr.calls).toEqual(['workspace.create claude', 'workspace.create claude'])
+  })
+
+  it('R3-B — 시한이 지나도 만든 workspace 가 매칭에 잡히면(pane 안정 cwd 가 집) 거기 탭을 더한다', async () => {
+    const herdr = fakeHerdr()
+    const chat = opener({ root: path.join(scratch, 'agents'), herdr })
+    await chat.open()
+    herdr.state.clock = AGENT_CHAT_MEMORY_TTL_MS * 10
+    expect(await chat.open()).toMatchObject({ kind: 'opened', workspaceId: 'w7', createdWorkspace: false })
+    expect(herdr.truth).toHaveLength(1)
+  })
+
+  it('R3-A — 링크가 live 가 아니면 not_ready — 집 폴더·herdr 무접촉', async () => {
+    const herdr = fakeHerdr()
+    herdr.state.live = false
+    const root = path.join(scratch, 'agents')
+    const prepareCalls: string[] = []
+    expect(await opener({ root, herdr, prepareCalls }).open()).toMatchObject({ kind: 'rejected', reason: 'not_ready' })
+    expect(prepareCalls).toEqual([])
+    expect(herdr.calls).toEqual([])
+    expect(fs.existsSync(root)).toBe(false)
+  })
+
+  it('R3-A — 바인딩을 모르면(첫 골격 전·세션 전환 직후) 약한 증거 workspace 가 있어도·강한 증거 하나여도 not_ready — 무접촉', async () => {
+    for (const panes of [[at(HOME), at('/tmp')], [at(HOME)]]) {
+      const herdr = fakeHerdr()
+      herdr.state.bindings = UNKNOWN
+      const root = path.join(scratch, `agents-${panes.length}`)
+      herdr.truth.push(workspace({ id: 'w3', panes: panes.map((spec) => (spec.stable === HOME ? at(agentHomePath({ root, agentId: AGENT_ID })) : spec)) }))
+      const prepareCalls: string[] = []
+      expect(await opener({ root, herdr, prepareCalls }).open()).toMatchObject({ kind: 'rejected', reason: 'not_ready' })
+      expect(prepareCalls).toEqual([])
+      expect(herdr.calls).toEqual([])
+      expect(fs.existsSync(root)).toBe(false)
+      expect(herdr.truth).toHaveLength(1)
+    }
+  })
+
+  it('R3-A — 준비된 뒤(live·바인딩 앎) 다시 열면 있는 에이전트 workspace 에 탭을 더한다', async () => {
+    const herdr = fakeHerdr()
+    herdr.state.live = false
+    const chat = opener({ root: path.join(scratch, 'agents'), herdr })
+    expect(await chat.open()).toMatchObject({ kind: 'rejected', reason: 'not_ready' })
+    herdr.state.live = true
+    expect(await chat.open()).toMatchObject({ kind: 'opened', workspaceId: 'w7', createdWorkspace: true })
+    expect(await chat.open()).toMatchObject({ kind: 'opened', workspaceId: 'w7', createdWorkspace: false })
   })
 
   it('R1-B — tab.create 뒤 agent.start 가 거절되면 셸만 남은 그 탭을 닫고 launch_failed', async () => {

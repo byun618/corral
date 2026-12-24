@@ -16,6 +16,7 @@ import { emptyAgentState } from '../../shared/agent-state.js'
 import { onTerminalFind } from './terminal-search-controller.js'
 import { LAYOUT_FORMAT } from './group-tree.js'
 import { AGENT_CHAT_KEYS } from './agent-chat-keys.js'
+import { DROP_BODY_SELECTOR } from './hooks/useTabDrag.js'
 
 const toasts = []
 vi.mock('sonner', () => ({ toast: (message) => { toasts.push(message) }, Toaster: () => null }))
@@ -84,7 +85,7 @@ function recorder() {
   return { calls, of }
 }
 
-async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = false, retainedAgents = [], workLink = null, p3 = {}, groupLayouts = null, rightPanelView = 'scm' } = {}) {
+async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = false, retainedAgents = [], workLink = null, p3 = {}, groupLayouts = null, rightPanelView = 'scm', splitOk = false } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'c47-app-'))
   const store = new KeybindingStore(folder)
   store.load()
@@ -128,7 +129,10 @@ async function mount({ agentHomes = [agentHome(AGENT_TABS())], rightPanelOpen = 
       : { ok: true, dir: input.rel, real: input.rel, id: `d-${input.rel}`, stamp: 's0', entries: [] }),
     fileList: async (input) => ({ ok: true, root: input.root, includeIgnored: input.includeIgnored, paths: 'a.ts', truncated: false, ms: 1 }),
     openWorktree: async (input) => { rec.calls.push(['openWorktree', input]); return { ok: false, error: 'fake open refused', rejection: null, deduped: false } },
-    splitPane: async (input) => { rec.calls.push(['splitPane', input]); return { ok: false, error: 'fake split refused' } },
+    // `splitOk` — 분할 성공(새 pane p9, R4-claude-1). 기본은 거절.
+    splitPane: async (input) => { rec.calls.push(['splitPane', input]); return splitOk ? { ok: true, paneId: 'p9', tabId: 't1', error: null } : { ok: false, error: 'fake split refused' } },
+    // 탭 닫기 — 닫았다고 답한다(실제 제거는 시험이 push 로 한다, R4-claude-3).
+    closeTabs: async (input) => { rec.calls.push(['closeTabs', input]); return { outcome: 'closed', closed: input.tabIds } },
     openAgentChat: () => {
       rec.calls.push(['openAgentChat', null])
       return new Promise((resolve, reject) => openQueue.push({ resolve, reject }))
@@ -1024,5 +1028,210 @@ describe('수정 r3 — 리뷰 r3 채택(목적지 표 destination-table.md)', (
     expect(app.rec.of('createRow')).toHaveLength(1)
     await respond(app)
     expect(app.view().agent).toBe(false)
+  })
+})
+
+describe('수정 r4 — 리뷰 r4 채택(목적지 표 22·23·15·24)', () => {
+  const opened = (paneId, tabId) => ({ kind: 'opened', agentId: 'default', workspaceId: 'wa', tabId, paneId, createdWorkspace: false })
+  const withNewTab = (extra = {}) => ({ agentHomes: [agentHome([...AGENT_TABS(), agentTab('tc', 3, [agentPane('pc1', 'tc', 'idle')])])], ...extra })
+  const respond = async (app, extra = {}) => {
+    await app.answer(opened('pc1', 'tc'))
+    await app.push(withNewTab(extra))
+  }
+  const fire = async (element, type, init = {}) => {
+    await act(async () => { element.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, ...init })) })
+  }
+  const start = async (options) => {
+    const app = await mount(options)
+    await app.settle()
+    await app.click('[data-agent-new-chat]')
+    return app
+  }
+  const reposWith = (app, edit) => {
+    const repos = JSON.parse(JSON.stringify(app.state.repos))
+    edit(repos[0].worktrees[0].workspace)
+    return repos
+  }
+  const twoGroups = { root: { kind: 'split', direction: 'row', ratio: 0.5, first: { kind: 'leaf', group: { groupId: 'g1', tabOrder: ['t1'], activeTabId: 't1' } }, second: { kind: 'leaf', group: { groupId: 'g2', tabOrder: ['t2'], activeTabId: 't2' } } }, activeGroupId: 'g1' }
+  const activeGroup = (app) => app.q('[data-tab-group].is-active-group')?.getAttribute('data-tab-group') ?? null
+
+  it('R4-claude-1 PR9 ⌘D 분할 성공은 목적지 — 새 pane 이 도착해도 응답이 화면을 옮기지 않는다', async () => {
+    const app = await start({ splitOk: true })
+    await app.key({ key: 'd', metaKey: true })
+    expect(app.rec.of('splitPane')).toHaveLength(1)
+    const repos = reposWith(app, (workspace) => { workspace.tabs[0].panes.push({ ...workspace.tabs[0].panes[0], paneId: 'p9', focused: false }) })
+    await app.push({ repos })
+    await respond(app, { repos })
+    expect(app.view().agent).toBe(false)
+  })
+  it('R4-claude-1 PR9 대조 — 분할이 거절되면 표지가 없다(응답이 화면을 띄운다)', async () => {
+    const app = await start()
+    await app.key({ key: 'd', metaKey: true })
+    expect(app.rec.of('splitPane')).toHaveLength(1)
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+  it('R4-claude-1 PR10 ⌘⌥D 영역 분할은 목적지 — 응답이 화면을 옮기지 않는다', async () => {
+    const app = await start()
+    expect(activeGroup(app)).not.toBeNull()
+    const before = activeGroup(app)
+    await app.key({ key: 'd', metaKey: true, altKey: true })
+    expect(app.all('[data-tab-group]')).toHaveLength(2)
+    expect(activeGroup(app)).not.toBe(before)
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+  it('R4-grok-1 P-split-group 영역 분할 뒤 응답 — 에이전트 화면이 열리지 않는다(새 대화 행은 목록에)', async () => {
+    const app = await start()
+    await app.key({ key: 'd', metaKey: true, altKey: true })
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+    expect(app.q('[data-agent-chat-row="tc"]')).not.toBeNull()
+  })
+  it('R4-claude-1 탭 메뉴 「영역으로 옮기기」 는 목적지 — 응답이 화면을 옮기지 않는다', async () => {
+    const app = await start()
+    await fire(app.q('[data-main-area-content] [data-main-tab="t2"]'), 'contextmenu', { button: 2, clientX: 40, clientY: 10 })
+    await app.settle()
+    const move = document.querySelector('[data-tab-menu="t2"] [data-tab-menu-move-right]')
+    if (move === null) throw new Error('「영역으로 옮기기」 항목 없음')
+    await act(async () => { move.click() })
+    await app.settle()
+    expect(app.all('[data-tab-group]')).toHaveLength(2)
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+  it('R4-claude-1 탭 메뉴 「다른 영역으로 옮기기」(병합)는 목적지 — 응답이 화면을 옮기지 않는다', async () => {
+    const app = await start({ groupLayouts: [{ worktreePath: '/r', layoutFormat: LAYOUT_FORMAT, layout: twoGroups }] })
+    await fire(app.q('[data-tab-group="g2"] [data-main-tab="t2"]'), 'contextmenu', { button: 2, clientX: 40, clientY: 10 })
+    await app.settle()
+    const merge = document.querySelector('[data-tab-menu="t2"] [data-tab-menu-move-other="g1"]')
+    if (merge === null) throw new Error('「다른 영역으로 옮기기」 항목 없음')
+    await act(async () => { merge.click() })
+    await app.settle()
+    expect(app.all('[data-tab-group]')).toHaveLength(1)
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+
+  // 탭 끌기 — 레이아웃이 없으니 영역 사각형을 씌운다(App.drag-open.test.mjs 와 같은 걸음): 헤더 0~32(탭 100px 씩), 본문 y 40~440 · x 0~400.
+  const dragTab = async (app, { tabId, groupId, x, y }) => {
+    const original = window.Element.prototype.getBoundingClientRect
+    const rect = (left, top, width, height) => window.DOMRect.fromRect({ x: left, y: top, width, height })
+    window.Element.prototype.getBoundingClientRect = function () {
+      if (this.matches('[data-group-header]')) return rect(0, 0, 400, 32)
+      if (this.matches('[data-main-tab]')) {
+        const header = this.closest('[data-group-header]')
+        const index = header === null ? 0 : [...header.querySelectorAll('[data-main-tab]')].indexOf(this)
+        return rect(index * 100, 0, 100, 32)
+      }
+      if (this.matches(DROP_BODY_SELECTOR)) return rect(0, 40, 400, 400)
+      return original.call(this)
+    }
+    Object.defineProperty(document, 'elementsFromPoint', { configurable: true, value: () => { const group = document.querySelector(`[data-tab-group="${groupId}"]`); return group === null ? [] : [group] } })
+    cleanups.push(() => { window.Element.prototype.getBoundingClientRect = original; Reflect.deleteProperty(document, 'elementsFromPoint') })
+    const source = app.q(`[data-main-area-content] [data-main-tab="${tabId}"]`)
+    if (source === null) throw new Error(`탭 없음: ${tabId}`)
+    // 탭 끌기는 마우스 이벤트로 판정한다(`useTabDrag` — mousedown 으로 무장, document mousemove·mouseup).
+    const mouse = async (type, target, px, py) => {
+      await act(async () => { target.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: px, clientY: py })) })
+    }
+    await mouse('mousedown', source, 50, 10)
+    await mouse('mousemove', document, x + 30, y + 30)
+    await mouse('mousemove', document, x, y)
+    await mouse('mouseup', document, x, y)
+    await app.settle()
+  }
+  // 끄는 탭은 활성 영역의 활성 **파일** 탭이다 — 터미널 탭을 누르면 영역 mousedown 이 그 pane 을 다시 고르며(의도 순번) 끌기 표지와 섞인다.
+  const FILE_A = 'file:a.ts'
+  const fileFirst = (second) => [{ worktreePath: '/r', layoutFormat: LAYOUT_FORMAT, layout: second === null
+    ? { root: { kind: 'leaf', group: { groupId: 'g1', tabOrder: [FILE_A, 't1', 't2'], activeTabId: FILE_A } }, activeGroupId: 'g1' }
+    : { root: { kind: 'split', direction: 'row', ratio: 0.5, first: { kind: 'leaf', group: { groupId: 'g1', tabOrder: [FILE_A, 't1'], activeTabId: FILE_A } }, second: { kind: 'leaf', group: { groupId: 'g2', tabOrder: second, activeTabId: second[0] } } }, activeGroupId: 'g1' } }]
+  it('R4-claude-1 탭 끌어 나누기(본문 오른쪽 가장자리)는 목적지 — 응답이 화면을 옮기지 않는다', async () => {
+    const app = await start({ groupLayouts: fileFirst(null) })
+    const before = app.selects().length
+    await dragTab(app, { tabId: FILE_A, groupId: 'g1', x: 390, y: 240 })
+    expect(app.all('[data-tab-group]')).toHaveLength(2)
+    expect(app.selects().length).toBe(before)
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+  it('R4-claude-1 탭 끌어 다른 영역 본문 가운데에 놓기(병합)는 목적지 — 응답이 화면을 옮기지 않는다', async () => {
+    const app = await start({ groupLayouts: fileFirst(['t2']) })
+    const before = app.selects().length
+    await dragTab(app, { tabId: FILE_A, groupId: 'g2', x: 200, y: 240 })
+    expect(app.q(`[data-tab-group="g2"] [data-main-tab="${FILE_A}"]`)).not.toBeNull()
+    expect(app.selects().length).toBe(before)
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+  it('R4-claude-1 탭 끌어 다른 영역 탭바에 놓기(옮기기)는 목적지 — 응답이 화면을 옮기지 않는다', async () => {
+    const app = await start({ groupLayouts: fileFirst(['t2']) })
+    const before = app.selects().length
+    await dragTab(app, { tabId: FILE_A, groupId: 'g2', x: 150, y: 16 })
+    expect(app.q(`[data-tab-group="g2"] [data-main-tab="${FILE_A}"]`)).not.toBeNull()
+    expect(app.selects().length).toBe(before)
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+  it('R4-claude-1 변이 G — 다른 영역(파일 탭 영역)을 누르면(activateGroup 영역 바뀜, pane 고르기 없음) 응답이 화면을 옮기지 않는다', async () => {
+    const FILE = 'file:a.ts'
+    const app = await start({ groupLayouts: [{ worktreePath: '/r', layoutFormat: LAYOUT_FORMAT, layout: { root: { kind: 'split', direction: 'row', ratio: 0.5, first: { kind: 'leaf', group: { groupId: 'g1', tabOrder: ['t1', 't2'], activeTabId: 't1' } }, second: { kind: 'leaf', group: { groupId: 'g2', tabOrder: [FILE], activeTabId: FILE } } }, activeGroupId: 'g1' } }] })
+    expect(activeGroup(app)).toBe('g1')
+    const before = app.selects().length
+    const bar = app.q('[data-tab-group="g2"] [data-main-tabbar]')
+    if (bar === null) throw new Error('g2 탭바 없음')
+    await fire(bar, 'mousedown')
+    await app.settle()
+    expect(activeGroup(app)).toBe('g2')
+    expect(app.selects().length).toBe(before)
+    await respond(app)
+    expect(app.view().agent).toBe(false)
+  })
+
+  it('R4-claude-2 · R4-grok-2 탭바 우클릭 메뉴를 Esc 로 닫으면 목적지가 아니다 — 응답이 화면을 띄운다', async () => {
+    const app = await start()
+    const bar = app.q('[data-main-area-content] [data-main-tabbar]')
+    await fire(bar, 'mousedown', { button: 2 })
+    await fire(bar, 'contextmenu', { button: 2, clientX: 300, clientY: 20 })
+    await app.settle()
+    await app.key({ key: 'Escape' })
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+  it('R4-claude-2 · R4-grok-2 검색 보기 빈 검색어 Esc 는 목적지가 아니다 — 응답이 화면을 띄운다', async () => {
+    const app = await start({ rightPanelOpen: true, rightPanelView: 'search' })
+    const input = app.q('[data-search-input]')
+    if (input === null) throw new Error('검색 입력칸 없음')
+    await act(async () => { input.focus() })
+    await app.key({ key: 'Escape' })
+    expect(app.repoShape().selected).toBe('p1')
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+  it('R4-claude-2 · R4-grok-2 영역 2 최대화(⌘⌥Enter)는 목적지가 아니다 — 응답이 화면을 띄운다', async () => {
+    const app = await start({ groupLayouts: [{ worktreePath: '/r', layoutFormat: LAYOUT_FORMAT, layout: twoGroups }] })
+    await app.key({ key: 'Enter', metaKey: true, altKey: true })
+    expect(app.q('[data-pane-grid]')?.getAttribute('data-maximized-group')).toBe('g1')
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+
+  it('R4-claude-3 PR1 활성 탭 ✕ 닫기는 목적지가 아니다(이웃 선택은 자동 승격) — 응답이 화면을 띄운다', async () => {
+    const app = await start()
+    await app.click('[data-main-area-content] [data-main-tab-close="t1"]')
+    expect(app.rec.of('closeTabs')).toEqual([expect.objectContaining({ tabIds: ['t1'] })])
+    const repos = reposWith(app, (workspace) => { workspace.tabs = workspace.tabs.filter((row) => row.tabId !== 't1') })
+    await app.push({ repos })
+    expect(app.repoShape().selected).toBe('p2')
+    await respond(app, { repos })
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
+  })
+  it('R4-claude-3 활성 영역 닫기(⌘⌥W)는 목적지가 아니다(탭은 이웃 영역으로, 선택 그대로) — 응답이 화면을 띄운다', async () => {
+    const app = await start({ groupLayouts: [{ worktreePath: '/r', layoutFormat: LAYOUT_FORMAT, layout: twoGroups }] })
+    await app.key({ key: 'w', metaKey: true, altKey: true })
+    expect(app.all('[data-tab-group]')).toHaveLength(1)
+    expect(app.repoShape().selected).toBe('p1')
+    await respond(app)
+    expect(app.view()).toMatchObject({ agent: true, chatPane: 'pc1' })
   })
 })

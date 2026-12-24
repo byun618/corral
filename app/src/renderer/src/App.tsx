@@ -888,13 +888,17 @@ export function App(): React.JSX.Element {
     onDrop: ({ tabId, fromGroupId, target }) => {
       switch (target.kind) {
         case 'tabbar':
+          // CORR-47 R4-claude-1 — 탭 끌어 옮기기·나누기·병합은 활성 영역·탭을 바꾼다(목적지 표 22). 무효·제자리 놓기는 안 올린다.
+          markRepoChoice()
           layout.moveTabWithinTabbar({ tabId, fromGroupId, toGroupId: target.groupId, index: target.index })
           return
         case 'split':
+          markRepoChoice()
           if (target.groupId === fromGroupId) layout.splitGroup({ groupId: fromGroupId, tabId, direction: target.direction, edge: target.edge })
           else layout.splitGroupWithForeignTab({ tabId, fromGroupId, targetGroupId: target.groupId, direction: target.direction, edge: target.edge })
           return
         case 'merge':
+          markRepoChoice()
           layout.mergeTabIntoGroup({ tabId, fromGroupId, toGroupId: target.groupId })
           return
         case 'self-noop':
@@ -1880,7 +1884,12 @@ export function App(): React.JSX.Element {
    * (`focusOpenedFile` — 커서·스크롤은 편집기가 지킨다), diff 탭이면 diff 보기, 탭 없는 영역이면 빈 영역 상자. 활성 worktree 안에서만 — 다른 worktree 는 `focusEditorTabIn`.
    */
   const focusGroupTab = (target: { groupId: string; tabId: string | null }): void => {
-    markRepoChoice()
+    // CORR-47 R4-claude-2 — 목표 영역·탭이 지금 활성과 다를 때만 선택 변경이다(`activateGroup` 과 같은 가드). 메뉴 닫힘·검색 Esc·최대화·균등화의 포커스 복원은 아니다.
+    if (target.groupId !== layoutRef.current.activeGroupId || target.tabId !== layoutRef.current.activeTabId) markRepoChoice()
+    placeGroupFocus(target)
+  }
+  /** `focusGroupTab` 의 몸 — 표지 없이 영역 활성 + 본문 포커스. 영역 닫기 뒤 이웃으로 옮기는 자리(자동 승격 — 목적지 표 23)가 직접 부른다. */
+  const placeGroupFocus = (target: { groupId: string; tabId: string | null }): void => {
     const worktreePath = activeWorktreeRowRef.current?.path ?? null
     const kind = target.tabId === null ? null : tabKindOf(target.tabId)
     if (target.tabId === null || kind === null) {
@@ -1895,7 +1904,10 @@ export function App(): React.JSX.Element {
         beginFocusMove()
         layout.setActiveTab({ groupId: target.groupId, tabId: target.tabId })
         const paneId = tab.panes.find((pane) => pane.paneId === lifecycle.selectedPane)?.paneId ?? pickPane(tab)?.paneId ?? null
-        if (paneId !== null) selectPane(paneId)
+        if (paneId === null) return
+        // CORR-47 R4-claude-2 — 이미 선택된 pane 이면 포커스만 되돌린다(선택 그대로 — 의도 순번을 안 올린다: 메뉴 닫힘·검색 Esc·최대화·영역 닫기 뒤 복원).
+        if (paneId === lifecycle.selectedPane && tab.workspaceId === lifecycle.activeWorkspaceId) setFocusToken((token) => token + 1)
+        else selectPane(paneId)
         return
       }
       case 'file':
@@ -1959,7 +1971,7 @@ export function App(): React.JSX.Element {
     layoutRef.current.closeGroup(groupId, { recent })
     if (current.activeGroupId !== groupId) return
     const heir = findGroup(next.root, next.activeGroupId)
-    if (heir !== null) focusGroupTab({ groupId: heir.groupId, tabId: heir.activeTabId })
+    if (heir !== null) placeGroupFocus({ groupId: heir.groupId, tabId: heir.activeTabId })
   }
   /** LIFE-825 C4·C7 — 영역 최대화 토글(⌘⌥Enter·팔레트·⊞ 메뉴·헤더 해제 단추). 그 영역이 활성 + 본문 포커스. 영역이 하나면 안내 한 줄(C4ⓖ). */
   const toggleMaximizeAndFocus = (groupId: string): void => {
@@ -2195,9 +2207,13 @@ export function App(): React.JSX.Element {
       // 서버 포커스는 계속 `focus: false` 다: 옮기는 것은 **렌더러의 선택**이고, herdr 세션 전역
       // 포커스는 안 끌고 간다 (F2-4 `pane.neighbor` 와 같은 논거). 새 pane 이 store 에 도착한
       // 뒤에 선택해야 자동 선택 이펙트가 그것을 덮지 않는다 — `selectPaneWhenReady` 가 그 자리다.
-      if (result.ok && result.paneId !== null) lifecycle.selectPaneWhenReady(result.paneId)
+      // CORR-47 R4-claude-1 — 분할 성공은 레포 선택을 새 pane 으로 바꾼다(목적지 표 22). 거절이면 안 올린다.
+      if (result.ok && result.paneId !== null) {
+        markRepoChoice()
+        lifecycle.selectPaneWhenReady(result.paneId)
+      }
     },
-    [lifecycle.selectPaneWhenReady, zoomGroupsNow, toggleZoom],
+    [lifecycle.selectPaneWhenReady, zoomGroupsNow, toggleZoom, markRepoChoice],
   )
   /** 경계 드래그 끝(F2-2). 끄는 동안은 아무것도 안 보내고 여기서 1회다. */
   const resizePaneAt = useCallback(
@@ -2409,6 +2425,7 @@ export function App(): React.JSX.Element {
       if (groupId === null || tabId === null) return
       if (activeTabCount < 2) { setGroupHint(ONE_TAB_IN_GROUP); return }
       setGroupHint(null)
+      markRepoChoice()
       layoutRef.current.splitGroup({ groupId, tabId, direction: variant === 1 ? 'column' : 'row' })
     },
     'terminal.focus': (variant) => {
@@ -2769,7 +2786,10 @@ export function App(): React.JSX.Element {
             activateTab({ groupId: group.groupId, tab })
             void splitPaneAt({ paneId: pickPane(tab)?.paneId ?? null, direction })
           }}
-          onMoveToGroup={({ tabId, direction }) => layout.splitGroup({ groupId: group.groupId, tabId, ...moveDirectionToSplit(direction) })}
+          onMoveToGroup={({ tabId, direction }) => {
+            markRepoChoice()
+            layout.splitGroup({ groupId: group.groupId, tabId, ...moveDirectionToSplit(direction) })
+          }}
           pinnedTabs={pinnedTabs}
           tabColorOf={(tabId) => {
             const tab = tabById(tabId)
@@ -2792,9 +2812,10 @@ export function App(): React.JSX.Element {
               const kind = other.activeTabId === null ? null : tabKindOf(other.activeTabId)
               return { groupId: other.groupId, label: kind?.kind === 'file' ? fileTabLabel(kind.rel) : kind?.kind === 'diff' ? (kind.target === null ? '(diff)' : diffTitle(kind.target)) : (tabById(other.activeTabId)?.label ?? '비어 있음') }
             })}
-          onMoveToOtherGroup={({ tabId, targetGroupId }) =>
+          onMoveToOtherGroup={({ tabId, targetGroupId }) => {
+            markRepoChoice()
             layout.mergeTabIntoGroup({ tabId, fromGroupId: group.groupId, toGroupId: targetGroupId })
-          }
+          }}
         />
         {isActiveGroup && groupNotice !== null ? (
           <InlineNotice

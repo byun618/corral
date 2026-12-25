@@ -164,3 +164,31 @@ describe('closeTabsGated — skipped (LIFE-628 F2)', () => {
     expect(result).toEqual({ outcome: 'closed', closed: ['B'] })
   })
 })
+
+// CORR-52 T1 — 쉬는 개인 에이전트 대화 닫기: 렌더러가 누른 순간의 발행으로 고른 pane(`quietPaneIds`)의 실행 중은 묻지 않는다. 확인 규칙(`confirmedPaneIds`)은 그대로.
+describe('closeTabsGated — 묻지 않을 pane (CORR-52 T1)', () => {
+  it('quietPaneIds 의 실행 중은 확인 전에도·닫기 직전 재판정에도 묻지 않고 닫는다', async () => {
+    const w = world({ panes: { A: ['pA'] } })
+    w.running.add('pA')
+    const result = await closeTabsGated({ tabIds: ['A'], confirmed: false, alwaysConfirm: false, confirmRunning: true, confirmedPaneIds: [], quietPaneIds: ['pA'], ...w.deps })
+    expect(result).toEqual({ outcome: 'closed', closed: ['A'] })
+  })
+  it('quietPaneIds 밖의 실행 중(같은 탭의 다른 pane)은 그대로 묻는다 — 묻는 목록엔 그 pane 만', async () => {
+    const w = world({ panes: { A: ['pA', 'pS'] } })
+    w.running.add('pA')
+    w.running.add('pS')
+    const result = await closeTabsGated({ tabIds: ['A'], confirmed: false, alwaysConfirm: false, confirmRunning: true, confirmedPaneIds: [], quietPaneIds: ['pA'], ...w.deps })
+    expect(result).toEqual({ outcome: 'needs-confirm', closed: [], running: [{ tabId: 'A', paneId: 'pS', foreground: ['sleep 600'] }] })
+  })
+  it('확인 전 confirmedPaneIds 는 여전히 우회가 아니다(리소스 F6 와 같은 규칙) · 핀(alwaysConfirm)은 quietPaneIds 와 무관하게 묻는다', async () => {
+    const w = world({ panes: { A: ['pA'] } })
+    w.running.add('pA')
+    expect(await closeTabsGated({ tabIds: ['A'], confirmed: false, alwaysConfirm: false, confirmRunning: true, confirmedPaneIds: ['pA'], ...w.deps })).toMatchObject({ outcome: 'needs-confirm', running: [{ paneId: 'pA' }] })
+    expect(await closeTabsGated({ tabIds: ['A'], confirmed: false, alwaysConfirm: true, confirmRunning: true, confirmedPaneIds: [], quietPaneIds: ['pA'], ...w.deps })).toEqual({ outcome: 'needs-confirm', closed: [], running: [] })
+  })
+  it('C1ⓒ 「다시 묻지 않기」(confirmRunning:false) — 작업 중(quietPaneIds 밖)이어도 묻지 않는다(기존)', async () => {
+    const w = world({ panes: { A: ['pA'] } })
+    w.running.add('pA')
+    expect(await closeTabsGated({ tabIds: ['A'], confirmed: false, alwaysConfirm: false, confirmRunning: false, confirmedPaneIds: [], quietPaneIds: [], ...w.deps })).toEqual({ outcome: 'closed', closed: ['A'] })
+  })
+})

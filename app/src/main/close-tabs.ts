@@ -14,6 +14,10 @@
 // ②의 재판정을 둘 다 건너뛴다 — 확인 뒤 재판정이 다시 needs-confirm 을 돌려주면 「다시 묻지 않음」 이 성립하지 않는다(00-analysis A6).
 // 핀 사유(`alwaysConfirm`)는 그대로 남는다(D2 — 두 설정은 독립). 이때 돌려주는 `running` 은 비어 창이 핀 문구만 보인다.
 // 값은 main 이 닫기마다 저장소에서 읽는다(index.ts) — 저장소가 없거나 못 읽으면 기본값(묻는다)이다.
+//
+// **묻지 않을 pane**(CORR-52 T1 — `quietPaneIds`): 쉬는 개인 에이전트 대화 pane(쉬는 claude 도 claude·MCP 서버가 포그라운드라 늘 실행 중이다).
+// 렌더러가 닫기를 누른 순간의 상태 발행으로 고른다. 그 pane 의 실행 중은 ①·② 어디서도 묻지 않는다 — 확인(`confirmed`·`confirmedPaneIds`)과 따로 둔 칸이라
+// 확인 규칙은 그대로다. 레포 탭·리소스 닫기는 이 칸을 넘기지 않는다(빈 목록).
 
 import type { CloseTabsResult, RunningPane } from '../shared/types.js'
 
@@ -35,6 +39,8 @@ export async function closeTabsGated(input: {
   confirmRunning: boolean
   /** 사용자가 확인 창에서 본 실행 중 pane — 확인 뒤에는 이 밖의 실행 중만 다시 묻는다. */
   confirmedPaneIds: readonly string[]
+  /** CORR-52 T1 — 실행 중이어도 묻지 않을 pane(머리 주석). 없으면 빈 목록. */
+  quietPaneIds?: readonly string[]
   /** 그 탭의 지금 pane 들. 탭이 없으면 null(건너뛴다). */
   panesOf: (tabId: string) => readonly string[] | null
   probe: (panes: readonly { tabId: string; paneId: string }[]) => Promise<RunningPane[]>
@@ -45,8 +51,9 @@ export async function closeTabsGated(input: {
   prepare?: (tabId: string) => Promise<ClosePrepareOutcome>
   close: (tabId: string) => Promise<CloseTabOutcome>
 }): Promise<CloseTabsResult> {
+  const quiet = new Set(input.quietPaneIds ?? [])
   const panesOfTabs = (tabIds: readonly string[]): { tabId: string; paneId: string }[] =>
-    tabIds.flatMap((tabId) => (input.panesOf(tabId) ?? []).map((paneId) => ({ tabId, paneId })))
+    tabIds.flatMap((tabId) => (input.panesOf(tabId) ?? []).filter((paneId) => !quiet.has(paneId)).map((paneId) => ({ tabId, paneId })))
   const targets = input.tabIds.filter((tabId) => input.panesOf(tabId) !== null)
   if (!input.confirmed) {
     const running = input.confirmRunning ? await input.probe(panesOfTabs(targets)) : []

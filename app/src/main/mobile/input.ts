@@ -60,7 +60,7 @@ import {
   type AnswerCheck,
   type QuestionAnswer,
 } from './keys.js'
-import { buildMobileList, chatChannel, type ChatChannel, type ListInput, type MobileAgentKind, type MobileChannel } from './list.js'
+import { buildMobileList, chatChannel, type ChatChannel, type ListInput, type MobileAgentKind, type MobileWaitKind } from './list.js'
 
 export type InputOp = 'send' | 'answer' | 'stop'
 /**
@@ -191,7 +191,15 @@ export type InputHubDeps = {
    * 기록 대조는 「그 리드 + 붙여 넣은 블록 하나」 를 읽는다(`countSubmissions` 의 `lead`).
    */
   lead?: string
+  /**
+   * 채널 id → 살아 있는 AI 채널(CORR-51). 없으면 폰 목록(`buildMobileList` + `chatChannel`) — 폰 허브는 주지 않는다(동작 그대로).
+   * 데스크톱 개인 에이전트 대화 인스턴스만 준다(에이전트 탭의 pane — 폰 목록에는 없다, B9). `waiting` = 대기 종류(중단 허용 판정).
+   */
+  channelOf?: (input: { list: ListInput; channelId: string }) => ChannelLookup
 }
+
+/** 채널 찾기 결과 — `waiting` 은 목록 행의 대기 종류(`MobileChannel.waiting`). */
+export type ChannelLookup = { ok: true; channel: ChatChannel; kind: MobileAgentKind; waiting: MobileWaitKind | null } | { ok: false; reason: 'not_listed' | 'no_session' | 'not_ready' | 'closed' }
 
 /**
  * 접수 때 묶은 대상(R1-A5). `observed` = 같은 세션의 herdr 관측 키(LIFE-598 — 효과 직전 `PaneObservation.session` 과 대조).
@@ -215,6 +223,9 @@ type SelfWrite = { key: string; before: number; token: symbol; link: Link | null
 type WriteOutcome = { kind: 'sent'; after: number } | { kind: 'refused' } | { kind: 'unknown' }
 /** 관측 revision 대조 — `ok` = 울타리 끝값 · `behind` = 사슬 중간(그 뒤 자기 쓰기가 있었다)이나 자기 쓰기 진행 중의 값(다시 본다) · `moved` = 접수 뒤 남의 입력. */
 type FenceRead = 'ok' | 'behind' | 'moved'
+
+/** `skipQuestion` 결과 — 기기 항목이 없어 push 대신 돌려준다. */
+export type SkipQuestionResult = { ok: true } | { ok: false; reason: 'busy' | 'not_listed' | 'no_session' | 'not_ready' | 'closed' | 'not_waiting' | 'no_question' | 'state_changed' | 'unknown' }
 
 type Entry = {
   device: string
@@ -719,6 +730,45 @@ export class InputHub {
     const gone = this.gone(entry)
     if (gone !== null) return this.settle(entry, 'failed', gone)
     void this.exclusive(entry, () => this.runStop(entry))
+  }
+
+  /**
+   * Claude 질문 상자 건너뛰기(CORR-51 데스크톱 — 폰 경로는 부르지 않는다). 기기 항목·결과 push 를 만들지 않고 결과만 돌려준다.
+   * 그 채널의 허브 연산(`busy` — 답·중단·다른 건너뛰기)과 겹치면 `busy`, Esc 는 허브 자기 쓰기로 친다(쓰기 전에 사슬 고리 — 대기 지시가
+   * 이 키를 맥 입력으로 보지 않는다). 허용: Claude 채널 · 지금 `blocked` · 같은 guard 턴(seq)의 화면에 질문 상자. 사유·digest 는 보지 않는다.
+   */
+  async skipQuestion(input: { channel: string }): Promise<SkipQuestionResult> {
+    if (this.busy.has(input.channel)) return { ok: false, reason: 'busy' }
+    this.busy.add(input.channel)
+    try {
+      const located = this.locate(input.channel)
+      if (!located.ok) return { ok: false, reason: located.reason }
+      if (located.kind !== 'claude') return { ok: false, reason: 'not_listed' }
+      const backend = this.deps.backend()
+      if (backend === null) return { ok: false, reason: 'not_ready' }
+      const pane = await backend.locate(input.channel)
+      if (pane === null) return { ok: false, reason: 'closed' }
+      const observed = await backend.observe(pane)
+      if (observed.status !== 'blocked') return { ok: false, reason: 'not_waiting' }
+      const screen = await backend.screen(pane)
+      if (screen.seq !== null && screen.seq !== observed.seq) return { ok: false, reason: 'state_changed' }
+      if (activeQuestion({ kind: 'claude', screen: screen.text }).kind === 'none') return { ok: false, reason: 'no_question' }
+      const base = observed.input?.revision ?? null
+      const write = base === null ? null : this.beginWrite({ pane, before: base })
+      let sent: KeyResult = { kind: 'unknown' }
+      try {
+        sent = await backend.send(pane, { text: stopKey('claude'), seq: observed.seq, inputRevision: null, anyInputRevision: null })
+        if (write !== null && sent.kind === 'sent') {
+          if (sent.revision === null) await this.endUnreported({ write, backend, pane })
+          else this.endWrite(write, { kind: 'sent', after: sent.revision })
+        }
+      } finally {
+        if (write !== null) this.endWrite(write, sent.kind === 'refused' ? { kind: 'refused' } : { kind: 'unknown' })
+      }
+      return sent.kind === 'sent' ? { ok: true } : { ok: false, reason: sent.kind === 'refused' ? 'state_changed' : 'unknown' }
+    } finally {
+      this.busy.delete(input.channel)
+    }
   }
 
   // --- 큐 ---
@@ -1382,7 +1432,7 @@ export class InputHub {
   private async runStop(entry: Entry): Promise<void> {
     const located = this.locate(entry.channel)
     if (!located.ok) return this.settle(entry, 'failed', located.reason === 'not_listed' ? 'closed' : located.reason)
-    const { channel, kind, listed } = located
+    const { channel, kind } = located
     const backend = this.deps.backend()
     if (backend === null) return this.settle(entry, 'failed', 'not_ready')
     const pane = await backend.locate(entry.channel)
@@ -1391,7 +1441,7 @@ export class InputHub {
     const observed = await backend.observe(pane)
     if (this.halted(entry)) return
     if (observed.status !== 'working' && observed.status !== 'blocked') return this.settle(entry, 'failed', 'not_running')
-    const waiting = observed.status === 'blocked' ? (listed.waiting ?? 'other') : null
+    const waiting = observed.status === 'blocked' ? (located.waiting ?? 'other') : null
     if (!stopAllowed({ kind, waiting })) return this.settle(entry, 'failed', 'stop_hidden')
     // Grok 의 Ctrl+C 는 입력 줄에 글이 있으면 그 글을 지운다 — 빈 입력 줄을 본 **같은 guard 턴**의 입력 revision·seq 로 울타리 친다(R3-A6).
     // 화면을 잡을 때 입력이 `quietMs` 이상 조용했어야 그 화면이 마지막 입력까지 보인다. 그 사이 맥 타자가 있으면 guard 가 거절한다(Ctrl+C 0회).
@@ -1460,11 +1510,10 @@ export class InputHub {
   // --- 공통 ---
 
   /** 채널 → 살아 있는 AI 채널·세션(P1·P8). 셸 pane·닫힌 세션·목록 밖은 거절, 세션 참조가 없으면 `no_session`(입력 잠금). */
-  private locate(channelId: string):
-    | { ok: true; channel: ChatChannel; kind: MobileAgentKind; listed: MobileChannel }
-    | { ok: false; reason: 'not_listed' | 'no_session' | 'not_ready' | 'closed' } {
+  private locate(channelId: string): ChannelLookup {
     const list = this.deps.read()
     if (list === null) return { ok: false, reason: 'not_ready' }
+    if (this.deps.channelOf !== undefined) return this.deps.channelOf({ list, channelId })
     const built = buildMobileList(list)
     if (!built.available) return { ok: false, reason: 'not_ready' }
     const listed = built.repos.flatMap((repo) => repo.tasks.flatMap((task) => task.channels)).find((channel) => channel.id === channelId)
@@ -1472,7 +1521,7 @@ export class InputHub {
     if (listed.status !== 'live') return { ok: false, reason: 'closed' }
     const found = chatChannel({ list, channelId })
     if (!found.ok) return found
-    return { ok: true, channel: found.channel, kind: listed.kind, listed }
+    return { ok: true, channel: found.channel, kind: listed.kind, waiting: listed.waiting }
   }
 
   /** 같은 (기기, id) 가 이미 있으면 지금 상태만 다시 보낸다 — 다시 넣지 않는다(P2). 기억에서 밀린 id 도 넣지 않는다(R1-A6). */

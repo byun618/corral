@@ -1,0 +1,143 @@
+/* 개인 에이전트 섹션·가운데 대화 (CORR-47). 값은 design-tokens.css 토큰만 쓰고, 행 모양은 레포 섹션의 세션 행(.session-row)을 그대로 빌린다. */
+
+.personal-agent-section { flex: 0 0 auto; display: flex; flex-direction: column; padding: 0 0 6px; border-bottom: 1px solid var(--line); max-height: 40%; overflow-y: auto; }
+.personal-agent-header { margin-top: 4px; }
+.personal-agent-row {
+  display: flex; align-items: baseline; gap: 6px; min-width: 0; padding: 2px 12px 4px 18px;
+  font-size: var(--fs-agent-row); color: var(--fg);
+}
+.personal-agent-name { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.personal-agent-tool { flex: 0 0 auto; font-size: var(--fs-agent-meta); color: color-mix(in srgb, var(--fg-muted) 70%, transparent); }
+.personal-agent-notice { margin: 0 12px 4px 18px; font-size: var(--fs-agent-meta); line-height: 1.4; color: var(--st-error-hi); }
+.personal-agent-chats { display: flex; flex-direction: column; gap: 1px; padding: 0 8px 0 14px; }
+.personal-agent-chat { width: 100%; border: 0 solid; background: none; text-align: left; }
+/* CORR-50 C1 — 대화 행 닫기(✕)는 행 오른쪽 끝에 겹쳐 서고, 행에 올리거나 행·단추에 포커스가 있을 때만 보인다(레포 세션 행의 닫기와 같은 결). */
+.personal-agent-chat-item { position: relative; display: flex; min-width: 0; }
+.personal-agent-chat-item .personal-agent-chat { padding-right: 22px; }
+.personal-agent-chat-close { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); opacity: 0; }
+.personal-agent-chat-item:hover .personal-agent-chat-close,
+.personal-agent-chat-item:focus-within .personal-agent-chat-close { opacity: 1; }
+.personal-agent-chat-close:focus-visible { opacity: 1; outline: 1px solid var(--line-strong); outline-offset: -1px; }
+.personal-agent-chat:focus-visible { outline: 1px solid var(--line-strong); outline-offset: -1px; }
+.personal-agent-dot-gap { flex: 0 0 auto; width: 14px; height: 14px; }
+.personal-agent-empty { margin: 0; padding: 4px 4px 6px; font-size: var(--fs-agent-meta); line-height: 1.5; color: var(--fg-muted); }
+.personal-agent-retained-label { flex: 0 0 auto; font-size: var(--fs-agent-meta); color: color-mix(in srgb, var(--fg-muted) 70%, transparent); }
+.personal-agent-dismiss {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
+  padding: 0; border: 0 solid; border-radius: 4px; background: none; color: var(--fg-muted); cursor: pointer; font-size: 10px;
+}
+.personal-agent-dismiss:hover { color: var(--fg); background: var(--bg-menu-hover); }
+.personal-agent-new {
+  display: flex; align-items: center; gap: 6px; margin: 4px 8px 0 14px; height: var(--h-agent-row); padding: 0 4px;
+  border: 0 solid; border-radius: 4px; background: none; color: var(--fg-muted); cursor: pointer;
+  font-family: var(--font-ui); font-size: var(--fs-agent-row); text-align: left;
+}
+.personal-agent-new:hover:not(:disabled) { color: var(--fg); background: color-mix(in srgb, var(--bg-accent) 18%, transparent); }
+.personal-agent-new:disabled { cursor: progress; opacity: 0.7; }
+.personal-agent-new-icon { width: 12px; height: 12px; flex: 0 0 auto; }
+
+/* 가운데 대화 — 「작업」 페이지처럼 메인 영역 위에 선다(레포 화면은 그 아래 visibility:hidden + inert). */
+.agent-chat-page {
+  position: absolute; inset: 0; z-index: 20;
+  display: flex; flex-direction: column; min-height: 0;
+  background: var(--bg-surface); color: var(--fg); font-size: var(--fs-ui);
+}
+.agent-chat-drag-strip { height: 4px; flex: 0 0 auto; -webkit-app-region: drag; }
+.agent-chat-head {
+  min-height: 32px; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+  border-bottom: 1px solid var(--line); -webkit-app-region: drag;
+}
+.agent-chat-head > * { -webkit-app-region: no-drag; }
+.agent-chat-kicker { flex: 0 0 auto; font-size: var(--fs-agent-meta); color: var(--fg-muted); }
+.agent-chat-title { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.agent-chat-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; color: var(--fg-muted); text-align: center; }
+
+/* CORR-51 — [대화 | 터미널] 전환과 대화 화면(시안 design-chat: 가운데 700px 칼럼 · 말풍선 · 접힌 도구 줄 · 카드 · 아래 입력창). */
+.agent-chat-modes { flex: 0 0 auto; display: flex; gap: 2px; padding: 2px; border-radius: 6px; background: var(--bg-chip); }
+.agent-chat-mode {
+  padding: 3px 12px; border: 0; border-radius: 5px; background: none; color: var(--fg-muted);
+  font-family: var(--font-ui); font-size: var(--fs-agent-meta); cursor: pointer;
+}
+.agent-chat-mode.is-active { background: var(--bg-accent); color: var(--fg); }
+.agent-talk { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; outline: none; }
+.agent-talk-log { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 28px 24px 12px; }
+.agent-talk-column { width: 100%; max-width: 700px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.agent-talk-empty { padding: 48px 0; text-align: center; color: var(--fg-muted); }
+.agent-talk-user {
+  align-self: flex-end; max-width: 80%; padding: 9px 12px; border-radius: 10px;
+  background: var(--bg-chip); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5;
+}
+.agent-talk-reply { line-height: 1.7; overflow-wrap: anywhere; }
+.agent-talk-reply .md-path code { cursor: pointer; text-decoration: underline dotted; }
+.agent-talk-tools { display: flex; flex-direction: column; gap: 4px; }
+.agent-talk-tool-line {
+  align-self: flex-start; display: flex; gap: 6px; align-items: baseline; padding: 2px 4px; border: 0; border-radius: 4px;
+  background: none; color: var(--fg-muted); font-family: var(--font-ui); font-size: 12px; cursor: pointer; text-align: left;
+}
+.agent-talk-tool-line:hover { color: var(--fg); background: color-mix(in srgb, var(--bg-accent) 18%, transparent); }
+.agent-talk-tool-caret { width: 10px; flex: 0 0 auto; }
+.agent-talk-tool-list { margin: 0; padding: 0 0 0 20px; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--fg-muted); }
+.agent-talk-tool-list li { display: flex; gap: 8px; min-width: 0; }
+.agent-talk-tool-name { color: var(--fg); flex: 0 0 auto; }
+.agent-talk-tool-target { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 11px; }
+.agent-talk-turn-end { font-size: 11px; color: var(--fg-dim); }
+.agent-talk-muted { color: var(--fg-dim); font-size: 11px; }
+.agent-talk-working { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--fg-muted); }
+.agent-talk-working-dot { width: 7px; height: 7px; border-radius: 4px; background: var(--st-ok); flex: 0 0 auto; }
+.agent-talk-running { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.agent-talk-stop, .agent-talk-secondary, .agent-talk-primary {
+  padding: 5px 12px; border-radius: 6px; font-family: var(--font-ui); font-size: 12px; cursor: pointer;
+}
+.agent-talk-stop, .agent-talk-secondary { border: 1px solid var(--line-strong); background: none; color: var(--fg-muted); }
+.agent-talk-primary { border: 0; background: var(--accent); color: var(--fg-on-accent); }
+.agent-talk-primary:hover:not(:disabled) { background: var(--accent-hi); }
+.agent-talk-stop:disabled, .agent-talk-secondary:disabled, .agent-talk-primary:disabled { opacity: 0.5; cursor: default; }
+.agent-talk-card {
+  display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 8px;
+  background: var(--bg-raised); outline: none;
+}
+.agent-talk-card:focus-visible { border-color: var(--accent); }
+.agent-talk-card-kicker { font-size: 11px; color: var(--st-ok); }
+.agent-talk-card-title { font-size: 14px; font-weight: 700; }
+.agent-talk-card-text { font-size: 13px; line-height: 1.5; }
+.agent-talk-path { font-family: var(--font-mono); font-size: 12px; color: var(--fg-muted); }
+.agent-talk-q { display: flex; flex-direction: column; gap: 6px; }
+.agent-talk-q-header { font-size: 11px; color: var(--fg-muted); }
+.agent-talk-options { display: flex; flex-direction: column; gap: 4px; }
+.agent-talk-option {
+  display: flex; gap: 8px; align-items: baseline; padding: 6px 10px; border: 1px solid transparent; border-radius: 6px;
+  background: var(--bg-chip); color: var(--fg); font-family: var(--font-ui); font-size: 12px; text-align: left; cursor: pointer;
+}
+.agent-talk-option.is-cursor { border-color: var(--line-strong); }
+.agent-talk-option.is-on { background: var(--bg-accent); }
+.agent-talk-option-mark { flex: 0 0 auto; color: var(--fg-muted); }
+.agent-talk-option-label { font-weight: 700; flex: 0 0 auto; }
+.agent-talk-option-desc { color: var(--fg-muted); font-size: 11px; }
+.agent-talk-other-input { flex: 1; min-width: 0; border: 0; background: none; color: var(--fg); font-family: var(--font-ui); font-size: 12px; outline: none; }
+.agent-talk-card-actions { display: flex; gap: 8px; justify-content: flex-end; align-items: center; }
+.agent-talk-qdone { font-size: 12px; }
+.agent-talk-input { flex: 0 0 auto; padding: 8px 24px 16px; border-top: 1px solid var(--line); }
+.agent-talk-input .agent-talk-column { gap: 6px; }
+.agent-talk-pending { display: flex; gap: 8px; align-items: baseline; font-size: 12px; }
+.agent-talk-pending-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); }
+.agent-talk-notice {
+  display: flex; gap: 8px; align-items: baseline; padding: 6px 10px; border: 1px solid var(--line-notice); border-radius: 6px;
+  background: var(--bg-notice); color: var(--fg-notice); font-size: 12px;
+}
+.agent-talk-notice > span { flex: 1; }
+.agent-talk-link { border: 0; background: none; color: var(--fg-muted); font-family: var(--font-ui); font-size: 12px; cursor: pointer; padding: 0 2px; }
+.agent-talk-link:hover { color: var(--fg); }
+/* CORR-52 C5(H5) — 내용 줄 수에 맞춰 늘고(field-sizing — Chromium 123+) 상한에서 멈추고 안에서 스크롤. 최소 = base 의 rows=2 높이
+   (2줄 × line-height 1.5em + 위아래 padding 18px + border 2px = 3em + 20px) — field-sizing 에서 rows 는 최소 높이가 아니라 min-height 로 지킨다.
+   상한 = 6줄(9em + 20px). 실측 값은 worklog(C5 headless 측정). */
+.agent-talk-textarea {
+  width: 100%; box-sizing: border-box; resize: none; field-sizing: content; min-height: calc(3em + 20px); max-height: calc(9em + 20px); overflow-y: auto; padding: 9px 12px;
+  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--bg-input); color: var(--fg);
+  font-family: var(--font-ui); font-size: 13px; line-height: 1.5; outline: none;
+}
+.agent-talk-textarea:focus { border-color: var(--accent); }
+.agent-talk-textarea:disabled { opacity: 0.6; }
+.agent-talk-hint { font-size: 10px; color: var(--fg-dim); padding-left: 4px; }
+.agent-chat-body { flex: 1 1 auto; min-height: 0; position: relative; display: flex; flex-direction: column; }
+.agent-chat-body[data-agent-chat-body="chat"] > .term-group { visibility: hidden; }
+.agent-chat-body > .agent-talk { position: absolute; inset: 0; background: var(--bg-surface); }

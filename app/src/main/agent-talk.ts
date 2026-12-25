@@ -238,7 +238,9 @@ export class AgentTalk {
    */
   trace(input: unknown): void {
     const trace = readTalkSendTrace(input)
-    if (trace === null) return
+    // r1 R1-05 — 지금 에이전트 대화 pane 의 id 일 때만 — 임의 문자열이 로그로 들어가는 통로를 두지 않는다.
+    const state = this.deps.state()
+    if (trace === null || state === null || agentPaneOf({ state, paneId: trace.paneId }) === null) return
     if (trace.step === 'key') this.deps.log('agent_talk.send_key', { paneId: trace.paneId, branch: trace.branch, length: trace.length })
     else this.deps.log('agent_talk.send_result', { paneId: trace.paneId, outcome: trace.outcome, reason: trace.reason })
   }

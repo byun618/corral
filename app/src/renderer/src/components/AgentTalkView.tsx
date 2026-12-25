@@ -3,9 +3,9 @@
 // 표시는 전부 **그 대화(탭 id + pane id)** 에 묶인다(C8) — 기록은 `useAgentTalk` 가 지금 pane 의 구독 것만, 초안·대기 글·안내는 `talkStore` 의 그 탭 칸만.
 // 상태 표 행(S1~S10)의 세우고·지우는 규칙은 `../agent-talk.ts` 머리 주석. 이 파일은 그 판정을 그리고, 입력(보내기·답·멈추기·신뢰 키)을 main 에 청한다.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { answerableQuestion, isSlashCommand, type SendKeyBranch, type TalkItem, type TrustChoice, type TrustScreen } from '../../../shared/agent-talk.js'
+import { answerableQuestion, isSlashCommand, TALK_TEXT_MAX, type SendKeyBranch, type TalkItem, type TalkSendTrace, type TrustChoice, type TrustScreen } from '../../../shared/agent-talk.js'
 import type { PaneRow } from '../../../shared/types.js'
-import { blockedGraceEnd, composerKey, coveredInterrupts, currentTurn, endedTurnPrompt, formatElapsed, newRequestId, openQuestion, runningTool, talkStore, toolSummary, TOOL_STATUS_LABEL, turnMarks, turnStartAt, type TalkStore, type TurnMark } from '../agent-talk.js'
+import { blockedGraceEnd, composerKey, inBlockedGrace, coveredInterrupts, currentTurn, endedTurnPrompt, formatElapsed, newRequestId, openQuestion, runningTool, talkStore, toolSummary, TOOL_STATUS_LABEL, turnMarks, turnStartAt, type TalkStore, type TurnMark } from '../agent-talk.js'
 import { useAgentTalk } from '../hooks/useAgentTalk.js'
 import { useGraceClock } from '../hooks/useGraceClock.js'
 import { MarkdownView } from './MarkdownView.js'
@@ -66,6 +66,15 @@ function skipNotice(reason: string): string {
 
 const noop = (): void => {}
 
+/** CORR-52 C8(r1 R1-06) — 진단 기록 한 줄. 진단은 본 동작을 막지 않는다 — 통로가 던져도 삼킨다. */
+function traceSend(input: TalkSendTrace): void {
+  try {
+    window.corral.agentTalkTrace(input)
+  } catch {
+    // 기록 실패는 화면·보내기에 닿지 않는다.
+  }
+}
+
 export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusToken, onTerminal, store = talkStore, now = Date.now, trustPollMs = TRUST_POLL_MS }: Props): React.JSX.Element {
   const paneId = pane.paneId
   const feed = useAgentTalk({ paneId, session: sessionKeyOf(pane) })
@@ -125,7 +134,7 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
   // 그동안 입력은 잠그되(S2 — 신뢰 창일 수 있다) 「확인 중」 안내·「터미널에서 답하세요」 카드는 그리지 않는다. 신뢰 창 판독(`trust`)·질문 기록은 유예를 기다리지 않는다.
   const graceEnd = blockedGraceEnd(pane)
   useGraceClock({ ends: [graceEnd], now })
-  const inGrace = graceEnd !== null && now() < graceEnd
+  const inGrace = inBlockedGrace({ end: graceEnd, now: now() })
   const holding = trustActive && !trustShown && inGrace
   // S2(r1 G7) — 막혔는데 아직 화면을 못 읽었으면(신뢰 창일 수 있다) 잠근다 — 짧은 창. 유예 동안은 잠금만(안내 없음).
   const trustPending = trustActive && trustScreen === null && question === null && !inGrace
@@ -249,6 +258,7 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
   }, [paneId, store, tabId])
 
   // CORR-52 C8 — 돌려주는 값 = 이 Enter 가 끝난 갈래(진단 기록). 제출이면 IPC 결과도 한 줄 남긴다(글 내용 0).
+  // r1 R1-06 — 기록은 상태 반영 뒤에, 던져도 본 동작에 닿지 않게(`traceSend`).
   const submit = useCallback((): SendKeyBranch => {
     const text = store.draftOf(tabId)
     if (text.trim().length === 0) return 'empty'
@@ -264,15 +274,15 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
       .agentTalkSend({ requestId, paneId, text })
       .then((result) => {
         sendingRef.current = false
-        window.corral.agentTalkTrace(result.ok ? { step: 'result', paneId, outcome: 'accepted', reason: null } : { step: 'result', paneId, outcome: 'refused', reason: result.reason })
         if (result.ok) store.accepted({ tabId, requestId, op: 'send', text, question: null })
         else store.setNotice({ tabId, text: result.reason === 'slash' ? TALK_TEXT.slash : `보내지 못했습니다 (${result.reason})` })
+        traceSend(result.ok ? { step: 'result', paneId, outcome: 'accepted', reason: null } : { step: 'result', paneId, outcome: 'refused', reason: result.reason })
       })
       .catch(() => {
         // R1-4 — 통로가 거부돼도 다음 보내기를 막지 않는다(초안은 그대로).
         sendingRef.current = false
-        window.corral.agentTalkTrace({ step: 'result', paneId, outcome: 'ipc_error', reason: null })
         store.setNotice({ tabId, text: '보내지 못했습니다 (ipc)' })
+        traceSend({ step: 'result', paneId, outcome: 'ipc_error', reason: null })
       })
     return 'submitted'
   }, [paneId, store, tabId])
@@ -398,13 +408,15 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
             onKeyDown={(event) => {
               const action = composerKey({ key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode })
               // CORR-52 C8 — Enter 보내기 시도만 기록한다(보통 글자·⇧Enter 는 0). 조합 중 Enter 는 보내지 않고 `composing` 으로 남긴다.
-              const length = store.draftOf(tabId).length
-              if (action === 'none' && event.key === 'Enter' && !event.shiftKey) window.corral.agentTalkTrace({ step: 'key', paneId, branch: 'composing', length })
+              // r1 R1-07 — 키 반복(누르고 있음)은 기록하지 않는다 · 길이는 보내기 상한에서 자른다.
+              const length = Math.min(store.draftOf(tabId).length, TALK_TEXT_MAX)
+              const record = !event.repeat
+              if (record && action === 'none' && event.key === 'Enter' && !event.shiftKey) traceSend({ step: 'key', paneId, branch: 'composing', length })
               if (action !== 'send') return
               event.preventDefault()
               // S2 — 잠금 중에는 보내지 않는다(disabled 직전에 들어온 키 포함).
               const branch = locked ? 'locked' : submit()
-              window.corral.agentTalkTrace({ step: 'key', paneId, branch, length })
+              if (record) traceSend({ step: 'key', paneId, branch, length })
             }}
           />
           <div className="agent-talk-hint" data-agent-talk-hint="">

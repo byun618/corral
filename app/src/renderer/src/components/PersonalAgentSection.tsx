@@ -5,6 +5,7 @@
 import type { AgentHomeRow, RetainedAgentRow } from '../../../shared/types.js'
 import { AGENT_DOT_LABEL } from '../../../shared/agent-dot.js'
 import { agentToolNotice, chatRows, type ChatRow } from '../personal-agent.js'
+import { inBlockedGrace } from '../agent-talk.js'
 import { useGraceClock } from '../hooks/useGraceClock.js'
 import { AgentStateDot, PlusIcon } from './AgentStateDot.js'
 import './personal-agent.css'
@@ -64,7 +65,7 @@ export function PersonalAgentSection({
   if (agent === null) return null
   const at = now()
   // CORR-52 T3 — 막힘 유예 동안은 막히기 전 점(`grace.dot`), 지나면 공유 판정 그대로.
-  const shown = rows.map((row): ChatRow => (row.grace !== null && at < row.grace.until ? { ...row, dot: row.grace.dot } : row))
+  const shown = rows.map((row): ChatRow => (row.grace !== null && inBlockedGrace({ end: row.grace.until, now: at }) ? { ...row, dot: row.grace.dot } : row))
   const notice = agentToolNotice(agent)
   return (
     <div className="personal-agent-section" data-personal-agent-section="">

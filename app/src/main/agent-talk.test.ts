@@ -592,6 +592,10 @@ describe('CORR-52 C8 보내기 진단 기록', () => {
     t.talk.trace({ step: 'text', paneId: 'pa1', text: MARK })
     t.talk.trace(null)
     expect(t.logLines.filter((line) => line.tag.startsWith('agent_talk.send_'))).toEqual([])
+    t.talk.trace({ step: 'key', paneId: 'pa1', branch: 'empty', length: 65537 })
+    // r1 R1-05 — 지금 에이전트 대화 pane 이 아닌 id(표지 문자열·레포 pane·없는 pane)는 버린다.
+    for (const paneId of [MARK, 'r1', 'gone']) t.talk.trace({ step: 'key', paneId, branch: 'empty', length: 0 })
+    expect(t.logLines.filter((line) => line.tag.startsWith('agent_talk.send_'))).toEqual([])
     t.talk.trace({ step: 'key', paneId: 'pa1', branch: 'submitted', length: MARK.length, text: MARK })
     const lines = t.logLines.filter((line) => line.tag.startsWith('agent_talk.send_'))
     expect(lines).toHaveLength(1)

@@ -7,7 +7,7 @@ import { EMPTY_SESSION_DIGEST, type AgentHomeRow, type AgentStatus, type AppStat
 import { paneFactsOf } from './notify-events.js'
 import { ledgerInputOf, observationsOf } from './unread.js'
 import { agentRetainedRows, agentToolNotice, chatDot, chatRows, insideHome, openRejectionNotice, quietChatPanes, visiblePane } from './personal-agent.js'
-import { BLOCKED_GRACE_MS } from './agent-talk.js'
+import { BLOCKED_GRACE_MS, inBlockedGrace } from './agent-talk.js'
 
 const HOME = '/Users/Shared/c47t/agents/default'
 
@@ -177,6 +177,12 @@ describe('CORR-52 T1 quietChatPanes — 누른 순간의 발행으로 고른다'
     const shell = { ...pane({ paneId: 's', tabId: 't', status: 'unknown' }), agent: null }
     expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [pane({ paneId: 'p', tabId: 't', status: 'idle' }), shell] }))).toEqual(['p'])
   })
+  it('r1 R1-08 대화가 띄운 첫 pane 은 agent 가 아직 null 이어도 상태만으로(기동 직후 unknown → 묻지 않음) — 쪼갠 pane 은 그대로 묻는 쪽', () => {
+    const booting = { ...pane({ paneId: 'p', tabId: 't', status: 'unknown' }), agent: null }
+    const split = { ...pane({ paneId: 's', tabId: 't', status: 'unknown' }), agent: null }
+    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [booting, split] }))).toEqual(['p'])
+    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [{ ...booting, agentStatus: 'working' }] }))).toEqual([])
+  })
 })
 
 describe('CORR-52 T3 chatRows grace — 공유 판정은 그대로, 막힘일 때만 유예 재료', () => {
@@ -188,7 +194,17 @@ describe('CORR-52 T3 chatRows grace — 공유 판정은 그대로, 막힘일 �
   it('막힘(사유 없음) — dot 은 공유 판정 그대로 「막힘」, grace = 그 발행 시각 + 유예 · 막히기 전 점', () => {
     expect(rowOf(blocked({ observedAt: 5000, before: 'working' }))).toMatchObject({ dot: 'blocked', grace: { until: 5000 + BLOCKED_GRACE_MS, dot: 'working' } })
     expect(rowOf(blocked({ observedAt: 5000, before: 'idle' }))?.grace?.dot).toBe('idle')
-    expect(rowOf(blocked({ observedAt: 5000, before: null }))?.grace?.dot).toBe('unverifiable')
+  })
+  it('r1 R1-03 이력이 빈 pane(처음 본 pane·앱 재기동 뒤)은 숨길 그 전 점이 없다 — 유예 재료 없음(지금 점 「막힘」)', () => {
+    expect(rowOf(blocked({ observedAt: 5000, before: null }))).toMatchObject({ dot: 'blocked', grace: null })
+  })
+  it('r1 R1-04 유예 상한 — 남은 시간이 유예 값보다 길면(발행 시각이 미래·시계가 뒤로) 유예가 아니다', () => {
+    const end = 10_000 + BLOCKED_GRACE_MS
+    expect(inBlockedGrace({ end, now: 10_000 })).toBe(true)
+    expect(inBlockedGrace({ end, now: end - 1 })).toBe(true)
+    expect(inBlockedGrace({ end, now: end })).toBe(false)
+    expect(inBlockedGrace({ end, now: 10_000 - 1 })).toBe(false)
+    expect(inBlockedGrace({ end: null, now: 10_000 })).toBe(false)
   })
   it('사유(질문·권한)가 오면 「입력 대기」 — 유예 재료 없음 · 막힘이 아니면 없음', () => {
     expect(rowOf(blocked({ observedAt: 5000, before: 'working', reason: 'question' }))).toMatchObject({ dot: 'waiting', grace: null })

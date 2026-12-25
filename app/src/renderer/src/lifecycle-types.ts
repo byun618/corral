@@ -11,8 +11,11 @@ import type { AgentKind, RunningPane, WorktreeRow } from '../../shared/types.js'
  * 닫기 대상 — 탭 여럿(단건도 한 개짜리 목록) 또는 worktree(workspace). 확인 모달과 IPC 갈래를 이걸로 가른다.
  * `alwaysConfirm` = 핀 탭을 닫는다 — 실행 중이 아니어도 확인을 거친다(LIFE-495 K3ⓒ). 설정 「고정된 탭을 닫기 전에 확인」 이 꺼져 있으면 false(LIFE-516).
  */
-/** `quietPaneIds` — CORR-52 T1: 실행 중이어도 묻지 않을 pane(쉬는 개인 에이전트 대화). 레포 탭 닫기는 늘 빈 목록. */
-export type CloseTarget = { kind: 'tabs'; tabIds: string[]; alwaysConfirm: boolean; quietPaneIds: string[] } | { kind: 'workspace'; workspaceId: string }
+/**
+ * `quietOf` — CORR-52 T1: 실행 중이어도 묻지 않을 pane(쉬는 개인 에이전트 대화)을 **요청을 내는 그 순간의 발행으로** 고른다(r1 R1-grok-1 —
+ * 확인 창이 떠 있는 동안 쉬던 pane 이 작업을 시작하면 확인 뒤 닫기의 재판정이 그 pane 을 다시 묻는다). 레포 탭 닫기는 늘 빈 목록.
+ */
+export type CloseTarget = { kind: 'tabs'; tabIds: string[]; alwaysConfirm: boolean; quietOf: () => string[] } | { kind: 'workspace'; workspaceId: string }
 
 /** 확인 모달이 떠 있는 닫기 — `running` 은 탭 닫기에서 실행 중으로 판정된 pane(에이전트 문구를 가른다), worktree 닫기는 빈 배열. */
 export type PendingClose = { target: CloseTarget; foreground: string[]; running: RunningPane[] }
@@ -35,7 +38,7 @@ export type LifecycleActions = {
    * 탭을 닫는다 (LIFE-495) — ×·중클릭·메뉴·⌘W·「다른/오른쪽/왼쪽 탭 닫기」가 모두 이 길이다. 실행 중 확인은 대상 전부를 모아 **모달 한 번**.
    * `onClosed` 는 실제로 닫힌 탭으로 불린다(닫은 탭 다시 열기 기록 — 확인을 취소하면 안 불린다).
    */
-  closeTabs: (input: { tabIds: string[]; alwaysConfirm: boolean; onClosed: (closed: string[]) => void; quietPaneIds?: string[] }) => void
+  closeTabs: (input: { tabIds: string[]; alwaysConfirm: boolean; onClosed: (closed: string[]) => void; quietOf?: () => string[] }) => void
   /**
    * LIFE-357 I-7 — 탭 이름을 사용자가 준 이름으로. 거절은 알림으로 그대로 올라온다.
    * `tabNumber` 는 J-4 의 "기본 표찰과 같은 이름" 가드가 쓴다 — 그 값은 보내기 전에 막는다.

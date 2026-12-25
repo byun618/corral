@@ -177,6 +177,30 @@ describe('CORR-52 T3 행 점 막힘 유예', () => {
     })
     expect(label()).toBe('막힘')
   })
+  it('r1 R1-01 타이머가 시계보다 일찍 울려도(울린 순간 아직 유예 안) 다시 걸어 유예 끝에 「막힘」 으로 — 갇히지 않는다', async () => {
+    clock = T0 + BLOCKED_GRACE_MS - 30
+    render({ agent: agentWith([blockedTab({ observedAt: T0 })]), now })
+    // 타이머(30ms)가 울릴 때 벽시계는 아직 끝 5ms 전 — 일찍 울림.
+    clock = T0 + BLOCKED_GRACE_MS - 5
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 60))
+    })
+    expect(label()).toBe('작업중')
+    clock = T0 + BLOCKED_GRACE_MS + 1
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 40))
+    })
+    expect(label()).toBe('막힘')
+  })
+  it('r1 R1-03 이력이 빈 막힘 pane 은 유예 없이 「막힘」', () => {
+    const base = blockedTab({ observedAt: T0 })
+    render({ agent: agentWith([{ ...base, panes: base.panes.map((row) => ({ ...row, agentState: { ...row.agentState, history: [] } })) }]), now })
+    expect(label()).toBe('막힘')
+  })
+  it('r1 R1-04 발행 시각이 미래(남은 시간 > 유예 값)면 유예가 아니다 — 처음부터 「막힘」', () => {
+    render({ agent: agentWith([blockedTab({ observedAt: T0 + 60_000 })]), now })
+    expect(label()).toBe('막힘')
+  })
   it('적용 시점 — 오래전 observedAt 의 막힘은 처음부터 「막힘」(마운트 시각으로 메우지 않는다)', () => {
     clock = T0 + 60_000
     render({ agent: agentWith([blockedTab({ observedAt: T0 })]), now })

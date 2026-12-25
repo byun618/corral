@@ -1634,11 +1634,10 @@ describe('CORR-52', () => {
   const modal = (app) => app.q('[data-confirm-close-modal]') !== null
   /**
    * main 게이트 흉내(`closeTabsGated` 모양) — 모든 pane 은 포그라운드가 셸이 아니다(쉬는 claude 도 claude·MCP 서버가 실행 중 — 묶음 재확인 r2-rowclose).
-   * `quietPaneIds` 에 든 pane 은 묻지 않는다. 확인 뒤면 닫는다.
+   * `quietPaneIds` 에 든 pane 은 묻지 않는다. 확인 뒤에는 닫기 직전 재판정 — `confirmedPaneIds`·`quietPaneIds` 밖의 실행 중이 있으면 다시 묻는다(fix1 R1-05).
    */
   const gate = (paneIdsOf) => (input) => {
-    if (input.confirmed) return { outcome: 'closed', closed: input.tabIds }
-    const running = input.tabIds.flatMap((tabId) => paneIdsOf(tabId).filter((paneId) => !input.quietPaneIds.includes(paneId)).map((paneId) => ({ tabId, paneId, foreground: ['claude'] })))
+    const running = input.tabIds.flatMap((tabId) => paneIdsOf(tabId).filter((paneId) => !input.quietPaneIds.includes(paneId) && !(input.confirmed && input.confirmedPaneIds.includes(paneId))).map((paneId) => ({ tabId, paneId, foreground: ['claude'] })))
     return running.length > 0 ? { outcome: 'needs-confirm', closed: [], running } : { outcome: 'closed', closed: input.tabIds }
   }
   let liveApp = null
@@ -1701,6 +1700,26 @@ describe('CORR-52', () => {
     await app.click('[data-close-confirm-ok]')
     expect(modal(app)).toBe(false)
     expect(app.rec.of('closeTabs').map((input) => [input.confirmed, input.confirmedPaneIds, input.quietPaneIds])).toEqual([[false, [], ['pa2']], [true, ['pa1'], ['pa2']]])
+  })
+
+  it('r1 R1-grok-1 확인 창이 떠 있는 동안 쉬던 pane 이 working 발행 → 「멈추고 닫기」 의 요청은 그 pane 을 묻지 않을 pane 에서 빼고 다시 묻는다', async () => {
+    const app = await mountGated([agentTab('ta', 1, [agentPane('pa1', 'ta', 'working'), agentPane('pa2', 'ta', 'idle', { focused: false })])])
+    await app.click('[data-agent-chat-close="ta"]')
+    expect(modal(app)).toBe(true)
+    await app.push({ agentHomes: replace(app, 'ta', [agentPane('pa1', 'ta', 'working'), agentPane('pa2', 'ta', 'working', { focused: false })]) })
+    await app.click('[data-close-confirm-ok]')
+    expect(app.rec.of('closeTabs').map((input) => [input.confirmed, input.confirmedPaneIds, input.quietPaneIds])).toEqual([[false, [], ['pa2']], [true, ['pa1'], []]])
+    expect(modal(app)).toBe(true)
+    expect(app.all('[data-agent-chat-row]').map((row) => row.getAttribute('data-agent-chat-row'))).toEqual(['ta'])
+  })
+
+  it('r1 R1-grok-1 반대 — 확인 창 동안 작업 중이던 pane 이 쉬게 돼도 닫힘이 막히지 않는다', async () => {
+    const app = await mountGated([agentTab('ta', 1, [agentPane('pa1', 'ta', 'working'), agentPane('pa2', 'ta', 'idle', { focused: false })])])
+    await app.click('[data-agent-chat-close="ta"]')
+    await app.push({ agentHomes: replace(app, 'ta', [agentPane('pa1', 'ta', 'idle'), agentPane('pa2', 'ta', 'idle', { focused: false })]) })
+    await app.click('[data-close-confirm-ok]')
+    expect(app.rec.of('closeTabs').map((input) => [input.confirmed, input.quietPaneIds])).toEqual([[false, ['pa2']], [true, ['pa1', 'pa2']]])
+    expect(modal(app)).toBe(false)
   })
 
   it('C1ⓔ 레포 탭 닫기 — 쉬는 에이전트가 포그라운드여도 지금처럼 확인 1(묻지 않을 pane 0)', async () => {

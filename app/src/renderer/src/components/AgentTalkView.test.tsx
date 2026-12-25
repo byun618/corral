@@ -974,6 +974,26 @@ describe('CORR-52', () => {
       expect(q('[data-agent-talk-blocked]')?.textContent).toContain('터미널에서 답하세요')
       expect(q('[data-agent-talk-hint]')?.textContent).toBe(TALK_TEXT.terminalHint)
     })
+    it('r1 R1-01 유예 끝 타이머가 일찍 울려도 다시 걸어 끝에 지금 동작으로 — 다시 그리기를 청하지 않음', async () => {
+      screen = { kind: 'none' }
+      clock = T0 + BLOCKED_GRACE_MS - 30
+      await render({ pane: blockedAt(T0), now })
+      clock = T0 + BLOCKED_GRACE_MS - 5
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, 60))
+      })
+      expect(q('[data-agent-talk-blocked]')).toBeNull()
+      clock = T0 + BLOCKED_GRACE_MS + 1
+      await act(async () => {
+        await new Promise((done) => setTimeout(done, 40))
+      })
+      expect(q('[data-agent-talk-blocked]')).not.toBeNull()
+    })
+    it('r1 R1-04 발행 시각이 미래(남은 시간 > 유예 값)면 유예 없이 지금 동작', async () => {
+      screen = { kind: 'none' }
+      await render({ pane: blockedAt(T0 + 60_000), now })
+      expect(q('[data-agent-talk-blocked]')).not.toBeNull()
+    })
     it('ⓒ 판독 전 유예 만료 — 그때부터 「확인 중」 안내(지금 동작)', async () => {
       screenReply = () => new Promise(() => undefined)
       await render({ pane: blockedAt(T0), now })
@@ -1095,6 +1115,23 @@ describe('CORR-52', () => {
       expect(keys().at(-1)).toMatchObject({ branch: 'locked' })
       expect(of('send')).toHaveLength(1)
       expect(JSON.stringify(traces())).not.toContain(MARK)
+    })
+    it('r1 R1-07 Enter 키 반복(누르고 있음)은 기록 0 · 길이는 보내기 상한에서 자른다', async () => {
+      await render()
+      for (let index = 0; index < 5; index += 1) await key(textarea(), { key: 'Enter', repeat: true })
+      expect(traces()).toEqual([])
+      await type(textarea(), 'ㄱ'.repeat(70_000))
+      await key(textarea(), { key: 'Enter', isComposing: true })
+      expect(traces()).toEqual([{ step: 'key', paneId: 'pa1', branch: 'composing', length: 65536 }])
+    })
+    it('r1 R1-06 기록 통로가 던져도 받아들여진 보내기는 그대로(대기 글 1·실패 안내 0)', async () => {
+      Reflect.set(window, 'corral', new Proxy(Reflect.get(window, 'corral'), { get: (target, name) => (name === 'agentTalkTrace' ? () => { throw new Error('fake trace channel') } : Reflect.get(target, name)) }))
+      await render()
+      await type(textarea(), '보낼 글')
+      await key(textarea(), { key: 'Enter' })
+      expect(of('send')).toHaveLength(1)
+      expect(store.sendsOf('ta')).toHaveLength(1)
+      expect(q('[data-agent-talk-notice]')).toBeNull()
     })
     it('ⓓ 보통 글자 입력·⇧Enter 에는 기록 0', async () => {
       await render()

@@ -1564,8 +1564,8 @@ export function App(): React.JSX.Element {
     guarded?: boolean
     /** 실제로 닫힌 터미널 id 와 함께(일부만일 수 있다) — 섞인 닫기가 「전부 닫혔나」 를 본다(LIFE-822 fix1 R1-2). */
     onClosed?: (closed: readonly string[]) => void
-    /** CORR-52 T1 — 실행 중이어도 묻지 않을 pane(쉬는 개인 에이전트 대화). */
-    quietPaneIds?: string[]
+    /** CORR-52 T1 — 실행 중이어도 묻지 않을 pane(쉬는 개인 에이전트 대화)을 요청마다 그 순간의 발행으로 고른다. */
+    quietOf?: () => string[]
     /** 이미 확인을 마친 문서 키(섞인 닫기의 파일 — 「저장 안 함」 은 닫을 때 버리므로 아직 수정 상태다) — 아래 worktree 문서 확인에서 다시 묻지 않는다. */
     confirmedDocs?: ReadonlySet<string>
   }): void => {
@@ -1591,7 +1591,7 @@ export function App(): React.JSX.Element {
       tabIds: input.tabIds,
       // LIFE-516 K3ⓑ — 설정 › 일반 「고정된 탭을 닫기 전에 확인」 이 꺼지면 핀이라는 이유로는 묻지 않는다(실행 중 확인은 main 이 따로 본다).
       alwaysConfirm: settings.confirmClosePinnedTab && input.tabIds.some((tabId) => pinnedTabs.has(tabId)),
-      quietPaneIds: input.quietPaneIds ?? [],
+      ...(input.quietOf === undefined ? {} : { quietOf: input.quietOf }),
       onClosed: (closed) => {
         for (const entry of snapshots) if (closed.includes(entry.tabId)) recentlyClosedRef.current = pushClosed({ history: recentlyClosedRef.current, snapshot: entry.snapshot })
         if (anchor !== undefined && activeBefore !== null && closed.includes(activeBefore)) activateTab(anchor)
@@ -1600,10 +1600,14 @@ export function App(): React.JSX.Element {
     })
   }
 
-  // CORR-52 T1 — 대화는 그 pane 이 작업 중·막힘일 때만 묻는다(누른 순간의 최신 발행). 「다시 묻지 않기」 설정·핀 확인은 main·기존 길 그대로.
+  // CORR-52 T1 — 대화는 그 pane 이 작업 중·막힘일 때만 묻는다 — 요청을 내는 순간(누를 때·확인 뒤 닫을 때)마다 최신 발행(`stateRef`)으로 고른다(r1 R1-grok-1).
+  // 「다시 묻지 않기」 설정·핀 확인은 main·기존 길 그대로.
   closeAgentTabRef.current = ({ tabId, onClosed }) => {
-    const chat = findChat({ workspace: primaryAgent(state?.agentHomes)?.workspace ?? null, tabId })
-    closeTabsByUser({ tabIds: [tabId], onClosed, quietPaneIds: chat === null ? [] : quietChatPanes(chat) })
+    const quietOf = (): string[] => {
+      const chat = findChat({ workspace: primaryAgent(stateRef.current?.agentHomes)?.workspace ?? null, tabId })
+      return chat === null ? [] : quietChatPanes(chat)
+    }
+    closeTabsByUser({ tabIds: [tabId], onClosed, quietOf })
   }
 
   /**

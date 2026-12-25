@@ -121,9 +121,14 @@ export function coveredInterrupts(input: { items: readonly TalkItem[]; marks: Re
  */
 export const BLOCKED_GRACE_MS = 3000
 
-/** 그 pane 의 막힘 유예가 끝나는 시각 — `blocked` 가 아니면 null. 지났는지는 부르는 쪽이 지금 시각과 견준다. */
+/** 그 pane 의 막힘 유예가 끝나는 시각 — `blocked` 가 아니면 null. 지났는지는 `inBlockedGrace` 로 본다. */
 export function blockedGraceEnd(pane: { agentStatus: string; agentState: { observedAt: number } }): number | null {
   return pane.agentStatus === 'blocked' ? pane.agentState.observedAt + BLOCKED_GRACE_MS : null
+}
+
+/** 지금 유예 안인가 — 끝 전이고, 남은 시간이 유예 값 이하(r1 R1-04 상한 — 시계가 뒤로 갔거나 발행 시각이 미래면 유예가 아니다). */
+export function inBlockedGrace(input: { end: number | null; now: number }): boolean {
+  return input.end !== null && input.now < input.end && input.end - input.now <= BLOCKED_GRACE_MS
 }
 
 export const formatElapsed = (ms: number): string => {

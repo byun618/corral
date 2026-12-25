@@ -37,7 +37,9 @@ export function chatOfPane(input: { workspace: WorkspaceRow | null; paneId: stri
  * 닫기를 누른 순간 부른다 — 요청마다 새로 계산하는 순수 판정이다.
  */
 export function quietChatPanes(tab: TabRow): string[] {
-  return tab.panes.filter((pane) => pane.agent !== null && pane.agentStatus !== 'working' && pane.agentStatus !== 'blocked').map((pane) => pane.paneId)
+  // r1 R1-08 — 대화가 띄운 첫 pane(claude)은 `agent` 가 아직 안 채워졌어도 상태만으로 고른다(기동 직후 `unknown`). 사용자가 쪼갠 pane 은 에이전트가 붙어야 쉰다고 본다.
+  const first = tab.panes[0]?.paneId ?? null
+  return tab.panes.filter((pane) => (pane.agent !== null || pane.paneId === first) && pane.agentStatus !== 'working' && pane.agentStatus !== 'blocked').map((pane) => pane.paneId)
 }
 
 /** 대화 행의 점 — 레포 행(`liveNode`)과 같은 `agentDot` 재료이되 상태는 herdr 값 그대로(안 읽음 장부를 거치지 않는다 — C4·C8①). */
@@ -69,8 +71,9 @@ export type ChatRow = {
 /** T3 — 행 점 유예 재료. 공유 `agentDot` 판정은 그대로 두고(레포 사이드바·탭·카드·폰), 개인 에이전트 행에서만 막히기 전 상태(이력 최신 칸)의 점을 잠깐 든다. */
 function chatGrace(input: { pane: PaneRow; dot: AgentDot }): ChatRow['grace'] {
   const until = blockedGraceEnd(input.pane)
-  if (input.dot !== 'blocked' || until === null) return null
-  const before = input.pane.agentState.history[0]?.status ?? 'unknown'
+  // r1 R1-03 — 이력이 비면(처음 본 pane·앱 재기동 뒤) 숨길 「그 전 점」 이 없다 — 유예 없이 지금 점.
+  const before = input.pane.agentState.history[0]?.status ?? null
+  if (input.dot !== 'blocked' || until === null || before === null) return null
   return { until, dot: before === 'blocked' ? 'blocked' : chatDot({ ...input.pane, agentStatus: before }) }
 }
 

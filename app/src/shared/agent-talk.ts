@@ -87,7 +87,7 @@ export function readTalkSendTrace(value: unknown): TalkSendTrace | null {
   if (step === 'key') {
     const branch = sendKeyBranch(value.branch)
     const length = value.length
-    if (branch === null || typeof length !== 'number' || !Number.isInteger(length) || length < 0) return null
+    if (branch === null || typeof length !== 'number' || !Number.isInteger(length) || length < 0 || length > TALK_TEXT_MAX) return null
     return { step, paneId, branch, length }
   }
   if (step !== 'result') return null

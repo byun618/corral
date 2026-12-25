@@ -1203,7 +1203,7 @@ async function probeRunningPanes(input: {
  * 탭 여럿을 닫는다 (LIFE-495 K2ⓒ·K3ⓒ) — 「다른/오른쪽/왼쪽 탭 닫기」와 단건 닫기가 같은 길이다. 게이트 규칙은 `close-tabs.ts`
  * (확인 전 한 번 묻기 · 탭마다 닫기 직전 재판정 · 확인 밖 실행 중이면 멈추고 다시 묻기 — fix1 R1-05). 여기는 herdr·store 를 잇는다.
  */
-async function closeTabsByIds(input: { tabIds: readonly string[]; confirmed: boolean; alwaysConfirm: boolean; confirmedPaneIds: readonly string[] }): Promise<CloseTabsResult> {
+async function closeTabsByIds(input: { tabIds: readonly string[]; confirmed: boolean; alwaysConfirm: boolean; confirmedPaneIds: readonly string[]; quietPaneIds: readonly string[] }): Promise<CloseTabsResult> {
   const socketPath = currentSocketPath()
   if (socketPath === null) return { outcome: 'error', closed: [], error: '세션이 없다' }
   const panesOf = (tabId: string): string[] | null => {
@@ -1220,6 +1220,7 @@ async function closeTabsByIds(input: { tabIds: readonly string[]; confirmed: boo
     // LIFE-516 K4ⓑ — 닫기마다 저장소에서 읽는다(설정 화면·대화상자 체크박스가 바꾼 값이 다음 닫기부터). 저장소가 없으면 묻는다.
     confirmRunning: settings === null || !settings.get().skipCloseTerminalWithRunningProcessConfirm,
     confirmedPaneIds: input.confirmedPaneIds,
+    quietPaneIds: input.quietPaneIds,
     panesOf,
     probe: (panes) => probeRunningPanes({ socketPath, panes, subject: { close: 'tabs', tabIds: input.tabIds } }),
     // S15ⓓ ② — 사용자가 **명시적으로** 닫는 탭이다. 그 닫힘은 완료 행으로 되살리지 않는다.
@@ -2335,6 +2336,9 @@ app.whenReady().then(async () => {
   ipcMain.on('corral:agentTalkCancel', (event, input: unknown) => {
     if (fromOurWindow(event)) agentTalk?.cancel(input)
   })
+  ipcMain.on('corral:agentTalkTrace', (event, input: unknown) => {
+    if (fromOurWindow(event)) agentTalk?.trace(input)
+  })
   ipcMain.handle('corral:agentTalkScreen', async (event, input: unknown) => {
     if (!fromOurWindow(event) || agentTalk === null) return { kind: 'none' }
     return agentTalk.screen(input).catch((error: unknown) => {
@@ -2427,13 +2431,14 @@ app.whenReady().then(async () => {
         })
       : { ...denied, paneId: null, tabId: null, retries: 0 },
   )
-  ipcMain.handle('corral:closeTabs', (event, input: { tabIds: unknown; confirmed?: boolean; alwaysConfirm?: boolean; confirmedPaneIds?: unknown }) =>
+  ipcMain.handle('corral:closeTabs', (event, input: { tabIds: unknown; confirmed?: boolean; alwaysConfirm?: boolean; confirmedPaneIds?: unknown; quietPaneIds?: unknown }) =>
     fromOurWindow(event) && Array.isArray(input?.tabIds) && input.tabIds.every((tabId) => typeof tabId === 'string')
       ? closeTabsByIds({
           tabIds: input.tabIds.filter((tabId): tabId is string => typeof tabId === 'string'),
           confirmed: input.confirmed === true,
           alwaysConfirm: input.alwaysConfirm === true,
           confirmedPaneIds: Array.isArray(input.confirmedPaneIds) ? input.confirmedPaneIds.filter((paneId): paneId is string => typeof paneId === 'string') : [],
+          quietPaneIds: Array.isArray(input.quietPaneIds) ? input.quietPaneIds.filter((paneId): paneId is string => typeof paneId === 'string') : [],
         })
       : ({ outcome: 'error', closed: [], error: '허용되지 않은 발신자' } satisfies CloseTabsResult),
   )

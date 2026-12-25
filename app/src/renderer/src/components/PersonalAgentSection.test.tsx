@@ -4,7 +4,8 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { emptyAgentState } from '../../../shared/agent-state.js'
-import { EMPTY_SESSION_DIGEST, type AgentHomeRow, type AgentStatus, type RetainedAgentRow } from '../../../shared/types.js'
+import { EMPTY_SESSION_DIGEST, type AgentHomeRow, type AgentStatus, type AgentTransition, type BlockedReason, type RetainedAgentRow } from '../../../shared/types.js'
+import { BLOCKED_GRACE_MS } from '../agent-talk.js'
 import { PersonalAgentSection } from './PersonalAgentSection.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
@@ -33,7 +34,7 @@ afterEach(() => {
   host.remove()
 })
 
-function render(input: { agent: AgentHomeRow | null; retained?: RetainedAgentRow[]; activeTabId?: string | null; opening?: boolean }): void {
+function render(input: { agent: AgentHomeRow | null; retained?: RetainedAgentRow[]; activeTabId?: string | null; opening?: boolean; now?: () => number }): void {
   act(() =>
     root.render(
       <PersonalAgentSection
@@ -45,6 +46,7 @@ function render(input: { agent: AgentHomeRow | null; retained?: RetainedAgentRow
         onClose={(tabId) => calls.push(`close:${tabId}`)}
         onNewChat={() => calls.push('new')}
         onDismissRetained={(paneId) => calls.push(`dismiss:${paneId}`)}
+        now={input.now}
       />,
     ),
   )
@@ -131,5 +133,77 @@ describe('CORR-50 C1①·C8 대화 닫기 단추', () => {
     render({ agent: agentWith([tab('ta', 0, 'idle')]) })
     expect(q('[data-agent-chat-row="ta"] [data-agent-chat-close]')).toBeNull()
     expect(q('[data-agent-chat-item="ta"] > [data-agent-chat-close="ta"]')).not.toBeNull()
+  })
+})
+
+// CORR-52 T3 — 개인 에이전트 행 점의 막힘 유예(시작 = 그 blocked 발행 자신의 시각). 공유 `agentDot` 판정은 그대로다.
+describe('CORR-52 T3 행 점 막힘 유예', () => {
+  const T0 = Date.parse('2026-12-01T01:00:00.000Z')
+  let clock = T0
+  const now = (): number => clock
+  const blockedTab = (input: { observedAt: number; reason?: BlockedReason | null }) => {
+    const base = tab('ta', 0, 'blocked')
+    const row = base.panes[0]!
+    const history: AgentTransition[] = [{ status: 'working', observedAt: input.observedAt - 4000, observedVia: 'snapshot' }]
+    const state = { ...row.agentState, blockedReason: input.reason ?? 'unknown', observedAt: input.observedAt, history }
+    return { ...base, panes: [{ ...row, agentState: state }] }
+  }
+  const label = (): string | null => q('[data-agent-chat-row="ta"] [title]')?.getAttribute('title') ?? null
+  beforeEach(() => {
+    clock = T0
+  })
+  it('세움 — 막 막힌(사유 없음) 동안 「막힘」 0, 막히기 전 점(작업중)', () => {
+    render({ agent: agentWith([blockedTab({ observedAt: T0 })]), now })
+    expect(label()).toBe('작업중')
+    clock = T0 + BLOCKED_GRACE_MS - 1
+    render({ agent: agentWith([blockedTab({ observedAt: T0 })]), now })
+    expect(label()).toBe('작업중')
+  })
+  it('지움 — 사유(질문)가 오면 「입력 대기」 · blocked 아닌 발행이면 그 점', () => {
+    render({ agent: agentWith([blockedTab({ observedAt: T0 })]), now })
+    clock = T0 + 800
+    render({ agent: agentWith([blockedTab({ observedAt: T0, reason: 'question' })]), now })
+    expect(label()).toBe('입력 대기')
+    render({ agent: agentWith([tab('ta', 0, 'idle')]), now })
+    expect(label()).toBe('대기')
+  })
+  it('지움 — 사유 없이 유예 만료면(요청 없이 — 다시 그리기를 청하지 않음) 「막힘」', async () => {
+    clock = T0 + BLOCKED_GRACE_MS - 30
+    render({ agent: agentWith([blockedTab({ observedAt: T0 })]), now })
+    expect(label()).toBe('작업중')
+    clock = T0 + BLOCKED_GRACE_MS + 1
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 80))
+    })
+    expect(label()).toBe('막힘')
+  })
+  it('r1 R1-01 타이머가 시계보다 일찍 울려도(울린 순간 아직 유예 안) 다시 걸어 유예 끝에 「막힘」 으로 — 갇히지 않는다', async () => {
+    clock = T0 + BLOCKED_GRACE_MS - 30
+    render({ agent: agentWith([blockedTab({ observedAt: T0 })]), now })
+    // 타이머(30ms)가 울릴 때 벽시계는 아직 끝 5ms 전 — 일찍 울림.
+    clock = T0 + BLOCKED_GRACE_MS - 5
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 60))
+    })
+    expect(label()).toBe('작업중')
+    clock = T0 + BLOCKED_GRACE_MS + 1
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 40))
+    })
+    expect(label()).toBe('막힘')
+  })
+  it('r1 R1-03 이력이 빈 막힘 pane 은 유예 없이 「막힘」', () => {
+    const base = blockedTab({ observedAt: T0 })
+    render({ agent: agentWith([{ ...base, panes: base.panes.map((row) => ({ ...row, agentState: { ...row.agentState, history: [] } })) }]), now })
+    expect(label()).toBe('막힘')
+  })
+  it('r1 R1-04 발행 시각이 미래(남은 시간 > 유예 값)면 유예가 아니다 — 처음부터 「막힘」', () => {
+    render({ agent: agentWith([blockedTab({ observedAt: T0 + 60_000 })]), now })
+    expect(label()).toBe('막힘')
+  })
+  it('적용 시점 — 오래전 observedAt 의 막힘은 처음부터 「막힘」(마운트 시각으로 메우지 않는다)', () => {
+    clock = T0 + 60_000
+    render({ agent: agentWith([blockedTab({ observedAt: T0 })]), now })
+    expect(label()).toBe('막힘')
   })
 })

@@ -3,10 +3,11 @@ import { describe, expect, it } from 'vitest'
 import { emptyAgentState } from '../../shared/agent-state.js'
 import { buildAgentRows, livePaneIdsOf, retainedByWorktree } from '../../shared/sidebar-agents.js'
 import { inboxRows } from '../../shared/inbox.js'
-import { EMPTY_SESSION_DIGEST, type AgentHomeRow, type AgentStatus, type AppState, type BlockedReason, type PaneRow, type RetainedAgentRow, type TabRow } from '../../shared/types.js'
+import { EMPTY_SESSION_DIGEST, type AgentHomeRow, type AgentStatus, type AgentTransition, type AppState, type BlockedReason, type PaneRow, type RetainedAgentRow, type TabRow } from '../../shared/types.js'
 import { paneFactsOf } from './notify-events.js'
 import { ledgerInputOf, observationsOf } from './unread.js'
-import { agentRetainedRows, agentToolNotice, chatDot, chatRows, insideHome, openRejectionNotice, visiblePane } from './personal-agent.js'
+import { agentRetainedRows, agentToolNotice, chatDot, chatRows, insideHome, openRejectionNotice, quietChatPanes, visiblePane } from './personal-agent.js'
+import { BLOCKED_GRACE_MS, inBlockedGrace } from './agent-talk.js'
 
 const HOME = '/Users/Shared/c47t/agents/default'
 
@@ -161,5 +162,58 @@ describe('C8 레포 쪽 그대로', () => {
     expect(JSON.stringify(withAgents)).toBe(JSON.stringify(without))
     expect(JSON.stringify(without)).not.toContain('pa-done')
     expect(JSON.stringify(without)).not.toContain('r-home')
+  })
+})
+
+// CORR-52 — 대화 닫기에서 묻지 않을 pane(T1) · 행 점 막힘 유예 재료(T3).
+describe('CORR-52 T1 quietChatPanes — 누른 순간의 발행으로 고른다', () => {
+  it('idle·done·unknown 은 묻지 않음, working·blocked(사유 무관)은 묻는다, 에이전트 없는 pane 은 묻는 쪽', () => {
+    const at = (status: AgentStatus, reason: BlockedReason | null = null) => tab({ tabId: 't', order: 0, panes: [pane({ paneId: 'p', tabId: 't', status, reason })] })
+    const quiet: AgentStatus[] = ['idle', 'done', 'unknown']
+    for (const status of quiet) expect(quietChatPanes(at(status))).toEqual(['p'])
+    expect(quietChatPanes(at('working'))).toEqual([])
+    const reasons: (BlockedReason | null)[] = ['question', 'permission', 'trust', 'unknown', null]
+    for (const reason of reasons) expect(quietChatPanes(at('blocked', reason))).toEqual([])
+    const shell = { ...pane({ paneId: 's', tabId: 't', status: 'unknown' }), agent: null }
+    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [pane({ paneId: 'p', tabId: 't', status: 'idle' }), shell] }))).toEqual(['p'])
+  })
+  it('r1 R1-08·r2 R2-03 대화가 막 띄운 claude(단독 pane·unknown·이력 빔)는 agent 가 아직 null 이어도 묻지 않음', () => {
+    const booting = { ...pane({ paneId: 'p', tabId: 't', status: 'unknown' }), agent: null }
+    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [booting] }))).toEqual(['p'])
+    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [{ ...booting, agentStatus: 'working' }] }))).toEqual([])
+  })
+  it('r2 R2-03 반대 — 셸이 첫 pane 인 쪼갠 탭 · claude 가 끝나 셸로 남은 단독 pane(이력 있음)은 묻는 쪽', () => {
+    const shell = { ...pane({ paneId: 's', tabId: 't', status: 'unknown' }), agent: null }
+    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [shell, pane({ paneId: 'p', tabId: 't', status: 'idle' })] }))).toEqual(['p'])
+    const history: AgentTransition[] = [{ status: 'idle', observedAt: 1, observedVia: 'snapshot' }]
+    const exited = { ...shell, agentState: { ...shell.agentState, history } }
+    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [exited] }))).toEqual([])
+  })
+})
+
+describe('CORR-52 T3 chatRows grace — 공유 판정은 그대로, 막힘일 때만 유예 재료', () => {
+  const blocked = (input: { observedAt: number; before: AgentStatus | null; reason?: BlockedReason | null }): PaneRow => {
+    const base = pane({ paneId: 'p', tabId: 't', status: 'blocked', reason: input.reason ?? 'unknown' })
+    return { ...base, agentState: { ...base.agentState, observedAt: input.observedAt, history: input.before === null ? [] : [{ status: input.before, observedAt: input.observedAt - 5000, observedVia: 'snapshot' }] } }
+  }
+  const rowOf = (paneRow: PaneRow) => chatRows(agent([tab({ tabId: 't', order: 0, panes: [paneRow] })]).workspace)[0]
+  it('막힘(사유 없음) — dot 은 공유 판정 그대로 「막힘」, grace = 그 발행 시각 + 유예 · 막히기 전 점', () => {
+    expect(rowOf(blocked({ observedAt: 5000, before: 'working' }))).toMatchObject({ dot: 'blocked', grace: { until: 5000 + BLOCKED_GRACE_MS, dot: 'working' } })
+    expect(rowOf(blocked({ observedAt: 5000, before: 'idle' }))?.grace?.dot).toBe('idle')
+  })
+  it('r1 R1-03 이력이 빈 pane(처음 본 pane·앱 재기동 뒤)은 숨길 그 전 점이 없다 — 유예 재료 없음(지금 점 「막힘」)', () => {
+    expect(rowOf(blocked({ observedAt: 5000, before: null }))).toMatchObject({ dot: 'blocked', grace: null })
+  })
+  it('r1 R1-04 유예 상한 — 남은 시간이 유예 값보다 길면(발행 시각이 미래·시계가 뒤로) 유예가 아니다', () => {
+    const end = 10_000 + BLOCKED_GRACE_MS
+    expect(inBlockedGrace({ end, now: 10_000 })).toBe(true)
+    expect(inBlockedGrace({ end, now: end - 1 })).toBe(true)
+    expect(inBlockedGrace({ end, now: end })).toBe(false)
+    expect(inBlockedGrace({ end, now: 10_000 - 1 })).toBe(false)
+    expect(inBlockedGrace({ end: null, now: 10_000 })).toBe(false)
+  })
+  it('사유(질문·권한)가 오면 「입력 대기」 — 유예 재료 없음 · 막힘이 아니면 없음', () => {
+    expect(rowOf(blocked({ observedAt: 5000, before: 'working', reason: 'question' }))).toMatchObject({ dot: 'waiting', grace: null })
+    expect(rowOf(pane({ paneId: 'p', tabId: 't', status: 'working' }))?.grace).toBeNull()
   })
 })

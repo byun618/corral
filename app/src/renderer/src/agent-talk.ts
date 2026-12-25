@@ -94,6 +94,46 @@ export function turnMarks(input: { items: readonly TalkItem[]; live: boolean }):
   return marks
 }
 
+/**
+ * CORR-52 C2 — 「중단됨」 은 중단된 턴당 한 줄. 중단 기록 말풍선(`note` interrupted)도 「중단됨」 을 그리므로, 그 턴에 끝 표지(`turnMarks` 의 interrupted)가
+ * 붙으면 말풍선 쪽 글은 숨긴다(표지가 그 줄이다). 표지가 아직 없는 턴(지금 작업 중인 마지막 턴)은 말풍선이 그대로 그린다. 돌려주는 값 = 숨길 말풍선 id.
+ */
+export function coveredInterrupts(input: { items: readonly TalkItem[]; marks: ReadonlyMap<number, TurnMark> }): Set<number> {
+  const covered = new Set<number>()
+  let pending: number[] = []
+  for (const item of input.items) {
+    if (item.kind === 'prompt') pending = []
+    if (item.kind === 'note' && item.note === 'interrupted') pending.push(item.id)
+    if (input.marks.get(item.id)?.kind === 'interrupted') {
+      for (const id of pending) covered.add(id)
+      pending = []
+    }
+  }
+  return covered
+}
+
+// --- 막힘 유예 (CORR-52 T2·T3) ---------------------------------------------------------------------------
+
+/**
+ * herdr `blocked` 발행이 Claude 의 질문 기록·사유보다 먼저 온다(CORR-51 F1 — 묶음 재확인 실측 간격 약 1초). 그 짧은 창 동안 「확인 중」 안내·
+ * 「터미널에서 답하세요」 카드·행 「막힘」 을 보이지 않는다(입력 잠금은 바로 — CORR-51 S2). 유예의 시작은 그 `blocked` 발행 **자신의 시각**
+ * (`agentState.observedAt` — coding.md 셋째 줄) — 렌더·마운트 시각으로 메우지 않는다. 값 근거는 worklog(재확인 1초 표본으로 본 창 (0, 2.0s) + 기록 꼬리 폴링 250ms 에 여유).
+ */
+export const BLOCKED_GRACE_MS = 3000
+
+/**
+ * 그 pane 의 막힘 유예가 끝나는 시각 — `blocked` 가 아니면 null. 지났는지는 `inBlockedGrace` 로 본다. 대화 화면(T2)·행 점(T3)이 이 함수 하나를 쓴다.
+ * r2 R2-02(·r1 R1-03) — 이력이 비면(처음 본 pane·앱 재기동 뒤) `observedAt` 은 그 발행 자신의 시각이 아니라 처음 본 시각이다 — 판정하지 않는다(유예 없음, coding.md 셋째 줄).
+ */
+export function blockedGraceEnd(pane: { agentStatus: string; agentState: { observedAt: number; history: readonly unknown[] } }): number | null {
+  return pane.agentStatus === 'blocked' && pane.agentState.history.length > 0 ? pane.agentState.observedAt + BLOCKED_GRACE_MS : null
+}
+
+/** 지금 유예 안인가 — 끝 전이고, 남은 시간이 유예 값 이하(r1 R1-04 상한 — 시계가 뒤로 갔거나 발행 시각이 미래면 유예가 아니다). */
+export function inBlockedGrace(input: { end: number | null; now: number }): boolean {
+  return input.end !== null && input.now < input.end && input.end - input.now <= BLOCKED_GRACE_MS
+}
+
 export const formatElapsed = (ms: number): string => {
   const total = Math.max(0, Math.floor(ms / 1000))
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`

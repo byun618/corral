@@ -4,7 +4,9 @@
 
 import type { AgentHomeRow, RetainedAgentRow } from '../../../shared/types.js'
 import { AGENT_DOT_LABEL } from '../../../shared/agent-dot.js'
-import { agentToolNotice, chatRows } from '../personal-agent.js'
+import { agentToolNotice, chatRows, type ChatRow } from '../personal-agent.js'
+import { inBlockedGrace } from '../agent-talk.js'
+import { useGraceClock } from '../hooks/useGraceClock.js'
 import { AgentStateDot, PlusIcon } from './AgentStateDot.js'
 import './personal-agent.css'
 
@@ -41,6 +43,7 @@ export function PersonalAgentSection({
   onClose,
   onNewChat,
   onDismissRetained,
+  now = Date.now,
 }: {
   /** `agentHomes[0]` — null 이면 섹션을 그리지 않는다(에이전트 행이 없다). */
   agent: AgentHomeRow | null
@@ -54,9 +57,15 @@ export function PersonalAgentSection({
   onClose: (tabId: string) => void
   onNewChat: () => void
   onDismissRetained: (paneId: string) => void
+  /** 시험이 시계를 꽂는다(T3 유예). */
+  now?: () => number
 }): React.JSX.Element | null {
+  const rows = agent === null ? [] : chatRows(agent.workspace)
+  useGraceClock({ ends: rows.map((row) => row.grace?.until ?? null), now })
   if (agent === null) return null
-  const rows = chatRows(agent.workspace)
+  const at = now()
+  // CORR-52 T3 — 막힘 유예 동안은 막히기 전 점(`grace.dot`), 지나면 공유 판정 그대로.
+  const shown = rows.map((row): ChatRow => (row.grace !== null && inBlockedGrace({ end: row.grace.until, now: at }) ? { ...row, dot: row.grace.dot } : row))
   const notice = agentToolNotice(agent)
   return (
     <div className="personal-agent-section" data-personal-agent-section="">
@@ -75,12 +84,12 @@ export function PersonalAgentSection({
         </div>
       )}
       <div className="personal-agent-chats" data-personal-agent-chats="">
-        {rows.length === 0 ? (
+        {shown.length === 0 ? (
           <p className="personal-agent-empty" data-personal-agent-empty="">
             아직 대화가 없습니다 — 「{NEW_CHAT_LABEL}」 로 시작하세요
           </p>
         ) : (
-          rows.map((row) => (
+          shown.map((row) => (
             // 행(들어가기)과 닫기는 형제 단추다 — 단추 안에 단추를 두지 않는다(닫기가 들어가기를 부르지 않게 — C1①).
             <div key={row.tabId} className="personal-agent-chat-item" data-agent-chat-item={row.tabId}>
               <button

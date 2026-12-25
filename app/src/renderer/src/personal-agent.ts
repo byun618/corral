@@ -4,6 +4,7 @@
 // 레포 섹션(`shared/sidebar-agents.ts`)·안 읽음 장부(`unread.ts`)는 손대지 않는다 — 점은 herdr `agentStatus` 그대로 고른다(장부와 분리, C4·C8).
 
 import { agentDot, type AgentDot } from '../../shared/agent-dot.js'
+import { blockedGraceEnd } from './agent-talk.js'
 import type { AgentHomeRow, OpenAgentChatRejection, PaneRow, RetainedAgentRow, TabRow, WorkspaceRow } from '../../shared/types.js'
 
 /** 가운데 에이전트 화면의 영역 선언 id — 레포 영역 id(배치 노드 id)와 겹치지 않는 고정 이름. 대화를 바꾸면 같은 연결이 탭만 옮긴다. */
@@ -30,6 +31,19 @@ export function chatOfPane(input: { workspace: WorkspaceRow | null; paneId: stri
   return input.workspace?.tabs.find((tab) => tab.panes.some((pane) => pane.paneId === input.paneId)) ?? null
 }
 
+/**
+ * CORR-52 T1(H1) — 대화 닫기에서 실행 중 확인을 묻지 않을 pane: 에이전트가 붙은 pane 중 최신 발행이 작업 중·막힘(입력 대기 포함)이 아닌 것
+ * (`idle`·`done`·`unknown` — 쉬는 claude 도 claude·MCP 서버가 포그라운드라 main 게이트는 늘 실행 중으로 본다). 에이전트가 없는 pane 은 묻는 쪽에 둔다.
+ * 닫기를 누른 순간 부른다 — 요청마다 새로 계산하는 순수 판정이다.
+ */
+export function quietChatPanes(tab: TabRow): string[] {
+  // r1 R1-08·r2 R2-03 — 에이전트가 아직 안 붙은 pane 은 「대화가 막 띄운 claude」 일 때만 쉰다고 본다: pane 이 하나뿐인 탭(쪼갠 적 없음)이고,
+  // 상태가 `unknown` 이며 이력이 비었다(기동 창 — 한 번도 다른 상태로 관측된 적 없음). claude 가 끝나 셸로 남은 pane(이력 있음)·쪼갠 탭의 셸은 묻는다.
+  // 남는 한계: 앱 재기동 직후(이력 빔) 단독 셸 pane 에서 명령이 도는 경우는 기동 창과 구별하지 못한다(worklog).
+  const booting = (pane: PaneRow): boolean => tab.panes.length === 1 && pane.agentStatus === 'unknown' && pane.agentState.history.length === 0
+  return tab.panes.filter((pane) => (pane.agent !== null || booting(pane)) && pane.agentStatus !== 'working' && pane.agentStatus !== 'blocked').map((pane) => pane.paneId)
+}
+
 /** 대화 행의 점 — 레포 행(`liveNode`)과 같은 `agentDot` 재료이되 상태는 herdr 값 그대로(안 읽음 장부를 거치지 않는다 — C4·C8①). */
 export function chatDot(pane: PaneRow): AgentDot {
   return agentDot({
@@ -49,6 +63,20 @@ export type ChatRow = {
   paneId: string | null
   title: string
   dot: AgentDot | null
+  /**
+   * CORR-52 T3 — 막힘 유예: 점이 「막힘」 인데 그 `blocked` 발행이 막 왔으면(질문·권한 사유가 아직 안 옴) 유예 끝(`until`)까지 그 전 점(`dot`)을 보인다.
+   * 유예가 지났는지는 그리는 쪽이 지금 시각과 견준다. 사유가 오면 공유 판정이 「입력 대기」 를 내 `dot` 이 바뀌고 이 칸은 null 이 된다.
+   */
+  grace: { until: number; dot: AgentDot } | null
+}
+
+/** T3 — 행 점 유예 재료. 공유 `agentDot` 판정은 그대로 두고(레포 사이드바·탭·카드·폰), 개인 에이전트 행에서만 막히기 전 상태(이력 최신 칸)의 점을 잠깐 든다. */
+function chatGrace(input: { pane: PaneRow; dot: AgentDot }): ChatRow['grace'] {
+  // r1 R1-03·r2 R2-02 — 이력이 비면(처음 본 pane·앱 재기동 뒤) `blockedGraceEnd` 가 null — 숨길 「그 전 점」 도 없다, 유예 없이 지금 점.
+  const until = blockedGraceEnd(input.pane)
+  const before = input.pane.agentState.history[0]?.status ?? null
+  if (input.dot !== 'blocked' || until === null || before === null) return null
+  return { until, dot: before === 'blocked' ? 'blocked' : chatDot({ ...input.pane, agentStatus: before }) }
 }
 
 /** 대화 제목 — provider 제목 → 첫 발화 → 「대화 N」(N = herdr 탭 순서의 자리). */
@@ -65,7 +93,8 @@ export function chatRows(workspace: WorkspaceRow | null): ChatRow[] {
     .sort((a, b) => a.order - b.order)
     .map((tab, index) => {
       const pane = visiblePane(tab)
-      return { tabId: tab.tabId, paneId: pane?.paneId ?? null, title: chatTitle({ tab, index }), dot: pane === null ? null : chatDot(pane) }
+      const dot = pane === null ? null : chatDot(pane)
+      return { tabId: tab.tabId, paneId: pane?.paneId ?? null, title: chatTitle({ tab, index }), dot, grace: pane === null || dot === null ? null : chatGrace({ pane, dot }) }
     })
 }
 

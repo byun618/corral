@@ -51,7 +51,7 @@ import type { FileListInput, FileListResult } from '../shared/file-list.js'
 import type { ContentSearchInput, ContentSearchResult } from '../shared/content-search.js'
 import type { ScmReadInput, ScmReadResult } from '../shared/scm.js'
 import { DICTATION_PRESS_KEYS_CHANNEL, type DictationEvent, type DictationInsertResult, type DictationPressKeys, type DictationStartResult } from '../shared/dictation.js'
-import { readTalkEvent, readTalkInputState, type SkipResult, type TalkAnswerInput, type TalkEvent, type TalkInputState, type TalkOpenResult, type TalkRequestResult, type TalkSendInput, type TalkStopInput, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
+import { readTalkEvent, readTalkInputState, type SkipResult, type TalkAnswerInput, type TalkEvent, type TalkInputState, type TalkOpenResult, type TalkRequestResult, type TalkSendInput, type TalkSendTrace, type TalkStopInput, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
 import { readDiffNotesState, type DiffNotesSendInput, type DiffNotesSendResult, type DiffNotesState } from '../shared/diff-notes.js'
 import type { ScmWriteInput, ScmWriteResult } from '../shared/scm-write.js'
 import type { ScmRemoteAction, ScmRemoteInput, ScmRemoteResult } from '../shared/scm-remote.js'
@@ -135,6 +135,7 @@ const EXPOSED = [
   'agentTalkAnswer',
   'agentTalkStop',
   'agentTalkCancel',
+  'agentTalkTrace',
   'onAgentTalkInput',
   'agentTalkScreen',
   'agentTalkTrust',
@@ -394,6 +395,7 @@ const api: CorralApi = {
   agentTalkAnswer: (input: TalkAnswerInput): Promise<TalkRequestResult> => ipcRenderer.invoke('corral:agentTalkAnswer', input),
   agentTalkStop: (input: TalkStopInput): Promise<TalkRequestResult> => ipcRenderer.invoke('corral:agentTalkStop', input),
   agentTalkCancel: (input: { requestId: string }) => ipcRenderer.send('corral:agentTalkCancel', input),
+  agentTalkTrace: (input: TalkSendTrace) => ipcRenderer.send('corral:agentTalkTrace', input),
   onAgentTalkInput: (listener: (state: TalkInputState) => void) => {
     const handler = (_event: unknown, push: unknown): void => {
       const state = readTalkInputState(push)
@@ -450,7 +452,7 @@ const api: CorralApi = {
     ipcRenderer.invoke('corral:createRow', input),
   // 개인 에이전트 대화 열기 (CORR-46) — 인자 없음. 채널 이름은 main `agent-chat.ts` OPEN_AGENT_CHAT_CHANNEL 과 같다.
   openAgentChat: (): Promise<OpenAgentChatResult> => ipcRenderer.invoke('corral:openAgentChat'),
-  closeTabs: (input: { tabIds: string[]; confirmed?: boolean; alwaysConfirm?: boolean; confirmedPaneIds?: string[] }): Promise<CloseTabsResult> =>
+  closeTabs: (input: { tabIds: string[]; confirmed?: boolean; alwaysConfirm?: boolean; confirmedPaneIds?: string[]; quietPaneIds?: string[] }): Promise<CloseTabsResult> =>
     ipcRenderer.invoke('corral:closeTabs', input),
   closeRow: (input: { tabId: string; confirmed?: boolean }): Promise<CloseRowResult> =>
     ipcRenderer.invoke('corral:closeRow', input),

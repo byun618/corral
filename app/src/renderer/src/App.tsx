@@ -133,7 +133,7 @@ import { DictationIndicator } from './components/DictationIndicator.js'
 import { usePersonalAgent } from './hooks/usePersonalAgent.js'
 import { PersonalAgentSection } from './components/PersonalAgentSection.js'
 import { AgentChatView } from './components/AgentChatView.js'
-import { AGENT_GROUP_ID, agentRetainedRows, chatRows, findChat, primaryAgent, visiblePane } from './personal-agent.js'
+import { AGENT_GROUP_ID, agentRetainedRows, chatRows, findChat, primaryAgent, quietChatPanes, visiblePane } from './personal-agent.js'
 import { AGENT_CHAT_CLOSE_NONE, AGENT_CHAT_KEYS, AGENT_CHAT_PALETTE_DISABLED } from './agent-chat-keys.js'
 
 function findWorkspace(state: AppState, workspaceId: string | null): WorkspaceRow | null {
@@ -1564,6 +1564,8 @@ export function App(): React.JSX.Element {
     guarded?: boolean
     /** 실제로 닫힌 터미널 id 와 함께(일부만일 수 있다) — 섞인 닫기가 「전부 닫혔나」 를 본다(LIFE-822 fix1 R1-2). */
     onClosed?: (closed: readonly string[]) => void
+    /** CORR-52 T1 — 실행 중이어도 묻지 않을 pane(쉬는 개인 에이전트 대화)을 요청마다 그 순간의 발행으로 고른다. */
+    quietOf?: () => string[]
     /** 이미 확인을 마친 문서 키(섞인 닫기의 파일 — 「저장 안 함」 은 닫을 때 버리므로 아직 수정 상태다) — 아래 worktree 문서 확인에서 다시 묻지 않는다. */
     confirmedDocs?: ReadonlySet<string>
   }): void => {
@@ -1589,6 +1591,7 @@ export function App(): React.JSX.Element {
       tabIds: input.tabIds,
       // LIFE-516 K3ⓑ — 설정 › 일반 「고정된 탭을 닫기 전에 확인」 이 꺼지면 핀이라는 이유로는 묻지 않는다(실행 중 확인은 main 이 따로 본다).
       alwaysConfirm: settings.confirmClosePinnedTab && input.tabIds.some((tabId) => pinnedTabs.has(tabId)),
+      ...(input.quietOf === undefined ? {} : { quietOf: input.quietOf }),
       onClosed: (closed) => {
         for (const entry of snapshots) if (closed.includes(entry.tabId)) recentlyClosedRef.current = pushClosed({ history: recentlyClosedRef.current, snapshot: entry.snapshot })
         if (anchor !== undefined && activeBefore !== null && closed.includes(activeBefore)) activateTab(anchor)
@@ -1597,7 +1600,15 @@ export function App(): React.JSX.Element {
     })
   }
 
-  closeAgentTabRef.current = ({ tabId, onClosed }) => closeTabsByUser({ tabIds: [tabId], onClosed })
+  // CORR-52 T1 — 대화는 그 pane 이 작업 중·막힘일 때만 묻는다 — 요청을 내는 순간(누를 때·확인 뒤 닫을 때)마다 최신 발행(`stateRef`)으로 고른다(r1 R1-grok-1).
+  // 「다시 묻지 않기」 설정·핀 확인은 main·기존 길 그대로.
+  closeAgentTabRef.current = ({ tabId, onClosed }) => {
+    const quietOf = (): string[] => {
+      const chat = findChat({ workspace: primaryAgent(stateRef.current?.agentHomes)?.workspace ?? null, tabId })
+      return chat === null ? [] : quietChatPanes(chat)
+    }
+    closeTabsByUser({ tabIds: [tabId], onClosed, quietOf })
+  }
 
   /**
    * 「다른/오른쪽/왼쪽 탭 닫기」 — 영역에 파일 탭이 섞여 있으면 **종류별로 나눠** 닫는다: 터미널 탭만 herdr 닫기(어댑터)로, 파일 탭은 배치에서만(LIFE-590 — 파일 탭은 herdr 를 부르지 않는다).

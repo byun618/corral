@@ -23,6 +23,9 @@ export function closeRequestFailedMessage(error: unknown): string {
   return `닫기 요청이 실패했습니다 — 다시 시도하세요 (${error instanceof Error ? error.message : String(error)})`
 }
 
+/** 레포 탭 닫기 — 묻지 않을 pane 없음(CORR-52 T1). */
+const noQuiet = (): string[] => []
+
 export function useLifecycleActions(state: AppState | null): {
   selectedPane: string | null
   /**
@@ -51,6 +54,8 @@ export function useLifecycleActions(state: AppState | null): {
    */
   pendingRevealTab: string | null
   revealTabHandled: () => void
+  /** 사용자 활성 의도 순번(`intentSeq`) 읽기 — 활성을 바꾸는 사용자 동작(행·세션·pane 고르기, 탭 만들기, 열기·생성 요청)만 올린다. 자동 승격은 안 올린다(CORR-47 S3). */
+  intentMark: () => number
   createShell: () => void
   /** ⌘⌥T 의 에이전트 갈래(LIFE-515) — ⌘T 와 같은 대상 workspace 에 `launchAgent`(워치독 포함). 대상이 없으면 no-op. */
   createAgentTab: (input: { kind: Exclude<AgentKind, 'shell'>; label: string }) => void
@@ -340,7 +345,8 @@ export function useLifecycleActions(state: AppState | null): {
       if (target.tabIds.length === 0) return
       let result: CloseTabsResult
       try {
-        result = await window.corral.closeTabs({ tabIds: target.tabIds, confirmed, alwaysConfirm: target.alwaysConfirm, confirmedPaneIds: input.confirmedPaneIds ?? [] })
+        // CORR-52 T1 — 묻지 않을 pane(쉬는 개인 에이전트 대화)은 확인 전·뒤 요청마다 그 순간의 발행으로 다시 골라 넘긴다(main 게이트가 그 pane 의 실행 중을 묻지 않는다).
+        result = await window.corral.closeTabs({ tabIds: target.tabIds, confirmed, alwaysConfirm: target.alwaysConfirm, confirmedPaneIds: input.confirmedPaneIds ?? [], quietPaneIds: target.quietOf() })
       } catch (error) {
         settle({ kind: 'error', message: closeRequestFailedMessage(error) })
         return
@@ -494,6 +500,7 @@ export function useLifecycleActions(state: AppState | null): {
     [createRow, watchLaunch],
   )
   const revealTabHandled = useCallback((): void => setPendingRevealTab(null), [])
+  const intentMark = useCallback((): number => intentSeq.current, [])
 
   /**
    * ⌘T (mac) / Ctrl+T — 선택/최근 workspace 에 **빈 탭** (게이트 ① G2). 대상이 없으면 no-op.
@@ -599,10 +606,10 @@ export function useLifecycleActions(state: AppState | null): {
     createRow: (workspaceId, kind) => void createRow({ workspaceId, kind }),
     reopenTab: (input) => void createRow({ workspaceId: input.workspaceId, kind: 'shell', reopen: input }),
     launchAgent: (input) => void launchAgent(input),
-    closeTabs: ({ tabIds, alwaysConfirm, onClosed }) => {
+    closeTabs: ({ tabIds, alwaysConfirm, onClosed, quietOf = noQuiet }) => {
       // 확인 모달이 떠 있는 동안 새 닫기 요청은 받지 않는다 — 모달은 한 번에 하나다(앞 요청의 onClosed 를 덮지 않게).
       if (pendingClose !== null) return
-      void closeTarget({ target: { kind: 'tabs', tabIds, alwaysConfirm }, confirmed: false, onClosed, token: {} })
+      void closeTarget({ target: { kind: 'tabs', tabIds, alwaysConfirm, quietOf }, confirmed: false, onClosed, token: {} })
     },
     renameRow: (input) => void renameRow(input),
     clearRowName: (tabId) => void clearRowName(tabId),
@@ -654,6 +661,7 @@ export function useLifecycleActions(state: AppState | null): {
     reserveCreatedRow,
     pendingRevealTab,
     revealTabHandled,
+    intentMark,
     activeWorkspaceId,
     lifecycleNotice,
     dismissNotice,

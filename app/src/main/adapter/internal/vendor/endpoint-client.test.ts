@@ -571,6 +571,31 @@ describe("EndpointClient (endpoint generation 1)", () => {
     client.close();
   });
 
+  // corral (CORR-50 r1 F9): outer-window focus report. herdr 0.9.0 pins the
+  // variant tag in protocol/wire.rs (`assert_eq!(tag(&ClientShellFocus{..}), 18)`)
+  // — the literal 18 here must match that, not the CM table.
+  test("encodes the outer-window focus report as ClientShellFocus (variant 18 + bool)", async () => {
+    const seen: Array<{ variant: number; focused: boolean; rest: number }> = [];
+    const socketPath = await startEndpointServer(
+      () => undefined,
+      (variant, reader) => {
+        if (variant !== 12 && variant !== 20)
+          seen.push({ variant, focused: reader.bool(), rest: reader.remaining });
+      },
+    );
+    const client = new EndpointClient(socketPath);
+    await client.connect(100, 30);
+    client.reportShellFocus(false);
+    client.reportShellFocus(true);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    expect(seen).toEqual([
+      { variant: 18, focused: false, rest: 0 },
+      { variant: 18, focused: true, rest: 0 },
+    ]);
+    client.close();
+  });
+
   test("rejects when the welcome carries a handshake error", async () => {
     const socketPath = path.join(
       tmpdir(),

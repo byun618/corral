@@ -30,7 +30,7 @@ import type { AgentSessionRef, SessionQuestion, TranscriptAgent } from '../../sh
 import { ChatBuilder, type ChatItem, type ChatTool } from '../chat-parse.js'
 import { followContinued } from '../transcript-continued.js'
 import { questionDigest } from './keys.js'
-import { chatChannel, maskPaths, type ChatChannel, type ListInput } from './list.js'
+import { chatChannel, maskPaths, type ChatChannel, type ChatChannelResult, type ListInput } from './list.js'
 
 /** 처음 열 때·과거 요청 한 번에 보내는 말풍선 수(X5). */
 export const CHAT_PAGE_SIZE = 40
@@ -520,6 +520,11 @@ export type ChatHubDeps = {
   retryMs?: number
   followMs?: number
   now?: () => number
+  /**
+   * 채널 id → 그 세션(CORR-51). 없으면 폰 목록과 같은 함수(`chatChannel`) — 폰 허브는 주지 않는다(동작 그대로).
+   * 데스크톱 개인 에이전트 대화 인스턴스만 준다(에이전트 탭의 pane — 폰 목록에는 없다, B9).
+   */
+  channelOf?: (input: { list: ListInput; channelId: string }) => ChatChannelResult
 }
 
 /** Grok 은 정본 대화가 `updates.jsonl` 이다(X2ⓗ) — 지문이 찾은 `chat_history.jsonl` 의 형제 파일. */
@@ -695,7 +700,7 @@ export class ChatHub {
   private locate(channelId: string): Located {
     const list = this.deps.read()
     if (list === null) return { ok: false, reason: 'not_ready' }
-    const found = chatChannel({ list, channelId })
+    const found = (this.deps.channelOf ?? chatChannel)({ list, channelId })
     if (!found.ok) return found
     const file = this.deps.resolveFile({ session: found.channel.session, agent: found.channel.agent })
     if (file === null || !fs.existsSync(file)) return { ok: false, reason: 'no_file' }

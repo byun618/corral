@@ -46,6 +46,7 @@ export {
   closeWorkspace,
   createRow,
   createWorktree,
+  openAgentWorkspace,
   openWorkspace,
   openWorktree,
   probeForeground,
@@ -53,6 +54,7 @@ export {
   type CloseTabOutcome,
   type RenameTabOutcome,
   type CreateRowOutcome,
+  type AgentWorkspaceOutcome,
   type ForegroundProbe,
   type WorktreeOutcome,
 } from './internal/lifecycle.js'

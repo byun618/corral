@@ -107,6 +107,9 @@ export function Sidebar({
   lineageCollapse,
   onOpenShortcuts,
   onOpenSettings,
+  agentSection,
+  leaveAgentChat,
+  personalAgentOpen = false,
 }: {
   cards: SidebarCardProps
   lineageCollapse: LineageCollapse
@@ -150,6 +153,15 @@ export function Sidebar({
   onRefresh: () => void
   /** 비활성 worktree 의 보존된 영역 레이아웃 글리프 (LIFE-373). 없으면 null. */
   groupGlyphOf: (worktreePath: string) => string | null
+  /** 개인 에이전트 섹션 (CORR-47) — 레포 섹션 위, 따로 머리가 있는 자리. App 이 그린다. */
+  agentSection?: React.ReactNode
+  /** 레포 세션·카드로 가는 길이 개인 에이전트 화면을 닫는다(CORR-47 C6 — 「작업」 나가기와 같은 자리). */
+  leaveAgentChat?: () => void
+  /**
+   * 개인 에이전트 화면이 가운데를 덮고 있다 (CORR-50 C2) — 그동안 레포 쪽 「현재」 표시(카드 선택 강조·선택 세션 행·상위 피커 「현재」 칩)를 끈다.
+   * **표시만** 바꾼다: 레포 활성 값(`activeWorkspaceId`·layout·`selectPane`)은 그대로다. 「작업」 페이지는 base 그대로(강조 유지).
+   */
+  personalAgentOpen?: boolean
 }): React.JSX.Element {
   // 경과 시간이 얼지 않게 **한 곳에서만** 시계를 돌린다 (LIFE-366 D1) — 행마다 타이머를 두면
   // 세션 수만큼 타이머가 생긴다.
@@ -336,6 +348,7 @@ export function Sidebar({
   // 작업 페이지가 열려 있으면 카드·세션으로 가는 길은 페이지를 닫는다 — 페이지가 터미널을 계속 가리지 않게(LIFE-601 R1-H · 핸드오프 §1 Q1).
   const leaveTasks = (): void => {
     if (tasks?.open === true) tasks.onToggle()
+    leaveAgentChat?.()
   }
   const activateRow = (input: { repoRoot: string; worktree: WorktreeRow }): void => {
     leaveTasks()
@@ -415,7 +428,9 @@ export function Sidebar({
     nest?: CardNest
   }): React.JSX.Element => {
     const { worktree, repoRoot } = input.item
-    const selected = worktree.openWorkspaceId !== null && worktree.openWorkspaceId === activeWorkspaceId
+    const active = worktree.openWorkspaceId !== null && worktree.openWorkspaceId === activeWorkspaceId
+    // C2 — 에이전트 화면 동안은 카드 강조를 끈다(「현재」 표시가 둘이 되지 않게). 글리프는 실제 활성 기준 그대로 — 활성 카드에 새로 나타나지 않는다.
+    const selected = active && !personalAgentOpen
     // 부모 카드 안에 중첩돼 보이면 `↳ 부모` 칩은 겹말이라 뺀다 — 칩은 부모가 같은 구획에 안 보일 때만(D1).
     const parent = worktree.parentPath === null || nestedPaths.has(worktree.path) ? undefined : rowsByPath.get(worktree.parentPath)
     return (
@@ -468,8 +483,8 @@ export function Sidebar({
         livePaneIds={livePaneIds}
         unreadPanes={cards.unread.panes}
         selected={selected}
-        selectedPane={selectedPane}
-        groupGlyph={selected ? null : groupGlyphOf(worktree.path)}
+        selectedPane={personalAgentOpen ? null : selectedPane}
+        groupGlyph={active ? null : groupGlyphOf(worktree.path)}
         groupExpanded={isGroupExpanded(worktree.path)}
         onToggleGroup={() => toggleGroupExpanded(worktree.path)}
         onSelectBlock={() => activateRow({ repoRoot, worktree })}
@@ -478,11 +493,16 @@ export function Sidebar({
         onCloseWorktree={() => {
           if (worktree.openWorkspaceId !== null) actions.closeWorktree(worktree.openWorkspaceId)
         }}
+        // CORR-47 R2-claude-1 — 카드 「+」 는 그 worktree 를 활성으로 만들고 새 탭을 고른다 = 레포 화면으로 가는 길. 개인 에이전트 화면을 먼저 닫는다.
         onCreateShell={() => {
-          if (worktree.openWorkspaceId !== null) actions.createRow(worktree.openWorkspaceId, 'shell')
+          if (worktree.openWorkspaceId === null) return
+          leaveAgentChat?.()
+          actions.createRow(worktree.openWorkspaceId, 'shell')
         }}
         onCreateAgent={(kind: AgentKind) => {
-          if (worktree.openWorkspaceId !== null) actions.createRow(worktree.openWorkspaceId, kind)
+          if (worktree.openWorkspaceId === null) return
+          leaveAgentChat?.()
+          actions.createRow(worktree.openWorkspaceId, kind)
         }}
       />
     )
@@ -528,6 +548,7 @@ export function Sidebar({
   return (
     <div className={`sidebar ${reorder.state !== null ? 'is-reordering' : ''}`} data-sidebar ref={sidebarRef} style={{ width }}>
       <SidebarSearch shortcut={searchShortcut} onOpen={onOpenSearch} tasks={tasks} />
+      {agentSection}
       <ReposSectionHeader view={view} repos={state.repos} onChangeView={onChangeView} onAddRepo={onAddRepo} />
       <div className="repo-list" data-repo-list ref={listRef}>
         {state.repos.length === 0 ? (
@@ -659,7 +680,7 @@ export function Sidebar({
           child={pickerRow.worktree}
           candidates={parentCandidates({ worktree: pickerRow.worktree, repo: pickerRow.repo })}
           anchor={picker.anchor}
-          activePath={activePath}
+          activePath={personalAgentOpen ? null : activePath}
           onPick={(parent) => {
             setPicker(null)
             void cards.setMeta({ path: pickerRow.worktree.path, parentPath: parent.path }).then((error) => {

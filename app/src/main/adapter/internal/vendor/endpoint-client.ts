@@ -24,6 +24,10 @@ const CM = {
   ClientShellResize: 12,
   ClientShellPaneInput: 13,
   ClientShellEndpointRequest: 15,
+  // corral (CORR-50 C4): outer-window focus report. Not in the frozen endpoint
+  // generation 1 list above, but herdr 0.9.0 reads it on the same shell
+  // connection (protocol/wire.rs variant 18 — measured on the guard binary).
+  ClientShellFocus: 18,
   EndpointControl: 20,
 } as const;
 
@@ -232,6 +236,19 @@ export class EndpointClient extends EventEmitter {
   ping() {
     if (this.welcome?.capabilities.includes("health_check"))
       this.sendControl(HEALTH_PING_KIND, "{}");
+  }
+
+  /**
+   * corral (CORR-50 C4) — report whether the outer window is looking at this
+   * shell. `false` makes a turn that finishes on the server's active tab
+   * unseen (`done`) while this client stays the foreground client.
+   */
+  reportShellFocus(focused: boolean) {
+    this.assertNegotiatedCodecs();
+    const w = new BinWriter();
+    w.variant(CM.ClientShellFocus);
+    w.bool(focused);
+    this.write(w.toBuffer());
   }
 
   /** Deliver classified semantic input to one pane. */

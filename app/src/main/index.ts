@@ -65,6 +65,7 @@ import {
   closeTab,
   closeWorkspace,
   createRow,
+  openAgentWorkspace,
   createWorktree,
   listSessions,
   isExecutableFile,
@@ -111,7 +112,10 @@ import { pickSessionName, pinnedSessions } from './pick-session.js'
 import { BackendRetry, BackendStarter, boundSessionName, decideBackend, makeBeforeSpawn, DEFAULT_SESSION, isOwnSession, needsRestoreCount, nextScanErrorStreak, type BackendInput } from './backend-start.js'
 import { RepoRegistry } from './registry.js'
 import { RegistryGeneration, removeObserved } from './registry-generation.js'
-import { attachDigests, buildSkeleton, cardlessGate, collectSessionRefs, joinTree, readClaimedWorkspaceIds, type RepoSkeleton } from './tree.js'
+import { attachDigests, buildSkeleton, cardlessGate, collectSessionRefs, joinTree, readClaimedWorkspaceIds, viewablePaneIds, type RepoSkeleton } from './tree.js'
+import { AGENT_ID, agentHomePath, agentsRoot, prepareAgentHome, readAgentTool } from './agent-home.js'
+import { createAgentChatOpener, registerAgentChatIpc } from './agent-chat.js'
+import { agentHomeSpellings, agentViewOf, type AgentView } from './agent-view.js'
 import { createRebuildScheduler, skeletonHealth } from './rebuild-retry.js'
 import { clearTranscriptCache, digestsEqual, readSessionDigests } from './transcript.js'
 import { SessionHistory, defaultHistoryRoots, registerSessionRowIpc, resumeSession, revealSession } from './session-history.js'
@@ -132,6 +136,7 @@ import { OrchestrationStore } from '../runtime/orchestration/store.js'
 import { MobileService } from './mobile/service.js'
 import { HerdrInputBackend } from './mobile/input-backend.js'
 import { DiffNotesSender } from './diff-notes-send.js'
+import { AgentTalk } from './agent-talk.js'
 import { readMacName } from './mobile/mac-name.js'
 import { persistedMachine } from './work/machine.js'
 import { KNOWN_TAILSCALE_LOCATIONS, locateTailscale, loginShellTailscale, runTailscale } from './mobile/tailscale.js'
@@ -184,6 +189,8 @@ let runtimeStopped = false
 let mobile: MobileService | null = null
 /** diff 메모 보내기 (LIFE-832) — 폰 허브의 데스크톱 전용 인스턴스. 모바일 켬·끔과 무관하게 앱 수명 동안 산다. */
 let diffNotes: DiffNotesSender | null = null
+/** 개인 에이전트 대화 화면 (CORR-51) — 폰 대화·지시 허브의 데스크톱 인스턴스. 모바일 켬·끔과 무관하게 앱 수명 동안 산다. */
+let agentTalk: AgentTalk | null = null
 /** 마지막으로 렌더러에 낸 상태 — 폰 목록이 같은 스냅샷을 읽는다(LIFE-580 F1). 아직 없으면 null. */
 let lastEmittedState: AppState | null = null
 /** 종료 때 serve 항목 제거에 주는 시간 — 넘기면 tailscale 자식을 죽이고 끝낸다(A6ⓕ 10초 안). 남은 항목은 다음 기동 reconcile 이 지운다. */
@@ -545,16 +552,24 @@ function dropStreamIfPaneGone(): void {
  * "state.repos 트리 안에 그 paneId 가 있다" 이므로, 여기서도 같은 트리로 센다.
  */
 function renderablePaneIds(): Set<string> {
-  const ids = new Set<string>()
-  for (const repo of joinTree(skeleton, link.store.rows()).repos) {
-    for (const worktree of repo.worktrees) {
-      if (worktree.workspace === null) continue
-      for (const tab of worktree.workspace.tabs) {
-        for (const pane of tab.panes) ids.add(pane.paneId)
-      }
-    }
-  }
-  return ids
+  const rows = link.store.rows()
+  const view = agentView(rows)
+  return viewablePaneIds({ repos: joinTree(skeleton, rows, {}, { agentWorkspaceIds: view.agentWorkspaceIds }).repos, agentHomes: view.agentHomes })
+}
+
+/**
+ * 개인 에이전트 (CORR-46) — 집 루트는 기동 때 한 번 정한다(`CORRAL_AGENTS_ROOT` → `<CORRAL_USER_DATA>/agents` → `~/.corral/agents` — `agentsRoot`). 여기서는 경로만 계산한다 — 만들지 않는다(A4).
+ * 집을 만드는 것은 여는 요청(`agentChat.open`)뿐이다.
+ */
+const AGENTS_ROOT = agentsRoot({ env: process.env, homedir: os.homedir(), platform: process.platform })
+const AGENT_HOME = agentHomePath({ root: AGENTS_ROOT, agentId: AGENT_ID })
+
+/**
+ * 개인 에이전트 조각·바인딩 가드·보존 인자 — 합성은 `agent-view.ts agentViewOf` 한 곳(시험이 같은 함수를 돈다). 여기는 지금 값을 넘기기만 한다.
+ * 내보낼 때마다 store 행으로 새로 만든다(재기동 뒤에도 같은 규칙으로 다시 붙는다 — `agent-chat.ts` 매칭 규칙).
+ */
+function agentView(rows: readonly WorkspaceRow[]): AgentView {
+  return agentViewOf({ agentId: AGENT_ID, home: AGENT_HOME, tool: readAgentTool(AGENT_HOME), workspaces: rows, skeleton, skeletonSocket, socketPath: currentSocketPath() })
 }
 
 /**
@@ -623,7 +638,9 @@ function registryMetadata(): Record<string, WorktreeMetadataRecord> {
 }
 
 function currentState(): AppState {
-  const joined = joinTree(skeleton, attachDigests(link.store.rows(), digests), registryMetadata())
+  const rows = attachDigests(link.store.rows(), digests)
+  const { agentHomes, agentWorkspaceIds } = agentView(rows)
+  const joined = joinTree(skeleton, rows, registryMetadata(), { agentWorkspaceIds })
   // LIFE-603 — 작업 링크를 싣는다(명시 · 자동 · 예외의 해석은 `shared/work-link.ts` 한 곳).
   const tree = workLinks === null ? joined : { ...joined, repos: workLinks.annotate(joined.repos) }
   // 등록 목록과 그 세대는 **같은 읽기**에서 낸다 — 렌더러가 둘을 한 순간의 값으로 믿는다(R3-01).
@@ -658,6 +675,7 @@ function currentState(): AppState {
     // LIFE-507 — live 일 때의 store 는 스냅샷 + 이후 이벤트라 herdr 세션 전체다. 재접속 중엔 비어 있을 수 있어 null(모른다)로 낸다.
     // 폴백으로 남의 세션에 붙었을 때도 null — 그 목록으로 제 세션의 핀·색·번호·배치를 지우지 않는다(fix1 R1-M1).
     herdrTabIds: link.linkState().phase === 'live' && isOwnSession({ selected: selectedSession, env: process.env }) ? link.store.rows().flatMap((workspace) => workspace.tabs.map((tab) => tab.tabId)) : null,
+    agentHomes,
   }
 }
 
@@ -694,6 +712,7 @@ function cardlessGateNow(): ReturnType<typeof cardlessGate> {
     ownSession: isOwnSession({ selected: selectedSession, env: process.env }),
     workspaces: link.store.rows(),
     firstSeenAt: workspaceFirstSeen,
+    agentWorkspaceIds: agentView(link.store.rows()).agentWorkspaceIds,
   })
 }
 
@@ -701,14 +720,16 @@ function cardlessGateNow(): ReturnType<typeof cardlessGate> {
  * corral 밖에서 닫힌 pane 을 보존할지 (LIFE-694 ①) — store 가 그 pane 을 보존하려는 순간에만 묻는다(r1 리뷰 F2). 판정은 `retention.ts`.
  * 처음 본 시각은 여기서 적지 않는다 — 모르는 workspace 는 신선한 것으로 보아 카드 밖 목록에 안 들고, 그래서 보존된다(모르면 남기는 쪽).
  */
-link.store.setRetentionPolicy(({ workspaceId, cwd }) => {
+link.store.setRetentionPolicy(({ workspaceId, cwd, stableCwd }) => {
   const keep = keepRetention({
     workspaceId,
     cwd,
+    stableCwd,
     cardless: cardlessGateNow()?.rows ?? null,
     homes: homesOf(homeDirReal()),
     isDirectory: directoryNow,
     isDeadSlot: deadSlotNow,
+    agentHomes: agentHomeSpellings(AGENT_HOME),
   })
   // 정책은 실제로 보존될 pane 에만 불리므로 false 는 곧 「보존하지 않았다」 다.
   if (!keep) log('retained.skip_ownerless', { workspaceId, cwd })
@@ -779,6 +800,8 @@ function scheduleEmit(): void {
     // 폰 목록(LIFE-580) — 방금 만든 상태를 그대로 쓴다(두 번 만들지 않는다). 구독자가 없으면 아무 일도 안 한다.
     lastEmittedState = state
     mobile?.listChanged()
+    // CORR-51 — 열린 개인 에이전트 대화의 세션이 바뀌었을 수 있다(이어 가기·`/clear`). 구독이 없으면 아무 일도 안 한다.
+    agentTalk?.changed()
     // LIFE-589 — 닫힌 worktree 의 탐색기 감시를 푼다(감시 자원은 열린 worktree 만).
     explorerHub?.prune()
   }, 0)
@@ -1180,7 +1203,7 @@ async function probeRunningPanes(input: {
  * 탭 여럿을 닫는다 (LIFE-495 K2ⓒ·K3ⓒ) — 「다른/오른쪽/왼쪽 탭 닫기」와 단건 닫기가 같은 길이다. 게이트 규칙은 `close-tabs.ts`
  * (확인 전 한 번 묻기 · 탭마다 닫기 직전 재판정 · 확인 밖 실행 중이면 멈추고 다시 묻기 — fix1 R1-05). 여기는 herdr·store 를 잇는다.
  */
-async function closeTabsByIds(input: { tabIds: readonly string[]; confirmed: boolean; alwaysConfirm: boolean; confirmedPaneIds: readonly string[] }): Promise<CloseTabsResult> {
+async function closeTabsByIds(input: { tabIds: readonly string[]; confirmed: boolean; alwaysConfirm: boolean; confirmedPaneIds: readonly string[]; quietPaneIds: readonly string[] }): Promise<CloseTabsResult> {
   const socketPath = currentSocketPath()
   if (socketPath === null) return { outcome: 'error', closed: [], error: '세션이 없다' }
   const panesOf = (tabId: string): string[] | null => {
@@ -1197,6 +1220,7 @@ async function closeTabsByIds(input: { tabIds: readonly string[]; confirmed: boo
     // LIFE-516 K4ⓑ — 닫기마다 저장소에서 읽는다(설정 화면·대화상자 체크박스가 바꾼 값이 다음 닫기부터). 저장소가 없으면 묻는다.
     confirmRunning: settings === null || !settings.get().skipCloseTerminalWithRunningProcessConfirm,
     confirmedPaneIds: input.confirmedPaneIds,
+    quietPaneIds: input.quietPaneIds,
     panesOf,
     probe: (panes) => probeRunningPanes({ socketPath, panes, subject: { close: 'tabs', tabIds: input.tabIds } }),
     // S15ⓓ ② — 사용자가 **명시적으로** 닫는 탭이다. 그 닫힘은 완료 행으로 되살리지 않는다.
@@ -1811,11 +1835,13 @@ function createWindow(): void {
     dictation?.dispose()
     // LIFE-832 리뷰 r1 A3 — 그 창의 diff 메모 대기 요청은 보는 화면이 없다. 취소(넣는 중이면 결과만 버림).
     diffNotes?.rendererGone('window_closed')
+    agentTalk?.rendererGone('window_closed')
   })
   window.webContents.on('render-process-gone', () => {
     quitGate.setDirty([])
     dictation?.dispose()
     diffNotes?.rendererGone('render_process_gone')
+    agentTalk?.rendererGone('render_process_gone')
     // LIFE-830 수정 r1 A5 — 죽은 렌더러가 켜 둔 base 대비를 남기지 않는다(새 렌더러가 필요하면 다시 켠다).
     explorerHub?.clearBaseModes()
   })
@@ -1907,6 +1933,7 @@ function createWindow(): void {
     explorerHub?.clearBaseModes()
     // LIFE-832 리뷰 r1 A3 — 다시 불러오기 전 문서가 낸 diff 메모 요청은 새 문서가 모른다.
     diffNotes?.rendererGone('reload')
+    agentTalk?.rendererGone('reload')
     explorerFocused = false
     window?.webContents.setIgnoreMenuShortcuts(false)
   })
@@ -2029,6 +2056,27 @@ app.whenReady().then(async () => {
       if (window !== null && !window.isDestroyed()) window.webContents.send('corral:diffNotesState', state)
     },
     log,
+  })
+  // 개인 에이전트 대화 화면 (CORR-51) — diff 메모와 같은 guard 봉투·같은 조건(목록 세션이 guard 바인딩일 때만). 소켓이 바뀌면 새 백엔드.
+  let agentTalkBackend: { socket: string; backend: HerdrInputBackend } | null = null
+  agentTalk = new AgentTalk({
+    state: () => lastEmittedState,
+    read: () => (lastEmittedState === null ? null : { state: lastEmittedState, prefs: uiPrefs?.get() ?? null }),
+    backend: () => {
+      const socket = currentSocketPath()
+      if (socket === null || socket !== backendBinding()?.socket) return null
+      if (agentTalkBackend?.socket !== socket) agentTalkBackend = { socket, backend: new HerdrInputBackend(socket) }
+      return agentTalkBackend.backend
+    },
+    pushEvent: (event) => {
+      if (window !== null && !window.isDestroyed()) window.webContents.send('corral:agentTalkEvent', event)
+    },
+    pushInput: (state) => {
+      if (window !== null && !window.isDestroyed()) window.webContents.send('corral:agentTalkInput', state)
+    },
+    log,
+    reveal: (file) => shell.showItemInFolder(file),
+    exists: (file) => fs.existsSync(file),
   })
   const workStore = new WorkConnectionStore(app.getPath('userData'))
   workStore.load()
@@ -2200,6 +2248,38 @@ app.whenReady().then(async () => {
   void agentDetector.ensure()
   registerAgentDetectionIpc({ handle: (channel, listener) => ipcMain.handle(channel, listener), allowed: fromOurWindow, detector: () => agentDetector })
 
+  // 개인 에이전트 대화 열기 (CORR-46) — 집 준비 → 에이전트 workspace 가 없으면 집에서 열고, 있으면 새 탭(새 대화).
+  const agentChat = createAgentChatOpener({
+    agentId: AGENT_ID,
+    root: AGENTS_ROOT,
+    homesOf: agentHomeSpellings,
+    prepare: prepareAgentHome,
+    socketPath: currentSocketPath,
+    linkLive: () => link.linkState().phase === 'live',
+    now: Date.now,
+    workspaces: () => link.store.rows(),
+    bindings: () => agentView(link.store.rows()).bindings,
+    openWorkspace: async ({ socketPath, cwd, kind }) => {
+      const opened = await openAgentWorkspace(socketPath, { cwd, kind })
+      scheduleEmit()
+      return opened.ok ? { ok: true, workspaceId: opened.workspaceId, tabId: opened.tabId, paneId: opened.paneId } : { ok: false, error: opened.error, tabId: null, workspaceId: opened.workspaceId }
+    },
+    createTab: async ({ socketPath, workspaceId, cwd, kind }) => {
+      const created = await createRow(socketPath, { workspaceId, kind, cwd })
+      scheduleEmit()
+      return created.ok && created.paneId !== null
+        ? { ok: true, workspaceId, tabId: created.tabId, paneId: created.paneId }
+        : { ok: false, error: created.error ?? 'tab.create 실패', tabId: created.tabId, workspaceId: null }
+    },
+    closeTab: async ({ socketPath, tabId }) => {
+      const closed = await closeTab(socketPath, tabId)
+      if (closed.outcome !== 'closed') log('agent_chat.tab_close_rejected', { tabId, outcome: closed.outcome })
+      scheduleEmit()
+    },
+    log,
+  })
+  registerAgentChatIpc({ handle: (channel, listener) => ipcMain.handle(channel, listener), allowed: fromOurWindow, open: agentChat.open })
+
   // 상태바 사용량 (LIFE-636) — 스냅숏은 창별 사용률·초기화 시각·상태 문구뿐이다(토큰·계정 값 없음, E6ⓒ).
   ipcMain.handle('corral:usageGet', (event) => (fromOurWindow(event) ? (usage?.snapshot() ?? EMPTY_USAGE_SNAPSHOT) : null))
   ipcMain.handle('corral:usageRefresh', async (event, input: unknown) => {
@@ -2232,6 +2312,57 @@ app.whenReady().then(async () => {
   ipcMain.on('corral:diffNotesCancel', (event, input: unknown) => {
     if (fromOurWindow(event)) diffNotes?.cancel(input)
   })
+
+  // 개인 에이전트 대화 화면 (CORR-51) — 입력은 unknown 으로 받아 `AgentTalk` 이 모양·대상(에이전트 탭의 pane)을 다시 본다. 본문은 로그에 남기지 않는다.
+  ipcMain.handle('corral:agentTalkSubscribe', (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'not_agent_pane' }
+    return agentTalk === null ? { ok: false, reason: 'not_ready' } : agentTalk.subscribe(input)
+  })
+  ipcMain.on('corral:agentTalkUnsubscribe', (event, input: unknown) => {
+    if (fromOurWindow(event)) agentTalk?.unsubscribe(input)
+  })
+  ipcMain.handle('corral:agentTalkSend', (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'bad_input' }
+    return agentTalk === null ? { ok: false, reason: 'not_ready' } : agentTalk.send(input)
+  })
+  ipcMain.handle('corral:agentTalkAnswer', (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'bad_input' }
+    return agentTalk === null ? { ok: false, reason: 'not_ready' } : agentTalk.answer(input)
+  })
+  ipcMain.handle('corral:agentTalkStop', (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'bad_input' }
+    return agentTalk === null ? { ok: false, reason: 'not_ready' } : agentTalk.stop(input)
+  })
+  ipcMain.on('corral:agentTalkCancel', (event, input: unknown) => {
+    if (fromOurWindow(event)) agentTalk?.cancel(input)
+  })
+  ipcMain.on('corral:agentTalkTrace', (event, input: unknown) => {
+    if (fromOurWindow(event)) agentTalk?.trace(input)
+  })
+  ipcMain.handle('corral:agentTalkScreen', async (event, input: unknown) => {
+    if (!fromOurWindow(event) || agentTalk === null) return { kind: 'none' }
+    return agentTalk.screen(input).catch((error: unknown) => {
+      log('agent_talk.screen_error', { error: String(error) })
+      return { kind: 'none' }
+    })
+  })
+  ipcMain.handle('corral:agentTalkTrust', async (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'bad_input' }
+    if (agentTalk === null) return { ok: false, reason: 'not_ready' }
+    return agentTalk.trust(input).catch((error: unknown) => {
+      log('agent_talk.trust_error', { error: String(error) })
+      return { ok: false, reason: 'refused' }
+    })
+  })
+  ipcMain.handle('corral:agentTalkSkip', async (event, input: unknown) => {
+    if (!fromOurWindow(event)) return { ok: false, reason: 'bad_input' }
+    if (agentTalk === null) return { ok: false, reason: 'not_ready' }
+    return agentTalk.skip(input).catch((error: unknown) => {
+      log('agent_talk.skip_error', { error: String(error) })
+      return { ok: false, reason: 'refused' }
+    })
+  })
+  ipcMain.handle('corral:agentTalkReveal', (event, input: unknown) => (fromOurWindow(event) && agentTalk !== null ? agentTalk.reveal(input) : { ok: false }))
 
   // 설정 › 작업 연결 (LIFE-600) — 입력은 unknown 으로 받아 WorkService 가 손검증한다. 응답·push 에 토큰은 없다(끝 4자만).
   const workDeniedError: WorkError = { kind: 'invalid_request', message: '허용되지 않은 발신자', status: null }
@@ -2300,13 +2431,14 @@ app.whenReady().then(async () => {
         })
       : { ...denied, paneId: null, tabId: null, retries: 0 },
   )
-  ipcMain.handle('corral:closeTabs', (event, input: { tabIds: unknown; confirmed?: boolean; alwaysConfirm?: boolean; confirmedPaneIds?: unknown }) =>
+  ipcMain.handle('corral:closeTabs', (event, input: { tabIds: unknown; confirmed?: boolean; alwaysConfirm?: boolean; confirmedPaneIds?: unknown; quietPaneIds?: unknown }) =>
     fromOurWindow(event) && Array.isArray(input?.tabIds) && input.tabIds.every((tabId) => typeof tabId === 'string')
       ? closeTabsByIds({
           tabIds: input.tabIds.filter((tabId): tabId is string => typeof tabId === 'string'),
           confirmed: input.confirmed === true,
           alwaysConfirm: input.alwaysConfirm === true,
           confirmedPaneIds: Array.isArray(input.confirmedPaneIds) ? input.confirmedPaneIds.filter((paneId): paneId is string => typeof paneId === 'string') : [],
+          quietPaneIds: Array.isArray(input.quietPaneIds) ? input.quietPaneIds.filter((paneId): paneId is string => typeof paneId === 'string') : [],
         })
       : ({ outcome: 'error', closed: [], error: '허용되지 않은 발신자' } satisfies CloseTabsResult),
   )

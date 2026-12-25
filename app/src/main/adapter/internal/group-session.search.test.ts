@@ -54,6 +54,8 @@ class FakeClient extends EventEmitter {
 
   resize(): void {}
   sendPaneInput(): void {}
+  reportShellFocus(): void {}
+
   close(): void {}
 
   emitSurface(next: EndpointSurface): void {

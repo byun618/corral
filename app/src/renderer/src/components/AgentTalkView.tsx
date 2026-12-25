@@ -198,6 +198,13 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
     }
     // 의존은 카드 id 뿐 — 카드가 서거나 질 때만 옮기고, 포커스 가능 여부·잠금이 바뀐 것만으로는 옮기지 않는다.
   }, [cardId])
+  // r2 R2-01 — 유예로 잠기는 전이(`holding`)에도 「입력창으로 돌려줄 몫」 을 든다 — 유예 안에 카드 없이 풀리면 카드 전이가 없어 몫이 안 생긴다.
+  // 잠길 때 포커스가 입력창(곧 disabled — Chromium 은 포커스를 놓는다)이나 body·화면 루트였을 때만.
+  useEffect(() => {
+    if (!holding || !focusable) return
+    const active = document.activeElement
+    if (active === null || active === document.body || active === inputRef.current || active === rootRef.current) owedInputRef.current = true
+  }, [holding])
   useEffect(() => {
     if (locked || !owedInputRef.current) return
     owedInputRef.current = false
@@ -411,7 +418,9 @@ export function AgentTalkView({ tabId, pane, home, userHome, focusable, focusTok
               // r1 R1-07 — 키 반복(누르고 있음)은 기록하지 않는다 · 길이는 보내기 상한에서 자른다.
               const length = Math.min(store.draftOf(tabId).length, TALK_TEXT_MAX)
               const record = !event.repeat
-              if (record && action === 'none' && event.key === 'Enter' && !event.shiftKey) traceSend({ step: 'key', paneId, branch: 'composing', length })
+              // r2 R2-04 — 확정 Enter 가 `key: 'Process'`·229 로 오는 IME 도 `composing` — 물리 키(`code`)가 Enter 일 때만(보통 글자 조합 키는 0).
+              const enterKey = event.key === 'Enter' || (event.keyCode === 229 && event.key === 'Process' && (event.nativeEvent.code === 'Enter' || event.nativeEvent.code === 'NumpadEnter'))
+              if (record && action === 'none' && enterKey && !event.shiftKey) traceSend({ step: 'key', paneId, branch: 'composing', length })
               if (action !== 'send') return
               event.preventDefault()
               // S2 — 잠금 중에는 보내지 않는다(disabled 직전에 들어온 키 포함).

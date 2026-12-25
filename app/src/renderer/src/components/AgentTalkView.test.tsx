@@ -934,7 +934,11 @@ describe('CORR-52', () => {
       observer?.disconnect()
       observer = null
     })
-    const blockedAt = (observedAt: number): PaneRow => pane({ paneId: 'pa1', status: 'blocked', observedAt })
+    // 막히기 전 작업 중이었다(이력 1칸) — 이력이 비면 유예가 없다(r2 R2-02).
+    const blockedAt = (observedAt: number): PaneRow => {
+      const base = pane({ paneId: 'pa1', status: 'blocked', observedAt })
+      return { ...base, agentState: { ...base.agentState, history: [{ status: 'working', observedAt: observedAt - 4000, observedVia: 'snapshot' }] } }
+    }
 
     it('ⓐ blocked(t0) → 판독 none → 질문 기록(t0+1000) — 그 사이 매 렌더에 확인 중 안내·터미널 카드 0, 입력창은 t0 부터 잠김', async () => {
       screen = { kind: 'none' }
@@ -988,6 +992,31 @@ describe('CORR-52', () => {
         await new Promise((done) => setTimeout(done, 40))
       })
       expect(q('[data-agent-talk-blocked]')).not.toBeNull()
+    })
+    it('r2 R2-02 이력이 빈 blocked pane(처음 본 pane — observedAt 은 처음 본 시각)을 지금 열면 유예 없이 지금 동작', async () => {
+      screen = { kind: 'none' }
+      await render({ pane: pane({ paneId: 'pa1', status: 'blocked', observedAt: T0 }), now })
+      expect(q('[data-agent-talk-blocked]')).not.toBeNull()
+    })
+    it('r2 R2-01 유예로 잠겼다가 카드 없이 풀리면 입력창으로 포커스를 돌려준다(잠길 때 포커스를 놓친 경우 — Chromium disabled 모사)', async () => {
+      screen = { kind: 'none' }
+      await render({ pane: pane({ paneId: 'pa1', status: 'idle', observedAt: T0 - 10_000 }), now })
+      await act(async () => textarea().focus())
+      await render({ pane: blockedAt(T0), now })
+      expect(textarea().disabled).toBe(true)
+      // happy-dom 은 disabled 전환·blur 에 포커스를 안 놓는다 — 잠깐 다른 요소로 옮겼다가 그 요소를 지워 Chromium 처럼 body 로 보낸다.
+      await act(async () => {
+        const away = document.createElement('button')
+        document.body.append(away)
+        away.focus()
+        away.remove()
+        if (document.activeElement !== document.body) document.body.focus()
+      })
+      expect(document.activeElement).toBe(document.body)
+      clock = T0 + 800
+      await render({ pane: pane({ paneId: 'pa1', status: 'working', observedAt: T0 + 800 }), now })
+      expect(textarea().disabled).toBe(false)
+      expect(document.activeElement).toBe(textarea())
     })
     it('r1 R1-04 발행 시각이 미래(남은 시간 > 유예 값)면 유예 없이 지금 동작', async () => {
       screen = { kind: 'none' }
@@ -1132,6 +1161,15 @@ describe('CORR-52', () => {
       expect(of('send')).toHaveLength(1)
       expect(store.sendsOf('ta')).toHaveLength(1)
       expect(q('[data-agent-talk-notice]')).toBeNull()
+    })
+    it('r2 R2-04 확정 Enter 가 key Process·229 로 와도(물리 키 Enter) composing 1줄 — 같은 모양의 보통 글자 조합 키는 0', async () => {
+      await render()
+      await type(textarea(), '한글')
+      await key(textarea(), { key: 'Process', keyCode: 229, code: 'KeyA' })
+      expect(traces()).toEqual([])
+      await key(textarea(), { key: 'Process', keyCode: 229, code: 'Enter' })
+      expect(traces()).toEqual([{ step: 'key', paneId: 'pa1', branch: 'composing', length: 2 }])
+      expect(of('send')).toEqual([])
     })
     it('ⓓ 보통 글자 입력·⇧Enter 에는 기록 0', async () => {
       await render()

@@ -1722,6 +1722,14 @@ describe('CORR-52', () => {
     expect(modal(app)).toBe(false)
   })
 
+  it('r2 R2-03 셸이 첫 pane 인 대화 탭(명령이 돎 — agent 없음·unknown) 닫기 — 확인 1(그 셸은 묻지 않을 pane 이 아니다)', async () => {
+    const shell = pane('ps', 'ta', 'wa', { agentStatus: 'unknown', focused: false })
+    const app = await mountGated([agentTab('ta', 1, [shell, agentPane('pa1', 'ta', 'idle')])])
+    await app.click('[data-agent-chat-close="ta"]')
+    expect(modal(app)).toBe(true)
+    expect(app.rec.of('closeTabs').at(-1)).toMatchObject({ tabIds: ['ta'], quietPaneIds: ['pa1'] })
+  })
+
   it('C1ⓔ 레포 탭 닫기 — 쉬는 에이전트가 포그라운드여도 지금처럼 확인 1(묻지 않을 pane 0)', async () => {
     const app = await mountGated(AGENT_TABS())
     await app.settle()

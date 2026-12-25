@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { emptyAgentState } from '../../shared/agent-state.js'
 import { buildAgentRows, livePaneIdsOf, retainedByWorktree } from '../../shared/sidebar-agents.js'
 import { inboxRows } from '../../shared/inbox.js'
-import { EMPTY_SESSION_DIGEST, type AgentHomeRow, type AgentStatus, type AppState, type BlockedReason, type PaneRow, type RetainedAgentRow, type TabRow } from '../../shared/types.js'
+import { EMPTY_SESSION_DIGEST, type AgentHomeRow, type AgentStatus, type AgentTransition, type AppState, type BlockedReason, type PaneRow, type RetainedAgentRow, type TabRow } from '../../shared/types.js'
 import { paneFactsOf } from './notify-events.js'
 import { ledgerInputOf, observationsOf } from './unread.js'
 import { agentRetainedRows, agentToolNotice, chatDot, chatRows, insideHome, openRejectionNotice, quietChatPanes, visiblePane } from './personal-agent.js'
@@ -177,11 +177,17 @@ describe('CORR-52 T1 quietChatPanes — 누른 순간의 발행으로 고른다'
     const shell = { ...pane({ paneId: 's', tabId: 't', status: 'unknown' }), agent: null }
     expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [pane({ paneId: 'p', tabId: 't', status: 'idle' }), shell] }))).toEqual(['p'])
   })
-  it('r1 R1-08 대화가 띄운 첫 pane 은 agent 가 아직 null 이어도 상태만으로(기동 직후 unknown → 묻지 않음) — 쪼갠 pane 은 그대로 묻는 쪽', () => {
+  it('r1 R1-08·r2 R2-03 대화가 막 띄운 claude(단독 pane·unknown·이력 빔)는 agent 가 아직 null 이어도 묻지 않음', () => {
     const booting = { ...pane({ paneId: 'p', tabId: 't', status: 'unknown' }), agent: null }
-    const split = { ...pane({ paneId: 's', tabId: 't', status: 'unknown' }), agent: null }
-    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [booting, split] }))).toEqual(['p'])
+    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [booting] }))).toEqual(['p'])
     expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [{ ...booting, agentStatus: 'working' }] }))).toEqual([])
+  })
+  it('r2 R2-03 반대 — 셸이 첫 pane 인 쪼갠 탭 · claude 가 끝나 셸로 남은 단독 pane(이력 있음)은 묻는 쪽', () => {
+    const shell = { ...pane({ paneId: 's', tabId: 't', status: 'unknown' }), agent: null }
+    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [shell, pane({ paneId: 'p', tabId: 't', status: 'idle' })] }))).toEqual(['p'])
+    const history: AgentTransition[] = [{ status: 'idle', observedAt: 1, observedVia: 'snapshot' }]
+    const exited = { ...shell, agentState: { ...shell.agentState, history } }
+    expect(quietChatPanes(tab({ tabId: 't', order: 0, panes: [exited] }))).toEqual([])
   })
 })
 

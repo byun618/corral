@@ -121,9 +121,12 @@ export function coveredInterrupts(input: { items: readonly TalkItem[]; marks: Re
  */
 export const BLOCKED_GRACE_MS = 3000
 
-/** 그 pane 의 막힘 유예가 끝나는 시각 — `blocked` 가 아니면 null. 지났는지는 `inBlockedGrace` 로 본다. */
-export function blockedGraceEnd(pane: { agentStatus: string; agentState: { observedAt: number } }): number | null {
-  return pane.agentStatus === 'blocked' ? pane.agentState.observedAt + BLOCKED_GRACE_MS : null
+/**
+ * 그 pane 의 막힘 유예가 끝나는 시각 — `blocked` 가 아니면 null. 지났는지는 `inBlockedGrace` 로 본다. 대화 화면(T2)·행 점(T3)이 이 함수 하나를 쓴다.
+ * r2 R2-02(·r1 R1-03) — 이력이 비면(처음 본 pane·앱 재기동 뒤) `observedAt` 은 그 발행 자신의 시각이 아니라 처음 본 시각이다 — 판정하지 않는다(유예 없음, coding.md 셋째 줄).
+ */
+export function blockedGraceEnd(pane: { agentStatus: string; agentState: { observedAt: number; history: readonly unknown[] } }): number | null {
+  return pane.agentStatus === 'blocked' && pane.agentState.history.length > 0 ? pane.agentState.observedAt + BLOCKED_GRACE_MS : null
 }
 
 /** 지금 유예 안인가 — 끝 전이고, 남은 시간이 유예 값 이하(r1 R1-04 상한 — 시계가 뒤로 갔거나 발행 시각이 미래면 유예가 아니다). */

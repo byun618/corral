@@ -34,6 +34,7 @@ import {
   type Point,
   type RepoSlotRect,
 } from '../sidebar-reorder.js'
+import { REPO_GROUP_KEY_PREFIX } from '../../../shared/repo-groups.js'
 
 /** `all-card` = Group by None 의 단일 「All」 구획 카드 (LIFE-470) — 레포가 섞여 있어 레포 묶음이 아니라 그 구획 안에서 잰다. */
 export type ReorderSource = { kind: 'repo'; root: string } | { kind: 'card'; repoRoot: string; path: string } | { kind: 'all-card'; path: string }
@@ -416,7 +417,8 @@ export function useSidebarReorder(input: {
     if (!isHandleTarget(event.target)) return
     switch (source.kind) {
       case 'repo':
-        if (repoGroups(list).length < 2) return
+        // 레포 그룹 헤더(측정 키 `*repo-group:<id>` — 끌 수 있는 레포가 아니다)는 세지 않는다(CORR-58 — 레포 1개면 끌기 없음).
+        if (repoGroups(list).filter((element) => !(element.getAttribute('data-repo') ?? '').startsWith(REPO_GROUP_KEY_PREFIX)).length < 2) return
         // 헤더는 누르는 순간 글자 선택 시작을 막는다(C4). click 은 그대로 온다 — 문턱 미만이면 접기로 처리된다.
         event.preventDefault()
         break

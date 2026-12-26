@@ -32,18 +32,18 @@ describe('B11① 폰 목록은 레포 그룹과 무관', () => {
   it('그룹 칸이 없는 ui-prefs 와 있는 ui-prefs(그룹 여럿·접힘·여러 프로필 · 활성 프로필마다) — 출력이 같다', () => {
     expect(roots.length).toBeGreaterThan(1)
     const groups = {
-      repoGroups: [{ id: 'g2', profileId: 'work', name: '회사' }, { id: 'g1', profileId: 'home', name: '묶음' }],
+      repoGroupList: [{ id: 'g2', profileId: 'work', name: '회사' }, { id: 'g1', profileId: 'home', name: '묶음' }],
       repoGroupMembers: Object.fromEntries([[first, 'g1'], [second, 'g2'], ...rest.map((root) => [root, 'g2'])]),
       collapsedRepoGroups: ['g1'],
     }
     for (const active of ['home', 'work']) {
       const withGroups = prefs({ ...base, ...profiles, activeUserProfileId: active, ...groups })
-      expect(withGroups.repoGroups).toHaveLength(2)
+      expect(withGroups.repoGroupList).toHaveLength(2)
       expect(buildMobileList({ state, prefs: withGroups, now: FIXTURE_NOW })).toEqual(without)
     }
   })
   it('그룹 0 개인 칸도 같다', () => {
-    const empty = prefs({ ...base, ...profiles, activeUserProfileId: 'home', repoGroups: [], repoGroupMembers: {}, collapsedRepoGroups: [] })
+    const empty = prefs({ ...base, ...profiles, activeUserProfileId: 'home', repoGroupList: [], repoGroupMembers: {}, collapsedRepoGroups: [] })
     expect(buildMobileList({ state, prefs: empty, now: FIXTURE_NOW })).toEqual(without)
   })
   it('양성 대조 — 폰이 읽는 칸(수동 순서)을 바꾸면 출력이 달라진다(같음 판정이 무딘 비교가 아니다)', () => {

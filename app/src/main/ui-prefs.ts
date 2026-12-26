@@ -234,7 +234,7 @@ export class UiPrefsStore {
         ...('activeUserProfileId' in parsed ? { activeUserProfileId: readActiveUserProfileId(parsed['activeUserProfileId']) } : {}),
         ...('userProfileRepos' in parsed ? { userProfileRepos: readUserProfileRepos(parsed['userProfileRepos']) } : {}),
         // CORR-58 — 레포 그룹도 칸이 있을 때만 싣고 칸마다 모양만 본다. 불변식 Q 는 렌더러 `reconcileRepoGroups`.
-        ...('repoGroups' in parsed ? { repoGroups: readRepoGroups(parsed['repoGroups']) } : {}),
+        ...('repoGroupList' in parsed ? { repoGroupList: readRepoGroups(parsed['repoGroupList']) } : {}),
         ...('repoGroupMembers' in parsed ? { repoGroupMembers: readRepoGroupMembers(parsed['repoGroupMembers']) } : {}),
         ...('collapsedRepoGroups' in parsed ? { collapsedRepoGroups: readCollapsedRepoGroups(parsed['collapsedRepoGroups']) } : {}),
       }
@@ -267,7 +267,7 @@ export class UiPrefsStore {
       rightPanelOrder: [...this.prefs.rightPanelOrder],
       ...(this.prefs.userProfiles === undefined ? {} : { userProfiles: this.prefs.userProfiles.map((profile) => ({ ...profile })) }),
       ...(this.prefs.userProfileRepos === undefined ? {} : { userProfileRepos: { ...this.prefs.userProfileRepos } }),
-      ...(this.prefs.repoGroups === undefined ? {} : { repoGroups: this.prefs.repoGroups.map((group) => ({ ...group })) }),
+      ...(this.prefs.repoGroupList === undefined ? {} : { repoGroupList: this.prefs.repoGroupList.map((group) => ({ ...group })) }),
       ...(this.prefs.repoGroupMembers === undefined ? {} : { repoGroupMembers: { ...this.prefs.repoGroupMembers } }),
       ...(this.prefs.collapsedRepoGroups === undefined ? {} : { collapsedRepoGroups: [...this.prefs.collapsedRepoGroups] }),
     }

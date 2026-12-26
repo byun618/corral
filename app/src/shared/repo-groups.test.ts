@@ -69,6 +69,20 @@ describe('B2 그룹 조작과 불변식 Q', () => {
     expect(store.groups.find((group) => group.id === 'g4')?.name).toBe('a 그룹')
     expect(repoGroupInvariantHolds({ store, profiles })).toBe(true)
   })
+  it('R1-claude-3 유일한 멤버인 레포의 「새 그룹으로」 — 곧 없어질 옛 그룹과 이름을 견주지 않는다(기본 이름이 같을 수 있고, 같은 이름 입력도 받는다)', () => {
+    const old = create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'g1' })
+    expect(old.groups.map((group) => group.name)).toEqual(['a 그룹'])
+    const byDefault = create({ store: old, profiles, root: '/repo/a', id: 'g2' })
+    expect(byDefault.groups).toEqual([{ id: 'g2', profileId: 'home', name: 'a 그룹' }])
+    expect(defaultRepoGroupName({ groups: removeFromRepoGroup({ store: old, root: '/repo/a' }).groups, profileId: 'home', repoName: 'a' })).toBe('a 그룹')
+    const typed = create({ store: old, profiles, root: '/repo/a', id: 'g3', name: 'A 그룹' })
+    expect(typed.groups).toEqual([{ id: 'g3', profileId: 'home', name: 'A 그룹' }])
+    expect(repoGroupInvariantHolds({ store: typed, profiles })).toBe(true)
+    // 양성 대조 — 옛 그룹에 다른 멤버가 남으면 그 이름은 그대로 막힌다.
+    const shared = groupsOk(moveToRepoGroup({ store: old, profiles, root: '/repo/b', groupId: 'g1' }))
+    expect(createRepoGroup({ store: shared, profiles, root: '/repo/a', repoName: 'a', id: 'g4', name: 'a 그룹' })).toEqual({ kind: 'rejected', reason: '같은 이름의 그룹이 이미 있습니다' })
+    expect(groupsOk(createRepoGroup({ store: shared, profiles, root: '/repo/a', repoName: 'a', id: 'g5' })).groups.at(-1)?.name).toBe('a 그룹 2')
+  })
   it('B2① 다른 그룹에 있던 레포를 「새 그룹으로」 — 옛 그룹에서 빠지고, 빈 그룹이 되면 없어진다', () => {
     let store = create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'g1' })
     store = groupsOk(moveToRepoGroup({ store: create({ store, profiles, root: '/repo/b', id: 'g2' }), profiles, root: '/repo/c', groupId: 'g1' }))
@@ -141,7 +155,7 @@ describe('B2 그룹 조작과 불변식 Q', () => {
     expect(reconcileRepoGroups({ store: one, profiles: pruneRepos({ store: profiles, registered: ['/repo/b'] }) }).groups).toEqual([])
   })
 
-  it('B2⑦ 무작위 조작 열(시드 고정, 400 단계) — 매 단계 뒤 불변식 Q·P', () => {
+  it('B2⑦ 무작위 조작 열(시드 고정, 400 단계) — 그룹 조작 직후(정리 전)·매 단계 정리 뒤 불변식 Q·P', () => {
     let seed = 0x5eed58
     const random = (): number => {
       seed |= 0
@@ -238,6 +252,8 @@ describe('B2 그룹 조작과 불변식 Q', () => {
           }
           break
       }
+      // 그룹 조작은 스스로 Q 를 지킨다 — 정리(`reconcileRepoGroups`)에 기대지 않는다(보강 2, 리뷰 r1 R1-claude-1·R1-grok-1). 프로필 쪽 조작만 정리 몫.
+      if (op.startsWith('group-')) expect(repoGroupInvariantHolds({ store: groups, profiles: people }), `단계 ${step} ${op} 정리 전 Q`).toBe(true)
       // 상태 도착 = 처음 본 레포 기록(훅과 같은 자리) → 그룹 훅의 정리.
       people = claimRepos({ store: people, roots })
       groups = reconcileRepoGroups({ store: groups, profiles: people })
@@ -250,18 +266,48 @@ describe('B2 그룹 조작과 불변식 Q', () => {
   })
 })
 
+describe('B2⑦ 점검기 양성 대조 — 위반 종류마다 손으로 만든 깨진 저장에 false', () => {
+  // 「개인」(home): a·b·c, 「회사」(work): d. 기준 저장(위반 없음)에서 한 군데씩만 깬다.
+  const profiles = twoProfiles()
+  const good: RepoGroupStore = {
+    groups: [
+      { id: 'g1', profileId: 'home', name: '묶음' },
+      { id: 'gw', profileId: 'work', name: '묶음' },
+    ],
+    members: { '/repo/a': 'g1', '/repo/b': 'g1', '/repo/d': 'gw' },
+    collapsed: ['g1'],
+  }
+  it('양성 대조의 기준 — 위반 없는 저장은 true', () => {
+    expect(repoGroupInvariantHolds({ store: good, profiles })).toBe(true)
+  })
+  const broken: [string, RepoGroupStore][] = [
+    ['그룹 id 중복', { ...good, groups: [...good.groups, { id: 'g1', profileId: 'home', name: '사이드' }] }],
+    ['없는 프로필의 그룹', { ...good, groups: [...good.groups, { id: 'gx', profileId: 'gone', name: '사이드' }], members: { ...good.members, '/repo/c': 'gx' } }],
+    ['멤버 0 그룹', { ...good, groups: [...good.groups, { id: 'g2', profileId: 'home', name: '사이드' }] }],
+    ['귀속 어긋난 소속', { ...good, members: { ...good.members, '/repo/c': 'gw' } }],
+    ['기록 없는 레포의 소속', { ...good, members: { ...good.members, '/repo/z': 'g1' } }],
+    ['없는 그룹을 가리키는 소속', { ...good, members: { ...good.members, '/repo/c': 'gone' } }],
+    ['같은 프로필 이름 중복(대소문자·공백 무시)', { ...good, groups: [...good.groups, { id: 'g2', profileId: 'home', name: ' 묶음 ' }], members: { ...good.members, '/repo/c': 'g2' } }],
+    ['이름 규칙 위반(빈 이름)', { ...good, groups: good.groups.map((group) => (group.id === 'g1' ? { ...group, name: '  ' } : group)) }],
+    ['없는 그룹의 접힘', { ...good, collapsed: [...good.collapsed, 'gone'] }],
+  ]
+  it.each(broken)('「%s」 → false', (_label, store) => {
+    expect(repoGroupInvariantHolds({ store, profiles })).toBe(false)
+  })
+})
+
 describe('B1④ 깨진 저장 — 예외 없이 뜨고 불변식 Q', () => {
   const profiles = twoProfiles()
   const cases: [string, unknown][] = [
-    ['칸 타입 틀림', { repoGroups: 'oops', repoGroupMembers: ['x'], collapsedRepoGroups: 7 }],
-    ['같은 그룹 id 두 번', { repoGroups: [{ id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g1', profileId: 'home', name: '사이드' }], repoGroupMembers: { '/repo/a': 'g1' } }],
-    ['빈 이름', { repoGroups: [{ id: 'g1', profileId: 'home', name: '  ' }], repoGroupMembers: { '/repo/a': 'g1' } }],
-    ['없는 프로필의 그룹', { repoGroups: [{ id: 'g1', profileId: 'gone', name: '묶음' }], repoGroupMembers: { '/repo/a': 'g1' } }],
-    ['없는 그룹을 가리키는 소속', { repoGroups: [{ id: 'g1', profileId: 'home', name: '묶음' }], repoGroupMembers: { '/repo/a': 'g1', '/repo/b': 'gone' } }],
-    ['그룹 프로필과 레포 귀속이 어긋난 소속', { repoGroups: [{ id: 'g1', profileId: 'home', name: '묶음' }], repoGroupMembers: { '/repo/a': 'g1', '/repo/d': 'g1' } }],
-    ['멤버 0 그룹', { repoGroups: [{ id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g2', profileId: 'home', name: '사이드' }], repoGroupMembers: { '/repo/a': 'g1' }, collapsedRepoGroups: ['g2', 'gone'] }],
-    ['같은 프로필 안 이름 중복', { repoGroups: [{ id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g2', profileId: 'home', name: ' 묶음 ' }], repoGroupMembers: { '/repo/a': 'g1', '/repo/b': 'g2' } }],
-    ['항목 모양 틀림', { repoGroups: [null, 3, { id: 5, profileId: 'home', name: 'x' }, { id: 'g1', name: 'x' }, { id: 'g2', profileId: 'home', name: '묶음' }], repoGroupMembers: { '/repo/a': 5, '/repo/b': 'g2', '': 'g2' } }],
+    ['칸 타입 틀림', { repoGroupList: 'oops', repoGroupMembers: ['x'], collapsedRepoGroups: 7 }],
+    ['같은 그룹 id 두 번', { repoGroupList: [{ id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g1', profileId: 'home', name: '사이드' }], repoGroupMembers: { '/repo/a': 'g1' } }],
+    ['빈 이름', { repoGroupList: [{ id: 'g1', profileId: 'home', name: '  ' }], repoGroupMembers: { '/repo/a': 'g1' } }],
+    ['없는 프로필의 그룹', { repoGroupList: [{ id: 'g1', profileId: 'gone', name: '묶음' }], repoGroupMembers: { '/repo/a': 'g1' } }],
+    ['없는 그룹을 가리키는 소속', { repoGroupList: [{ id: 'g1', profileId: 'home', name: '묶음' }], repoGroupMembers: { '/repo/a': 'g1', '/repo/b': 'gone' } }],
+    ['그룹 프로필과 레포 귀속이 어긋난 소속', { repoGroupList: [{ id: 'g1', profileId: 'home', name: '묶음' }], repoGroupMembers: { '/repo/a': 'g1', '/repo/d': 'g1' } }],
+    ['멤버 0 그룹', { repoGroupList: [{ id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g2', profileId: 'home', name: '사이드' }], repoGroupMembers: { '/repo/a': 'g1' }, collapsedRepoGroups: ['g2', 'gone'] }],
+    ['같은 프로필 안 이름 중복', { repoGroupList: [{ id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g2', profileId: 'home', name: ' 묶음 ' }], repoGroupMembers: { '/repo/a': 'g1', '/repo/b': 'g2' } }],
+    ['항목 모양 틀림', { repoGroupList: [null, 3, { id: 5, profileId: 'home', name: 'x' }, { id: 'g1', name: 'x' }, { id: 'g2', profileId: 'home', name: '묶음' }], repoGroupMembers: { '/repo/a': 5, '/repo/b': 'g2', '': 'g2' } }],
   ]
   it.each(cases)('「%s」', (_label, prefs) => {
     const read = readRepoGroupStore(isPrefs(prefs) ? prefs : null)
@@ -273,7 +319,7 @@ describe('B1④ 깨진 저장 — 예외 없이 뜨고 불변식 Q', () => {
     expect(readRepoGroupStore(null)).toEqual(EMPTY_REPO_GROUPS)
   })
   it('같은 프로필 안 이름 중복 — 뒤쪽 그룹을 버리고 그 멤버는 묶이지 않은 레포', () => {
-    const read = readRepoGroupStore({ repoGroups: [{ id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g2', profileId: 'home', name: '묶음' }], repoGroupMembers: { '/repo/a': 'g1', '/repo/b': 'g2' } })
+    const read = readRepoGroupStore({ repoGroupList: [{ id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g2', profileId: 'home', name: '묶음' }], repoGroupMembers: { '/repo/a': 'g1', '/repo/b': 'g2' } })
     expect(reconcileRepoGroups({ store: read, profiles }).members).toEqual({ '/repo/a': 'g1' })
   })
   it('정리할 것이 없으면 같은 객체(저장 되쓰기 없음)', () => {

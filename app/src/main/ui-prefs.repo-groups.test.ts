@@ -58,7 +58,7 @@ describe('B1 레포 그룹 저장', () => {
     freshStore().update(repoGroupStoreToPrefs(GROUPS))
     expect(fs.readdirSync(dir)).toEqual(['ui-prefs.json'])
     const after = file()
-    expect(Object.keys(after).filter((key) => !(key in before)).sort()).toEqual(['collapsedRepoGroups', 'repoGroupMembers', 'repoGroups'])
+    expect(Object.keys(after).filter((key) => !(key in before)).sort()).toEqual(['collapsedRepoGroups', 'repoGroupList', 'repoGroupMembers'])
     for (const key of Object.keys(before)) expect(after[key], key).toEqual(before[key])
     for (const key of ['manualRepoOrder', 'manualWorktreeOrder', 'manualFlatOrder', 'collapsedRepos', 'collapsedGroups', 'userProfiles', 'activeUserProfileId', 'userProfileRepos']) expect(key in before, key).toBe(true)
   })
@@ -66,7 +66,7 @@ describe('B1 레포 그룹 저장', () => {
   it('B1② 그룹 칸이 없는 옛 파일 — 그룹 0 으로 읽히고 get 에 칸이 없다(파일에 기본값을 써 넣지 않는다)', () => {
     fs.writeFileSync(path.join(dir, 'ui-prefs.json'), JSON.stringify({ version: 1, sidebarWidth: 300 }))
     const prefs = freshStore().get()
-    expect('repoGroups' in prefs || 'repoGroupMembers' in prefs || 'collapsedRepoGroups' in prefs).toBe(false)
+    expect('repoGroupList' in prefs || 'repoGroupMembers' in prefs || 'collapsedRepoGroups' in prefs).toBe(false)
     expect(readRepoGroupStore(prefs)).toEqual({ groups: [], members: {}, collapsed: [] })
     // 다른 칸을 써도 그룹 칸이 생기지 않는다.
     freshStore().update({ sidebarWidth: 280 })
@@ -80,7 +80,7 @@ describe('B1 레포 그룹 저장', () => {
     const reread = reconcileRepoGroups({ store: readRepoGroupStore(prefs), profiles: normalizeUserProfiles({ prefs, newId: () => 'never' }) })
     expect(reread).toEqual(GROUPS)
     // get 은 사본.
-    prefs.repoGroups?.push({ id: 'x', profileId: 'home', name: 'x' })
+    prefs.repoGroupList?.push({ id: 'x', profileId: 'home', name: 'x' })
     prefs.collapsedRepoGroups?.push('x')
     if (prefs.repoGroupMembers !== undefined) prefs.repoGroupMembers['/repo/x'] = 'x'
     expect(readRepoGroupStore(freshStore().get())).toEqual(GROUPS)
@@ -89,11 +89,11 @@ describe('B1 레포 그룹 저장', () => {
   it('B1④ 깨진 칸 모양은 load 가 칸마다 거르고 다른 칸은 산다', () => {
     fs.writeFileSync(
       path.join(dir, 'ui-prefs.json'),
-      JSON.stringify({ version: 1, sidebarWidth: 300, repoGroups: [null, { id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g1', profileId: 'home', name: 'dup' }], repoGroupMembers: 'oops', collapsedRepoGroups: ['g1', 3, 'g1'] }),
+      JSON.stringify({ version: 1, sidebarWidth: 300, repoGroupList: [null, { id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g1', profileId: 'home', name: 'dup' }], repoGroupMembers: 'oops', collapsedRepoGroups: ['g1', 3, 'g1'] }),
     )
     const prefs = freshStore().get()
     expect(prefs.sidebarWidth).toBe(300)
-    expect(prefs.repoGroups).toEqual([{ id: 'g1', profileId: 'home', name: '묶음' }])
+    expect(prefs.repoGroupList).toEqual([{ id: 'g1', profileId: 'home', name: '묶음' }])
     expect(prefs.repoGroupMembers).toEqual({})
     expect(prefs.collapsedRepoGroups).toEqual(['g1'])
   })

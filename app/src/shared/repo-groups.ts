@@ -1,7 +1,7 @@
 // 레포 그룹 (CORR-58) — 프로필 안에서 레포를 이름 있는 묶음 하나로 모은다. 순수 함수 한 곳(판정·조작·사이드바 배치).
 //
 // 모델: 그룹 목록(만든 순서, 그룹마다 속한 프로필 id) · 레포 root → 그룹 id · 접은 그룹 id. 저장은 ui-prefs 의 세 칸
-// (`repoGroups`·`repoGroupMembers`·`collapsedRepoGroups`) — 보기 상태라 `repos.json`·`settings.json`·`corral-local.sqlite` 에 쓰지 않고,
+// (`repoGroupList`·`repoGroupMembers`·`collapsedRepoGroups`) — 보기 상태라 `repos.json`·`settings.json`·`corral-local.sqlite` 에 쓰지 않고,
 // 수동 순서(`manualRepoOrder` 등)·레포 접힘(`collapsedRepos`)도 쓰지 않는다(폰이 그 칸들을 읽는다 — G9).
 //
 // 불변식 Q: ① 레포는 그룹 0~1개(소속이 레포 쪽 키 하나라 구조로 선다) ② 멤버는 모두 그 그룹의 프로필에 **기록된** 귀속을 가진 레포다
@@ -24,7 +24,7 @@ export type RepoGroupStore = {
 
 /** ui-prefs 의 그룹 칸 — main 은 모양만 지키고 뜻(불변식 Q)은 렌더러가 `reconcileRepoGroups` 로 세운다. */
 export type RepoGroupPrefs = {
-  repoGroups: RepoGroup[]
+  repoGroupList: RepoGroup[]
   repoGroupMembers: Record<string, string>
   collapsedRepoGroups: string[]
 }
@@ -68,11 +68,11 @@ export function readCollapsedRepoGroups(value: unknown): string[] {
 /** 저장값 → 모양만 선 모델(불변식은 아직 — 프로필 저장을 읽은 뒤 `reconcileRepoGroups`). 칸이 없으면 그룹 0. */
 export function readRepoGroupStore(prefs: Partial<RepoGroupPrefs> | null): RepoGroupStore {
   if (prefs === null) return EMPTY_REPO_GROUPS
-  return { groups: readRepoGroups(prefs.repoGroups), members: readRepoGroupMembers(prefs.repoGroupMembers), collapsed: readCollapsedRepoGroups(prefs.collapsedRepoGroups) }
+  return { groups: readRepoGroups(prefs.repoGroupList), members: readRepoGroupMembers(prefs.repoGroupMembers), collapsed: readCollapsedRepoGroups(prefs.collapsedRepoGroups) }
 }
 
 export function repoGroupStoreToPrefs(store: RepoGroupStore): RepoGroupPrefs {
-  return { repoGroups: store.groups.map((group) => ({ ...group })), repoGroupMembers: { ...store.members }, collapsedRepoGroups: [...store.collapsed] }
+  return { repoGroupList: store.groups.map((group) => ({ ...group })), repoGroupMembers: { ...store.members }, collapsedRepoGroups: [...store.collapsed] }
 }
 
 export type RepoGroupNameCheck = { kind: 'ok'; name: string } | { kind: 'rejected'; reason: string }
@@ -155,11 +155,13 @@ const NO_OWNER = '이 레포의 프로필 귀속을 아직 기록하지 않았�
 export function createRepoGroup(input: { store: RepoGroupStore; profiles: UserProfileStore; root: string; repoName: string; id: string; name?: string }): RepoGroupChange {
   const profileId = recordedOwner({ profiles: input.profiles, root: input.root })
   if (profileId === null) return { kind: 'rejected', reason: NO_OWNER }
-  const raw = input.name ?? defaultRepoGroupName({ groups: input.store.groups, profileId, repoName: input.repoName })
-  const check = checkRepoGroupName({ groups: input.store.groups, profileId, name: raw })
+  // 이름은 이 조작 뒤 남는 그룹과 견준다 — 이 레포가 유일한 멤버였던 옛 그룹은 곧 없어지므로 이름이 겹쳐도 된다.
+  const left = removeFromRepoGroup({ store: input.store, root: input.root })
+  const raw = input.name ?? defaultRepoGroupName({ groups: left.groups, profileId, repoName: input.repoName })
+  const check = checkRepoGroupName({ groups: left.groups, profileId, name: raw })
   if (check.kind === 'rejected') return check
-  const groups = [...input.store.groups, { id: input.id, profileId, name: check.name }]
-  return { kind: 'ok', store: withMembers({ store: input.store, groups, members: { ...input.store.members, [input.root]: input.id } }) }
+  const groups = [...left.groups, { id: input.id, profileId, name: check.name }]
+  return { kind: 'ok', store: withMembers({ store: left, groups, members: { ...left.members, [input.root]: input.id } }) }
 }
 
 /** 「그룹으로 옮기기」 — 같은 프로필의 다른 그룹으로. 옛 그룹에서 빠진다. */

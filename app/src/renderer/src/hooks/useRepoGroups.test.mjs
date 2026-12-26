@@ -39,7 +39,7 @@ const now = () => {
   return current
 }
 let patches = []
-const groupPatches = () => patches.filter((patch) => 'repoGroups' in patch)
+const groupPatches = () => patches.filter((patch) => 'repoGroupList' in patch)
 let root
 let container
 const run = async (step) => {
@@ -64,7 +64,7 @@ const hydrateBoth = async (groups = GROUPS) => {
   const prefs = { ...PROFILES, ...repoGroupStoreToPrefs(groups) }
   await run(() => {
     now().profiles.hydrate(prefs)
-    now().groups.hydrate(prefs)
+    now().groups.hydrate({ groups: prefs, profilesRead: true })
   })
 }
 
@@ -115,7 +115,7 @@ describe('B8 프로필과의 관계', () => {
   })
   it('B8⑥ 그룹 칸이 프로필 저장보다 먼저/나중에 도착해도 결과가 같다', async () => {
     const prefs = { ...PROFILES, ...repoGroupStoreToPrefs(GROUPS) }
-    await run(() => now().groups.hydrate(prefs))
+    await run(() => now().groups.hydrate({ groups: prefs, profilesRead: true }))
     expect(now().groups.store).toBeNull()
     await run(() => now().profiles.hydrate(prefs))
     const groupsFirst = now().groups.store
@@ -124,7 +124,7 @@ describe('B8 프로필과의 관계', () => {
     await act(async () => root.render(createElement(Harness)))
     await run(() => now().profiles.hydrate(prefs))
     expect(now().groups.store).toBeNull()
-    await run(() => now().groups.hydrate(prefs))
+    await run(() => now().groups.hydrate({ groups: prefs, profilesRead: true }))
     expect(now().groups.store).toEqual(groupsFirst)
     expect(groupsFirst).toEqual(GROUPS)
   })
@@ -163,24 +163,44 @@ describe('B9 읽기 전 조작·읽기 실패', () => {
     expect(now().groups.store).toEqual(GROUPS)
     expect(groupPatches()).toEqual([])
   })
-  it('B9② getUiPrefs 읽기 실패면 그룹 0 으로 보이고 그 세션에서 그룹 칸을 파일에 쓰지 않는다', async () => {
+  it('B9② getUiPrefs 읽기 실패면 그룹 0(store null — App 이 그룹 메뉴·헤더를 넘기지 않는다)이고 그 세션에서 그룹 칸을 파일에 쓰지 않는다', async () => {
     await run(() => {
       now().profiles.hydrate(null)
-      now().groups.hydrate(null)
+      now().groups.hydrate({ groups: null, profilesRead: false })
     })
-    expect(now().groups.store).toEqual({ groups: [], members: {}, collapsed: [] })
+    expect(now().groups.store).toBeNull()
     await run(() => now().profiles.claim(ROOTS))
-    const result = now().groups.create({ root: '/repo/a', repoName: 'a', name: '묶음' })
-    expect(result.kind).toBe('ok')
+    expect(now().groups.store).toBeNull()
+    expect(now().groups.create({ root: '/repo/a', repoName: 'a', name: '묶음' }).kind).toBe('rejected')
     await run(() => {})
-    expect(now().groups.store?.groups.map((group) => group.name)).toEqual(['묶음'])
+    expect(now().groups.store).toBeNull()
     expect(groupPatches()).toEqual([])
     expect(patches).toEqual([])
+  })
+  it('R1-grok-2 갈라 hydrate — 그룹 칸은 읽기 성공·프로필은 읽기 실패(메모리 「기본」)면 그룹 0 이고 그룹 칸 patch 0(저장된 그룹을 비우지 않는다)', async () => {
+    const prefs = { ...PROFILES, ...repoGroupStoreToPrefs(GROUPS) }
+    await run(() => {
+      now().profiles.hydrate(null)
+      now().groups.hydrate({ groups: prefs, profilesRead: false })
+    })
+    await run(() => now().profiles.claim(ROOTS))
+    expect(now().profiles.store).not.toBeNull()
+    expect(now().groups.store).toBeNull()
+    expect(groupPatches()).toEqual([])
+  })
+  it('R1-grok-2 양성 대조 — 같은 갈라 hydrate 에서 프로필도 읽기 성공이면 정리가 되쓴다(잠금이 아니면 위 장면도 patch 가 났을 길)', async () => {
+    const prefs = { ...PROFILES, userProfileRepos: { ...PROFILES.userProfileRepos, '/repo/c': 'work' }, ...repoGroupStoreToPrefs(GROUPS) }
+    await run(() => {
+      now().profiles.hydrate(prefs)
+      now().groups.hydrate({ groups: prefs, profilesRead: true })
+    })
+    expect(now().groups.store?.members['/repo/c']).toBeUndefined()
+    expect(groupPatches()).toHaveLength(1)
   })
   it('양성 대조 — 읽은 뒤 조작은 그룹 칸 셋만 저장한다', async () => {
     await hydrateBoth()
     await run(() => void now().groups.create({ root: '/repo/c', repoName: 'c', name: '새' }))
     expect(groupPatches()).toHaveLength(1)
-    expect(Object.keys(groupPatches()[0] ?? {}).sort()).toEqual(['collapsedRepoGroups', 'repoGroupMembers', 'repoGroups'])
+    expect(Object.keys(groupPatches()[0] ?? {}).sort()).toEqual(['collapsedRepoGroups', 'repoGroupList', 'repoGroupMembers'])
   })
 })

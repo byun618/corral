@@ -9,9 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptyAgentState } from '../../../shared/agent-state.js'
 import { DEFAULT_SIDEBAR_VIEW, type SidebarView } from '../../../shared/sidebar-view.js'
 import { EMPTY_SESSION_DIGEST, type PaneRow, type RepoRow, type UiPrefs, type WorktreeRow } from '../../../shared/types.js'
-import { arrangeRepoGroups, EMPTY_REPO_GROUPS, repoGroupStoreToPrefs, rowCardPaths, type RepoGroupStore } from '../../../shared/repo-groups.js'
+import { EMPTY_REPO_GROUPS, repoGroupStoreToPrefs, rowCardPaths, type RepoGroupStore, type SidebarRow } from '../../../shared/repo-groups.js'
 import { isRepoVisible, normalizeUserProfiles, type UserProfileStore } from '../../../shared/user-profiles.js'
-import { buildSidebarSections } from '../sidebar-sections.js'
 import { useManualOrder } from '../hooks/useManualOrder.js'
 import { useRepoGroups } from '../hooks/useRepoGroups.js'
 import type { ReorderCommit, ReorderState } from '../hooks/useSidebarReorder.js'
@@ -23,6 +22,22 @@ type DragInput = { onCommit: (commit: ReorderCommit) => void; limitRepoSlot?: (i
 const drag = vi.hoisted(() => {
   const holder: { input: DragInput | null; state: ReorderState | null } = { input: null, state: null }
   return holder
+})
+/** Sidebar 가 마지막 그리기에 쓴 배치(R1-grok-3) — 판정 함수는 그대로 부르고 반환값만 기록한다. */
+const arranged = vi.hoisted(() => {
+  const holder: { last: SidebarRow[] | null } = { last: null }
+  return holder
+})
+vi.mock('../../../shared/repo-groups.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../../shared/repo-groups.js')>()
+  return {
+    ...real,
+    arrangeRepoGroups: (input: Parameters<typeof real.arrangeRepoGroups>[0]) => {
+      const rows = real.arrangeRepoGroups(input)
+      arranged.last = rows
+      return rows
+    },
+  }
 })
 vi.mock('../hooks/useSidebarReorder.js', () => ({
   useSidebarReorder: (input: DragInput) => {
@@ -161,7 +176,7 @@ function Harness(props: HarnessProps): React.JSX.Element {
   if (!stable.has(key)) stable.set(key, profiles)
   const profileStore = stable.get(key) ?? profiles
   const groups = useRepoGroups({ profiles: profileStore })
-  useEffect(() => groups.hydrate(props.groups === null ? {} : repoGroupStoreToPrefs(props.groups)), [])
+  useEffect(() => groups.hydrate({ groups: props.groups === null ? {} : repoGroupStoreToPrefs(props.groups), profilesRead: true }), [])
   observed = { order: manual.order, collapsedRepos, view, setView }
   const unread: UnreadView = { worktrees: new Set(), panes: new Set(), markRead: noop, markUnread: noop, toggle: noop }
   const activeWorkspace = props.active === undefined || props.active === null ? null : `w-${props.active}`
@@ -193,7 +208,7 @@ function Harness(props: HarnessProps): React.JSX.Element {
       onOpenSettings={noop}
       lineageCollapse={{ values: new Set(), loaded: true, toggle: noop, remove: noop }}
       userProfile={{ isVisible: (root) => isRepoVisible({ store: profileStore, root }), button: null, moveTargets: [], onMoveRepo: noop }}
-      repoGroups={
+      repoGrouping={
         groups.store === null
           ? undefined
           : { store: groups.store, profileId: profileStore.activeId, create: groups.create, moveTo: groups.moveTo, removeFrom: groups.removeFrom, rename: groups.rename, remove: groups.remove, setCollapsed: groups.setCollapsed }
@@ -277,25 +292,17 @@ const shape = (): string[] =>
 const screenCards = (): string[] => screen().flatMap((row) => (row.kind === 'group' ? [] : row.cards))
 
 /**
- * 카드 한 번 — 화면의 카드 + 접힌 그룹의 카드(원천 — 같은 입력의 구획 데이터에서 센다). 같은 모드의 「그룹 없음」 화면 카드 집합과 같아야 한다.
+ * 카드 한 번 — 화면의 카드 + 접힌 그룹의 카드(원천 — **Sidebar 가 이번 그리기에 실제로 쓴 배치**(`arrangeRepoGroups` 반환값 기록)에서 센다,
+ * 리뷰 r1 R1-grok-3: 시험이 라이브러리를 다시 돌려 세지 않는다). 같은 모드의 「그룹 없음」 화면 카드 집합과 같아야 한다.
  */
-function sourceCollapsedCards(input: { view: SidebarView; groups: RepoGroupStore; profile: string; collapsedRepos: ReadonlySet<string> }): string[] {
-  const store = profilesFor(input.profile)
-  const sections = buildSidebarSections({
-    repos: REPOS.filter((item) => isRepoVisible({ store, root: item.root })),
-    view: input.view,
-    order: { repos: ROOTS, worktrees: {}, all: [] },
-    now: Date.now(),
-    pinned: new Set(PINNED),
-  })
-  const rows = arrangeRepoGroups({ sections, store: input.groups, profileId: store.activeId })
+function sourceCollapsedCards(input: { collapsedRepos: ReadonlySet<string> }): string[] {
+  const rows = arranged.last
+  if (rows === null) throw new Error('Sidebar 가 배치를 만들지 않았다')
   // 접힌 그룹 안이면서 그 레포가 접히지 않은 것만 — 레포 접힘은 그룹이 없어도 카드를 숨긴다(같은 쪽 기준).
   return rowCardPaths(rows.filter((row) => row.kind === 'repo-group' && row.collapsed).map((row) => (row.kind === 'repo-group' ? { ...row, collapsed: false, sections: row.sections.filter((section) => !input.collapsedRepos.has(section.repo.root)) } : row)))
 }
 function expectCardsOnce(input: { baseline: string[]; groups: RepoGroupStore; profile?: string; collapsedRepos?: ReadonlySet<string> }): void {
-  const view = observed?.view
-  if (view === undefined) throw new Error('관측 없음')
-  const counted = [...screenCards(), ...sourceCollapsedCards({ view, groups: input.groups, profile: input.profile ?? 'home', collapsedRepos: input.collapsedRepos ?? new Set() })]
+  const counted = [...screenCards(), ...sourceCollapsedCards({ collapsedRepos: input.collapsedRepos ?? new Set() })]
   expect(counted.length, '카드 한 번(중복 없음)').toBe(new Set(counted).size)
   expect([...counted].sort(), '그룹 없을 때와 같은 집합').toEqual([...input.baseline].sort())
 }
@@ -308,6 +315,7 @@ beforeEach(() => {
   Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
   drag.input = null
   drag.state = null
+  arranged.last = null
   corralCalls = []
   lifecycleCalls = []
   vi.stubGlobal(
@@ -583,7 +591,7 @@ describe('B6 그룹 헤더 ⋯ 메뉴·이름 입력', () => {
     await keyOn(nameInput(), { key: 'Enter' })
     expect(q('[data-repo-group-name-input]')).toBeNull()
     expect(q('[data-repo-group-name="g1"]')?.textContent).toBe('개인 묶음')
-    expect(setUiPrefsPatches().at(-1)?.repoGroups?.find((group) => group.id === 'g1')?.name).toBe('개인 묶음')
+    expect(setUiPrefsPatches().at(-1)?.repoGroupList?.find((group) => group.id === 'g1')?.name).toBe('개인 묶음')
   })
   it('B6③ 새 그룹 이름 — Esc 는 만들지 않음(변화 0) · 거절이면 이유·입력 유지', async () => {
     await show(<Harness groups={GROUPS} />)
@@ -601,6 +609,39 @@ describe('B6 그룹 헤더 ⋯ 메뉴·이름 입력', () => {
     expect(q('[data-repo-group-name-error]')?.textContent).toBe('같은 이름의 그룹이 이미 있습니다')
     expect(q('[data-repo-group-draft="/repo/a"]')).not.toBeNull()
     expect(setUiPrefsPatches().length).toBe(before)
+  })
+  it('R1-grok-4 포커스를 잃으면 취소 — 새 그룹 초안·이름 바꾸기 둘 다 값을 고친 뒤 blur → 변화 0(저장·화면)', async () => {
+    await show(<Harness groups={GROUPS} />)
+    const before = setUiPrefsPatches().length
+    const shown = shape()
+    await openRepoMenu('/repo/a')
+    await click('[data-repo-menu-group-new="/repo/a"]')
+    expect(document.activeElement).toBe(nameInput())
+    await typeInto(nameInput(), '고친 새 이름')
+    await act(async () => nameInput().blur())
+    expect(q('[data-repo-group-draft]')).toBeNull()
+    expect(shape()).toEqual(shown)
+    await click('[data-repo-group-menu-toggle="g1"]')
+    await click('[data-repo-group-menu-rename="g1"]')
+    expect(document.activeElement).toBe(nameInput())
+    await typeInto(nameInput(), '고친 이름')
+    await act(async () => nameInput().blur())
+    expect(q('[data-repo-group-name-input]')).toBeNull()
+    expect(q('[data-repo-group-name="g1"]')?.textContent).toBe('묶음')
+    expect(shape()).toEqual(shown)
+    expect(setUiPrefsPatches().length).toBe(before)
+  })
+  it('R1-claude-3 유일한 멤버인 레포의 「새 그룹으로」 — 기본 이름은 곧 없어질 옛 그룹 이름과 같을 수 있고, 같은 이름 입력도 받는다', async () => {
+    const sole: RepoGroupStore = { ...GROUPS, groups: GROUPS.groups.map((group) => (group.id === 'g2' ? { ...group, name: 'c 그룹' } : group)) }
+    await show(<Harness groups={sole} />)
+    await openRepoMenu('/repo/c')
+    await click('[data-repo-menu-group-new="/repo/c"]')
+    expect(nameInput().value).toBe('c 그룹')
+    await keyOn(nameInput(), { key: 'Enter' })
+    expect(q('[data-repo-group-name-error]')).toBeNull()
+    expect(q('[data-repo-group-draft]')).toBeNull()
+    expect(q('[data-repo-group="g2"]')).toBeNull()
+    expect(screen().filter((row) => row.kind === 'group').map((row) => (row.kind === 'group' ? row.name : ''))).toEqual(['묶음', 'c 그룹'])
   })
 })
 
@@ -625,7 +666,7 @@ describe('B7 접힘', () => {
     expect(last?.collapsedRepoGroups).toEqual(['g2'])
     await act(async () => root.unmount())
     root = createRoot(container)
-    const saved: RepoGroupStore = { groups: last?.repoGroups ?? [], members: last?.repoGroupMembers ?? {}, collapsed: last?.collapsedRepoGroups ?? [] }
+    const saved: RepoGroupStore = { groups: last?.repoGroupList ?? [], members: last?.repoGroupMembers ?? {}, collapsed: last?.collapsedRepoGroups ?? [] }
     await show(<Harness groups={saved} key="second" />)
     expect(shape()).toEqual(['고정됨', '/repo/a', '#g1', ' /repo/b', ' /repo/d', '#g2(접힘)', '/repo/e'])
   })
@@ -787,7 +828,7 @@ describe('B13 부수 효과 0 — 그룹 조작 전부가 setUiPrefs 말고 아�
     expect(lifecycleCalls).toEqual([])
     // B11② — 보낸 patch 에 폰이 읽는 칸·레포 접힘이 없다.
     const keys = new Set(setUiPrefsPatches().flatMap((patch) => Object.keys(patch)))
-    expect([...keys].sort()).toEqual(['collapsedRepoGroups', 'repoGroupMembers', 'repoGroups'])
+    expect([...keys].sort()).toEqual(['collapsedRepoGroups', 'repoGroupList', 'repoGroupMembers'])
     expect(setUiPrefsPatches().length).toBeGreaterThanOrEqual(7)
     const selectedAfter = q('[data-worktree-card-active]')?.closest('[data-worktree]')?.getAttribute('data-worktree') ?? null
     expect(selectedAfter).toBe(selectedBefore)

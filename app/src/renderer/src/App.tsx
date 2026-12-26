@@ -409,8 +409,11 @@ export function App(): React.JSX.Element {
           const root = repoOfWorkspace({ repos: reposRef.current, workspaceId })
           return root === null || userProfiles.isVisible(root)
         }
+  // 수정 r3 — 기다리는 열기의 목적지 판정 재료(활성 프로필 바뀜 순번·지금 보이는 레포). 저장을 읽기 전에는 없음(늘 현재).
+  lifecycle.destinationRef.current = userProfiles.store === null ? null : { stamp: userProfiles.switchSeq, visible: userProfiles.isVisibleNow }
   const visibleRootsKey = viewRepos.map((repo) => repo.root).join('\n')
   // 보이는 레포가 바뀌었다(전환·만들기·삭제·옮기기·저장 읽기) — 활성 카드가 숨은 레포에 남지 않게 동기화를 다시 돈다(s1 「아니면」·s5·s11·s12).
+  // 기다리는 열기의 목적지도 여기서 다시 본다(수정 r3 — 활성 프로필이 바뀐 길이 무엇이든 이 한 곳).
   useEffect(() => {
     lifecycle.rescope()
   }, [visibleRootsKey, userProfiles.store?.activeId, lifecycle.rescope])
@@ -452,8 +455,6 @@ export function App(): React.JSX.Element {
     const profiles = userProfilesRef.current
     if (profiles.store === null || profiles.store.activeId === input.id) return
     rememberLeavingCard()
-    // 수정 r2(관찰 1) — 앞서 걸린 승격 미룸은 프로필이 바뀌면 푼다(사용자 동작을 따른다). 새 명시 이동의 미룸은 이 뒤 열기가 다시 건다.
-    lifecycle.releasePromotionHold()
     profiles.switchTo(input.id)
     if (input.restore) restoreProfileCard(input.id)
   }

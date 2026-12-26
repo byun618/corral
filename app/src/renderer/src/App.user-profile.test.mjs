@@ -1431,3 +1431,194 @@ describe('수정 r2 관찰 1 — 닫힌 숨은 worktree 로 가는 명시 이동
     expect(app.selected()).toBe('pb')
   })
 })
+
+describe('수정 r3 — 기다리는 열기의 목적지가 더는 현재가 아니면(사용자가 활성 프로필을 바꿈·대상 레포가 활성 프로필 밖으로) 그 의도·미룸을 버린다(R3-claude-1·2)', () => {
+  // 관찰 1 과 같은 장면: 「회사」 에 열린 카드 e(we/pe)·닫힌 카드 c, 「개인」 에서 b 를 보다가 작업 화면으로 c 에 명시 이동 — 응답은 시험이 쥔다.
+  const WORK = { ...PROFILES, userProfileRepos: { ...PROFILES.userProfileRepos, '/repo/e': 'work' } }
+  const OPENED = { ok: true, workspaceId: 'wc', rejection: null, error: null, deduped: false, parentOpened: false }
+  const arriveC = (app) => app.push({ repos: withRepo(app.state.repos, '/repo/c', () => repoRow({ root: '/repo/c', ws: 'wc', paneId: 'pc' })) })
+  async function held({ profiles = WORK, extraRepos = [] } = {}) {
+    const responders = []
+    const repos = [...withRepo(REPOS(), '/repo/c', closeCard), repoRow({ root: '/repo/e', ws: 'we', paneId: 'pe' }), ...extraRepos]
+    const app = await mount({ repos, profiles, openResponse: () => new Promise((resolve) => { responders.push(resolve) }) })
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    expect(app.selected()).toBe('pb')
+    await act(async () => { captured.tasks.onOpenWorktree({ repoRoot: '/repo/c', path: '/repo/c' }) })
+    await app.settle()
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe(null)
+    const respond = async (index, value) => { await act(async () => { responders[index](value) }); await app.settle() }
+    return { app, respond, responders }
+  }
+  const openSettings = async (app) => { await app.openPopover(); await app.click('[data-user-profile-settings]') }
+  const moveRepo = async (app, root, to) => {
+    const toggle = app.q(`[data-repo-row-actions="${root}"] [data-repo-menu-toggle]`) ?? app.q(`[data-repo-menu-toggle="${root}"]`) ?? app.q(`[data-repo-toggle="${root}"] [data-repo-actions-menu]`)
+    if (toggle === null) throw new Error('레포 ⋯ 단추 없음')
+    await app.click(toggle)
+    await app.click(`[data-repo-menu-move="${to}"]`)
+  }
+
+  it('r3 m2 미룸 중 새 프로필 만들기 — 빈 프로필·활성 없음(s2), 늦은 응답이 숨은 카드를 활성으로 가져가지 않는다(리뷰어 프로브)', async () => {
+    const { app, respond } = await held()
+    await app.openPopover()
+    await app.click('[data-user-profile-new]')
+    await app.typeName('기타')
+    await app.key({ key: 'Enter' })
+    expect(app.profileName()).toBe('기타')
+    expect(app.selected()).toBe(null)
+    await respond(0, OPENED)
+    await arriveC(app)
+    await app.push({ revision: app.state.revision + 10 })
+    expect(app.profileName()).toBe('기타')
+    expect(app.selected()).toBe(null)
+  })
+  it('r3 m3 미룸 중 활성 프로필 삭제(기억 카드 닫힘) — 남은 첫 프로필에서 곧바로 s1 규칙(자동 승격), 늦은 응답은 버림', async () => {
+    const { app, respond } = await held()
+    await app.push({ repos: withRepo(app.state.repos, '/repo/b', closeCard) })
+    await openSettings(app)
+    await app.click('[data-user-profile-delete="work"]')
+    await app.click('[data-user-profile-delete-yes="work"]')
+    await app.click('[data-settings-back]')
+    expect(app.profileName()).toBe('개인')
+    // 응답 전 — 기다리던 열기를 버렸으므로 미룸 없이 그 프로필 안 승격(옮겨 온 e 보다 앞의 a).
+    expect(app.selected()).toBe('pa')
+    await respond(0, OPENED)
+    await arriveC(app)
+    await app.push({ revision: app.state.revision + 10 })
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBe('pa')
+  })
+  it('r3 m3 미룸 중 활성 프로필 삭제(기억 카드 열림) — s1 기억 카드, 늦은 응답은 버림', async () => {
+    const { app, respond } = await held()
+    await openSettings(app)
+    await app.click('[data-user-profile-delete="work"]')
+    await app.click('[data-user-profile-delete-yes="work"]')
+    await app.click('[data-settings-back]')
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBe('pb')
+    await respond(0, OPENED)
+    await arriveC(app)
+    expect(app.selected()).toBe('pb')
+  })
+  it('r3 m4 미룸 중 숨은 프로필 삭제 — 활성 프로필·목적지 그대로, 미룸 유지 → 응답 뒤 연 카드', async () => {
+    const profiles = { ...WORK, userProfiles: [...WORK.userProfiles, { id: 'etc', name: '기타' }] }
+    const { app, respond } = await held({ profiles })
+    await openSettings(app)
+    await app.click('[data-user-profile-delete="etc"]')
+    await app.click('[data-user-profile-delete-yes="etc"]')
+    await app.click('[data-settings-back]')
+    expect(app.lastProfilePatch().userProfiles.map((profile) => profile.id)).toEqual(['home', 'work'])
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe(null)
+    await respond(0, OPENED)
+    await arriveC(app)
+    expect(app.selected()).toBe('pc')
+  })
+  it('r3 m5 미룸 중 대상 레포(c)를 다른 프로필로 옮김 — 곧바로 그 프로필 안 승격(e), 늦은 응답은 버림(E4)', async () => {
+    const { app, respond } = await held()
+    await moveRepo(app, '/repo/c', 'home')
+    expect(app.repos()).toEqual(['/repo/e'])
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe('pe')
+    await respond(0, OPENED)
+    await arriveC(app)
+    await app.push({ revision: app.state.revision + 10 })
+    expect(app.selected()).toBe('pe')
+  })
+  it('r3 m5 대조 — 미룸 중 다른 레포(e)를 옮겨도 목적지 그대로, 응답 뒤 연 카드', async () => {
+    const { app, respond } = await held()
+    await moveRepo(app, '/repo/e', 'home')
+    expect(app.repos()).toEqual(['/repo/c'])
+    expect(app.selected()).toBe(null)
+    await respond(0, OPENED)
+    await arriveC(app)
+    expect(app.selected()).toBe('pc')
+  })
+  it('r3 m6 미룸 중 이름 바꾸기 — 목적지 그대로, 응답 뒤 연 카드', async () => {
+    const { app, respond } = await held()
+    await openSettings(app)
+    await app.click('[data-user-profile-rename="work"]')
+    const input = app.q('[data-user-profile-rename-input="work"]')
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set
+    await act(async () => { setter.call(input, '업무'); input.dispatchEvent(new Event('input', { bubbles: true })) })
+    await app.click('[data-user-profile-rename-save="work"]')
+    await app.click('[data-settings-back]')
+    expect(app.profileName()).toBe('업무')
+    expect(app.selected()).toBe(null)
+    await respond(0, OPENED)
+    await arriveC(app)
+    expect(app.selected()).toBe('pc')
+  })
+  it('r3 m7 미룸 없는 열기도 같은 규칙 — 보이는 닫힌 카드를 여는 중 새 프로필을 만들면 늦은 응답이 활성을 가져가지 않는다', async () => {
+    const responders = []
+    const app = await mount({ repos: withRepo(REPOS(), '/repo/a', closeCard), openResponse: () => new Promise((resolve) => { responders.push(resolve) }) })
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    await act(async () => { captured.tasks.onOpenWorktree({ repoRoot: '/repo/a', path: '/repo/a' }) })
+    await app.settle()
+    expect(app.selected()).toBe('pb')
+    await app.openPopover()
+    await app.click('[data-user-profile-new]')
+    await app.typeName('기타')
+    await app.key({ key: 'Enter' })
+    await act(async () => { responders[0]({ ...OPENED, workspaceId: 'wa' }) })
+    await app.settle()
+    await app.push({ repos: withRepo(app.state.repos, '/repo/a', () => repoRow({ root: '/repo/a', ws: 'wa', paneId: 'pa' })) })
+    expect(app.profileName()).toBe('기타')
+    expect(app.selected()).toBe(null)
+  })
+  it('r3 m8 미룸 중 다른 열기 — 새 의도가 앞 미룸을 무효로 한다(held 순번 가드): 그 프로필 안 승격이 다시 돈다', async () => {
+    // 「회사」 에 닫힌 카드 f 가 하나 더 있다 — 미룸 중 f 를 (같은 프로필 안이라 미룸 없이) 연다.
+    const profiles = { ...WORK, userProfileRepos: { ...WORK.userProfileRepos, '/repo/f': 'work' } }
+    const { app, respond } = await held({ profiles, extraRepos: [closeCard(repoRow({ root: '/repo/f', ws: 'wf', paneId: 'pf' }))] })
+    await act(async () => { captured.tasks.onOpenWorktree({ repoRoot: '/repo/f', path: '/repo/f' }) })
+    await app.settle()
+    await app.push({ revision: app.state.revision + 5 })
+    // 앞 열기(c)의 미룸은 더는 지금 의도가 아니다 — 활성이 비면 그 프로필 안에서 승격한다.
+    expect(app.selected()).toBe('pe')
+    await respond(0, OPENED)
+    await arriveC(app)
+    expect(app.selected()).toBe('pe')
+  })
+  it('r3 m9 보이는 프로필의 닫힌 카드로 가는 이동은 미룸을 걸지 않는다 — 응답 전에 지금 카드가 닫히면 곧바로 그 프로필 안 승격', async () => {
+    const responders = []
+    const repos = [...withRepo(REPOS(), '/repo/a', closeCard), repoRow({ root: '/repo/d', ws: 'wd', paneId: 'pd' })]
+    const profiles = { ...PROFILES, userProfileRepos: { ...PROFILES.userProfileRepos, '/repo/d': 'home' } }
+    const app = await mount({ repos, profiles, openResponse: () => new Promise((resolve) => { responders.push(resolve) }) })
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    await act(async () => { captured.tasks.onOpenWorktree({ repoRoot: '/repo/a', path: '/repo/a' }) })
+    await app.settle()
+    expect(app.selected()).toBe('pb')
+    // 응답 전 b 가 닫힌다 — 미룸이 없으므로 「개인」 안 승격(d). 미룸이 걸렸다면 활성이 비었다.
+    await app.push({ repos: withRepo(app.state.repos, '/repo/b', closeCard) })
+    expect(app.selected()).toBe('pd')
+  })
+  it('r3 m10 기한 — 응답이 기한까지 안 오면 그 프로필 안 승격 · 그 뒤 늦은 성공은 목적지가 아직 현재라 연 카드로(s10·E4 — 프로필 그대로·c 보임)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    try {
+      const { app, respond } = await held()
+      expect(app.selected()).toBe(null)
+      // 기한 = 2 × 레포 수(a·b·c·e 4) × 18초.
+      await act(async () => { vi.advanceTimersByTime(2 * 4 * 18_000 + 1) })
+      await app.settle()
+      expect(app.profileName()).toBe('회사')
+      expect(app.selected()).toBe('pe')
+      await respond(0, OPENED)
+      await arriveC(app)
+      expect(app.profileName()).toBe('회사')
+      expect(app.selected()).toBe('pc')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('r3 m10 대조 — 기한 직전에는 아직 미룸(활성 없음)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+    try {
+      const { app } = await held()
+      await act(async () => { vi.advanceTimersByTime(2 * 4 * 18_000 - 5_000) })
+      await app.settle()
+      expect(app.selected()).toBe(null)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

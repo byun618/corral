@@ -15,6 +15,9 @@
 // CORR-56 — 에이전트가 여럿이다. 표지 정의는 그대로(새 동작 분류 표 corral-specs `CORR-56-multi-agent/raw/claude/destination-table.md`).
 // 「새 대화」 는 에이전트 id 를 받고, 미뤄 둔 열기는 **요청한 에이전트의** workspace 에서만 pane 을 찾는다. 닫은 뒤 이웃은 **닫기 요청 때 그 대화가 속한 에이전트** 안에서만 고른다(M5③).
 // 보던 대화가 어느 에이전트에도 없으면 선택만 비운다(S7). 여는 요청은 한 번에 하나(`opening` — 어느 에이전트든).
+// CORR-60 — 에이전트가 프로필 보기에서 숨을 수 있다. 목록(`agentHomes`)은 거르지 않은 전체를 받는다(숨은 에이전트 대화도 뒤에서 돌고 닫힌다).
+// 「새 대화」 응답을 화면에 펴는 순간 그 에이전트가 지금 보기에 없으면(`isAgentShown`) 펴지 않고 버린다 — 대화는 herdr 에 남고, 그 프로필로 돌아가면
+// 행이 보인다(A10 7·8행). 보던 에이전트가 숨는 쪽(화면 나가기)은 App 이 본다(나가기 길 `leaveAgent` 가 거기 있다).
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentHomeRow, WorkspaceRow } from '../../../shared/types.js'
@@ -55,6 +58,8 @@ export function usePersonalAgent(input: {
   closeTab: (input: { tabId: string; onClosed: (closed: readonly string[]) => void }) => void
   /** 보는 대화로 입력 포커스를 준다 — 행 클릭(enter)과 같은 길. 닫은 뒤 이웃으로 옮길 때 부른다(r1 F7 — 가운데 표시 방식과 무관한 신호). */
   focusChat: () => void
+  /** 지금 프로필 보기에 보이는 에이전트인가(CORR-60) — 「새 대화」 응답 적용 때 본다. 없으면 늘 보인다(base). */
+  isAgentShown?: (agentId: string) => boolean
 }): PersonalAgentView {
   const [view, setView] = useState<{ open: boolean; tabId: string | null }>({ open: false, tabId: null })
   const viewRef = useRef(view)
@@ -78,6 +83,8 @@ export function usePersonalAgent(input: {
   closeTabRef.current = input.closeTab
   const focusChatRef = useRef(input.focusChat)
   focusChatRef.current = input.focusChat
+  const isAgentShownRef = useRef(input.isAgentShown)
+  isAgentShownRef.current = input.isAgentShown
   /**
    * 보던 대화를 닫는 중(S-C1) — 요청 때 표지·대화 행 순서, 닫힘 확인이 왔나(`closed`), 확인 전에 그 탭이 사라져 선택을 비웠나(`vacated`).
    * 이웃 이동은 `closed` 일 때만 한다. 같은 대화의 다음 닫기는 이 기록을 잇고(행 순서만 그때 것으로), 다른 대화의 닫기·행 클릭·나가기가 덮거나 지운다.
@@ -116,7 +123,8 @@ export function usePersonalAgent(input: {
   const settlePending = useCallback((): void => {
     const pending = pendingRef.current
     if (pending === null) return
-    if (pending.mark !== markNow() || Date.now() >= pending.deadline) {
+    // CORR-60 — 적용 시점에 목적지(그 에이전트)가 지금 보기에 없으면 버린다(A10 7행). 응답 전 숨었다 돌아왔으면 보이므로 편다(8행).
+    if (pending.mark !== markNow() || Date.now() >= pending.deadline || isAgentShownRef.current?.(pending.agentId) === false) {
       pendingRef.current = null
       return
     }

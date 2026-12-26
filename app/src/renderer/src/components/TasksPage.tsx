@@ -27,6 +27,7 @@ import { anchorAboveOf, anchorOf, targetOfRow, useItemOps, type OpTarget } from 
 import { useDetailHistory } from '../hooks/useDetailHistory.js'
 import { usePrStatus } from '../hooks/usePrStatus.js'
 import {
+  ALL_SPACES_SHOWN,
   CATEGORY_LABEL,
   NO_FILTERS,
   PRIORITY_LABEL,
@@ -60,6 +61,7 @@ import {
   passesText,
   rowUid,
   sortRows,
+  spaceGroups,
   spaceId,
   viewDisabledReason,
   viewsFor,
@@ -141,6 +143,8 @@ const FIRST_SPACE_COPY = {
 }
 /** 연결이 없을 때(C7ⓓ · H6) — 어느 출처든 같은 말(붙여넣을 것을 전제하지 않는다). */
 const NO_CONNECTION_BODY = '설정 › 연결에서 작업 출처를 연결하면 작업을 볼 수 있습니다.'
+/** 활성 프로필에 보이는 스페이스가 없을 때(CORR-59 R5) — 스페이스가 모두 다른 프로필에 지정됐다. */
+const PROFILE_SPACES_BODY = '스페이스가 모두 다른 프로필에 지정되어 있습니다. 설정 › 연결에서 스페이스를 이 프로필이나 「모든 프로필」 로 지정하면 여기에 보입니다.'
 
 const EMPTY_COPY: Record<EmptyCause, { title: string; body: string }> = {
   space: { title: '이 스페이스는 비어 있습니다', body: '연결한 출처에서 만든 작업이 여기에 나타납니다.' },
@@ -176,9 +180,13 @@ export type TasksPageProps = {
   onModalChange?: (open: boolean) => void
   /** 상세 쓰기(연결 포함)가 그 연결에 성공했다(LIFE-755 r1·r2 — 페이지가 닫힌 채 패널 상세에서 고친 제목·상태·막힘을 사이드바 작업 줄이 다시 받게). */
   onItemWritten?: (connectionId: string) => void
+  /** 활성 프로필에 보이는 스페이스인가(CORR-59) — `useTasksPage` 의 같은 칸. 없으면 모두 보임. */
+  spaceShown?: (space: { connectionId: string; spaceKey: string }) => boolean
+  /** 사용자가 활성 프로필을 바꾼 횟수(CORR-57 `switchSeq`) — 바뀌면 열린 상세의 스페이스를 다시 본다(CORR-59 R4②). */
+  userProfileSwitch?: number
 }
 
-export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, onClose, onOpenSettings, onOpenWorktree, unreadPanes, onRevealPane, focus, detailPanel, headTail, onModalChange, onItemWritten }: TasksPageProps): React.JSX.Element {
+export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, onClose, onOpenSettings, onOpenWorktree, unreadPanes, onRevealPane, focus, detailPanel, headTail, onModalChange, onItemWritten, spaceShown = ALL_SPACES_SHOWN, userProfileSwitch = 0 }: TasksPageProps): React.JSX.Element {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const searchRef = useRef<HTMLInputElement | null>(null)
   const [menu, setMenu] = useState<'space' | 'kind' | 'priority' | 'parent' | null>(null)
@@ -215,7 +223,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
         return
     }
   }
-  const page = useTasksPage({ open, detailShown: detailPanel.shown, repos, activeRepoRoot, notify, unreadPanes })
+  const page = useTasksPage({ open, detailShown: detailPanel.shown, repos, activeRepoRoot, notify, unreadPanes, spaceShown })
   const { prefs, setPrefs, space, settings, groups, load, rows: receivedRows, banner, query, setQuery, selectedId, setSelectedId } = page
   // 화면 행(CORR-33) — 서버 필터 결과가 있는 스페이스는 그 결과(`page.shownRows`). 받아 둔 행(`receivedRows`)은 부모 필터 선택지에만 쓴다(R2 · C14).
   const rows = page.shownRows
@@ -228,6 +236,34 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const detailMounted = selectedId !== null && (fullActive || detailShown)
   const detailTarget = useMemo(() => (selectedId === null ? null : parseUid(selectedId)), [selectedId])
   const detail = useTaskDetail({ open: detailMounted, target: detailTarget, page, notify })
+  // CORR-59 R4② — 사용자가 활성 프로필을 바꾸면(저장 읽기·지정 변경은 아니다) 열린 상세의 항목 스페이스가 새 프로필에서 가려졌는지 본다. 가려졌으면 닫는다.
+  // 항목 스페이스를 아직 모르면(불러오는 중·패널이 숨어 상세를 안 읽음) 안 뒤 판정하고, 그 사이 다른 상세를 열었거나 다시 전환했으면 앞 판정을 버린다(C4⑤).
+  // 판정 뒤 명시 이동으로 다시 여는 것은 막지 않는다(R2). 판정을 기다리는 동안 사용자가 명시로 다시 열면(같은 항목 포함 — 목록·focus·키 검색·상세 링크·부모 링크)
+  // 그 열기가 이긴다 — 여는 자리(`openDetail`·`parents.open`)에서 대기 판정을 버린다(r2 R2-claude-2).
+  const [switchCheck, setSwitchCheck] = useState<{ seq: number; uid: string } | null>(null)
+  const switchSeen = useRef(userProfileSwitch)
+  useEffect(() => {
+    if (switchSeen.current === userProfileSwitch) return
+    switchSeen.current = userProfileSwitch
+    setSwitchCheck(selectedId === null ? null : { seq: userProfileSwitch, uid: selectedId })
+  }, [userProfileSwitch])
+  const checkedSpace = ((): string | null => {
+    if (switchCheck === null || detailTarget === null) return null
+    if (detail.item !== null && detail.item.id === detailTarget.itemId) return detail.item.spaceKey
+    return receivedRows.find((row) => rowUid(row) === switchCheck.uid)?.item.spaceKey ?? null
+  })()
+  useEffect(() => {
+    if (switchCheck === null) return
+    // 다시 전환했으면(순번이 앞섬) 앞 판정은 위 효과가 같은 커밋에서 새 순번의 판정으로 **대체**한다 — 여기서 지우면 그 새 판정까지 지운다(r1 R1-claude-1).
+    if (userProfileSwitch !== switchCheck.seq) return
+    if (selectedId !== switchCheck.uid || detailTarget === null) {
+      setSwitchCheck(null)
+      return
+    }
+    if (checkedSpace === null) return
+    setSwitchCheck(null)
+    if (!spaceShown({ connectionId: detailTarget.connectionId, spaceKey: checkedSpace })) setSelectedId(null)
+  }, [switchCheck, selectedId, userProfileSwitch, detailTarget, checkedSpace, spaceShown])
   const detailEscape = useRef<(() => boolean) | null>(null)
   /** 상세의 이동 확인(CORR-18 C7) — 본문 초안이 바뀐 채 카드·검색·닫기로 상세를 바꾸려 하면 상세가 묻는다. */
   const detailLeave = useRef<DetailLeave | null>(null)
@@ -238,6 +274,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   // 상세 이동 이력(CORR-18 C8) — 상세가 보이는 동안 고른 작업의 바뀜을 쌓는다(상세 밖 이동 포함 — H6).
   const detailHistory = useDetailHistory({ selectedId, shown: detailMounted, select: setSelectedId })
   const openDetail = (uid: string): void => {
+    setSwitchCheck(null)
     setSelectedId(uid)
     detailPanel.show()
   }
@@ -489,7 +526,10 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const parentOfRow = (row: TasksRow): ParentInfo | null => parentInfo({ connectionId: row.space.connectionId, item: row.item, rows: knownRows, fetched: fetchedParents })
   const parents = useMemo((): ParentsView => ({
     parentOf: ({ connectionId, item }) => parentInfo({ connectionId, item, rows: knownRows, fetched: fetchedParents }),
-    open: (uid) => leaveRef.current(() => setSelectedId(uid)),
+    open: (uid) => leaveRef.current(() => {
+      setSwitchCheck(null)
+      setSelectedId(uid)
+    }),
     statusLabel: (parent) => {
       if (parent.lookup.state !== 'found') return null
       const { item } = parent.lookup
@@ -1218,6 +1258,15 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   // LA·Jira 연결이 하나라도 있으면(ⓒ) 또는 목록을 아직 모르면(ⓑ) 여기 오지 않는다 — `noSpaces` 가 거짓이다.
   const firstSpace = noSpaces && settings !== null ? settings.connections.find((connection) => connection.capabilities?.spaceCreate.state === 'on') ?? null : null
   const noConnection = noSpaces && firstSpace === null
+  // CORR-59 R5 — 스페이스는 있는데(첫 실행 아님) 활성 프로필에 보이는 것이 0개면(남은 것이 모두 다른 프로필 지정) 이 프로필의 안내와 설정 열기. 지정은 막지 않는다.
+  // 목록을 모르는 연결(받는 중·받기 실패 — `spaces` null)이 하나라도 있으면 안내하지 않는다 — 기존 로딩·연결 오류 안내가 보이게(`noSpaces` 와 같은 사정, r1 R1-claude-2).
+  // 「프로필을 빼면 보이는 행이 있다」 는 같은 `spaceGroups` 로 센다 — 숨김 규칙을 한 곳에 둔다(r2 R2-claude-4).
+  const unprofiledGroups = settings === null ? [] : spaceGroups({ settings, repoRoot: null, shown: ALL_SPACES_SHOWN })
+  const profileEmpty = !noSpaces && settings !== null && settings.connections.every((connection) => connection.spaces !== null) && groups.every((group) => group.rows.length === 0)
+    && unprofiledGroups.some((group) => group.rows.length > 0)
+  // 스페이스 메뉴 — 프로필 보기 때문에만 행이 0 인 연결(목록을 알고, 프로필을 빼면 보이는 행이 있음)은 머리째 뺀다(r3 R3-claude-3).
+  // 받는 중·받기 실패·숨김만으로 0 인 연결은 기존대로 머리와 안내 줄을 그린다.
+  const menuGroups = groups.filter((group) => group.rows.length > 0 || !unprofiledGroups.some((entry) => entry.connectionId === group.connectionId && entry.rows.length > 0))
   const loading = (load.phase === 'loading' && load.data.length === 0) || page.choosing
   // 「스페이스가 비었다」 는 받아 둔 목록으로 가른다 — 서버 필터 결과가 비면 검색·필터 원인이다(CORR-33).
   const total = view === 'working' ? workingInSpace.length : receivedRows.length
@@ -1257,6 +1306,15 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
           <div className="tasks-empty-title">연결된 작업 출처가 없습니다</div>
           <div className="tasks-empty-body">{NO_CONNECTION_BODY}</div>
           <button type="button" className="tasks-empty-action" onClick={onOpenSettings}>연결 설정 열기</button>
+        </div>
+      )
+    }
+    if (profileEmpty) {
+      return (
+        <div className="tasks-empty" data-tasks-empty="profile-spaces">
+          <div className="tasks-empty-title">이 프로필에 보이는 스페이스가 없습니다</div>
+          <div className="tasks-empty-body">{PROFILE_SPACES_BODY}</div>
+          <button type="button" className="tasks-empty-action" data-tasks-empty-settings="" onClick={onOpenSettings}>연결 설정 열기</button>
         </div>
       )
     }
@@ -1404,7 +1462,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
                 <span className="tasks-space-all" aria-hidden>◎</span>
                 <span className="tasks-menu-name">전체</span>
               </button>
-              {groups.map((group) => (
+              {menuGroups.map((group) => (
                 <div key={group.connectionId} className="tasks-menu-group" data-space-connection={group.connectionId}>
                   <div className="tasks-menu-head"><span>{group.name}</span><span className="tasks-menu-sub" data-connection-sub="">{group.sub}</span></div>
                   {group.rows.length === 0 ? <div className="tasks-menu-note">{settings?.connections.find((connection) => connection.id === group.connectionId)?.spaces === null ? '스페이스를 받는 중…' : '보이는 스페이스가 없습니다'}</div> : null}

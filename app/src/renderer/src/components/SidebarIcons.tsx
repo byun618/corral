@@ -366,3 +366,13 @@ export function KanbanIcon({ className }: { className?: string }): React.JSX.Ele
     </svg>
   )
 }
+
+/** lucide `UserRound`(0.577.0) — 사이드바 하단 프로필 버튼·설정 › 프로필(CORR-57). 위 고지 그대로. */
+export function UserRoundIcon({ className }: { className?: string }): React.JSX.Element {
+  return (
+    <svg className={className} viewBox="0 0 24 24" aria-hidden {...STROKE}>
+      <circle cx="12" cy="8" r="5" />
+      <path d="M20 21a8 8 0 0 0-16 0" />
+    </svg>
+  )
+}

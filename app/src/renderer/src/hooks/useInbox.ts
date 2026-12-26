@@ -18,16 +18,28 @@ export type Inbox = {
   markUnread: (row: InboxRow) => void
 }
 
+/** CORR-57 E6 — `allCount` = 프로필과 무관한 전체 받은 함 줄 수(Dock 배지 — base 의 `count` 와 같은 값). 프로필 거르기가 없으면 `count` 와 같다. */
+export type InboxWithTotal = Inbox & { allCount: number }
+
 export function useInbox(input: {
   /** 분류가 읽는 칸 — `AppState` 를 그대로 넘긴다. */
   state: InboxInput['state'] | null
   unread: Pick<UnreadLedger, 'entries' | 'acknowledgePane' | 'markPaneUnread'>
   revealPane: (paneId: string) => void
   activateWorktree: (target: { repoRoot: string; worktreePath: string }) => void
-}): Inbox {
-  const { state } = input
+  /**
+   * CORR-57 E6 — 활성 프로필의 레포인가. 분류는 전체 state 로 하고(숨은 프로필 줄의 재료·방금 연 줄 판정이 그대로) 보이는 줄·수만 거른다. 없으면 전부.
+   */
+  isVisible?: (repoRoot: string) => boolean
+}): InboxWithTotal {
+  const { state, isVisible } = input
   const [ui, setUi] = useState<InboxUi>(INBOX_UI)
-  const snapshot = useMemo(() => (state === null ? { rows: [], count: 0, gone: ui.opened !== null } : inboxSnapshot({ state, unread: input.unread.entries, ui })), [state, input.unread.entries, ui])
+  const full = useMemo(() => (state === null ? { rows: [], count: 0, gone: ui.opened !== null } : inboxSnapshot({ state, unread: input.unread.entries, ui })), [state, input.unread.entries, ui])
+  const snapshot = useMemo(() => {
+    if (isVisible === undefined) return full
+    const rows = full.rows.filter((item) => isVisible(item.row.repoRoot))
+    return { rows, count: rows.filter((item) => !item.read).length, gone: full.gone }
+  }, [full, isVisible])
 
   // 명령 실행 — 부를 때마다 최신 입력으로(누른 순간의 상태).
   const latest = useRef(input)
@@ -80,5 +92,5 @@ export function useInbox(input: {
   )
   const markAllRead = useCallback(() => dispatch({ kind: 'markAll', view: rowsRef.current }), [dispatch])
   const markUnread = useCallback((row: InboxRow) => dispatch({ kind: 'markUnread', row }), [dispatch])
-  return { open: ui.open, rows: snapshot.rows, count: snapshot.count, setOpen, pick, markAllRead, markUnread }
+  return { open: ui.open, rows: snapshot.rows, count: snapshot.count, allCount: full.count, setOpen, pick, markAllRead, markUnread }
 }

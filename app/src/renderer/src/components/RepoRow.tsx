@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react'
 import type { RepoRow as RepoRowData } from '../../../shared/types.js'
 import { FolderIcon } from './AgentStateDot.js'
 import { RepoRowActions } from './RepoRowActions.js'
-import { RepoRowMenu } from './RepoRowMenu.js'
+import { RepoRowMenu, type RepoGroupMenuEntries } from './RepoRowMenu.js'
 
 export function RepoRow({
   repo,
@@ -19,8 +19,19 @@ export function RepoRow({
   onCreateWorktree,
   onRemove,
   onRevealInFinder,
+  moveTargets,
+  onMoveToProfile,
+  repoGroupMenu,
+  repoGroupMember = false,
   children,
 }: {
+  /** CORR-58 — 레포 ⋯ 의 그룹 항목. 없으면 항목 없음. */
+  repoGroupMenu?: RepoGroupMenuEntries
+  /** CORR-58 — 그룹 안 멤버 레포(들여 그린다). */
+  repoGroupMember?: boolean
+  /** CORR-57 E14 — 레포 ⋯ 「프로필로 옮기기」 대상·실행. 없으면 항목 없음. */
+  moveTargets?: readonly { id: string; name: string }[]
+  onMoveToProfile?: (profileId: string) => void
   /** 레포 ⋯ 「Finder 에서 열기」 (LIFE-478 K4ⓓ). */
   onRevealInFinder: () => void
   repo: RepoRowData
@@ -45,7 +56,7 @@ export function RepoRow({
   }, [reordering])
 
   return (
-    <div className={`repo-row-group ${dragging ? 'is-reorder-source' : ''}`} data-repo={repo.root}>
+    <div className={`repo-row-group ${dragging ? 'is-reorder-source' : ''}${repoGroupMember ? ' is-repo-group-member' : ''}`} data-repo={repo.root}>
       <div className={`repo-row-head ${menuOpen ? 'is-menu-open' : ''}`} data-repo-head="">
         <div
           className={`repo-row ${active ? 'is-active' : ''}`}
@@ -102,6 +113,9 @@ export function RepoRow({
               onRevealInFinder()
             }}
             onClose={() => setMenuOpen(false)}
+            moveTargets={moveTargets}
+            onMoveToProfile={onMoveToProfile}
+            repoGroupMenu={repoGroupMenu}
           />
         ) : null}
       </div>

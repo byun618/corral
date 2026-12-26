@@ -5,7 +5,7 @@
 import { act, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SIDEBAR_VIEW } from '../../../shared/sidebar-view.js'
+import { DEFAULT_SIDEBAR_VIEW, type SidebarView } from '../../../shared/sidebar-view.js'
 import type { RepoRow, WorktreeRow } from '../../../shared/types.js'
 import { repoGroupKey, repoGroupStoreToPrefs, type RepoGroupStore } from '../../../shared/repo-groups.js'
 import { isRepoVisible, normalizeUserProfiles, type UserProfileStore } from '../../../shared/user-profiles.js'
@@ -74,7 +74,7 @@ const profilesOf = (roots: readonly string[]): UserProfileStore =>
 let commits: ReorderCommit[] = []
 let observedOrder: readonly string[] = []
 
-function Harness(props: { repos: RepoRow[]; groups: RepoGroupStore; profilesRead?: boolean }): React.JSX.Element {
+function Harness(props: { repos: RepoRow[]; groups: RepoGroupStore; profilesRead?: boolean; view?: Partial<SidebarView> }): React.JSX.Element {
   const roots = props.repos.map((item) => item.root)
   const manual = useManualOrder({ repos: props.repos, registry: { roots, generation: 1 } })
   useEffect(() => manual.hydrate({ manualRepoOrder: roots, manualWorktreeOrder: {}, manualFlatOrder: [] }), [])
@@ -98,7 +98,7 @@ function Harness(props: { repos: RepoRow[]; groups: RepoGroupStore; profilesRead
         commits.push(commit)
         void manual.commit({ commit, layout: null })
       }}
-      view={{ ...DEFAULT_SIDEBAR_VIEW, groupBy: 'repo', sortBy: 'manual', projectOrderBy: 'manual' }}
+      view={{ ...DEFAULT_SIDEBAR_VIEW, groupBy: 'repo', sortBy: 'manual', projectOrderBy: 'manual', ...props.view }}
       onChangeView={noop}
       onOpenSearch={noop}
       searchShortcut={null}
@@ -183,14 +183,17 @@ function topOf(key: string): number {
 }
 
 /** 레포 머리를 누르고 y 로 끌어 놓는다. */
-async function dragRepo(input: { root: string; toY: number }): Promise<void> {
+async function dragRepo(input: { root: string; toY: number }): Promise<{ started: boolean }> {
   const head = q(`[data-repo-toggle="${input.root}"]`)
   if (head === null) throw new Error(`머리 없음: ${input.root}`)
   const fromY = topOf(input.root) + 10
   await act(async () => void head.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: fromY })))
   await act(async () => void document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 40, clientY: input.toY, buttons: 1 })))
+  // 시작 = 문턱을 넘은 뒤 끌기 표시(body class)가 섰나 — 놓으면 지워진다.
+  const started = document.body.classList.contains('is-sidebar-reorder')
   await act(async () => void document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 40, clientY: input.toY })))
   await act(async () => {})
+  return { started }
 }
 
 beforeEach(() => {
@@ -264,19 +267,88 @@ describe('B10 실제 Sidebar DOM × 실제 useSidebarReorder — 측정 키·놓
   })
 })
 
-describe('R1-claude-6 레포 끌기 시작 문턱 — 그룹 헤더는 레포로 세지 않는다', () => {
-  it('레포 1개(그룹 멤버) + 그룹 헤더 — 끌기가 시작되지 않는다(표시·커밋 없음)', async () => {
-    const one = [repo('b')]
-    await show(<Harness repos={one} groups={{ groups: GROUPS.groups, members: { '/repo/b': 'g1' }, collapsed: [] }} />)
+/** 주 체크아웃 하나뿐인 레포 — Hide default branch 면 빈 레포라 구획이 없다. */
+function mainOnly(name: string): RepoRow {
+  const root = `/repo/${name}`
+  return { root, name, error: null, worktrees: [wt({ path: root, repo: name, branch: 'main', linked: false })] }
+}
+const ONE_GROUP = (members: Record<string, string>, collapsed: string[] = []): RepoGroupStore => ({ groups: GROUPS.groups, members, collapsed })
+
+// 부류 표: specs raw/claude/drag-start-classes.md — 정의: 끄는 레포가 놓일 수 있는 서로 다른 자리(제자리 포함)가 둘 이상이면 시작(B10).
+describe('끌기 시작 부류 (R2-grok-1 · R1-claude-6)', () => {
+  it('1 그룹 없음 · 레포 1 — 시작 안 함(base)', async () => {
+    await show(<Harness repos={[repo('a')]} groups={ONE_GROUP({})} />)
+    expect((await dragRepo({ root: '/repo/a', toY: 200 })).started).toBe(false)
+  })
+  it('2 그룹 없음 · 레포 2 — 시작(base)', async () => {
+    await show(<Harness repos={[repo('a'), repo('b')]} groups={ONE_GROUP({})} />)
+    expect((await dragRepo({ root: '/repo/a', toY: 200 })).started).toBe(true)
+    expect(observedOrder).toEqual(['/repo/b', '/repo/a'])
+  })
+  it('3 묶이지 않은 1 + 접힌 그룹 — 시작, 접힌 헤더 뒤에 놓으면 저장 순서가 그룹 덩어리 뒤', async () => {
+    await show(<Harness repos={[repo('a'), repo('b')]} groups={ONE_GROUP({ '/repo/b': 'g1' }, ['g1'])} />)
+    expect(q('[data-repo="/repo/b"]')).toBeNull()
+    expect((await dragRepo({ root: '/repo/a', toY: topOf(G1) + 27 })).started).toBe(true)
+    expect(observedOrder).toEqual(['/repo/b', '/repo/a'])
+  })
+  it('4 묶이지 않은 1 + 펼친 그룹 — 시작, 덩어리 뒤에 놓으면 같은 저장 순서', async () => {
+    await show(<Harness repos={[repo('a'), repo('b')]} groups={ONE_GROUP({ '/repo/b': 'g1' })} />)
+    expect((await dragRepo({ root: '/repo/a', toY: topOf('/repo/b') + 99 })).started).toBe(true)
+    expect(observedOrder).toEqual(['/repo/b', '/repo/a'])
+  })
+  it('5 묶이지 않은 1 + 그룹 둘(접힘·펼침) — 시작', async () => {
+    const store: RepoGroupStore = { groups: [...GROUPS.groups, { id: 'g2', profileId: 'home', name: '사이드' }], members: { '/repo/b': 'g1', '/repo/c': 'g2' }, collapsed: ['g1'] }
+    await show(<Harness repos={[repo('a'), repo('b'), repo('c')]} groups={store} />)
+    expect((await dragRepo({ root: '/repo/a', toY: 400 })).started).toBe(true)
+  })
+  it('6 유일 멤버 · 프로필에 레포 1 — 시작 안 함(r1 음성 대조)', async () => {
+    await show(<Harness repos={[repo('b')]} groups={ONE_GROUP({ '/repo/b': 'g1' })} />)
     expect(q(`[data-repo="${G1}"]`)).not.toBeNull()
-    await dragRepo({ root: '/repo/b', toY: 5 })
-    expect(measured.keys).toEqual([])
+    expect((await dragRepo({ root: '/repo/b', toY: 5 })).started).toBe(false)
     expect(commits).toEqual([])
   })
-  it('양성 대조 — 레포 2개면 끌기가 시작된다', async () => {
-    await show(<Harness repos={[repo('a'), repo('b')]} groups={{ groups: GROUPS.groups, members: { '/repo/b': 'g1' }, collapsed: [] }} />)
-    await dragRepo({ root: '/repo/a', toY: 200 })
-    expect(measured.keys.length).toBeGreaterThan(0)
+  it('7 유일 멤버 + 다른 칸(묶이지 않은 레포) — 시작 안 함(그룹 밖으로 못 간다)', async () => {
+    await show(<Harness repos={[repo('a'), repo('b')]} groups={ONE_GROUP({ '/repo/b': 'g1' })} />)
+    expect((await dragRepo({ root: '/repo/b', toY: 5 })).started).toBe(false)
+    expect(commits).toEqual([])
+  })
+  it('8 멤버 2 — 시작, 그룹 안에서 자리 바꿈', async () => {
+    await show(<Harness repos={[repo('a'), repo('b'), repo('c')]} groups={ONE_GROUP({ '/repo/b': 'g1', '/repo/c': 'g1' })} />)
+    expect((await dragRepo({ root: '/repo/c', toY: topOf('/repo/b') + 5 })).started).toBe(true)
+    expect(observedOrder).toEqual(['/repo/a', '/repo/c', '/repo/b'])
+  })
+  it('9 그룹 하나만(묶이지 않은 레포 0, 멤버 2) — 시작', async () => {
+    await show(<Harness repos={[repo('b'), repo('c')]} groups={ONE_GROUP({ '/repo/b': 'g1', '/repo/c': 'g1' })} />)
+    expect((await dragRepo({ root: '/repo/c', toY: topOf('/repo/b') + 5 })).started).toBe(true)
+    expect(observedOrder).toEqual(['/repo/c', '/repo/b'])
+  })
+  it('11 레포 필터로 그룹 멤버가 전부 빠짐(칸 1) — 시작 안 함 · 양성 대조: 필터 없으면 시작', async () => {
+    await show(<Harness repos={[repo('a'), repo('b')]} groups={ONE_GROUP({ '/repo/b': 'g1' })} view={{ repoFilter: ['/repo/a'] }} />)
+    expect(q(`[data-repo="${G1}"]`)).toBeNull()
+    expect((await dragRepo({ root: '/repo/a', toY: 200 })).started).toBe(false)
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await show(<Harness repos={[repo('a'), repo('b')]} groups={ONE_GROUP({ '/repo/b': 'g1' })} />)
+    expect((await dragRepo({ root: '/repo/a', toY: 200 })).started).toBe(true)
+  })
+  it('12 레포 필터로 묶이지 않은 레포 0(멤버 2 보임) — 묶인 레포 끌기 시작', async () => {
+    await show(<Harness repos={[repo('a'), repo('b'), repo('c')]} groups={ONE_GROUP({ '/repo/b': 'g1', '/repo/c': 'g1' })} view={{ repoFilter: ['/repo/b', '/repo/c'] }} />)
+    expect(q('[data-repo="/repo/a"]')).toBeNull()
+    expect((await dragRepo({ root: '/repo/c', toY: topOf('/repo/b') + 5 })).started).toBe(true)
+  })
+  it('13 레포 필터로 보이는 멤버가 1 — 시작 안 함', async () => {
+    await show(<Harness repos={[repo('a'), repo('b'), repo('c')]} groups={ONE_GROUP({ '/repo/b': 'g1', '/repo/c': 'g1' })} view={{ repoFilter: ['/repo/a', '/repo/b'] }} />)
+    expect(q('[data-repo="/repo/c"]')).toBeNull()
+    expect((await dragRepo({ root: '/repo/b', toY: 5 })).started).toBe(false)
+  })
+  it('14 스위치 필터(Hide default branch)로 그룹 멤버 레포가 빈 레포 — 칸 1 이라 시작 안 함 · 양성 대조: 필터 없으면 시작', async () => {
+    await show(<Harness repos={[repo('a'), mainOnly('b')]} groups={ONE_GROUP({ '/repo/b': 'g1' })} view={{ hideDefaultBranch: true }} />)
+    expect(q(`[data-repo="${G1}"]`)).toBeNull()
+    expect((await dragRepo({ root: '/repo/a', toY: 200 })).started).toBe(false)
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await show(<Harness repos={[repo('a'), mainOnly('b')]} groups={ONE_GROUP({ '/repo/b': 'g1' })} />)
+    expect((await dragRepo({ root: '/repo/a', toY: 200 })).started).toBe(true)
   })
 })
 

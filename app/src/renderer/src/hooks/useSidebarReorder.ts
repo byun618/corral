@@ -34,7 +34,6 @@ import {
   type Point,
   type RepoSlotRect,
 } from '../sidebar-reorder.js'
-import { REPO_GROUP_KEY_PREFIX } from '../../../shared/repo-groups.js'
 
 /** `all-card` = Group by None 의 단일 「All」 구획 카드 (LIFE-470) — 레포가 섞여 있어 레포 묶음이 아니라 그 구획 안에서 잰다. */
 export type ReorderSource = { kind: 'repo'; root: string } | { kind: 'card'; repoRoot: string; path: string } | { kind: 'all-card'; path: string }
@@ -93,6 +92,20 @@ function rectOf(input: { list: HTMLElement; element: Element }): ItemRect {
 
 function repoGroups(list: HTMLElement): HTMLElement[] {
   return [...list.querySelectorAll<HTMLElement>(':scope > [data-repo]')]
+}
+
+/**
+ * 끄는 레포가 놓일 수 있는 서로 다른 자리 수(제자리 포함) — 경계마다 놓일 자리 제한(`limit`)을 걸고, 자기 앞뒤 경계(= 제자리)는 한 자리로 센다.
+ * 그룹 헤더는 측정 키라 자리 계산에 들어가지만 제한이 「묶이지 않은 레포는 최상위 칸 사이 · 묶인 레포는 같은 그룹 멤버 사이」 로 자른다(CORR-58 B10).
+ */
+function repoDropPlaces(input: { keys: readonly string[]; root: string; limit: RepoSlotLimit | undefined }): number {
+  const from = input.keys.indexOf(input.root)
+  const places = new Set<number>()
+  for (let slot = 0; slot <= input.keys.length; slot++) {
+    const limited = input.limit === undefined ? slot : input.limit({ keys: input.keys, root: input.root, slot })
+    places.add(from >= 0 && limited > from ? limited - 1 : limited)
+  }
+  return places.size
 }
 
 /** 한 번 잰 목록 — `keys`·`rects`·`elements` 는 같은 자리끼리 짝이다(화면 순서). */
@@ -417,8 +430,8 @@ export function useSidebarReorder(input: {
     if (!isHandleTarget(event.target)) return
     switch (source.kind) {
       case 'repo':
-        // 레포 그룹 헤더(측정 키 `*repo-group:<id>` — 끌 수 있는 레포가 아니다)는 세지 않는다(CORR-58 — 레포 1개면 끌기 없음).
-        if (repoGroups(list).filter((element) => !(element.getAttribute('data-repo') ?? '').startsWith(REPO_GROUP_KEY_PREFIX)).length < 2) return
+        // 끄는 레포가 놓일 수 있는 자리(제자리 포함)가 둘 이상일 때만 — 그룹이 없으면 「레포 2개 이상」 과 같다(CORR-58 — 놓일 자리 제한을 따른다).
+        if (repoDropPlaces({ keys: repoGroups(list).map((element) => element.getAttribute('data-repo') ?? ''), root: source.root, limit: inputRef.current.limitRepoSlot }) < 2) return
         // 헤더는 누르는 순간 글자 선택 시작을 막는다(C4). click 은 그대로 온다 — 문턱 미만이면 접기로 처리된다.
         event.preventDefault()
         break

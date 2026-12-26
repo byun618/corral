@@ -264,6 +264,71 @@ describe('B2 그룹 조작과 불변식 Q', () => {
     // 조작 종류마다 실제로 상태를 바꾼 단계가 있다 — 「아무것도 안 해서 통과」 가 아니다.
     for (const op of ops) expect(accepted[op] ?? 0, op).toBeGreaterThan(0)
   })
+
+  it.each([0x5eed58, 0xc0ff1e, 0x2a2a2a])('B2⑦ 그룹 조작 열(시드 %i, 프로필 둘 고정·파괴 연산 없음, 400 단계) — 조작 직후 Q·정리할 것 없음, 연산마다 실제 적용 ≥ 20, 거절 경로 각 ≥ 1 (R2-claude-1)', (seed0) => {
+    let seed = seed0
+    const random = (): number => {
+      seed |= 0
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+    const pick = <T,>(list: readonly T[]): T => {
+      const item = list[Math.floor(random() * list.length)]
+      if (item === undefined) throw new Error('빈 목록')
+      return item
+    }
+    // 「개인」(home): r0..r5 · 「회사」(work): r6..r9 — 귀속은 내내 그대로다(프로필 쪽 조작 없음). 그래서 정리는 할 일이 없어야 한다.
+    const home = Array.from({ length: 6 }, (_, index) => `/repo/r${index}`)
+    const work = Array.from({ length: 4 }, (_, index) => `/repo/r${index + 6}`)
+    const people = switchProfile({ store: claimRepos({ store: profilesOk(createProfile({ store: claimRepos({ store: normalizeUserProfiles({ prefs: null, newId: () => 'home' }), roots: home }), name: '회사', id: 'work' })), roots: work }), id: 'home' })
+    const roots = [...home, ...work]
+    let groups: RepoGroupStore = EMPTY_REPO_GROUPS
+    let next = 0
+    const ops = ['group-new', 'group-move', 'group-leave', 'group-rename', 'group-delete', 'group-collapse'] as const
+    const applied: Record<string, number> = {}
+    const rejected: Record<string, number> = {}
+    const take = (op: string, result: RepoGroupChange): void => {
+      if (result.kind === 'rejected') {
+        rejected[result.reason] = (rejected[result.reason] ?? 0) + 1
+        return
+      }
+      if (result.store !== groups) applied[op] = (applied[op] ?? 0) + 1
+      groups = result.store
+    }
+    const keep = (op: string, store: RepoGroupStore): void => take(op, { kind: 'ok', store })
+    const NAMES = ['묶음', '사이드', 'SIDE', 'side', ' 묶음 ', '개인', '회사']
+    for (let step = 0; step < 400; step++) {
+      // 그룹이 없으면 새 그룹부터 — 다른 조작이 놓일 상태를 만든다.
+      const op = groups.groups.length === 0 ? 'group-new' : pick(ops)
+      switch (op) {
+        case 'group-new':
+          take(op, createRepoGroup({ store: groups, profiles: people, root: pick(roots), repoName: pick(['a', 'b', 'same']), id: `g${next++}`, name: random() < 0.4 ? pick(NAMES) : undefined }))
+          break
+        case 'group-move':
+          take(op, moveToRepoGroup({ store: groups, profiles: people, root: pick(roots), groupId: pick(groups.groups).id }))
+          break
+        case 'group-leave':
+          keep(op, removeFromRepoGroup({ store: groups, root: pick(Object.keys(groups.members).length > 0 && random() < 0.7 ? Object.keys(groups.members) : roots) }))
+          break
+        case 'group-rename':
+          take(op, renameRepoGroup({ store: groups, id: pick(groups.groups).id, name: random() < 0.15 ? `이름${next++}` : pick(NAMES) }))
+          break
+        case 'group-delete':
+          if (random() < 0.5) keep(op, deleteRepoGroup({ store: groups, id: pick(groups.groups).id }))
+          break
+        case 'group-collapse':
+          keep(op, setRepoGroupCollapsed({ store: groups, id: pick(groups.groups).id, collapsed: random() < 0.5 }))
+          break
+      }
+      expect(repoGroupInvariantHolds({ store: groups, profiles: people }), `단계 ${step} ${op} 조작 직후 Q`).toBe(true)
+      expect(reconcileRepoGroups({ store: groups, profiles: people }), `단계 ${step} ${op} 정리할 것 없음`).toBe(groups)
+    }
+    for (const op of ops) expect(applied[op] ?? 0, `${op} 실제 적용`).toBeGreaterThanOrEqual(20)
+    expect(rejected['다른 프로필의 그룹입니다'] ?? 0, '거절 — 다른 프로필의 그룹').toBeGreaterThanOrEqual(1)
+    expect(rejected['같은 이름의 그룹이 이미 있습니다'] ?? 0, '거절 — 같은 이름').toBeGreaterThanOrEqual(1)
+  })
 })
 
 describe('B2⑦ 점검기 양성 대조 — 위반 종류마다 손으로 만든 깨진 저장에 false', () => {

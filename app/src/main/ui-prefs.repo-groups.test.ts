@@ -86,6 +86,21 @@ describe('B1 레포 그룹 저장', () => {
     expect(readRepoGroupStore(freshStore().get())).toEqual(GROUPS)
   })
 
+  it('B1③ get 은 사본 — 같은 인스턴스에서 받은 그룹 세 칸(과 그 안 객체)을 바꿔도 다음 get 은 그대로다 (R2-claude-2)', () => {
+    const store = freshStore()
+    store.update({ ...storeToPrefs(PROFILES), ...repoGroupStoreToPrefs(GROUPS) })
+    const first = store.get()
+    first.repoGroupList?.push({ id: 'x', profileId: 'home', name: 'x' })
+    const group = first.repoGroupList?.[0]
+    if (group !== undefined) group.name = '바뀐 이름'
+    if (first.repoGroupMembers !== undefined) first.repoGroupMembers['/repo/x'] = 'x'
+    first.collapsedRepoGroups?.push('x')
+    const second = store.get()
+    expect(second.repoGroupList).toEqual(GROUPS.groups)
+    expect(second.repoGroupMembers).toEqual(GROUPS.members)
+    expect(second.collapsedRepoGroups).toEqual(GROUPS.collapsed)
+  })
+
   it('B1④ 깨진 칸 모양은 load 가 칸마다 거르고 다른 칸은 산다', () => {
     fs.writeFileSync(
       path.join(dir, 'ui-prefs.json'),

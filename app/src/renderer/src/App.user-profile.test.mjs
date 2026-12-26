@@ -961,6 +961,35 @@ describe('C2③ 도착 순서 · C2①④ GUI 추가·제거', () => {
     await app.switchTo('home')
     expect(app.repos()).toEqual(['/repo/b'])
   })
+  it('CORR-58 B8④ GUI 제거 직후, 그룹 정리 효과가 돌기 전에 같은 root 가 다시 보이면(같은 배치) — 그룹 소속은 살아나지 않는다(App removeRepo 의 그룹 forget 줄, R2-claude-3)', async () => {
+    const app = await mount({ prefsExtra: { repoGroupList: [{ id: 'g1', profileId: 'home', name: '묶음' }], repoGroupMembers: { '/repo/a': 'g1', '/repo/b': 'g1' } } })
+    expect(app.q('[data-repo-group="g1"] [data-repo-group-count]')?.textContent).toBe('2')
+    // 귀속을 지우는 프로필 저장이 나가는 그 순간(같은 동기 흐름 — 렌더·효과 전) 상태가 다시 와서 같은 root 를 활성 프로필에 다시 기록한다.
+    const inner = window.corral
+    let armed = true
+    Reflect.set(window, 'corral', new Proxy(inner, {
+      get: (target, key) => key === 'setUiPrefs'
+        ? (patch) => {
+          inner.setUiPrefs(patch)
+          if (armed && patch.userProfileRepos !== undefined && !('/repo/a' in patch.userProfileRepos)) {
+            armed = false
+            app.emitState({})
+          }
+        }
+        : Reflect.get(target, key),
+    }))
+    const toggle = app.q('[data-repo-row-actions="/repo/a"] [data-repo-menu-toggle]') ?? app.q('[data-repo-menu-toggle="/repo/a"]')
+    await app.click(toggle)
+    await app.click('[data-repo-menu-remove="/repo/a"]')
+    await app.click(app.all('button').find((button) => button.textContent?.trim() === '제거'))
+    expect(armed).toBe(false)
+    // 다시 보인 /repo/a 는 활성 프로필에 다시 기록됐다 — 그래도 그룹에는 없다(묶이지 않은 레포).
+    expect(app.lastProfilePatch().userProfileRepos['/repo/a']).toBe('home')
+    const groupPatch = writesOf(app, 'repoGroupMembers').at(-1)
+    expect(groupPatch?.repoGroupMembers).toEqual({ '/repo/b': 'g1' })
+    expect(app.q('[data-repo-group="g1"] [data-repo-group-count]')?.textContent).toBe('1')
+    expect(app.q('[data-repo="/repo/a"]')?.classList.contains('is-repo-group-member')).toBe(false)
+  })
   it('C1① 프로필 저장이 없으면 「기본」 하나 · 모든 레포 귀속 · 버튼 말고 화면 그대로', async () => {
     const app = await mount({ profiles: null })
     expect(app.profileName()).toBe('기본')

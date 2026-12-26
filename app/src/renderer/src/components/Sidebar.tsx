@@ -287,6 +287,19 @@ export function Sidebar({
   }
   /** 「새 그룹으로」 이름 입력 중인 레포 — 그 레포 행 앞에 입력 줄을 그린다(Esc = 만들지 않음). */
   const [repoGroupDraft, setRepoGroupDraft] = useState<{ root: string; repoName: string; name: string } | null>(null)
+  // 초안의 대상 레포 행이 이번 그리기에 없으면(보기 바뀜·레포 사라짐·그룹 접힘) 초안을 버린다 — 입력 노드가 blur 없이 사라지므로, 행이 돌아와도 초안이 되살아나지 않게(R2-claude-4).
+  const drawnRepoRoots = rows.flatMap((row): string[] => {
+    switch (row.kind) {
+      case 'section':
+        return row.section.kind === 'repo' ? [row.section.repo.root] : []
+      case 'repo-group':
+        return row.collapsed ? [] : row.sections.map((section) => section.repo.root)
+    }
+  })
+  const draftShown = repoGroupDraft === null || drawnRepoRoots.includes(repoGroupDraft.root)
+  useEffect(() => {
+    if (!draftShown) setRepoGroupDraft(null)
+  }, [draftShown])
   // 계보 덩어리 (LIFE-576) — 구획은 평면 그대로 두고 그리기 직전에만 묶는다(`nestSectionItems`).
   // 유효 간선·순환은 표시 구획이 아니라 전체 그래프에서 한 번(수정 r3 R2-D) — 중첩·순서 줄 부모 해제·조상 펼침이 공유한다.
   const lineage = lineageGraph(state.repos)

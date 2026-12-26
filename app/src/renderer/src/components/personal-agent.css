@@ -160,8 +160,10 @@
 .agent-chat-body[data-agent-chat-body="chat"] > .term-group { visibility: hidden; }
 .agent-chat-body > .agent-talk { position: absolute; inset: 0; background: var(--bg-surface); }
 /* CORR-60 — 에이전트 행 ⋯ (A6⑥): 레포 ⋯(`.repo-row-action-btn.is-reveal`)와 같은 조건 — 평소 폭 0·투명(gap 6px 은 음수 여백으로 지운다),
-   행 hover·포커스·메뉴 열림 때만 보인다. 보관 단추 뒤(오른쪽 끝)에 서고, 보관 단추가 없는 기본 에이전트는 스스로 오른쪽으로 민다. */
-.personal-agent-menu-toggle { align-self: center; max-width: 0; margin-left: -6px; overflow: hidden; opacity: 0; }
+   행 hover·포커스·메뉴 열림 때만 보인다. 보관 단추 뒤(오른쪽 끝)에 서고, 보관 단추가 없는 기본 에이전트는 스스로 오른쪽으로 민다.
+   CORR-61 — 위아래 음수 여백(높이 16 의 절반)으로 바깥 높이를 0 으로 둔다: 폭만 접으면 16px 높이가 남아 기본 행이 20 → 22px 로 커진다.
+   레포 행은 고정 높이라 ⋯ 가 높이를 못 키우지만 에이전트 행은 고정 높이가 없다 — 단추는 행 가운데에 겹쳐 그려지고 행 높이는 글자 줄·보관 단추가 정한다. */
+.personal-agent-menu-toggle { align-self: center; max-width: 0; margin-top: -8px; margin-bottom: -8px; margin-left: -6px; overflow: hidden; opacity: 0; }
 .personal-agent-row:hover .personal-agent-menu-toggle,
 .personal-agent-row:focus-within .personal-agent-menu-toggle,
 .personal-agent-row.is-menu-open .personal-agent-menu-toggle { max-width: 16px; margin-left: 0; opacity: 1; }

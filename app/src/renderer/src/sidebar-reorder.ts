@@ -162,6 +162,11 @@ export function buildReorderPreview(input: {
   from: number
   slot: number
   view: ItemRect
+  /**
+   * 끄는 항목 뒤 틈에 덧붙임(`data-reorder-follow` — 그룹 안 에이전트 덩어리)이 들어 있다 (CORR-61). 덧붙임은 앞 행의 밀림만 받는데 끄는 항목은
+   * 밀리지 않으니 제자리에 남는다 — 그 틈은 끄는 항목을 따라가지 않는다.
+   */
+  sourceTrailStays?: boolean
 }): { offsets: number[]; indicatorY: number } {
   const { rects, from, view } = input
   const count = rects.length
@@ -176,7 +181,16 @@ export function buildReorderPreview(input: {
   const gaps: number[] = []
   for (let index = 1; index < count; index++) gaps.push(Math.max(0, (rects[index]?.top ?? 0) - (rects[index - 1]?.bottom ?? 0)))
   const fallbackGap = median(gaps) ?? 0
-  const gapAfter = (index: number): number => gaps[index] ?? fallbackGap
+  const gapOf = (index: number): number => gaps[index] ?? fallbackGap
+  // CORR-61 — 위로 끌 때 제자리에 남는 덧붙임 바로 앞에는 끄는 항목 바로 앞이던 항목(from - 1)이 서게 된다: 그 항목이 끄는 항목 뒤 틈을 받고,
+  // 끄는 항목은 그 항목 뒤 틈을 받는다. 아래로 끄는 장면은 없다 — 덧붙임은 그룹 마지막 멤버 뒤뿐이고 묶인 레포는 같은 그룹 멤버 사이에만 놓인다(CORR-58).
+  const gapAfter = (index: number): number => {
+    if (input.sourceTrailStays === true && to < from) {
+      if (index === from) return gapOf(from - 1)
+      if (index === from - 1) return gapOf(from)
+    }
+    return gapOf(index)
+  }
   let nextTop = rects[0]?.top ?? 0
   let placeholderTop = source.top
   for (const index of order) {

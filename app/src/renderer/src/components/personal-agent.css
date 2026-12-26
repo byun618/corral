@@ -36,6 +36,12 @@
 .personal-agent-new:disabled { cursor: progress; opacity: 0.7; }
 .personal-agent-new-icon { width: 12px; height: 12px; flex: 0 0 auto; }
 /* CORR-56 — 머리 만들기 단추·만들기 입력 줄·에이전트 행 보관 단추. 에이전트마다 블록이 되풀이된다. */
+/* 아이콘 단추(만들기·보관) — 닫기 단추(.personal-agent-dismiss)와 모양은 같되 클래스는 따로(뜻이 다르다 — R1-11). */
+.personal-agent-icon-button {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px;
+  padding: 0; border: 0 solid; border-radius: 4px; background: none; color: var(--fg-muted); cursor: pointer;
+}
+.personal-agent-icon-button:hover { color: var(--fg); background: var(--bg-menu-hover); }
 .personal-agent-create-open { margin-left: auto; }
 .personal-agent-create { display: flex; flex-direction: column; gap: 4px; padding: 2px 12px 6px 18px; }
 .personal-agent-create-input {

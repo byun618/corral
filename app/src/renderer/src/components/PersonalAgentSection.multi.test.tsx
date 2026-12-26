@@ -10,7 +10,7 @@ import { EMPTY_SESSION_DIGEST, type AgentHomeRow, type ArchiveAgentResult, type 
 import { usePersonalAgent, type PersonalAgentView } from '../hooks/usePersonalAgent.js'
 import { agentOfTab } from '../personal-agent.js'
 import { AgentChatView } from './AgentChatView.js'
-import { ARCHIVE_RESTORE_HINT, PersonalAgentSection } from './PersonalAgentSection.js'
+import { archiveRestoreHint, PersonalAgentSection } from './PersonalAgentSection.js'
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -255,7 +255,8 @@ describe('M5⑧ 보관 단추·확인 창', () => {
     render(homes())
     press('[data-agent-archive="bee"]')
     expect(q('[data-agent-archive-confirm="bee"]')).not.toBeNull()
-    expect(q('[data-agent-archive-hint]')?.textContent).toBe(ARCHIVE_RESTORE_HINT)
+    expect(q('[data-agent-archive-hint]')?.textContent).toBe(archiveRestoreHint('bee'))
+    expect(q('[data-agent-archive-hint]')?.textContent).toContain('「bee」 이름으로')
     press('[data-agent-archive-cancel]')
     expect(q('[data-agent-archive-confirm]')).toBeNull()
     press('[data-agent-archive="bee"]')
@@ -329,5 +330,63 @@ describe('M5⑥ 목적지 표지 분류 표 (N1~N11 — 부류마다 한 줄)', 
     expect(await pendingThen(() => render(homes({ b: ['pb1', 'pb9'], extra: [agent({ agentId: 'cee', workspaceId: 'wc', paneIds: ['pc1'] })] })))).toEqual({ open: true, tabId: 't-pa2' })
     render(homes({ a: ['pa1', 'pa2'], b: ['pb1', 'pb9', 'pb10'] }))
     expect([view.open, view.tabId]).toEqual([true, 't-pa2'])
+  })
+})
+
+describe('r1 보강 — F9·R1-11 (렌더러)', () => {
+  const docKey = async (input: { key: string; isComposing?: boolean }): Promise<void> => {
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: input.key, isComposing: input.isComposing ?? false, bubbles: true }))
+    })
+  }
+  it('F9 보관 확인 창은 Esc 로 닫힌다 — IPC 0, 조합 중 Esc 는 닫지 않는다', async () => {
+    render(homes())
+    press('[data-agent-archive="bee"]')
+    await docKey({ key: 'Escape', isComposing: true })
+    expect(q('[data-agent-archive-confirm]')).not.toBeNull()
+    await docKey({ key: 'Escape' })
+    expect(q('[data-agent-archive-confirm]')).toBeNull()
+    expect(of('archiveAgent')).toEqual([])
+  })
+  it('F9 만들기 입력 줄 — IME 조합 중 Esc 는 입력 줄을 닫지 않는다, 조합이 끝난 Esc 는 닫는다', async () => {
+    render(homes())
+    press('[data-agent-create-open]')
+    type('회사')
+    const input = q('[data-agent-create-input]')
+    if (!(input instanceof HTMLInputElement)) throw new Error('입력 줄 없음')
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true }))
+    })
+    expect(q('[data-agent-create-input]')).not.toBeNull()
+    await key('Escape')
+    expect(q('[data-agent-create-input]')).toBeNull()
+  })
+  it('R1-11 보관 요청 중에는 확인 창을 닫지 않는다 — 뒤따라 오는 거절 사유가 창에 보인다', async () => {
+    let settle: (result: ArchiveAgentResult) => void = () => undefined
+    Reflect.set(window.corral, 'archiveAgent', (input: unknown) => {
+      calls.push(['archiveAgent', input])
+      return new Promise<ArchiveAgentResult>((resolve) => { settle = resolve })
+    })
+    render(homes())
+    press('[data-agent-archive="bee"]')
+    press('[data-agent-archive-ok]')
+    press('[data-modal-scrim]')
+    await docKey({ key: 'Escape' })
+    expect(q('[data-agent-archive-confirm]')).not.toBeNull()
+    await act(async () => settle({ kind: 'rejected', reason: 'has_panes', message: 'x' }))
+    expect(q('[data-agent-archive-error]')?.textContent).toContain('열린 대화를 먼저 닫으세요')
+    expect(of('archiveAgent')).toHaveLength(1)
+  })
+  it('R1-11 보관 단추 글리프는 지우기 글자(⌫)가 아니고, 만들기·보관 단추는 닫기 클래스를 쓰지 않는다', () => {
+    render(homes())
+    expect(q('[data-agent-archive="bee"]')?.textContent).not.toContain('⌫')
+    expect(q('[data-agent-archive="bee"]')?.classList.contains('personal-agent-dismiss')).toBe(false)
+    expect(q('[data-agent-create-open]')?.classList.contains('personal-agent-dismiss')).toBe(false)
+  })
+  it('G2 집 폴더가 심링크인 행(unsafe_home)은 사유를 보인다', () => {
+    const rows = homes()
+    const unsafe: AgentHomeRow = { ...rows[0], agentId: 'default', name: null, home: `${ROOT}/default`, tool: { kind: 'unsafe_home', reason: '집 폴더가 심링크라 열지 않는다' }, workspace: null }
+    render([unsafe, ...rows.slice(1)])
+    expect(q('[data-personal-agent-notice="unsafe_home"]')?.textContent).toContain('심링크')
   })
 })

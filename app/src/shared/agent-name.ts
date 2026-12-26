@@ -22,16 +22,19 @@ export function isAgentId(value: unknown): value is string {
 
 // 제어 문자(C0·DEL·C1) — 정규식 리터럴 대신 코드 포인트로 본다(lint no-control-regex).
 const isControl = (code: number): boolean => code < 0x20 || (code >= 0x7f && code <= 0x9f)
+/** 서식 문자(유니코드 Cf — 제로폭·방향 덮어쓰기 등, CORR-56 F6) — 보이지 않거나 글자 순서를 뒤집어 같은 이름처럼 보이게 한다. */
+const FORMAT_CHAR = /\p{Cf}/u
 
 export type AgentNameCheck = { ok: true; name: string } | { ok: false; message: string }
 
-/** 이름 검증 — 앞뒤 공백을 떼고 1..40자, 제어 문자 없음. 중복 검사는 목록을 아는 쪽(main)이 한다. */
+/** 이름 검증 — NFC 정규화 뒤 앞뒤 공백을 떼고 1..40자, 제어 문자·서식 문자 없음(F6). 중복 검사는 목록을 아는 쪽(main)이 한다. */
 export function checkAgentName(value: unknown): AgentNameCheck {
   if (typeof value !== 'string') return { ok: false, message: '이름이 문자열이 아니다' }
-  const name = value.trim()
+  const name = value.normalize('NFC').trim()
   if (name.length === 0) return { ok: false, message: '이름이 비었다' }
   if ([...name].length > AGENT_NAME_MAX) return { ok: false, message: `이름은 ${AGENT_NAME_MAX}자까지다` }
   if ([...name].some((char) => isControl(char.codePointAt(0) ?? 0))) return { ok: false, message: '이름에 제어 문자가 있다' }
+  if (FORMAT_CHAR.test(name)) return { ok: false, message: '이름에 보이지 않는 서식 문자가 있다' }
   return { ok: true, name }
 }
 

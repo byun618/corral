@@ -30,9 +30,17 @@ export type AgentView = {
   bindings: Bindings
 }
 
+/**
+ * 목록 한 에이전트의 집 표기 — 집 폴더 자신이 심링크(`unsafe_home`)면 원래 경로만(G2): 링크 실경로를 넣으면 그 링크가 가리키는 다른 에이전트 집의
+ * pane(herdr 는 실경로를 준다)을 이 에이전트가 가져간다.
+ */
+export function agentEntrySpellings(agent: AgentEntry): string[] {
+  return agent.tool.kind === 'unsafe_home' ? [agent.home] : agentHomeSpellings(agent.home)
+}
+
 /** 모든 에이전트 집의 표기 합 — 보존 정책(`keepRetention` 의 `agentHomes`)에 싣는다(CORR-56 M6④). */
 export function allAgentHomeSpellings(agents: readonly AgentEntry[]): string[] {
-  return agents.flatMap((agent) => agentHomeSpellings(agent.home))
+  return agents.flatMap(agentEntrySpellings)
 }
 
 export function agentViewOf(input: {
@@ -44,7 +52,7 @@ export function agentViewOf(input: {
   socketPath: string | null
 }): AgentView {
   const bindings = bindingsOf(input)
-  const claimed = claimAgentWorkspaces({ agents: input.agents.map((agent) => ({ agentId: agent.agentId, homes: agentHomeSpellings(agent.home) })), workspaces: input.workspaces, bindings })
+  const claimed = claimAgentWorkspaces({ agents: input.agents.map((agent) => ({ agentId: agent.agentId, homes: agentEntrySpellings(agent) })), workspaces: input.workspaces, bindings })
   const agentHomes = input.agents.map((agent): AgentHomeRow => ({ agentId: agent.agentId, name: agent.name, home: agent.home, tool: agent.tool, workspace: claimed.get(agent.agentId) ?? null }))
   return { agentHomes, agentWorkspaceIds: agentWorkspaceIds(agentHomes), bindings }
 }

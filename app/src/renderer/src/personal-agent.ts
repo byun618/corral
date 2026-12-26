@@ -144,6 +144,8 @@ export function agentToolNotice(agent: AgentHomeRow): string | null {
       return `지원하지 않는 실행 도구(${agent.tool.value}) — agent.json 을 확인하세요`
     case 'broken':
       return `agent.json 을 읽지 못했습니다 — ${agent.tool.reason}`
+    case 'unsafe_home':
+      return `에이전트 폴더를 열 수 없습니다 — ${agent.tool.reason}`
   }
 }
 

@@ -98,12 +98,20 @@ export function claimAgentWorkspaces(input: {
   return claimed
 }
 
-/** 그 집 표기들 안에 pane 이 있는가 — pane 의 안정 cwd(없으면 cwd)로 본다(보관 막기 D5 — 어느 workspace 든). */
+/**
+ * 그 집 표기들 안에 pane 이 있는가 — 안정 cwd **또는** cwd(전경) 중 하나라도 집 안이면 센다(보관 막기 D5·F7 — 어느 workspace 든, 모르면 안 옮긴다).
+ * 둘 다 null 인 pane 은 세지 않는다 — 세면 어느 레포의 cwd 미상 pane 하나가 모든 보관을 막는다(방금 연 대화는 기억 시한이 덮는다).
+ */
 export function panesInsideHome(input: { workspaces: readonly WorkspaceRow[]; homes: readonly string[] }): string[] {
   return input.workspaces.flatMap((row) => row.tabs.flatMap((tab) => tab.panes)).flatMap((pane) => {
-    const cwd = pane.stableCwd ?? pane.cwd
-    return cwd !== null && isInsideHome({ cwd, homes: input.homes }) ? [pane.paneId] : []
+    const inside = [pane.stableCwd, pane.cwd].some((cwd) => typeof cwd === 'string' && isInsideHome({ cwd, homes: input.homes }))
+    return inside ? [pane.paneId] : []
   })
+}
+
+/** 목록 한 에이전트의 집 표기 — 집 자신이 심링크면 원래 경로만(G2 — `agent-view.ts agentEntrySpellings` 와 같은 규칙). */
+function entryHomes(input: { deps: AgentChatDeps; agent: AgentEntry }): string[] {
+  return input.agent.tool.kind === 'unsafe_home' ? [input.agent.home] : input.deps.homesOf(input.agent.home)
 }
 
 /** 그 집의 「끝난 대화」 보존 행(cwd 가 집 안) — 보관 때 걷는다(M7③). */
@@ -203,7 +211,7 @@ function agentOf(input: { deps: AgentChatDeps; value: unknown }): AgentEntry | n
 function claimedByOthers(input: { deps: AgentChatDeps; agentId: string; rows: readonly WorkspaceRow[] }): Set<string> {
   const agents = input.deps.agents()
   const index = agents.findIndex((agent) => agent.agentId === input.agentId)
-  const before = agents.slice(0, Math.max(index, 0)).map((agent) => ({ agentId: agent.agentId, homes: input.deps.homesOf(agent.home) }))
+  const before = agents.slice(0, Math.max(index, 0)).map((agent) => ({ agentId: agent.agentId, homes: entryHomes({ deps: input.deps, agent }) }))
   const claimed = claimAgentWorkspaces({ agents: before, workspaces: input.rows, bindings: input.deps.bindings() })
   return new Set([...claimed.values()].flatMap((row) => (row === null ? [] : [row.workspaceId])))
 }
@@ -241,7 +249,7 @@ function archiveRequest(input: { deps: AgentChatDeps; input: unknown; memoryOf: 
   const agent = agentOf({ deps, value })
   if (agent === null) return { kind: 'rejected', reason: 'unknown_agent', message: '모르는 에이전트다' }
   if (!deps.linkLive()) return { kind: 'rejected', reason: 'not_ready', message: 'herdr 세션 상태를 아직 다 받지 못했다 — 잠시 뒤 다시 보관한다' }
-  const homes = deps.homesOf(agent.home)
+  const homes = entryHomes({ deps, agent })
   const panes = panesInsideHome({ workspaces: deps.workspaces(), homes })
   const memory = input.memoryOf(agent.agentId)
   const recent = memory.recent !== null && deps.now() - memory.recent.at <= AGENT_CHAT_MEMORY_TTL_MS

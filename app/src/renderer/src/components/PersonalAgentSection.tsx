@@ -4,7 +4,7 @@
 // 만들기는 섹션 안 입력 줄이다(Electron 렌더러는 `window.prompt` 를 지원하지 않는다 — D6). 보관은 확인 창을 거친다(D4·M5⑧).
 // 이름은 설정 › 에이전트 화면(`AgentsSection`)과 겹치지 않게 `PersonalAgentSection` 이다.
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { AgentHomeRow, ArchiveAgentResult, CreateAgentResult, RetainedAgentRow } from '../../../shared/types.js'
 import { AGENT_DOT_LABEL } from '../../../shared/agent-dot.js'
@@ -23,8 +23,10 @@ export const CLOSE_CHAT_LABEL = '대화 닫기'
 /** 만들기 단추 이름 (CORR-56). 머리 글자는 그대로 두고(아이콘 단추) 이름으로만 말한다. */
 export const CREATE_AGENT_LABEL = '에이전트 만들기'
 export const ARCHIVE_AGENT_LABEL = '에이전트 보관'
-/** 보관 확인 창의 되돌리는 법 (M5⑧). */
-export const ARCHIVE_RESTORE_HINT = '보관 폴더에서 되돌려 옮기면 다시 나온다'
+/** 보관 확인 창의 되돌리는 법 (M5⑧·F9) — 폴더 이름을 id 로 바꿔 집 루트에 되돌려야 한다(보관 폴더 이름은 `<id>-<시각>`). */
+export function archiveRestoreHint(agentId: string): string {
+  return `되돌리려면 보관 폴더(.archive)의 그 폴더를 「${agentId}」 이름으로 바꿔 에이전트 폴더(집 루트)에 되돌려 놓으면 다시 나온다`
+}
 
 function toolLabel(agent: AgentHomeRow): string {
   switch (agent.tool.kind) {
@@ -36,6 +38,8 @@ function toolLabel(agent: AgentHomeRow): string {
       return '지원하지 않는 실행 도구'
     case 'broken':
       return 'agent.json 오류'
+    case 'unsafe_home':
+      return '폴더 확인 필요'
   }
 }
 
@@ -131,7 +135,7 @@ export function PersonalAgentSection({
         </span>
         <button
           type="button"
-          className="personal-agent-dismiss personal-agent-create-open"
+          className="personal-agent-icon-button personal-agent-create-open"
           data-agent-create-open=""
           aria-label={CREATE_AGENT_LABEL}
           title={CREATE_AGENT_LABEL}
@@ -164,7 +168,8 @@ export function PersonalAgentSection({
                 event.preventDefault()
                 event.stopPropagation()
                 submitCreate()
-              } else if (event.key === 'Escape') {
+              } else if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                // IME 조합 중 Esc 는 조합 취소다 — 입력 줄을 닫지 않는다(F9).
                 event.preventDefault()
                 event.stopPropagation()
                 setCreating(null)
@@ -197,7 +202,14 @@ export function PersonalAgentSection({
       {archiving === null
         ? null
         : createPortal(
-            <ArchiveConfirm agent={archiving.agent} notice={archiving.notice} busy={archiving.busy} onConfirm={confirmArchive} onCancel={() => setArchiving(null)} />,
+            <ArchiveConfirm
+              agent={archiving.agent}
+              notice={archiving.notice}
+              busy={archiving.busy}
+              onConfirm={confirmArchive}
+              // 보관 요청 중에는 닫지 않는다 — 닫으면 뒤따라 오는 거절 사유가 보일 자리가 없다(R1-11).
+              onCancel={() => setArchiving((current) => (current !== null && current.busy ? current : null))}
+            />,
             document.body,
           )}
     </div>
@@ -242,13 +254,13 @@ function AgentBlock({
         {agent.agentId === DEFAULT_AGENT_ID ? null : (
           <button
             type="button"
-            className="personal-agent-dismiss personal-agent-archive"
+            className="personal-agent-icon-button personal-agent-archive"
             data-agent-archive={agent.agentId}
             aria-label={`${ARCHIVE_AGENT_LABEL} — ${label}`}
             title={ARCHIVE_AGENT_LABEL}
             onClick={onArchive}
           >
-            ⌫
+            <ArchiveIcon />
           </button>
         )}
       </div>
@@ -323,7 +335,18 @@ function AgentBlock({
   )
 }
 
-/** 보관 확인 창 (D4·M5⑧) — 기존 확인 창 모양(`RemoveRepoConfirm`). 취소면 IPC 0회. 거절이면 창에 사유를 보이고 그대로 둔다. */
+/** 보관 단추 글리프 — 상자(보관함). 지우기로 읽히는 글리프(⌫·휴지통)를 쓰지 않는다 — 보관은 되돌릴 수 있다(R1-11). */
+function ArchiveIcon(): React.JSX.Element {
+  return (
+    <svg className="personal-agent-new-icon" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+      <rect x="3" y="4" width="18" height="5" rx="1" />
+      <path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9" />
+      <path d="M10 13h4" />
+    </svg>
+  )
+}
+
+/** 보관 확인 창 (D4·M5⑧·F9) — 기존 확인 창 모양(`RemoveRepoConfirm`). 취소·✕·바깥·Esc 면 IPC 0회. 거절이면 창에 사유를 보이고 그대로 둔다. */
 function ArchiveConfirm({
   agent,
   notice,
@@ -337,6 +360,17 @@ function ArchiveConfirm({
   onConfirm: () => void
   onCancel: () => void
 }): React.JSX.Element {
+  // Esc 로 닫는다(F9) — 창이 떠 있는 동안만 문서에 단다. 다른 처리기(앱 단축키)로 새지 않게 여기서 멈춘다.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      onCancel()
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [onCancel])
   return (
     <div className="modal-scrim" data-modal-scrim onClick={onCancel}>
       <div className="modal modal-confirm" data-agent-archive-confirm={agent.agentId} onClick={(event) => event.stopPropagation()}>
@@ -351,7 +385,7 @@ function ArchiveConfirm({
             <span className="confirm-name">{agentDisplayName(agent)}</span> — 사이드바에서 빠지고, 집 폴더는 지우지 않고 보관 폴더(<code>.archive</code>)로 옮깁니다. 기억 파일은 그대로 남습니다.
           </p>
           <p className="modal-meta-line" data-agent-archive-hint="">
-            {ARCHIVE_RESTORE_HINT}
+            {archiveRestoreHint(agent.agentId)}
           </p>
         </div>
         {notice === null ? null : (
@@ -360,7 +394,7 @@ function ArchiveConfirm({
           </p>
         )}
         <div className="modal-footer">
-          <button className="btn-ghost" data-agent-archive-cancel onClick={onCancel}>
+          <button className="btn-ghost" data-agent-archive-cancel disabled={busy} onClick={onCancel}>
             취소
           </button>
           <button className="btn-danger" data-agent-archive-ok disabled={busy} onClick={onConfirm}>

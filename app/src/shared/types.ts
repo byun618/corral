@@ -1030,6 +1030,8 @@ export type AgentToolRead =
   | { kind: 'missing' }
   | { kind: 'unsupported'; value: string }
   | { kind: 'broken'; reason: string }
+  /** 집 폴더 자신이 심링크·폴더 아님(CORR-56 G2) — 링크 너머에 쓰지 않는다. 열기 거절, 매칭·보존 표기에 링크 실경로를 넣지 않는다. */
+  | { kind: 'unsafe_home'; reason: string }
 
 /** 상태 조각 한 행 (CORR-46). `workspace` 는 그 에이전트 집에서 열린 herdr workspace(탭·pane·상태 포함) — 없으면 null. */
 export type AgentHomeRow = {

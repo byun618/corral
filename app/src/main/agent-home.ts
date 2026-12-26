@@ -129,15 +129,22 @@ export type AgentEntry = { agentId: string; name: string | null; home: string; t
 /** 이름 비교 — 대소문자는 같게 본다(중복 판정과 같은 결 — `createAgentHome`). 같으면 id 순. */
 const nameCollator = new Intl.Collator('ko', { sensitivity: 'accent' })
 
+/** 집 루트마다 직전에 읽은 목록 — 읽기가 ENOENT 아닌 오류로 실패하면 이것을 쓴다(F8). */
+const lastListed = new Map<string, AgentEntry[]>()
+
 /**
  * 에이전트 목록 (CORR-56 D1·M1) — 집 루트 바로 아래 실제 디렉터리 중 id 규칙에 맞는 것. 읽기만 한다(집 루트가 없으면 `default` 한 행뿐).
- * 순서 = `default` 먼저, 나머지는 화면 이름순(같으면 id 순). 집 루트를 못 읽으면(권한 등) `default` 만 — 모르는 폴더를 지어내지 않는다.
+ * 순서 = `default` 먼저, 나머지는 화면 이름순(같으면 id 순).
+ * 집 루트를 못 읽으면(권한·EMFILE 등 — ENOENT·ENOTDIR 아님) 직전에 읽은 목록을 쓴다(F8) — 기본 한 행으로 접히면 다른 에이전트의 workspace 가
+ * 카드 밖·스트림 회수로 샌다. 처음부터 못 읽으면 `default` 만(모르는 폴더를 지어내지 않는다).
  */
 export function listAgents(input: { root: string }): AgentEntry[] {
   let entries: fs.Dirent[] = []
   try {
     entries = fs.readdirSync(input.root, { withFileTypes: true })
-  } catch {
+  } catch (error) {
+    const previous = lastListed.get(input.root)
+    if (!(codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') && previous !== undefined) return previous
     entries = []
   }
   const ids = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && isAgentId(entry.name)).map((entry) => entry.name)
@@ -145,11 +152,32 @@ export function listAgents(input: { root: string }): AgentEntry[] {
     .filter((agentId) => agentId !== DEFAULT_AGENT_ID)
     .map((agentId) => entryOf({ root: input.root, agentId }))
     .sort((a, b) => nameCollator.compare(agentDisplayName(a), agentDisplayName(b)) || (a.agentId < b.agentId ? -1 : a.agentId > b.agentId ? 1 : 0))
-  return [entryOf({ root: input.root, agentId: DEFAULT_AGENT_ID }), ...others]
+  const listed = [entryOf({ root: input.root, agentId: DEFAULT_AGENT_ID }), ...others]
+  lastListed.set(input.root, listed)
+  return listed
+}
+
+/**
+ * 집 폴더 자신이 심링크이거나 폴더가 아닌가(G2) — 그런 집은 열지 않고(링크 너머에 쓰지 않는다) 매칭·보존 표기에 실경로를 넣지 않는다.
+ * 없으면(아직 안 만든 기본 집) 안전. 집 **루트**가 심링크인 것(CORR-46 F6)은 여기서 보지 않는다 — 마지막 항목만 본다.
+ */
+export function unsafeHomeReason(home: string): string | null {
+  let stat: fs.Stats
+  try {
+    stat = fs.lstatSync(home)
+  } catch (error) {
+    if (codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') return null
+    return `집 폴더를 확인하지 못했다 (${String(codeOf(error) ?? error)})`
+  }
+  if (stat.isSymbolicLink()) return '집 폴더가 심링크라 열지 않는다 — 링크를 치우고 실제 폴더를 두면 연다'
+  if (!stat.isDirectory()) return '집 자리에 폴더가 아닌 것이 있어 열지 않는다'
+  return null
 }
 
 function entryOf(input: { root: string; agentId: string }): AgentEntry {
   const home = agentHomePath(input)
+  const unsafe = unsafeHomeReason(home)
+  if (unsafe !== null) return { agentId: input.agentId, name: null, home, tool: { kind: 'unsafe_home', reason: unsafe } }
   const read = readAgentJson(home)
   return { agentId: input.agentId, name: read.name, home, tool: read.tool }
 }
@@ -184,7 +212,26 @@ const CREATE_CANDIDATES = 1_000
  * (`default`·같은 이름 항목(파일·심링크 포함)이 있으면 `-2`·`-3`…) → CORR-46 A1 과 같은 구성으로 채우고 `agent.json` 에 이름을 넣는다.
  * 거절(`invalid_name`·`duplicate_name`)이면 집 루트에 아무것도 쓰지 않는다. 부르는 쪽이 한 줄로 세운다(같은 이름 둘 — M2⑤).
  */
-export function createAgentHome(input: { root: string; name: unknown }): CreateAgentHomeResult {
+/** 보관 폴더에 그 id 로 보관된 것이 있나 — `.archive/<id>-<YYYYMMDDHHmmss>(-N)?`(F5). 못 읽으면 없는 것으로 본다(보관 폴더가 없음). */
+function archivedIds(root: string): Set<string> {
+  try {
+    return new Set(
+      fs.readdirSync(path.join(root, ARCHIVE_DIR)).flatMap((name) => {
+        const matched = /^(.+)-\d{14}(?:-\d+)?$/.exec(name)
+        return matched?.[1] === undefined ? [] : [matched[1]]
+      }),
+    )
+  } catch {
+    return new Set()
+  }
+}
+
+export function createAgentHome(input: {
+  root: string
+  name: unknown
+  /** 시험 전용 틈 — 자리를 차지한 뒤·채우기 전에 부른다(채우기 실패 주입 — F1). */
+  afterClaim?: (home: string) => void
+}): CreateAgentHomeResult {
   const checked = checkAgentName(input.name)
   if (!checked.ok) return { kind: 'rejected', reason: 'invalid_name', message: checked.message }
   const name = checked.name
@@ -192,12 +239,14 @@ export function createAgentHome(input: { root: string; name: unknown }): CreateA
   const clash = listAgents({ root: input.root }).find((agent) => agentDisplayName(agent).toLowerCase() === lowered)
   if (clash !== undefined) return { kind: 'rejected', reason: 'duplicate_name', message: `같은 이름의 에이전트가 있다 (${agentDisplayName(clash)})` }
   const base = agentIdSlug(name)
+  // 보관한 에이전트의 id 는 새 에이전트에 다시 주지 않는다(F5) — 같은 경로면 Claude 세션 기록 키(시작 폴더)를 잇는다.
+  const archived = archivedIds(input.root)
   let agentId: string | null = null
   try {
     ensurePrivateDir(input.root)
     for (let n = 1; n <= CREATE_CANDIDATES && agentId === null; n += 1) {
       const candidate = candidateId({ base, n })
-      if (candidate === DEFAULT_AGENT_ID) continue
+      if (candidate === DEFAULT_AGENT_ID || archived.has(candidate)) continue
       try {
         fs.mkdirSync(agentHomePath({ root: input.root, agentId: candidate }), { mode: 0o700 })
       } catch (error) {
@@ -211,8 +260,20 @@ export function createAgentHome(input: { root: string; name: unknown }): CreateA
     return { kind: 'rejected', reason: 'home_failed', message: `집을 만들지 못했다: ${String(error)}` }
   }
   if (agentId === null) return { kind: 'rejected', reason: 'home_failed', message: `빈 id 를 찾지 못했다 (${base})` }
-  const prepared = prepareAgentHome({ root: input.root, agentId, name })
-  if (prepared.kind === 'rejected') return { kind: 'rejected', reason: 'home_failed', message: prepared.message }
+  const home = agentHomePath({ root: input.root, agentId })
+  let prepared: PrepareAgentHomeResult
+  try {
+    input.afterClaim?.(home)
+    prepared = prepareAgentHome({ root: input.root, agentId, name })
+  } catch (error) {
+    prepared = { kind: 'rejected', reason: 'home_failed', message: `집을 채우지 못했다: ${String(error)}` }
+  }
+  if (prepared.kind === 'rejected') {
+    // 이 호출이 `mkdir` 로 차지한 폴더만 되돌린다(F1) — 남기면 빈 에이전트 행이 생기고 같은 이름 재시도가 중복으로 막힌다.
+    // `rmSync` 는 안의 심링크를 따라가지 않고 링크만 지운다.
+    fs.rmSync(home, { recursive: true, force: true })
+    return { kind: 'rejected', reason: 'home_failed', message: prepared.message }
+  }
   return { kind: 'created', agentId, name, home: prepared.home }
 }
 
@@ -238,6 +299,9 @@ export function archiveAgentHome(input: { root: string; agentId: string; now: Da
     const stat = fs.lstatSync(home)
     if (!stat.isDirectory()) return { kind: 'failed', message: '집이 폴더가 아니다' }
     const archive = path.join(input.root, ARCHIVE_DIR)
+    // 보관 폴더가 심링크·폴더 아님이면 옮기지 않는다(R1-01·G3) — 따라가면 집이 집 루트 밖으로 나간다.
+    const archiveUnsafe = unsafeHomeReason(archive)
+    if (archiveUnsafe !== null) return { kind: 'failed', message: `보관 폴더(${ARCHIVE_DIR})가 심링크이거나 폴더가 아니라 옮기지 않는다` }
     ensurePrivateDir(archive)
     const stamp = `${input.agentId}-${archiveStamp(input.now)}`
     for (let n = 1; n <= CREATE_CANDIDATES; n += 1) {
@@ -252,6 +316,7 @@ export function archiveAgentHome(input: { root: string; agentId: string; now: Da
         fs.renameSync(home, target)
       } catch (error) {
         fs.rmdirSync(target)
+        if (codeOf(error) === 'EXDEV') return { kind: 'failed', message: '보관 폴더가 다른 디스크에 있어 옮기지 못했다' }
         throw error
       }
       return { kind: 'archived', archivedTo: target }
@@ -392,6 +457,8 @@ function rejectionOf(read: Exclude<AgentToolRead, { kind: 'ok' } | { kind: 'miss
       return { kind: 'rejected', reason: 'unsupported_tool', message: `agent.json 의 실행 도구 '${read.value}' 는 아직 열 수 없다 — 지금은 claude 만 연다` }
     case 'broken':
       return { kind: 'rejected', reason: 'broken_agent_json', message: read.reason }
+    case 'unsafe_home':
+      return { kind: 'rejected', reason: 'home_failed', message: read.reason }
   }
 }
 
@@ -411,6 +478,9 @@ export function prepareAgentHome(input: {
   afterOriginals?: () => void
 }): PrepareAgentHomeResult {
   const home = agentHomePath(input)
+  // 집 폴더 자신이 심링크면 링크 너머에 쓰지 않는다(G2) — 아무것도 쓰기 전에 거절.
+  const unsafe = unsafeHomeReason(home)
+  if (unsafe !== null) return rejectionOf({ kind: 'unsafe_home', reason: unsafe })
   const before = readAgentTool(home)
   if (before.kind === 'unsupported' || before.kind === 'broken') return rejectionOf(before)
   try {
@@ -429,6 +499,7 @@ export function prepareAgentHome(input: {
   switch (after.kind) {
     case 'unsupported':
     case 'broken':
+    case 'unsafe_home':
       return rejectionOf(after)
     case 'missing':
       return { kind: 'rejected', reason: 'home_failed', message: 'agent.json 을 만들었는데 읽히지 않는다' }

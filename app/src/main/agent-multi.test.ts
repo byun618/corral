@@ -11,7 +11,8 @@ import { agentDisplayName } from '../shared/agent-name.js'
 import { EMPTY_SESSION_DIGEST, type PaneRow, type RetainedAgentRow, type WorkspaceRow } from '../shared/types.js'
 import { ARCHIVE_AGENT_CHANNEL, CREATE_AGENT_CHANNEL, OPEN_AGENT_CHAT_CHANNEL, createAgentChatOpener, panesInsideHome, registerAgentChatIpc, retainedInsideHome, type AgentChatDeps, type Bindings } from './agent-chat.js'
 import { AGENT_JSON, ARCHIVE_DIR, agentIdSlug, archiveAgentHome, createAgentHome, listAgents, prepareAgentHome, readAgentJson } from './agent-home.js'
-import { agentHomeSpellings, agentViewOf } from './agent-view.js'
+import { agentTalkChannel, agentPaneOf } from './agent-talk.js'
+import { agentHomeSpellings, agentViewOf, allAgentHomeSpellings } from './agent-view.js'
 
 let scratch = ''
 let root = ''
@@ -458,5 +459,138 @@ describe('M9 요청 순서 (한 직렬 줄)', () => {
     expect(opened).toMatchObject({ kind: 'rejected', reason: 'unknown_agent' })
     expect(fs.existsSync(path.join(root, 'bee'))).toBe(false)
     expect(herdr.calls).toEqual([])
+  })
+})
+
+describe('r1 보강 (01-criteria F1~F8 · R1-06 · R1-09)', () => {
+  const entries = (dir: string): string[] => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [])
+  it('F1 만들기 중 채우기가 실패하면 이 호출이 만든 폴더를 되돌린다 — 집 루트 목록 같음, home_failed, 같은 이름 재시도 created', () => {
+    create('Keep')
+    const before = entries(root)
+    const outside = path.join(scratch, 'outside')
+    fs.mkdirSync(outside)
+    // 채우기 실패 주입 — `.claude` 를 심링크로 심으면 파생 쓰기가 거절한다(R1-F). 되돌리기가 링크 너머(outside)를 지우지 않는지도 본다.
+    const failed = createAgentHome({ root, name: 'Ghost', afterClaim: (home) => fs.symlinkSync(outside, path.join(home, '.claude')) })
+    expect(failed).toMatchObject({ kind: 'rejected', reason: 'home_failed' })
+    expect(entries(root)).toEqual(before)
+    expect(fs.existsSync(outside)).toBe(true)
+    expect(ids()).toEqual(['default', 'keep'])
+    expect(create('Ghost')).toMatchObject({ kind: 'created', agentId: 'ghost' })
+    const thrown = createAgentHome({ root, name: 'Boom', afterClaim: () => { throw new Error('주입') } })
+    expect(thrown).toMatchObject({ kind: 'rejected', reason: 'home_failed' })
+    expect(entries(root)).toEqual([...before, 'ghost'].sort())
+  })
+  it('F2① .archive 가 심링크면 보관 거절(archive_failed) — 집·링크 대상 목록 그대로', async () => {
+    create('Bee')
+    const outside = path.join(scratch, 'archive-outside')
+    fs.mkdirSync(outside)
+    fs.symlinkSync(outside, path.join(root, ARCHIVE_DIR))
+    const home = snapshot(path.join(root, 'bee'))
+    const result = await requests(fake()).archive({ agentId: 'bee' })
+    expect(result).toMatchObject({ kind: 'rejected', reason: 'archive_failed' })
+    expect(snapshot(path.join(root, 'bee'))).toEqual(home)
+    expect(entries(outside)).toEqual([])
+    expect(ids()).toEqual(['default', 'bee'])
+  })
+  it('F2② 목록의 집(기본) 자신이 심링크면 열기 거절 — 링크 대상에 새 항목 0, herdr 무접촉, 행은 unsafe_home', async () => {
+    const outside = path.join(scratch, 'outside-home')
+    fs.mkdirSync(outside)
+    fs.mkdirSync(root)
+    fs.symlinkSync(outside, path.join(root, 'default'))
+    const herdr = fake()
+    expect(await requests(herdr).open({ agentId: 'default' })).toMatchObject({ kind: 'rejected', reason: 'home_failed' })
+    expect(entries(outside)).toEqual([])
+    expect(herdr.calls).toEqual([])
+    expect(listAgents({ root })[0]?.tool.kind).toBe('unsafe_home')
+  })
+  it('F2② 기본 집이 다른 에이전트 집을 가리키는 심링크여도 그 에이전트의 workspace 는 그 행에 그대로 — 보존 표기에도 링크 실경로 없음', () => {
+    create('Bee')
+    fs.symlinkSync(path.join(root, 'bee'), path.join(root, 'default'))
+    const realBee = fs.realpathSync.native(path.join(root, 'bee'))
+    const rows = [workspace({ id: 'wB', panes: [at(realBee)] })]
+    const view = agentViewOf({ agents: listAgents({ root }), workspaces: rows, skeleton: [], skeletonSocket: '/s', socketPath: '/s' })
+    expect(view.agentHomes.map((row) => [row.agentId, row.tool.kind, row.workspace?.workspaceId ?? null])).toEqual([['default', 'unsafe_home', null], ['bee', 'ok', 'wB']])
+    expect(allAgentHomeSpellings(listAgents({ root })).filter((home) => home.startsWith(path.join(root, 'default')) || home === realBee).sort()).toEqual([path.join(root, 'default'), ...agentHomeSpellings(path.join(root, 'bee')).filter((home) => home === realBee)].sort())
+  })
+  it('F2③ 집 루트가 심링크인 경우(CORR-46 F6)는 그대로 — 만들기·열기·실경로 매칭', async () => {
+    const realRoot = path.join(scratch, 'real-agents')
+    fs.mkdirSync(realRoot)
+    fs.symlinkSync(realRoot, root)
+    expect(create('Bee')).toMatchObject({ kind: 'created', agentId: 'bee' })
+    const herdr = fake()
+    expect(await requests(herdr).open({ agentId: 'bee' })).toMatchObject({ kind: 'opened', agentId: 'bee' })
+    const realBee = fs.realpathSync.native(path.join(root, 'bee'))
+    const view = agentViewOf({ agents: listAgents({ root }), workspaces: [workspace({ id: 'wB', panes: [at(realBee)] })], skeleton: [], skeletonSocket: '/s', socketPath: '/s' })
+    expect(view.agentHomes.map((row) => [row.agentId, row.tool.kind, row.workspace?.workspaceId ?? null])).toEqual([['default', 'missing', null], ['bee', 'ok', 'wB']])
+  })
+  it('F5 보관한 에이전트의 id 는 새 에이전트에 다시 주지 않는다 — 같은 이름이면 -2', () => {
+    create('Bee')
+    archiveAgentHome({ root, agentId: 'bee', now: new Date(2026, 11, 26, 9, 0, 0) })
+    expect(create('Bee')).toMatchObject({ kind: 'created', agentId: 'bee-2' })
+    fs.mkdirSync(path.join(root, ARCHIVE_DIR, 'cee-notes-20261226090000'), { recursive: true })
+    expect(create('Cee')).toMatchObject({ kind: 'created', agentId: 'cee' })
+  })
+  it('F6 서식 문자(Cf) 이름은 invalid_name · NFC 정규화(NFD 로 친 같은 이름은 duplicate_name)', () => {
+    for (const name of ['\u200B', 'a\u202Eb', 'zero\u200Dwidth', 'bo\uFEFFm']) expect(create(name), JSON.stringify(name)).toMatchObject({ kind: 'rejected', reason: 'invalid_name' })
+    expect(fs.existsSync(root)).toBe(false)
+    const nfc = '회사'.normalize('NFC')
+    const nfd = '회사'.normalize('NFD')
+    expect(nfd).not.toBe(nfc)
+    expect(create(nfd)).toMatchObject({ kind: 'created', name: nfc })
+    expect(readAgentJson(path.join(root, 'agent')).name).toBe(nfc)
+    expect(create(nfc)).toMatchObject({ kind: 'rejected', reason: 'duplicate_name' })
+    expect(create(nfd)).toMatchObject({ kind: 'rejected', reason: 'duplicate_name' })
+  })
+  it('F7 안정 cwd 또는 cwd 중 하나라도 집 안이면 거절 · 둘 다 null 인 pane 은 세지 않는다', async () => {
+    create('Bee')
+    const home = path.join(root, 'bee')
+    const foreground = fake()
+    foreground.truth.push(workspace({ id: 'w1', panes: [at('/repos/app', `${home}/inbox`)] }))
+    expect(await requests(foreground).archive({ agentId: 'bee' })).toMatchObject({ kind: 'rejected', reason: 'has_panes' })
+    const unknown = fake()
+    unknown.truth.push(workspace({ id: 'w1', panes: [at(null, null)] }))
+    expect(panesInsideHome({ workspaces: unknown.truth, homes: [home] })).toEqual([])
+    expect(await requests(unknown).archive({ agentId: 'bee' })).toMatchObject({ kind: 'archived' })
+  })
+  it('F8 집 루트 읽기가 ENOENT 아닌 오류로 실패하면 직전 목록 — 처음부터 못 읽으면 기본 한 행', () => {
+    create('Bee')
+    expect(ids()).toEqual(['default', 'bee'])
+    fs.chmodSync(root, 0o000)
+    try {
+      expect(ids()).toEqual(['default', 'bee'])
+    } finally {
+      fs.chmodSync(root, 0o700)
+    }
+    const fresh = path.join(scratch, 'fresh-root')
+    fs.mkdirSync(path.join(fresh, 'cee'), { recursive: true })
+    fs.chmodSync(fresh, 0o000)
+    try {
+      expect(listAgents({ root: fresh }).map((agent) => agent.agentId)).toEqual(['default'])
+    } finally {
+      fs.chmodSync(fresh, 0o700)
+    }
+    fs.rmSync(root, { recursive: true })
+    expect(ids()).toEqual(['default'])
+  })
+  it('R1-06 e′ 열기 경로 — 앞 에이전트가 약한 증거로 가져간 workspace 에 뒤 에이전트를 열면 탭을 더하지 않고 새 workspace', async () => {
+    create('Bee')
+    const herdr = fake()
+    herdr.truth.push(workspace({ id: 'wM', panes: [at(path.join(root, 'default')), at(path.join(root, 'bee'))] }))
+    const opened = await requests(herdr).open({ agentId: 'bee' })
+    expect(opened).toMatchObject({ kind: 'opened', agentId: 'bee', createdWorkspace: true })
+    expect(herdr.calls).toEqual(['workspace.create bee claude'])
+    const opened2 = await requests(herdr).open({ agentId: 'default' })
+    expect(opened2).toMatchObject({ kind: 'opened', agentId: 'default', workspaceId: 'wM', createdWorkspace: false })
+  })
+  it('R1-09 대화 채널(agent-talk)은 둘째 에이전트 행의 pane 도 그 집과 함께 찾는다', () => {
+    const homeB = path.join(root, 'bee')
+    const pb = { ...pane({ id: 'pb1', workspaceId: 'wB', tabId: 'wB:t1', spec: at(homeB) }), agentSession: { kind: 'id' as const, agent: 'claude' as const, source: 'herdr' as const, id: 'session-c56' } }
+    const wB: WorkspaceRow = { ...workspace({ id: 'wB', panes: [] }), tabs: [{ tabId: 'wB:t1', workspaceId: 'wB', label: '1', number: 1, order: 0, focused: false, agentStatus: 'idle', digest: EMPTY_SESSION_DIGEST, panes: [pb] }] }
+    const state = { home: '/home-of-user', agentHomes: [
+      { agentId: 'default', name: null, home: path.join(root, 'default'), tool: { kind: 'ok' as const, tool: 'claude' as const }, workspace: null },
+      { agentId: 'bee', name: 'Bee', home: homeB, tool: { kind: 'ok' as const, tool: 'claude' as const }, workspace: wB },
+    ] }
+    expect(agentPaneOf({ state, paneId: 'pb1' })).toMatchObject({ pane: { paneId: 'pb1' }, home: homeB })
+    expect(agentTalkChannel({ state, channelId: 'pb1' })).toMatchObject({ ok: true, kind: 'claude' })
   })
 })

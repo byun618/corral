@@ -159,3 +159,14 @@
 .agent-chat-body { flex: 1 1 auto; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .agent-chat-body[data-agent-chat-body="chat"] > .term-group { visibility: hidden; }
 .agent-chat-body > .agent-talk { position: absolute; inset: 0; background: var(--bg-surface); }
+/* CORR-60 — 에이전트 행 ⋯ (A6⑥): 레포 ⋯(`.repo-row-action-btn.is-reveal`)와 같은 조건 — 평소 폭 0·투명(gap 6px 은 음수 여백으로 지운다),
+   행 hover·포커스·메뉴 열림 때만 보인다. 보관 단추 뒤(오른쪽 끝)에 서고, 보관 단추가 없는 기본 에이전트는 스스로 오른쪽으로 민다. */
+.personal-agent-menu-toggle { align-self: center; max-width: 0; margin-left: -6px; overflow: hidden; opacity: 0; }
+.personal-agent-row:hover .personal-agent-menu-toggle,
+.personal-agent-row:focus-within .personal-agent-menu-toggle,
+.personal-agent-row.is-menu-open .personal-agent-menu-toggle { max-width: 16px; margin-left: 0; opacity: 1; }
+.personal-agent-row:hover .personal-agent-tool + .personal-agent-menu-toggle,
+.personal-agent-row:focus-within .personal-agent-tool + .personal-agent-menu-toggle,
+.personal-agent-row.is-menu-open .personal-agent-tool + .personal-agent-menu-toggle { margin-left: auto; }
+/* 그룹 안 에이전트 블록(CORR-60 D2) — 멤버 레포처럼 그룹 헤더 아래 들여 그린다. */
+.repo-group-agents { display: flex; flex-direction: column; margin-left: 12px; padding: 2px 0 4px; }

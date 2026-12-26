@@ -38,6 +38,13 @@ export function useLifecycleActions(state: AppState | null): {
    * 두고, 탭 id 가 오면 받는 함수를 돌려준다(탭 id 는 응답에야 오고 탭은 그 전후로 herdr 에서 도착한다). 다시 열기(⌘⇧T)는 자기 자리가 있어 부르지 않는다.
    */
   newTabRequestRef: { current: ((workspaceId: string) => ((tabId: string) => void) | null) | null }
+  /**
+   * CORR-57 E4 — 자동 승격 후보를 좁히는 술어(활성 프로필의 workspace 인가). App 이 렌더마다 채운다 — 프로필은 App 이 안다. null 이면 전체(base).
+   * 승격은 늘 이 안에서만 — 숨은 프로필 workspace 가 새로 열리거나 focused 가 돼도 활성이 그리로 가지 않는다(C6 s6·s7·s12).
+   */
+  promoteScopeRef: { current: ((workspaceId: string) => boolean) | null }
+  /** 승격 범위(`promoteScopeRef`)가 바뀌었다 — 동기화를 다시 돌린다(전환·옮기기·삭제·저장 읽기 뒤). */
+  rescope: () => void
   selectPane: (paneId: string) => void
   /** 아직 store 에 없는 pane 을 **도착하면** 선택한다 (분할 직후 — F2-7). */
   selectPaneWhenReady: (paneId: string) => void
@@ -79,6 +86,9 @@ export function useLifecycleActions(state: AppState | null): {
   const selectedWorkspaceRef = useRef<string | null>(null)
   const shownTabRef = useRef<string | null>(null)
   const newTabRequestRef = useRef<((workspaceId: string) => ((tabId: string) => void) | null) | null>(null)
+  const promoteScopeRef = useRef<((workspaceId: string) => boolean) | null>(null)
+  const [scopeTick, setScopeTick] = useState(0)
+  const rescope = useCallback(() => setScopeTick((tick) => tick + 1), [])
   const [activeWorkspaceId, setActiveWorkspaceIdState] = useState<string | null>(null)
   const [lifecycleNotice, setLifecycleNotice] = useState<LifecycleNotice | null>(null)
   const [pendingClose, setPendingClose] = useState<PendingClose | null>(null)
@@ -239,10 +249,19 @@ export function useLifecycleActions(state: AppState | null): {
       .map((worktree) => worktree.workspace)
       .filter((workspace): workspace is WorkspaceRow => workspace !== null)
     const current = lastWorkspaceRef.current
-    const sync = syncActiveWorkspace({ current, pending: pendingActiveRef.current, open: openWorkspaces })
+    // CORR-57 E4 — 후보를 활성 프로필 workspace 로 좁힌다. 범위 밖이 된 활성(전환·옮기기)은 「닫힘」 과 같은 길로 승격된다.
+    const scope = promoteScopeRef.current
+    const sync = syncActiveWorkspace({ current, pending: pendingActiveRef.current, open: scope === null ? openWorkspaces : openWorkspaces.filter((workspace) => scope(workspace.workspaceId)) })
     pendingActiveRef.current = sync.pending
     if (sync.next !== current) assignActive(sync.next)
-  }, [state, pendingExpiry, assignActive])
+    // 활성이 없어지는 칸(s2·s12)에 숨은 카드 pane 선택이 남지 않게 — 선택 pane 이 범위 밖 workspace 의 것일 때만 비운다(범위 없음·base 는 그대로).
+    if (sync.next === null && scope !== null)
+      setSelectedPane((selected) => {
+        if (selected === null) return selected
+        const owner = openWorkspaces.find((workspace) => workspace.tabs.some((tab) => tab.panes.some((pane) => pane.paneId === selected)))
+        return owner !== undefined && !scope(owner.workspaceId) ? null : selected
+      })
+  }, [state, pendingExpiry, assignActive, scopeTick])
 
   /**
    * worktree 를 연 직후 첫 pane 자동 선택. 핸드오프 §4는 "첫 세션 자동 활성"을 요구한다 —
@@ -656,6 +675,8 @@ export function useLifecycleActions(state: AppState | null): {
     selectedPane,
     shownTabRef,
     newTabRequestRef,
+    promoteScopeRef,
+    rescope,
     selectPane,
     selectPaneWhenReady,
     reserveCreatedRow,

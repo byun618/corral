@@ -19,8 +19,13 @@ export function RepoRow({
   onCreateWorktree,
   onRemove,
   onRevealInFinder,
+  moveTargets,
+  onMoveToProfile,
   children,
 }: {
+  /** CORR-57 E14 — 레포 ⋯ 「프로필로 옮기기」 대상·실행. 없으면 항목 없음. */
+  moveTargets?: readonly { id: string; name: string }[]
+  onMoveToProfile?: (profileId: string) => void
   /** 레포 ⋯ 「Finder 에서 열기」 (LIFE-478 K4ⓓ). */
   onRevealInFinder: () => void
   repo: RepoRowData
@@ -102,6 +107,8 @@ export function RepoRow({
               onRevealInFinder()
             }}
             onClose={() => setMenuOpen(false)}
+            moveTargets={moveTargets}
+            onMoveToProfile={onMoveToProfile}
           />
         ) : null}
       </div>

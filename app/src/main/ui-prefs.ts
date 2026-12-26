@@ -19,6 +19,7 @@ import { readRecentFiles, type RecentFiles } from '../shared/recent-files.js'
 import type { RightPanelView } from '../shared/types.js'
 import { arrangeRightPanelOrder, storedRightPanelOrder } from '../shared/right-panel-order.js'
 import { DEFAULT_HISTORY_AGENTS, readHistoryAgents, type HistoryAgents } from '../shared/session-history.js'
+import { readActiveUserProfileId, readUserProfileRepos, readUserProfiles, type UserProfilePrefs } from '../shared/user-profiles.js'
 
 /** 폴백 번호 배정 한 칸 (LIFE-366 C13) — `shared/types.ts` 의 `TabOrdinal` 과 같은 모양이다. */
 export type TabOrdinal = { tabId: string; groupId: string; ordinal: number }
@@ -97,7 +98,9 @@ export type UiPrefs = {
   sessionHistoryAgents: HistoryAgents
   /** 최근 연 파일 (LIFE-593) — `shared/types.ts` 의 같은 칸 주석. 읽을 때 `readRecentFiles` 로 모양을 본다. */
   recentFiles: RecentFiles
-} & SidebarViewPrefs
+} & SidebarViewPrefs &
+  /** 사용자 프로필 (CORR-57) — `shared/types.ts` 의 같은 칸 주석. 옛 파일은 칸이 없다 — 없으면 파일에도 쓰지 않는다(`tasksPage` 와 같다). */
+  Partial<UserProfilePrefs>
 
 const VERSION = 1
 const DEFAULT_PREFS: UiPrefs = {
@@ -222,6 +225,11 @@ export class UiPrefsStore {
         recentFiles: readRecentFiles(parsed['recentFiles']),
         // 칸마다 따로 기본값으로 떨어진다 — 손상된 모드 문자열이 다른 칸을 버리지 않게(LIFE-470 K9ⓓ).
         ...sidebarViewToPrefs(readSidebarView(parsed)),
+        // CORR-57 — 칸이 있을 때만 싣고 칸마다 모양만 본다(틀리면 그 칸만 빈 값). 없는 칸 = 아직 프로필 없음 — 렌더러가 첫 실행 이행으로 「기본」 을 만든다.
+        // 불변식은 렌더러 `normalizeUserProfiles`.
+        ...('userProfiles' in parsed ? { userProfiles: readUserProfiles(parsed['userProfiles']) } : {}),
+        ...('activeUserProfileId' in parsed ? { activeUserProfileId: readActiveUserProfileId(parsed['activeUserProfileId']) } : {}),
+        ...('userProfileRepos' in parsed ? { userProfileRepos: readUserProfileRepos(parsed['userProfileRepos']) } : {}),
       }
       log('ui_prefs.load', { file: this.file })
     } catch (error) {
@@ -250,6 +258,8 @@ export class UiPrefsStore {
       sidebarCardProperties: [...this.prefs.sidebarCardProperties],
       sessionHistoryAgents: { ...this.prefs.sessionHistoryAgents },
       rightPanelOrder: [...this.prefs.rightPanelOrder],
+      ...(this.prefs.userProfiles === undefined ? {} : { userProfiles: this.prefs.userProfiles.map((profile) => ({ ...profile })) }),
+      ...(this.prefs.userProfileRepos === undefined ? {} : { userProfileRepos: { ...this.prefs.userProfileRepos } }),
     }
   }
 

@@ -1,0 +1,880 @@
+// @vitest-environment happy-dom
+/* global window, document, requestAnimationFrame, setTimeout, KeyboardEvent, MouseEvent, Event, navigator, process */
+// CORR-57 사용자 프로필 — 실제 App 마운트(xterm 만 가짜 — App.personal-agent.test.mjs 와 같은 걸음).
+// 판정은 DOM 과 원천(가짜 `window.corral` 호출 기록 — setUiPrefs·selectPane·desktopNotify·…, `navigator.setAppBadge` 인자)에서 읽는다.
+// 합성 state = 레포 셋(지어낸 경로): /repo/a(워크스페이스 wa·pane pa) · /repo/b(wb·pb) · /repo/c(wc·pc, herdr focused).
+// 프로필: 「개인」(home — a·b) · 「회사」(work — c), 활성 「개인」. 목적지 표: corral-specs CORR-57 raw/claude/destination-table.md.
+import { act, Component, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { KeybindingStore } from '../../main/keybindings.js'
+import { UiPrefsStore } from '../../main/ui-prefs.js'
+import { EMPTY_SESSION_DIGEST } from '../../shared/types.js'
+import { emptyAgentState, recordAgentTransition } from '../../shared/agent-state.js'
+import { resetSettingsStoreForTest } from './settings-store.js'
+
+const toasts = []
+vi.mock('sonner', () => ({ toast: Object.assign((message, options) => { toasts.push({ message, options }) }, { dismiss: () => 0 }), Toaster: () => null }))
+vi.mock('@xterm/xterm', () => {
+  class Terminal {
+    cols = 80
+    rows = 24
+    options = {}
+    unicode = { activeVersion: '' }
+    buffer = { active: { cursorX: 0, cursorY: 0, getLine: () => undefined } }
+    textarea = null
+    loadAddon() {}
+    open(container) {
+      this.textarea = document.createElement('textarea')
+      this.textarea.className = 'xterm-helper-textarea'
+      container.appendChild(this.textarea)
+    }
+    focus() { this.textarea?.focus() }
+    registerLinkProvider() { return { dispose: () => {} } }
+    onSelectionChange() { return { dispose: () => {} } }
+    onData() { return { dispose: () => {} } }
+    attachCustomKeyEventHandler() {}
+    input() {}
+    hasSelection() { return false }
+    write(_data, done) { done?.() }
+    resize() {}
+    dispose() { this.textarea?.remove() }
+  }
+  return { Terminal }
+})
+vi.mock('@xterm/addon-unicode-graphemes', () => ({ UnicodeGraphemesAddon: class {} }))
+vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
+const { App } = await import('./App.js')
+
+Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+
+class Boundary extends Component {
+  state = { error: null }
+  static getDerivedStateFromError(error) { return { error: String(error) } }
+  render() { return this.state.error === null ? this.props.children : createElement('div', { 'data-render-error': true }, this.state.error) }
+}
+
+const cleanups = []
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup()
+  toasts.splice(0)
+})
+
+const T0 = 1_900_000_000_000
+const pane = (paneId, tabId, workspaceId, extra = {}) => ({ paneId, tabId, workspaceId, title: '', agent: 'claude', agentStatus: 'idle', agentState: emptyAgentState(T0), cwd: null, focused: false, agentSession: null, digest: EMPTY_SESSION_DIGEST, ...extra })
+const tab = (tabId, workspaceId, panes) => ({ tabId, workspaceId, label: '', number: 1, order: 0, agentStatus: 'idle', focused: true, panes, digest: EMPTY_SESSION_DIGEST })
+const gitStatus = (branch) => ({ branch, upstream: null, ahead: null, behind: null, staged: 0, unstaged: 0, untracked: 0, conflicted: 0, dirty: false })
+/** 레포 하나 — worktree 하나(주 체크아웃), `ws` 가 null 이면 닫힌 카드. */
+const repoRow = ({ root, ws, paneId, focused = false, paneExtra = {}, extraWorktrees = [] }) => ({
+  root, name: root.split('/').at(-1), error: null,
+  worktrees: [
+    {
+      path: root, branch: 'main', isLinked: false, openWorkspaceId: ws, gitStatus: gitStatus('main'), displayName: null, comment: null, parentPath: null,
+      workspace: ws === null ? null : { workspaceId: ws, label: 'main', number: 1, agentStatus: 'idle', focused, tabs: [tab(`t-${ws}`, ws, [pane(paneId, `t-${ws}`, ws, paneExtra)])] },
+    },
+    ...extraWorktrees,
+  ],
+})
+const linked = ({ root, path: worktreePath, ws, paneId, focused = false }) => ({
+  path: worktreePath, branch: worktreePath.split('/').at(-1), isLinked: true, openWorkspaceId: ws, gitStatus: gitStatus('x'), displayName: null, comment: null, parentPath: root,
+  workspace: ws === null ? null : { workspaceId: ws, label: 'x', number: 2, agentStatus: 'idle', focused, tabs: [tab(`t-${ws}`, ws, [pane(paneId, `t-${ws}`, ws)])] },
+})
+const REPOS = () => [repoRow({ root: '/repo/a', ws: 'wa', paneId: 'pa' }), repoRow({ root: '/repo/b', ws: 'wb', paneId: 'pb' }), repoRow({ root: '/repo/c', ws: 'wc', paneId: 'pc', focused: true })]
+const PROFILES = { userProfiles: [{ id: 'home', name: '개인' }, { id: 'work', name: '회사' }], activeUserProfileId: 'home', userProfileRepos: { '/repo/a': 'home', '/repo/b': 'home', '/repo/c': 'work' } }
+
+function recorder() {
+  const calls = []
+  const of = (name) => calls.filter((entry) => entry[0] === name).map((entry) => entry[1])
+  return { calls, of }
+}
+
+async function mount({ repos = REPOS(), profiles = PROFILES, prefsExtra = {}, agentHomes = [], prefsDelay = null, focus = false } = {}) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'c57-app-'))
+  const store = new KeybindingStore(folder)
+  store.load()
+  const base = new UiPrefsStore(folder).get()
+  const prefs = { ...base, sidebarCollapsed: false, ...(profiles ?? {}), ...prefsExtra }
+  let state = {
+    revision: 1, sessions: [], sessionsError: null, selectedSession: null, sessionNote: null, link: { phase: 'live' }, backend: { kind: 'ok' },
+    registry: { file: path.join(folder, 'registry'), roots: repos.map((repo) => repo.root), lastError: null }, registryGeneration: 0,
+    repos,
+    terminal: { paneId: null, phase: 'idle', cols: null, rows: null, lastError: null, mouseReporting: false }, terminalGroups: [], integrations: [],
+    retainedAgents: [], diagnostics: false, home: folder, orchestrationLineage: { state: 'ready', entries: [] }, herdrTabIds: null,
+    agentHomes,
+  }
+  const rec = recorder()
+  const listeners = { reveal: [], state: [], focus: [], notify: [] }
+  const badges = []
+  const on = (list) => (listener) => { list.push(listener); return () => { list.splice(list.indexOf(listener), 1) } }
+  // 여러 훅이 getUiPrefs 를 부른다 — 기다리는 것을 전부 모아 한 번에 푼다.
+  const pendingPrefs = []
+  const api = {
+    getState: async () => state,
+    getUiPrefs: () => (prefsDelay === null ? Promise.resolve(prefs) : new Promise((resolve) => { pendingPrefs.push(() => resolve(prefs)) })),
+    getKeybindings: async () => store.get(),
+    onRevealPane: on(listeners.reveal),
+    onState: on(listeners.state),
+    onTerminalFocus: on(listeners.focus),
+    onDesktopNotifyEvent: on(listeners.notify),
+    openWorktree: async (input) => { rec.calls.push(['openWorktree', input]); return { ok: false, error: 'fake open refused', rejection: null, deduped: false } },
+    createRow: async (input) => { rec.calls.push(['createRow', input]); return { ok: false, error: 'fake create refused' } },
+    browseForRepos: async () => { rec.calls.push(['browseForRepos', null]); return { canceled: false, added: ['/repo/d'], alreadyRegistered: [], message: null } },
+    removeRepo: async (root) => { rec.calls.push(['removeRepo', root]); return { ok: true, registryGeneration: 1 } },
+    readFile: async () => ({ ok: true, kind: 'binary', size: 1, bytesRead: 1, stamp: 's0' }),
+    explorerList: async (input) => ({ ok: true, dir: input.rel, real: input.rel, id: 'd0', stamp: 's0', entries: [] }),
+    fileList: async (input) => ({ ok: true, root: input.root, includeIgnored: input.includeIgnored, paths: '', truncated: false, ms: 1 }),
+  }
+  const record = (key) => (...args) => { rec.calls.push([key, args[0]]); return Promise.resolve(null) }
+  const syncRecord = (key) => (...args) => { rec.calls.push([key, args[0]]) }
+  Reflect.set(window, 'corral', new Proxy(api, {
+    get: (target, key) => {
+      if (typeof key === 'string' && key in target) return (...args) => { if (!String(key).startsWith('on') && !String(key).startsWith('get')) rec.calls.push([key, args[0]]); return target[key](...args) }
+      if (String(key).startsWith('on')) return () => () => {}
+      if (key === 'syncTermGroups' || key === 'setUiPrefs' || key === 'desktopNotify' || key === 'notifyLog' || key === 'phoneNotify' || key === 'reportRendered') return syncRecord(String(key))
+      return record(String(key))
+    },
+  }))
+  Reflect.set(navigator, 'setAppBadge', async (count) => { badges.push(count) })
+  Reflect.set(navigator, 'clearAppBadge', async () => { badges.push(null) })
+  resetSettingsStoreForTest(null)
+  document.hasFocus = () => focus
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => { root.render(createElement(Boundary, null, createElement(App))) })
+  await act(async () => {})
+  cleanups.push(() => { act(() => root.unmount()); host.remove(); fs.rmSync(folder, { recursive: true, force: true }) })
+  const q = (selector) => host.querySelector(selector)
+  const all = (selector) => [...host.querySelectorAll(selector)]
+  const frame = () => act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(null))) })
+  const settle = async () => { await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) }); await frame() }
+  const click = async (selector) => {
+    const element = typeof selector === 'string' ? q(selector) : selector
+    if (element === null) throw new Error(`없음: ${selector}`)
+    await act(async () => { element.click() })
+    await settle()
+  }
+  const app = {
+    q, all, click, settle, rec, badges,
+    get state() { return state },
+    releasePrefs: async () => { await act(async () => { for (const release of pendingPrefs.splice(0)) release() }); await settle() },
+    push: async (patch) => {
+      state = { ...state, revision: state.revision + 1, ...patch }
+      await act(async () => { for (const listener of listeners.state) listener(state) })
+      await settle()
+    },
+    reveal: async (paneId) => { await act(async () => { for (const listener of listeners.reveal) listener(paneId) }); await settle() },
+    terminalFocus: async (paneId) => { await act(async () => { for (const listener of listeners.focus) listener({ id: 'tf1', paneId, deadlineAt: Date.now() + 5000 }) }); await settle() },
+    notifyEvent: async (event) => { await act(async () => { for (const listener of listeners.notify) listener(event) }); await settle() },
+    notifyClick: async (id) => { await act(async () => { for (const listener of listeners.notify) listener({ id, event: 'click' }) }); await settle() },
+    key: async (init, target = null) => {
+      await act(async () => { (target ?? document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) })
+      await settle()
+    },
+    /** 사이드바에 보이는 레포 root 목록(헤더 기준). */
+    repos: () => all('[data-repo-list] [data-repo]').map((element) => element.getAttribute('data-repo')),
+    cards: () => all('[data-repo-list] [data-worktree]').map((element) => element.getAttribute('data-worktree')),
+    /** 활성 카드 = 메인 영역에 그려진 선택 pane(있으면). */
+    selected: () => q('[data-main-area-content] [data-term-pane-box].is-selected')?.getAttribute('data-term-pane-box') ?? null,
+    mainPanes: () => all('[data-main-area-content] [data-term-pane-box]').map((element) => element.getAttribute('data-term-pane-box')),
+    profileName: () => q('[data-user-profile-name]')?.textContent ?? null,
+    lastProfilePatch: () => rec.of('setUiPrefs').filter((patch) => 'activeUserProfileId' in patch).at(-1) ?? null,
+    openPopover: async () => { await click('[data-user-profile-toggle]') },
+    switchTo: async (id) => {
+      if (q('[data-user-profile-popover]') === null) await click('[data-user-profile-toggle]')
+      await click(`[data-user-profile-item="${id}"]`)
+    },
+    typeName: async (value) => {
+      const input = q('[data-user-profile-new-input]')
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set
+      await act(async () => { setter.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })) })
+    },
+  }
+  await app.settle()
+  return app
+}
+
+/** 받은 함 「나를 기다림」 줄이 서는 pane — 질문 대기. */
+const waitingPane = (at) => ({ agentStatus: 'blocked', agentState: recordAgentTransition({ previousStatus: 'working', previousState: emptyAgentState(at - 1000), nextStatus: 'blocked', blockedReason: 'question', observedAt: at, observedVia: 'event' }) })
+const withRepo = (repos, root, patch) => repos.map((repo) => (repo.root === root ? patch(repo) : repo))
+const setPane = (repo, extra) => ({ ...repo, worktrees: repo.worktrees.map((worktree, index) => (index !== 0 || worktree.workspace === null ? worktree : { ...worktree, workspace: { ...worktree.workspace, tabs: worktree.workspace.tabs.map((row) => ({ ...row, panes: row.panes.map((item) => ({ ...item, ...extra })) })) } })) })
+const closeCard = (repo) => ({ ...repo, worktrees: repo.worktrees.map((worktree, index) => (index === 0 ? { ...worktree, workspace: null, openWorkspaceId: null } : worktree)) })
+
+describe('C4 사이드바 거르기 · C5 일부', () => {
+  it('C4① 「개인」 이면 a·b 만, 「회사」 로 바꾸면 c 만 — 숨은 레포의 헤더·카드·경로 DOM 0', async () => {
+    const app = await mount()
+    expect(app.q('[data-render-error]')).toBeNull()
+    expect(app.repos()).toEqual(['/repo/a', '/repo/b'])
+    expect(app.q('[data-repo-list]').innerHTML).not.toContain('/repo/c')
+    await app.switchTo('work')
+    expect(app.repos()).toEqual(['/repo/c'])
+    expect(app.q('[data-repo-list]').innerHTML).not.toContain('/repo/a')
+    expect(app.q('[data-repo-list]').innerHTML).not.toContain('/repo/b')
+  })
+  it('C4① groupBy none 도 보이는 카드만', async () => {
+    const app = await mount({ prefsExtra: { sidebarGroupBy: 'none' } })
+    expect(app.cards().sort()).toEqual(['/repo/a', '/repo/b'])
+    await app.switchTo('work')
+    expect(app.cards()).toEqual(['/repo/c'])
+  })
+  it('C4② 고정 카드도 숨은 레포 것은 안 보인다', async () => {
+    const app = await mount({ prefsExtra: { pinnedWorktrees: ['/repo/c', '/repo/a'] } })
+    const pinned = () => [...(app.q('[data-pinned-section]')?.querySelectorAll('[data-worktree]') ?? [])].map((element) => element.getAttribute('data-worktree'))
+    expect(pinned()).toEqual(['/repo/a'])
+    await app.switchTo('work')
+    expect(pinned()).toEqual(['/repo/c'])
+  })
+  it('C4③ Projects 레포 필터 메뉴는 활성 프로필 레포만', async () => {
+    const app = await mount({ repos: [...REPOS(), repoRow({ root: '/repo/e', ws: null, paneId: 'pe' })], profiles: { ...PROFILES, userProfileRepos: { ...PROFILES.userProfileRepos, '/repo/e': 'work' } } })
+    const projects = () => [...document.querySelectorAll('[data-options-project]')].map((element) => element.getAttribute('data-options-project'))
+    const open = async () => {
+      await app.click('[data-sidebar-options]')
+      await app.click('[data-submenu-trigger="projects"]')
+    }
+    await open()
+    expect(projects()).toEqual(['/repo/a', '/repo/b'])
+    await app.click('[data-sidebar-options]')
+    await app.switchTo('work')
+    await open()
+    expect(projects()).toEqual(['/repo/c', '/repo/e'])
+  })
+  it('C4④ 프로필 거르기는 「필터」 가 아니다 — 필터 표시 0·「필터 지우기」 없음', async () => {
+    const app = await mount()
+    await app.switchTo('work')
+    expect(app.q('[data-clear-filters]')).toBeNull()
+    expect(app.q('[data-sidebar-options-badge]')).toBeNull()
+    expect(app.q('[data-sidebar-options]')?.getAttribute('aria-label')).toBe('워크스페이스 옵션')
+  })
+  it('C4④ 「필터 지우기」 를 눌러도 활성 프로필 그대로 · 숨은 레포 root 가 필터에 남아도 보이는 목록에 영향 없음(E7)', async () => {
+    // 「회사」 레포 c 만 고른 필터 — 「개인」 보기에서는 고른 레포가 없어 필터가 꺼진 셈이다.
+    const app = await mount({ prefsExtra: { sidebarRepoFilter: ['/repo/c'] } })
+    expect(app.repos()).toEqual(['/repo/a', '/repo/b'])
+    expect(app.q('[data-clear-filters]')).toBeNull()
+    expect(app.q('[data-sidebar-options-badge]')).toBeNull()
+    // 「회사」 로 가면 그 필터가 보이는 레포 c 를 고른 것이라 배지 1.
+    await app.switchTo('work')
+    expect(app.q('[data-sidebar-options-badge]')?.textContent).toBe('1')
+    // 「회사」 에서 b 를 고른 필터(숨은 레포) + 기본 브랜치 숨김 → 목록이 비면 「필터 지우기」 — 눌러도 프로필은 그대로.
+    const app2 = await mount({ prefsExtra: { sidebarHideDefaultBranch: true } })
+    await app2.switchTo('work')
+    expect(app2.q('[data-clear-filters]')).not.toBeNull()
+    await app2.click('[data-clear-filters]')
+    expect(app2.profileName()).toBe('회사')
+    expect(app2.repos()).toEqual(['/repo/c'])
+  })
+  it('C4⑤ 수동 순서 — 보이는 레포끼리 순서가 저장 순서의 부분열', async () => {
+    const app = await mount({ prefsExtra: { sidebarProjectOrderBy: 'manual', manualRepoOrder: ['/repo/b', '/repo/c', '/repo/a'] } })
+    expect(app.repos()).toEqual(['/repo/b', '/repo/a'])
+  })
+  it('C3② 빈 프로필 — 「이 프로필에 레포 없음」 + 레포 추가 진입(등록 0 문구와 다름)', async () => {
+    const app = await mount()
+    await app.openPopover()
+    await app.click('[data-user-profile-new]')
+    await app.typeName('기타')
+    await app.key({ key: 'Enter' })
+    expect(app.q('[data-empty-profile]')?.textContent).toContain('이 프로필에 레포가 없습니다')
+    expect(app.q('[data-empty]')).toBeNull()
+    await app.click('[data-empty-profile-add]')
+    expect(document.body.textContent).toContain('폴더')
+  })
+})
+
+describe('C6 활성 카드와 전환 — 상태 표', () => {
+  it('s11 재기동 — 저장된 활성 프로필 · 그 안 자동 승격(숨은 focused wc 무시)', async () => {
+    const app = await mount()
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBe('pa')
+  })
+  it('s11 저장된 활성이 「회사」 면 그 안 승격', async () => {
+    const app = await mount({ profiles: { ...PROFILES, activeUserProfileId: 'work' } })
+    expect(app.repos()).toEqual(['/repo/c'])
+    expect(app.selected()).toBe('pc')
+  })
+  it('s1 팝오버 전환 — 도착 프로필 안 자동 승격 · 활성 프로필 저장', async () => {
+    const app = await mount()
+    await app.switchTo('work')
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe('pc')
+    expect(app.lastProfilePatch()?.activeUserProfileId).toBe('work')
+    expect(app.q('[data-user-profile-popover]')).toBeNull()
+  })
+  it('s1 되돌아오면 기억 카드 복원(떠날 때의 활성 카드)', async () => {
+    const app = await mount()
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    expect(app.selected()).toBe('pb')
+    await app.switchTo('work')
+    expect(app.selected()).toBe('pc')
+    await app.switchTo('home')
+    expect(app.selected()).toBe('pb')
+  })
+  it('s2 새 프로필 — 빈 프로필 · 활성 카드 없음 · 숨은 pane 선택·포커스 없음', async () => {
+    const app = await mount()
+    await app.openPopover()
+    await app.click('[data-user-profile-new]')
+    await app.typeName('기타')
+    await app.key({ key: 'Enter' })
+    expect(app.profileName()).toBe('기타')
+    expect(app.repos()).toEqual([])
+    expect(app.selected()).toBeNull()
+    expect(app.mainPanes()).toEqual([])
+    expect(document.activeElement?.closest?.('[data-term-pane-box]') ?? null).toBeNull()
+    // 떠난 프로필 기억 = s1 과 같음 — 「개인」 으로 돌아가면 pa.
+    await app.switchTo(app.lastProfilePatch().userProfiles[0].id)
+    expect(app.selected()).toBe('pa')
+  })
+  it('s3 활성 프로필 삭제 — 남은 첫 프로필로 · 그 레포를 그리로 옮김', async () => {
+    const app = await mount({ profiles: { ...PROFILES, activeUserProfileId: 'work' } })
+    expect(app.selected()).toBe('pc')
+    await app.click('[data-user-profile-toggle]')
+    await app.click('[data-user-profile-settings]')
+    expect(app.q('[data-settings-nav-item="profiles"]')?.getAttribute('aria-current')).toBe('page')
+    await app.click('[data-user-profile-delete="work"]')
+    expect(app.q('[data-user-profile-delete-confirm="work"]')?.textContent).toContain('레포 1개를 「개인」 로')
+    await app.click('[data-user-profile-delete-yes="work"]')
+    const patch = app.lastProfilePatch()
+    expect(patch.userProfiles).toEqual([{ id: 'home', name: '개인' }])
+    expect(patch.activeUserProfileId).toBe('home')
+    expect(patch.userProfileRepos['/repo/c']).toBe('home')
+    await app.click('[data-settings-back]')
+    expect(app.repos()).toEqual(['/repo/a', '/repo/b', '/repo/c'])
+    expect(['pa', 'pb', 'pc']).toContain(app.selected())
+  })
+  it('s4 숨은 프로필 삭제 — 활성 프로필·활성 카드 그대로', async () => {
+    const app = await mount()
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    await app.click('[data-user-profile-toggle]')
+    await app.click('[data-user-profile-settings]')
+    await app.click('[data-user-profile-delete="work"]')
+    await app.click('[data-user-profile-delete-yes="work"]')
+    await app.click('[data-settings-back]')
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBe('pb')
+    expect(app.repos()).toEqual(['/repo/a', '/repo/b', '/repo/c'])
+  })
+  it('s5 활성 카드가 있는 레포를 다른 프로필로 옮김 — 활성 프로필 안 승격', async () => {
+    const app = await mount()
+    expect(app.selected()).toBe('pa')
+    await app.click('[data-repo-row-actions="/repo/a"] [data-repo-menu-toggle], [data-repo-toggle="/repo/a"] [data-repo-actions-menu]')
+    await app.click('[data-repo-menu-move="work"]')
+    expect(app.repos()).toEqual(['/repo/b'])
+    expect(app.selected()).toBe('pb')
+    expect(app.profileName()).toBe('개인')
+  })
+  it('s6 요청 없이 숨은 workspace 가 열림·focused 가 됨·닫힘 — 활성 프로필·활성 카드 그대로', async () => {
+    const app = await mount()
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    // 숨은 레포 c 에 새 worktree workspace 가 열리고 focused(CLI·워커 기동).
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => ({ ...repo, worktrees: [...repo.worktrees, linked({ root: '/repo/c', path: '/repo/c-x', ws: 'wcx', paneId: 'pcx', focused: true })] })) })
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBe('pb')
+    // 숨은 workspace 닫힘.
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', closeCard) })
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBe('pb')
+  })
+  it('s7 활성 카드 workspace 닫힘 — 활성 프로필 안 승격(숨은 focused 무시)', async () => {
+    const app = await mount()
+    expect(app.selected()).toBe('pa')
+    await app.push({ repos: withRepo(app.state.repos, '/repo/a', closeCard) })
+    expect(app.selected()).toBe('pb')
+    expect(app.profileName()).toBe('개인')
+  })
+  it('s8 기억 카드가 숨은 동안 닫힘 → 그 프로필로 전환하면 자동 승격', async () => {
+    const app = await mount()
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    await app.switchTo('work')
+    await app.push({ repos: withRepo(app.state.repos, '/repo/b', closeCard) })
+    await app.switchTo('home')
+    expect(app.selected()).toBe('pa')
+  })
+  it('s12 승격 후보가 숨은 프로필에만 — 활성 없음', async () => {
+    const app = await mount({ repos: [repoRow({ root: '/repo/a', ws: null, paneId: 'pa' }), repoRow({ root: '/repo/b', ws: null, paneId: 'pb' }), repoRow({ root: '/repo/c', ws: 'wc', paneId: 'pc', focused: true })] })
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBeNull()
+    expect(app.mainPanes()).toEqual([])
+  })
+})
+
+describe('C7 명시 이동이 다른 프로필로 (E8)', () => {
+  it('C7① OS 알림 누름(reveal 갈래 — 나를 기다림) 숨은 프로필 줄 → 그 프로필로 · 그 pane 선택', async () => {
+    const app = await mount()
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => setPane(repo, waitingPane(T0 + 5000))) })
+    const sent = app.rec.of('desktopNotify')
+    expect(sent.length).toBeGreaterThan(0)
+    await app.notifyClick(sent.at(-1).id)
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe('pc')
+  })
+  it('C7① 끝남 확인 갈래 — 숨은 프로필 완료 줄 누름 → 전환 · 확인 · 그 pane', async () => {
+    const app = await mount()
+    const working = { agentStatus: 'working', agentState: recordAgentTransition({ previousStatus: 'idle', previousState: emptyAgentState(T0), nextStatus: 'working', blockedReason: null, observedAt: T0 + 1000, observedVia: 'event' }) }
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => setPane(repo, working)) })
+    const idle = { agentStatus: 'idle', agentState: recordAgentTransition({ previousStatus: 'working', previousState: working.agentState, nextStatus: 'idle', blockedReason: null, observedAt: T0 + 2000, observedVia: 'event' }) }
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => setPane(repo, idle)) })
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 3200)) })
+    await app.settle()
+    const sent = app.rec.of('desktopNotify')
+    expect(sent.length).toBeGreaterThan(0)
+    await app.notifyClick(sent.at(-1).id)
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe('pc')
+  }, 15000)
+  it('C7① activate 갈래 — pane 이 사라진 줄은 그 worktree 활성(숨은 프로필로 전환)', async () => {
+    const app = await mount()
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => setPane(repo, waitingPane(T0 + 5000))) })
+    const id = app.rec.of('desktopNotify').at(-1).id
+    // pane 은 사라지고(다른 id) worktree 는 남는다.
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => setPane(repo, { paneId: 'pc2' })) })
+    await app.notifyClick(id)
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe('pc2')
+  })
+  it('C7① 대체 토스트 「열기」 도 같은 길', async () => {
+    const app = await mount()
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => setPane(repo, waitingPane(T0 + 5000))) })
+    const id = app.rec.of('desktopNotify').at(-1).id
+    // OS 알림 실패 → 대체 토스트 → 그 「열기」.
+    await app.notifyEvent({ id, event: 'failed', error: 'x' })
+    const open = toasts.find((entry) => entry.options?.id === id)?.options?.action
+    expect(open?.label).toBe('열기')
+    await act(async () => { open.onClick() })
+    await app.settle()
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe('pc')
+  })
+  it('C7② CLI reveal(worktree activate) 이 숨은 프로필 pane → 그 프로필로 · 그 pane', async () => {
+    const app = await mount()
+    await app.reveal('pc')
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe('pc')
+  })
+  it('C7② terminal focus 요청이 숨은 프로필 pane → 그 프로필로 · 그 pane', async () => {
+    const app = await mount()
+    await app.terminalFocus('pc')
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe('pc')
+  })
+  it('C7③ 보이는 프로필 대상이면 프로필 안 바뀜', async () => {
+    const app = await mount()
+    await app.reveal('pb')
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBe('pb')
+    const before = app.rec.of('setUiPrefs').filter((patch) => 'activeUserProfileId' in patch).length
+    await app.push({ repos: withRepo(app.state.repos, '/repo/b', (repo) => setPane(repo, waitingPane(T0 + 5000))) })
+    const id = app.rec.of('desktopNotify').at(-1)?.id
+    if (id !== undefined) await app.notifyClick(id)
+    expect(app.profileName()).toBe('개인')
+    expect(app.rec.of('setUiPrefs').filter((patch) => 'activeUserProfileId' in patch).length).toBe(before)
+  })
+  it('C7④·s10 요청 뒤 적용 전에 사용자가 프로필을 바꾸면 늦은 요청은 프로필을 바꾸지 않는다', async () => {
+    const app = await mount()
+    // 아직 없는 pane(숨은 레포 c 에 곧 생길 pcx)으로의 CLI reveal.
+    await app.reveal('pcx')
+    expect(app.profileName()).toBe('개인')
+    // 사용자가 프로필을 직접 바꿨다가 되돌림 — 전환 순번이 바뀌었다.
+    await app.switchTo('work')
+    await app.switchTo('home')
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => ({ ...repo, worktrees: [...repo.worktrees, linked({ root: '/repo/c', path: '/repo/c-x', ws: 'wcx', paneId: 'pcx' })] })) })
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBe('pa')
+  })
+  it('C7④ 대조 — 사용자 전환이 없으면 같은 늦은 요청은 전환한다', async () => {
+    const app = await mount()
+    await app.reveal('pcx')
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => ({ ...repo, worktrees: [...repo.worktrees, linked({ root: '/repo/c', path: '/repo/c-x', ws: 'wcx', paneId: 'pcx' })] })) })
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe('pcx')
+  })
+})
+
+/** 같은 상태 열을 넣고 알림·폰·Dock 기록을 모은다. */
+async function notifyRun({ active, profiles = PROFILES }) {
+  const app = await mount({ profiles: profiles === null ? null : { ...profiles, activeUserProfileId: active } })
+  for (const [root, at] of [['/repo/c', 5000], ['/repo/a', 6000], ['/repo/b', 7000]]) await app.push({ repos: withRepo(app.state.repos, root, (repo) => setPane(repo, waitingPane(T0 + at))) })
+  // 벽시계 시각(판정 시각)만 뺀다 — 결정·종류·대상은 그대로 비교.
+  const strip = (entry) => ({ ...entry, at: undefined, decidedAt: undefined })
+  return { requests: app.rec.of('desktopNotify').map((request) => request.title), phones: app.rec.of('phoneNotify').map(strip), logs: app.rec.of('notifyLog').map(strip), badge: app.badges.at(-1), app }
+}
+
+describe('C8 받은 함·배지 · C7⑤·C12③ 알림 판정은 프로필과 무관', () => {
+  it('C8① 받은 함 숫자 = 활성 프로필 줄만 · C8② 배지 = 다른 프로필 줄 수 · C8④ Dock = 전체', async () => {
+    const { app } = await notifyRun({ active: 'home' })
+    expect(app.q('[data-inbox-count], [data-inbox-badge]')?.textContent).toBe('2')
+    expect(app.q('[data-user-profile-badge]')?.textContent).toBe('1')
+    expect(app.badges.at(-1)).toBe(3)
+    await app.switchTo('work')
+    expect(app.q('[data-inbox-count], [data-inbox-badge]')?.textContent).toBe('1')
+    expect(app.q('[data-user-profile-badge]')?.textContent).toBe('2')
+    expect(app.badges.at(-1)).toBe(3)
+  })
+  it('C8② 프로필 하나면 배지 없음 · 0 이면 없음', async () => {
+    const { app } = await notifyRun({ active: 'home', profiles: { userProfiles: [{ id: 'home', name: '기본' }], activeUserProfileId: 'home', userProfileRepos: {} } })
+    expect(app.q('[data-user-profile-badge]')).toBeNull()
+    const fresh = await mount()
+    expect(fresh.q('[data-user-profile-badge]')).toBeNull()
+  })
+  it('C8② 알림 설정(Dock 배지 끔)과 무관하게 프로필 배지', async () => {
+    const app = await mount()
+    const { updateSettings } = await import('./settings-store.js')
+    await act(async () => { void updateSettings({ notifyDockBadge: false }) })
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => setPane(repo, waitingPane(T0 + 5000))) })
+    expect(app.q('[data-user-profile-badge]')?.textContent).toBe('1')
+  })
+  it('C8③ 숨은 프로필 pane 이 질문이 되면 배지가 서고 · 전환하면 받은 함으로 오고 배지에서 빠진다', async () => {
+    const app = await mount()
+    expect(app.q('[data-user-profile-badge]')).toBeNull()
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', (repo) => setPane(repo, waitingPane(T0 + 5000))) })
+    expect(app.q('[data-user-profile-badge]')?.textContent).toBe('1')
+    await app.switchTo('work')
+    expect(app.q('[data-user-profile-badge]')).toBeNull()
+    expect(app.q('[data-inbox-count], [data-inbox-badge]')?.textContent).toBe('1')
+  })
+  it('C8⑤ 받은 함 줄 누름은 활성 프로필 줄만 보이므로 전환 없음', async () => {
+    const { app } = await notifyRun({ active: 'home' })
+    await app.click('[data-inbox-toggle], [data-inbox-button]')
+    // 받은 함 패널은 body 로 포털된다.
+    const rows = [...document.querySelectorAll('[data-inbox-row]')]
+    expect(rows.length).toBe(2)
+    expect(rows.map((row) => row.textContent).join(' ')).not.toContain('/repo/c')
+    await app.click(rows[0])
+    expect(app.profileName()).toBe('개인')
+  })
+  it('C7⑤·C12③ 같은 상태 열 — 활성 프로필만 바꿔도 OS 알림·폰 결정·판정 로그·Dock 이 같고, 프로필 저장이 없는 실행(base 모양)과도 같다', async () => {
+    const home = await notifyRun({ active: 'home' })
+    const work = await notifyRun({ active: 'work' })
+    const none = await notifyRun({ active: null, profiles: null })
+    expect(home.requests.length).toBe(3)
+    expect(work.requests).toEqual(home.requests)
+    expect(none.requests).toEqual(home.requests)
+    expect(work.phones).toEqual(home.phones)
+    expect(none.phones).toEqual(home.phones)
+    expect(work.logs).toEqual(home.logs)
+    expect(work.badge).toBe(home.badge)
+    expect(none.badge).toBe(home.badge)
+  })
+  it('C7⑤ 전환 자체는 알림을 만들거나 지우지 않는다', async () => {
+    const { app } = await notifyRun({ active: 'home' })
+    const before = { requests: app.rec.of('desktopNotify').length, phones: app.rec.of('phoneNotify').length }
+    await app.switchTo('work')
+    await app.switchTo('home')
+    expect({ requests: app.rec.of('desktopNotify').length, phones: app.rec.of('phoneNotify').length }).toEqual(before)
+  })
+})
+
+describe('C9 프로필 버튼·팝오버', () => {
+  it('C9① 좌하단 툴바 왼쪽 첫 칸 · 이름 · 접근성 이름 · 팝오버 목록(활성 표시)', async () => {
+    const app = await mount()
+    const first = app.q('[data-sidebar-footer] .sidebar-footer-group')?.firstElementChild
+    expect(first?.hasAttribute('data-user-profile')).toBe(true)
+    expect(app.q('[data-user-profile-toggle]')?.getAttribute('aria-label')).toBe('프로필: 개인')
+    await app.openPopover()
+    expect(app.all('[data-user-profile-item]').map((element) => element.getAttribute('data-user-profile-item'))).toEqual(['home', 'work'])
+    expect(app.q('[data-user-profile-item="home"]')?.getAttribute('aria-current')).toBe('true')
+    expect(document.activeElement?.getAttribute('data-user-profile-item')).toBe('home')
+  })
+  it('C9① 새 프로필 Enter 확정 · 거절이면 이유 표시·입력 유지 · Esc 취소', async () => {
+    const app = await mount()
+    await app.openPopover()
+    await app.click('[data-user-profile-new]')
+    expect(document.activeElement?.hasAttribute('data-user-profile-new-input')).toBe(true)
+    await app.typeName('회사')
+    await app.key({ key: 'Enter' })
+    expect(app.q('[data-user-profile-error]')?.textContent).toBe('같은 이름의 프로필이 이미 있습니다')
+    expect(app.q('[data-user-profile-new-input]')?.value).toBe('회사')
+    expect(app.rec.of('setUiPrefs').filter((patch) => 'userProfiles' in patch && patch.userProfiles.length > 2)).toEqual([])
+    await app.key({ key: 'Escape' })
+    expect(app.q('[data-user-profile-new-input]')).toBeNull()
+    expect(app.q('[data-user-profile-popover]')).not.toBeNull()
+    await app.click('[data-user-profile-new]')
+    await app.typeName('기타')
+    await app.key({ key: 'Enter' })
+    expect(app.q('[data-user-profile-popover]')).toBeNull()
+    expect(app.profileName()).toBe('기타')
+  })
+  it('C9① 「프로필 설정…」 → 설정 › 프로필', async () => {
+    const app = await mount()
+    await app.openPopover()
+    await app.click('[data-user-profile-settings]')
+    expect(app.q('[data-settings-nav-item="profiles"]')?.getAttribute('aria-current')).toBe('page')
+    expect(app.all('[data-user-profile-row]').map((row) => row.getAttribute('data-user-profile-row'))).toEqual(['home', 'work'])
+  })
+  // 키 표(raw/claude/popover-keys.md)의 키 전부 — 목록 포커스와 입력칸 포커스 각각. 열린 동안 전역 단축키·사이드바·터미널로 새지 않는다.
+  const KEYS = [
+    ['↑', { key: 'ArrowUp' }], ['↓', { key: 'ArrowDown' }], ['Tab', { key: 'Tab' }], ['⇧Tab', { key: 'Tab', shiftKey: true }], ['글자', { key: 'a' }], ['⌫', { key: 'Backspace' }], ['/', { key: '/' }],
+    ['PageUp', { key: 'PageUp' }], ['PageDown', { key: 'PageDown' }], ['Home', { key: 'Home' }], ['End', { key: 'End' }],
+    ['⌘T', { key: 't', code: 'KeyT', metaKey: true }], ['⌘W', { key: 'w', code: 'KeyW', metaKey: true }], ['⌘J', { key: 'j', code: 'KeyJ', metaKey: true }], ['⌘K', { key: 'k', code: 'KeyK', metaKey: true }], ['⌃Tab', { key: 'Tab', code: 'Tab', ctrlKey: true }],
+  ]
+  for (const where of ['list', 'input'])
+    it.each(KEYS)(`C9② 키 표 — ${where} 포커스에서 %s 가 새지 않는다`, async (_label, init) => {
+      const app = await mount()
+      await app.openPopover()
+      if (where === 'input') await app.click('[data-user-profile-new]')
+      const seen = []
+      const spy = (event) => seen.push(event.key)
+      document.addEventListener('keydown', spy)
+      const calls = app.rec.calls.length
+      await app.key(init)
+      document.removeEventListener('keydown', spy)
+      expect(seen).toEqual([])
+      const after = app.rec.calls.slice(calls).map((entry) => entry[0]).filter((name) => !['setUiPrefs', 'syncTermGroups', 'reportRendered', 'selectPane'].includes(name))
+      expect(after).toEqual([])
+      expect(app.q('[data-command-palette], [data-palette]')).toBeNull()
+      expect(app.q('[data-user-profile-popover]')).not.toBeNull()
+      expect(app.profileName()).toBe('개인')
+      expect(app.rec.of('createRow')).toEqual([])
+    })
+  it('C9③ Esc 닫힘 → 포커스 버튼', async () => {
+    const app = await mount()
+    await app.openPopover()
+    await app.key({ key: 'Escape' })
+    expect(app.q('[data-user-profile-popover]')).toBeNull()
+    expect(document.activeElement?.hasAttribute('data-user-profile-toggle')).toBe(true)
+  })
+  it('C9③ 바깥 누름 닫힘 → 포커스 버튼', async () => {
+    const app = await mount()
+    await app.openPopover()
+    await act(async () => { app.q('[data-repo-list]').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    await app.settle()
+    expect(app.q('[data-user-profile-popover]')).toBeNull()
+    expect(document.activeElement?.hasAttribute('data-user-profile-toggle')).toBe(true)
+  })
+  it('C9④ 전환 뒤 팝오버가 닫힌다 · ↓ Enter 로도 전환', async () => {
+    const app = await mount()
+    await app.openPopover()
+    await app.key({ key: 'ArrowDown' })
+    expect(document.activeElement?.getAttribute('data-user-profile-item')).toBe('work')
+    await app.key({ key: 'Enter' })
+    expect(app.q('[data-user-profile-popover]')).toBeNull()
+    expect(app.profileName()).toBe('회사')
+  })
+})
+
+describe('C3 설정 › 프로필', () => {
+  const openSection = async (app) => { await app.openPopover(); await app.click('[data-user-profile-settings]') }
+  it('C3③ 이름 바꾸기(같은 검증) — 거절 이유 · 통과면 순서·귀속·활성 그대로(C3④)', async () => {
+    const app = await mount()
+    await openSection(app)
+    await app.click('[data-user-profile-rename="work"]')
+    const input = app.q('[data-user-profile-rename-input="work"]')
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set
+    await act(async () => { setter.call(input, '개인'); input.dispatchEvent(new Event('input', { bubbles: true })) })
+    await app.click('[data-user-profile-rename-save="work"]')
+    expect(app.q('[data-user-profile-rename-error="work"]')?.textContent).toBe('같은 이름의 프로필이 이미 있습니다')
+    const input2 = app.q('[data-user-profile-rename-input="work"]')
+    await act(async () => { setter.call(input2, '업무'); input2.dispatchEvent(new Event('input', { bubbles: true })) })
+    await app.click('[data-user-profile-rename-save="work"]')
+    const patch = app.lastProfilePatch()
+    expect(patch.userProfiles).toEqual([{ id: 'home', name: '개인' }, { id: 'work', name: '업무' }])
+    expect(patch.activeUserProfileId).toBe('home')
+    expect(patch.userProfileRepos).toEqual(PROFILES.userProfileRepos)
+  })
+  it('C3③ 삭제 취소면 변화 0', async () => {
+    const app = await mount()
+    await openSection(app)
+    const before = app.rec.of('setUiPrefs').length
+    await app.click('[data-user-profile-delete="work"]')
+    await app.click('[data-user-profile-delete-no="work"]')
+    expect(app.rec.of('setUiPrefs').length).toBe(before)
+    expect(app.all('[data-user-profile-row]')).toHaveLength(2)
+  })
+  it('C3③ 마지막 프로필은 삭제 단추가 꺼지고 이유가 보인다', async () => {
+    const app = await mount({ profiles: { userProfiles: [{ id: 'home', name: '기본' }], activeUserProfileId: 'home', userProfileRepos: {} } })
+    await openSection(app)
+    expect(app.q('[data-user-profile-delete="home"]')?.disabled).toBe(true)
+    expect(app.q('[data-user-profile-delete="home"]')?.getAttribute('title')).toBe('마지막 프로필은 지울 수 없습니다')
+    expect(app.q('[data-user-profile-last-reason]')?.textContent).toContain('마지막 프로필은 지울 수 없습니다')
+  })
+  it('C3⑤ 팔레트에 설정 › 프로필 항목', async () => {
+    const app = await mount()
+    await app.key({ key: 'k', code: 'KeyK', metaKey: true })
+    const palette = document.querySelector('[data-command-palette]')
+    expect(palette).not.toBeNull()
+    expect(palette.textContent).toContain('설정 › 프로필')
+  })
+})
+
+describe('C10 레포 ⋯ 「프로필로 옮기기」', () => {
+  const openMenu = async (app, root) => {
+    const toggle = app.q(`[data-repo-row-actions="${root}"] [data-repo-menu-toggle]`) ?? app.q(`[data-repo-menu-toggle="${root}"]`) ?? app.q(`[data-repo-toggle="${root}"] [data-repo-actions-menu]`)
+    if (toggle === null) throw new Error('레포 ⋯ 단추 없음')
+    await app.click(toggle)
+  }
+  it('C10① 다른 프로필이 있을 때만 하위 목록(지금 프로필 제외) · C10④ 기존 항목·순서 그대로', async () => {
+    const app = await mount()
+    await openMenu(app, '/repo/a')
+    const menu = app.q('[data-repo-menu="/repo/a"]')
+    expect([...menu.querySelectorAll('[data-repo-menu-move]')].map((element) => element.getAttribute('data-repo-menu-move'))).toEqual(['work'])
+    const order = [...menu.querySelectorAll('.repo-row-menu-item')].map((element) => [...element.attributes].map((attr) => attr.name).find((name) => name.startsWith('data-repo-menu-')))
+    expect(order).toEqual(['data-repo-menu-create-worktree', 'data-repo-menu-reveal', 'data-repo-menu-move', 'data-repo-menu-remove'])
+  })
+  it('C10① 프로필 하나면 항목 없음', async () => {
+    const app = await mount({ profiles: { userProfiles: [{ id: 'home', name: '기본' }], activeUserProfileId: 'home', userProfileRepos: {} } })
+    await openMenu(app, '/repo/a')
+    expect(app.q('[data-repo-menu-move]')).toBeNull()
+    expect(app.q('[data-repo-menu-move-label]')).toBeNull()
+  })
+  it('C10② 옮기면 보기에서 빠지고 대상 프로필에서 보인다 · C10③ 활성은 숨은 레포에 남지 않는다', async () => {
+    const app = await mount()
+    await openMenu(app, '/repo/a')
+    await app.click('[data-repo-menu-move="work"]')
+    expect(app.repos()).toEqual(['/repo/b'])
+    expect(app.selected()).toBe('pb')
+    expect(app.lastProfilePatch().userProfileRepos['/repo/a']).toBe('work')
+    await app.switchTo('work')
+    expect(app.repos()).toEqual(['/repo/a', '/repo/c'])
+  })
+})
+
+/** lifecycle·terminal IPC — 전환·만들기·삭제·옮기기·이름 바꾸기가 부르면 안 된다(C11①). */
+const LIFECYCLE = ['openWorktree', 'closeWorktree', 'closeWorkspace', 'createRow', 'closeTabs', 'closePane', 'closeRow', 'splitPane', 'createWorktree', 'deleteWorktree', 'removeRepo', 'killPane', 'stopAgent', 'quit', 'relaunch']
+
+describe('C11 뒤에서 계속 돈다 · C13 설정 무관', () => {
+  it('C11① 전환·만들기·삭제·옮기기·이름 바꾸기 — lifecycle·terminal IPC 0 회 · C13① setSettings 0 회 (호출 목록 원자료)', async () => {
+    const app = await mount()
+    const start = app.rec.calls.length
+    await app.switchTo('work')
+    await app.switchTo('home')
+    await app.openPopover()
+    await app.click('[data-user-profile-new]')
+    await app.typeName('기타')
+    await app.key({ key: 'Enter' })
+    await app.openPopover()
+    await app.click('[data-user-profile-settings]')
+    await app.click('[data-user-profile-rename="work"]')
+    const input = app.q('[data-user-profile-rename-input="work"]')
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set
+    await act(async () => { setter.call(input, '업무'); input.dispatchEvent(new Event('input', { bubbles: true })) })
+    await app.click('[data-user-profile-rename-save="work"]')
+    const created = app.lastProfilePatch().userProfiles[2].id
+    await app.click(`[data-user-profile-delete="${created}"]`)
+    await app.click(`[data-user-profile-delete-yes="${created}"]`)
+    await app.click('[data-settings-back]')
+    const toggle = app.q('[data-repo-row-actions="/repo/a"] [data-repo-menu-toggle]') ?? app.q('[data-repo-menu-toggle="/repo/a"]')
+    await app.click(toggle)
+    await app.click('[data-repo-menu-move="work"]')
+    const names = app.rec.calls.slice(start).map((entry) => entry[0])
+    const raw = process.env.C57_RAW_DIR
+    if (raw !== undefined && raw.length > 0) fs.writeFileSync(path.join(raw, 'c11-ipc-calls.json'), JSON.stringify({ operations: ['switch work', 'switch home', 'create 기타', 'rename work→업무', 'delete 기타', 'move /repo/a → work'], calls: names }, null, 2) + '\n')
+    expect(names.filter((name) => LIFECYCLE.includes(name))).toEqual([])
+    expect(names.filter((name) => name === 'setSettings' || name === 'updateSettings')).toEqual([])
+    // 양성 대조 — 같은 기록기가 lifecycle 호출을 본다(사이드바 카드 닫힌 레포 열기 = openWorktree).
+    await app.push({ repos: withRepo(app.state.repos, '/repo/b', closeCard) })
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    expect(app.rec.of('openWorktree').length).toBeGreaterThan(0)
+  })
+})
+
+describe('C14 에이전트 섹션', () => {
+  it('C14 개인 에이전트 섹션이 어느 프로필이 활성이든 같은 DOM', async () => {
+    const HOME = '/c57t/agents/default'
+    const agentHome = { agentId: 'default', home: HOME, tool: { kind: 'ok', tool: 'claude' }, workspace: { workspaceId: 'wag', label: 'default', number: 9, agentStatus: 'idle', focused: false, tabs: [tab('tag', 'wag', [pane('pag', 'tag', 'wag', { cwd: HOME, stableCwd: HOME })])] } }
+    const app = await mount({ agentHomes: [agentHome] })
+    const before = app.q('[data-personal-agent-section]')?.outerHTML
+    expect(before).toBeDefined()
+    await app.switchTo('work')
+    expect(app.q('[data-personal-agent-section]')?.outerHTML).toBe(before)
+  })
+})
+
+describe('C2③ 도착 순서 · C2①④ GUI 추가·제거', () => {
+  it('C2③ 상태가 프로필 저장보다 먼저 와도 귀속을 쓰지 않는다 — 읽은 뒤 기록', async () => {
+    const app = await mount({ prefsDelay: true, profiles: { ...PROFILES, userProfileRepos: { '/repo/c': 'work' }, activeUserProfileId: 'work' } })
+    expect(app.rec.of('setUiPrefs').filter((patch) => 'userProfileRepos' in patch)).toEqual([])
+    await app.releasePrefs()
+    const patch = app.lastProfilePatch()
+    expect(patch.userProfileRepos).toEqual({ '/repo/a': 'work', '/repo/b': 'work', '/repo/c': 'work' })
+  })
+  it('C2③ 저장이 먼저 오고 상태가 뒤에 와도 같은 규칙(읽은 뒤 처음 본 그때의 활성)', async () => {
+    const app = await mount({ repos: [], profiles: { ...PROFILES, userProfileRepos: {}, activeUserProfileId: 'work' } })
+    expect(app.rec.of('setUiPrefs').filter((patch) => 'userProfileRepos' in patch && Object.keys(patch.userProfileRepos).length > 0)).toEqual([])
+    await app.push({ repos: REPOS() })
+    expect(app.lastProfilePatch().userProfileRepos).toEqual({ '/repo/a': 'work', '/repo/b': 'work', '/repo/c': 'work' })
+  })
+  it('C2① GUI 추가 — 그때 활성 프로필 · C2② 뒤에 전환해도 따라가지 않는다', async () => {
+    const app = await mount()
+    await app.switchTo('work')
+    await app.click('[data-add-repo]')
+    const browse = app.all('button').find((button) => button.textContent?.includes('폴더'))
+    await app.click(browse)
+    expect(app.lastProfilePatch().userProfileRepos['/repo/d']).toBe('work')
+    await app.switchTo('home')
+    await app.push({ repos: [...app.state.repos, repoRow({ root: '/repo/d', ws: null, paneId: 'pd' })] })
+    expect(app.lastProfilePatch().userProfileRepos['/repo/d']).toBe('work')
+    expect(app.repos()).toEqual(['/repo/a', '/repo/b'])
+  })
+  it('C2④ GUI 제거 → 귀속 지움 · 재추가는 그때의 활성', async () => {
+    const app = await mount()
+    const toggle = app.q('[data-repo-row-actions="/repo/a"] [data-repo-menu-toggle]') ?? app.q('[data-repo-menu-toggle="/repo/a"]')
+    await app.click(toggle)
+    await app.click('[data-repo-menu-remove="/repo/a"]')
+    const confirm = app.all('button').find((button) => button.textContent?.trim() === '제거')
+    await app.click(confirm)
+    expect('/repo/a' in app.lastProfilePatch().userProfileRepos).toBe(false)
+  })
+  it('C1① 프로필 저장이 없으면 「기본」 하나 · 모든 레포 귀속 · 버튼 말고 화면 그대로', async () => {
+    const app = await mount({ profiles: null })
+    expect(app.profileName()).toBe('기본')
+    expect(app.repos()).toEqual(['/repo/a', '/repo/b', '/repo/c'])
+    const patch = app.lastProfilePatch()
+    expect(patch.userProfiles.map((profile) => profile.name)).toEqual(['기본'])
+    expect(Object.keys(patch.userProfileRepos).sort()).toEqual(['/repo/a', '/repo/b', '/repo/c'])
+  })
+})
+
+describe('C15 반드시 전체 소비자 — 숨은 프로필 레포 데이터가 전환·재렌더 뒤 남는다', () => {
+  it('C15 안 읽음 장부 — 숨은 레포의 벨(unreadWorktrees)이 전환 뒤에도 저장값에 남는다', async () => {
+    const app = await mount({ prefsExtra: { unreadWorktrees: ['/repo/c'] } })
+    await app.switchTo('work')
+    await app.switchTo('home')
+    await app.push({ revision: 99 })
+    const last = app.rec.of('setUiPrefs').filter((patch) => 'unreadWorktrees' in patch).at(-1)
+    if (last !== undefined) expect(last.unreadWorktrees).toContain('/repo/c')
+    expect(app.rec.of('setUiPrefs').filter((patch) => 'unreadWorktrees' in patch && !patch.unreadWorktrees.includes('/repo/c'))).toEqual([])
+  })
+  it('C15 수동 순서 정리 — 숨은 레포 순서가 저장에서 지워지지 않는다', async () => {
+    const app = await mount({ prefsExtra: { sidebarProjectOrderBy: 'manual', manualRepoOrder: ['/repo/c', '/repo/b', '/repo/a'] } })
+    await app.switchTo('work')
+    await app.switchTo('home')
+    await app.push({ revision: 99 })
+    expect(app.rec.of('setUiPrefs').filter((patch) => 'manualRepoOrder' in patch && !patch.manualRepoOrder.includes('/repo/c'))).toEqual([])
+  })
+  it('C15 탭 번호 정리 — 숨은 레포 탭의 번호가 남는다', async () => {
+    const app = await mount({ prefsExtra: { tabOrdinals: [{ tabId: 't-wc', groupId: 'wc', ordinal: 1 }, { tabId: 't-wa', groupId: 'wa', ordinal: 1 }] } })
+    await app.switchTo('work')
+    await app.switchTo('home')
+    await app.push({ revision: 99 })
+    const writes = app.rec.of('setUiPrefs').filter((patch) => 'tabOrdinals' in patch)
+    expect(writes.filter((patch) => !patch.tabOrdinals.some((row) => row.tabId === 't-wc'))).toEqual([])
+  })
+  it('C15 Dock 배지 — 활성 프로필과 무관한 전체 줄 수', async () => {
+    const { app } = await notifyRun({ active: 'work' })
+    expect(app.badges.at(-1)).toBe(3)
+  })
+  it('C15 OS 알림 판정 — 숨은 프로필 pane 의 질문도 알린다', async () => {
+    const { app } = await notifyRun({ active: 'home' })
+    expect(app.rec.of('desktopNotify').length).toBe(3)
+  })
+})
+
+describe('E5 MRU·팔레트는 활성 프로필 것만', () => {
+  it('E5 팔레트 레포·worktree·pane 항목 — 숨은 레포 것 0', async () => {
+    const app = await mount()
+    await app.key({ key: 'k', code: 'KeyK', metaKey: true })
+    const palette = document.querySelector('[data-command-palette]')
+    expect(palette).not.toBeNull()
+    expect(palette.textContent).toContain('/repo/a')
+    expect(palette.textContent).toContain('/repo/b')
+    expect(palette.textContent).not.toContain('/repo/c')
+  })
+  it('E5 MRU — ⌃Tab 홀드 목록에 숨은 레포 pane 0', async () => {
+    const app = await mount()
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    await app.key({ key: 'Tab', code: 'Tab', ctrlKey: true })
+    const panes = [...document.querySelectorAll('[data-mru-row]')].map((element) => element.getAttribute('data-mru-row'))
+    expect(panes.length).toBeGreaterThan(0)
+    expect(panes).not.toContain('pc')
+  })
+})

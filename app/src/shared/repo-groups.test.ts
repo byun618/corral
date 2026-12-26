@@ -475,6 +475,13 @@ describe('B10 끌기 경계 — limitRepoGroupDrop · expandRepoGroupDrop', () =
     expect([0, 1, 2, 3, 4, 5].map((slot) => limitRepoGroupDrop({ keys, root: '/repo/a', slot, groupOf }))).toEqual([0, 1, 1, 4, 4, 5])
     expect([0, 1, 2, 3, 4, 5].map((slot) => limitRepoGroupDrop({ keys, root: '/repo/d', slot, groupOf }))).toEqual([0, 1, 1, 4, 4, 5])
   })
+  it('B10② 동률(덩어리 양 끝까지 거리가 같음 — 멤버 1개 그룹의 헤더·멤버 사이)이면 덩어리 앞으로 (R3-claude-1)', () => {
+    // 그룹 앞쪽 묶이지 않은 a: 경계 2(헤더·b 사이)는 덩어리 [1,3) 의 양 끝에서 1 씩 — 앞(1).
+    expect([0, 1, 2, 3].map((slot) => limitRepoGroupDrop({ keys: ['/repo/a', G1, '/repo/b'], root: '/repo/a', slot, groupOf }))).toEqual([0, 1, 1, 3])
+    // 대칭 — 그룹 뒤쪽 묶이지 않은 c: 경계 1(헤더·b 사이)은 덩어리 [0,2) 의 양 끝에서 1 씩 — 앞(0).
+    const solo = (key: string): string | null => ({ [G1]: 'g1', '/repo/b': 'g1' })[key] ?? null
+    expect([0, 1, 2, 3].map((slot) => limitRepoGroupDrop({ keys: [G1, '/repo/b', '/repo/c'], root: '/repo/c', slot, groupOf: solo }))).toEqual([0, 0, 2, 3])
+  })
   it('펼친 그룹 헤더 키는 없어지고, 접힌 그룹 헤더 키는 멤버로 펴진다 — 경계는 같은 자리', () => {
     expect(expandRepoGroupDrop({ keys, slot: 1, hiddenMembersOf: (key) => (key === G1 ? [] : null) })).toEqual({ keys: ['/repo/a', '/repo/b', '/repo/c', '/repo/d'], slot: 1 })
     expect(expandRepoGroupDrop({ keys: ['/repo/a', G1, '/repo/d'], slot: 2, hiddenMembersOf: (key) => (key === G1 ? ['/repo/b', '/repo/c'] : null) })).toEqual({ keys: ['/repo/a', '/repo/b', '/repo/c', '/repo/d'], slot: 3 })

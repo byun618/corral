@@ -628,6 +628,35 @@ describe('R1-claude-7 — 레포 끌기 행 밀림에 그룹 안 에이전트 �
     await act(async () => {})
     expect(q('[data-repo-list] > [data-repo="/repo/a"]')?.style.transform ?? '').toBe('')
   })
+
+  it('CORR-61 — 덧붙임 없는 행(묶이지 않은 c)을 그룹 위로 끌면 맞바꾸지 않는다: 헤더·a·b·덩어리 +100(c 높이 + c 뒤 틈 0), g2 제자리 — b45bcdab 와 같다', async () => {
+    // b 뒤 틈 40(덩어리)과 c 뒤 틈 0 이 달라, c 에서도 맞바꾸면 +140 이 된다(판별 장면).
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const box = boxOf(this)
+      let shift = 0
+      for (let node: HTMLElement | null = this; node !== null && !node.hasAttribute('data-repo-list'); node = node.parentElement) shift += Number(/translateY\((-?[\d.]+)px\)/.exec(node.style.transform)?.[1] ?? 0)
+      return { x: 0, y: box.top + shift, left: 0, right: 200, top: box.top + shift, bottom: box.bottom + shift, width: 200, height: box.bottom - box.top, toJSON: () => ({}) }
+    })
+    await show(<Harness groups={{ ...GROUPS, members: { '/repo/a': 'g1', '/repo/b': 'g1' } }} />)
+    expect(listRows()).toEqual(['group:g1:3', 'repo:/repo/a', 'repo:/repo/b', 'agents(g1):gx', 'repo:/repo/c', 'group:g2:1', 'agents(g2):gy'])
+    const head = q('[data-repo-toggle="/repo/c"]')
+    if (head === null) throw new Error('머리 없음')
+    const fromY = topOf('/repo/c') + 10
+    await act(async () => void head.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: fromY })))
+    // 목적지 y = g1 헤더 윗부분(목록 맨 앞 경계).
+    for (const y of [fromY - 40, 5]) {
+      await act(async () => void document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 40, clientY: y, buttons: 1 })))
+      await frames()
+    }
+    expect(document.body.classList.contains('is-sidebar-reorder')).toBe(true)
+    expect(q('[data-repo-list] > [data-repo-group="g1"]')?.style.transform).toBe('translateY(100px)')
+    expect(q('[data-repo-list] > [data-repo="/repo/a"]')?.style.transform).toBe('translateY(100px)')
+    expect(q('[data-repo-list] > [data-repo="/repo/b"]')?.style.transform).toBe('translateY(100px)')
+    expect(q('[data-repo-group-agents="g1"]')?.style.transform).toBe('translateY(100px)')
+    expect(q('[data-repo-list] > [data-repo-group="g2"]')?.style.transform ?? '').toBe('')
+    await act(async () => void document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 40, clientY: 5 })))
+    await act(async () => {})
+  })
 })
 
 describe('묶음 코디 ② — D9 의 대가: 목록에서 사라진 에이전트만 남은 그룹의 화면', () => {

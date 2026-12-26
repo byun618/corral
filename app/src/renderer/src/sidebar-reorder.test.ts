@@ -310,6 +310,11 @@ describe('CORR-61 — 덩어리 주인 행을 끄는 동안 덩어리는 제자�
     expect(buildReorderPreview({ rects, from: 2, slot: 1, view: WIDE, sourceTrailStays: false })).toEqual({ offsets: [0, 88, 0, 0], indicatorY: 388 })
   })
 
+  it('덧붙임이 있어도 아래로 끄는 입력(to > from)은 맞바꾸지 않는다 — b45bcdab 와 같다', () => {
+    // 그룹 마지막 멤버라 실제로는 아래로 갈 자리가 없다(CORR-58) — 가드가 풀리면 δ·G 틈이 바뀌어 값이 달라진다.
+    expect(buildReorderPreview({ rects: P5, from: 1, slot: 3, view: WIDE, sourceTrailStays: true })).toEqual({ offsets: [0, 0, -86, 0], indicatorY: 553 })
+  })
+
   it('끄는 행을 제자리로 — 모든 밀림 0', () => {
     expect(buildReorderPreview({ rects: P5, from: 2, slot: 2, view: WIDE, sourceTrailStays: true })).toEqual({ offsets: [0, 0, 0, 0], indicatorY: 474 })
     expect(buildReorderPreview({ rects: P5, from: 2, slot: 3, view: WIDE, sourceTrailStays: true })).toEqual({ offsets: [0, 0, 0, 0], indicatorY: 474 })

@@ -369,6 +369,18 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
     })
   }, [draftKey, freshForm, dataOf, metaOf, categoryStatus])
 
+  // CORR-59 — 창이 열린 동안 보이는 스페이스가 바뀌어(OS 알림으로 다른 프로필로 가는 명시 이동 — 프로필 버튼·단축키는 창이 막는다) **보이던** 대상이 가려지면
+  // 기본 대상 규칙(`defaultTarget`)으로 다시 고른다. 연 때부터 안 보이던 대상(가린·숨긴 스페이스 항목의 「자식으로 만들기」)은 그대로 — 사용자가 그 항목에서 연 창이다.
+  const modalTargetShown = modal === null ? null : targets.some((entry) => targetKey(entry) === targetKey(modal.target))
+  const targetShownBefore = useRef<boolean | null>(null)
+  useEffect(() => {
+    const before = targetShownBefore.current
+    targetShownBefore.current = modalTargetShown
+    if (before !== true || modalTargetShown !== false) return
+    const next = defaultTarget()
+    if (next !== null) setTarget(next)
+  }, [modalTargetShown, defaultTarget, setTarget])
+
   const toggleAnother = useCallback(() => {
     setModal((current) => {
       if (current === null) return current

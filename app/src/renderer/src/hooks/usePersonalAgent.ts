@@ -12,10 +12,13 @@
 // 둘 다 없으면 빈 상태 — S-C1·S-C3)로 옮기고 행 클릭과 같이 입력 포커스를 준다(`focusChat` — r1 F7). 닫힘 확인이 오지 않은 닫기(확인 취소·거절·예외·
 // 확인 창이 떠 있어 요청이 안 나감)는 이웃 이동을 허가하지 않는다 — 그 탭이 나중에 다른 이유로 사라지면 S7(선택만 비움)이다(r1 F4).
 // 닫기 요청 자체는 표지를 올리지 않는다 — 닫기는 「다른 목적지」 가 아니다(S-C5: 기다리던 「새 대화」 응답은 그대로 화면을 옮긴다).
+// CORR-56 — 에이전트가 여럿이다. 표지 정의는 그대로(새 동작 분류 표 corral-specs `CORR-56-multi-agent/raw/claude/destination-table.md`).
+// 「새 대화」 는 에이전트 id 를 받고, 미뤄 둔 열기는 **요청한 에이전트의** workspace 에서만 pane 을 찾는다. 닫은 뒤 이웃은 **닫기 요청 때 그 대화가 속한 에이전트** 안에서만 고른다(M5③).
+// 보던 대화가 어느 에이전트에도 없으면 선택만 비운다(S7). 여는 요청은 한 번에 하나(`opening` — 어느 에이전트든).
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AgentHomeRow, WorkspaceRow } from '../../../shared/types.js'
-import { chatOfPane, chatRows, findChat, OPEN_FAILED_NOTICE, openRejectionNotice, primaryAgent } from '../personal-agent.js'
+import { agentById, agentOfTab, chatOfPane, chatRows, findChat, OPEN_FAILED_NOTICE, openRejectionNotice } from '../personal-agent.js'
 
 /** 응답의 pane 이 상태 push 로 나타나길 기다리는 상한(S2). 넘으면 조용히 버린다 — 대화 행은 나타나면 그대로 보인다. */
 export const PENDING_CHAT_MS = 10_000
@@ -25,14 +28,16 @@ export type PersonalAgentView = {
   open: boolean
   /** 보는 대화(탭). 없으면 가운데는 빈 안내(S7·S8). */
   tabId: string | null
-  /** 「새 대화」 요청이 진행 중(S1) — 두 번째 요청을 보내지 않는다. */
+  /** 「새 대화」 요청이 진행 중(S1) — 두 번째 요청을 보내지 않는다(어느 에이전트든). */
   opening: boolean
+  /** 진행 중인 「새 대화」 의 에이전트 id(CORR-56) — 없으면 null. */
+  openingAgentId: string | null
   /** 대화 행 클릭 — 에이전트 화면으로 들어가 그 대화를 띄운다. */
   enter: (tabId: string) => void
   /** 사용자가 다른 목적지를 골랐다(나가는 길 전부). 에이전트 화면이었으면 닫고 참을 돌려준다. */
   leave: () => boolean
-  /** 「새 대화」. */
-  newChat: () => void
+  /** 「새 대화」 — 그 에이전트(CORR-56). */
+  newChat: (agentId: string) => void
   /** 레포 화면 안에서 사용자가 목적지를 골랐다(제스처 자리에서만 부른다) — 기다리던 「새 대화」 응답이 화면을 옮기지 않게(S3). */
   markDestination: () => void
   /** 대화 닫기(✕·⌘W — CORR-50 C1). 닫기 요청은 `closeTab`(레포 탭 닫기와 같은 확인 규칙)으로 나가고, 보던 대화면 사라질 때 이웃으로 옮긴다(S-C1). */
@@ -54,15 +59,15 @@ export function usePersonalAgent(input: {
   const [view, setView] = useState<{ open: boolean; tabId: string | null }>({ open: false, tabId: null })
   const viewRef = useRef(view)
   viewRef.current = view
-  const [opening, setOpening] = useState(false)
+  const [openingAgentId, setOpeningAgentId] = useState<string | null>(null)
   const openingRef = useRef(false)
   /** 목적지 순번 — 위 머리 주석의 규칙. */
   const navRef = useRef(0)
   /** 응답은 왔는데 그 pane 이 아직 조각에 없다(S2) — 요청 때 순번·기한과 같이 든다. */
-  const pendingRef = useRef<{ paneId: string; mark: number; deadline: number } | null>(null)
+  const pendingRef = useRef<{ agentId: string; paneId: string; mark: number; deadline: number } | null>(null)
   const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const agentRef = useRef(primaryAgent(input.agentHomes))
-  agentRef.current = primaryAgent(input.agentHomes)
+  const agentHomesRef = useRef(input.agentHomes)
+  agentHomesRef.current = input.agentHomes
   const notifyRef = useRef(input.notify)
   notifyRef.current = input.notify
   const onShowRef = useRef(input.onShow)
@@ -77,7 +82,7 @@ export function usePersonalAgent(input: {
    * 보던 대화를 닫는 중(S-C1) — 요청 때 표지·대화 행 순서, 닫힘 확인이 왔나(`closed`), 확인 전에 그 탭이 사라져 선택을 비웠나(`vacated`).
    * 이웃 이동은 `closed` 일 때만 한다. 같은 대화의 다음 닫기는 이 기록을 잇고(행 순서만 그때 것으로), 다른 대화의 닫기·행 클릭·나가기가 덮거나 지운다.
    */
-  const closingRef = useRef<{ tabId: string; mark: number; order: readonly string[]; closed: boolean; vacated: boolean } | null>(null)
+  const closingRef = useRef<{ agentId: string | null; tabId: string; mark: number; order: readonly string[]; closed: boolean; vacated: boolean } | null>(null)
   /** 목적지 표지 — 두 순번 다 단조 증가라 합이 같으면 둘 다 그대로다. */
   const markNow = useCallback((): number => navRef.current + intentMarkRef.current(), [])
 
@@ -115,26 +120,26 @@ export function usePersonalAgent(input: {
       pendingRef.current = null
       return
     }
-    const tab = chatOfPane({ workspace: agentRef.current?.workspace ?? null, paneId: pending.paneId })
+    const tab = chatOfPane({ workspace: agentById({ agentHomes: agentHomesRef.current, agentId: pending.agentId })?.workspace ?? null, paneId: pending.paneId })
     if (tab === null) return
     pendingRef.current = null
     show(tab.tabId)
   }, [show, markNow])
 
-  const newChat = useCallback(() => {
+  const newChat = useCallback((agentId: string) => {
     if (openingRef.current) return
     openingRef.current = true
-    setOpening(true)
+    setOpeningAgentId(agentId)
     const mark = markNow()
     void (async () => {
       try {
-        const result = await window.corral.openAgentChat()
+        const result = await window.corral.openAgentChat({ agentId })
         if (result.kind === 'rejected') {
           notifyRef.current(openRejectionNotice(result))
           return
         }
         // 표지 검사(S3)는 `settlePending` 한 곳에서 한다 — 응답 시점에 이미 다르면 거기서 바로 버린다.
-        pendingRef.current = { paneId: result.paneId, mark, deadline: Date.now() + PENDING_CHAT_MS }
+        pendingRef.current = { agentId, paneId: result.paneId, mark, deadline: Date.now() + PENDING_CHAT_MS }
         if (pendingTimer.current !== null) clearTimeout(pendingTimer.current)
         pendingTimer.current = setTimeout(() => {
           pendingTimer.current = null
@@ -146,7 +151,7 @@ export function usePersonalAgent(input: {
         notifyRef.current(OPEN_FAILED_NOTICE)
       } finally {
         openingRef.current = false
-        setOpening(false)
+        setOpeningAgentId(null)
       }
     })()
   }, [settlePending, markNow])
@@ -158,7 +163,7 @@ export function usePersonalAgent(input: {
   const settleClosing = useCallback((): boolean => {
     const record = closingRef.current
     if (record === null || !record.closed) return false
-    const workspace = agentRef.current?.workspace ?? null
+    const workspace = record.agentId === null ? null : (agentById({ agentHomes: agentHomesRef.current, agentId: record.agentId })?.workspace ?? null)
     if (findChat({ workspace, tabId: record.tabId }) !== null) return false
     closingRef.current = null
     const current = viewRef.current
@@ -179,8 +184,10 @@ export function usePersonalAgent(input: {
       // 닫힘 확인이 안 온다(빈 닫힘·조용히 버려짐) — 덮으면 첫 요청의 확인이 무시돼 이웃 이동이 사라진다. 다른 대화의 닫기는 덮는다.
       // 이어 쓸 때도 행 순서는 지금 것으로 — 첫 요청이 확인 없이 끝난 뒤 목록이 바뀌었으면 이웃은 지금 순서의 다음이다(r3 L2).
       const existing = closingRef.current
-      const order = chatRows(agentRef.current?.workspace ?? null).map((row) => row.tabId)
-      const record = !viewing ? null : existing !== null && existing.tabId === tabId ? Object.assign(existing, { order }) : { tabId, mark: markNow(), order, closed: false, vacated: false }
+      const owner = agentOfTab({ agentHomes: agentHomesRef.current, tabId })
+      const order = chatRows(owner?.workspace ?? null).map((row) => row.tabId)
+      const agentId = owner?.agentId ?? existing?.agentId ?? null
+      const record = !viewing ? null : existing !== null && existing.tabId === tabId ? Object.assign(existing, { order, agentId }) : { agentId, tabId, mark: markNow(), order, closed: false, vacated: false }
       if (record !== null) closingRef.current = record
       closeTabRef.current({
         tabId,
@@ -197,19 +204,19 @@ export function usePersonalAgent(input: {
 
   // 상태 push 마다: 미뤄 둔 열기를 펴 보고(S2), 닫힘이 확인된 보던 대화가 사라졌으면 이웃으로(S-C1), 그 밖에 보던 대화가 사라졌으면 선택만 비운다
   // (S7·S8·S-C3 — 화면은 에이전트 화면 그대로). 닫힘 확인 전에 사라졌으면 비운 채 표시해 두고, 확인이 오면 이웃으로 간다.
-  const workspace = primaryAgent(input.agentHomes)?.workspace ?? null
+  const agentHomes = input.agentHomes
   useEffect(() => {
     settlePending()
     if (settleClosing()) return
     const current = viewRef.current
-    if (current.open && current.tabId !== null && findChat({ workspace, tabId: current.tabId }) === null) {
+    if (current.open && current.tabId !== null && agentOfTab({ agentHomes, tabId: current.tabId }) === null) {
       const closing = closingRef.current
       if (closing !== null && closing.tabId === current.tabId) closing.vacated = true
       const next = { open: true, tabId: null }
       viewRef.current = next
       setView(next)
     }
-  }, [workspace, settlePending, settleClosing])
+  }, [agentHomes, settlePending, settleClosing])
 
   useEffect(
     () => () => {
@@ -222,7 +229,7 @@ export function usePersonalAgent(input: {
     navRef.current += 1
   }, [])
 
-  return { open: view.open, tabId: view.tabId, opening, enter, leave, newChat, markDestination, close }
+  return { open: view.open, tabId: view.tabId, opening: openingAgentId !== null, openingAgentId, enter, leave, newChat, markDestination, close }
 }
 
 /** 닫힌 대화의 이웃 (S-C1) — 닫기 요청 때 행 순서에서 다음 대화, 없으면 앞 대화. 지금 조각에 없는 대화는 건너뛴다. 둘 다 없으면 null(빈 상태 — S-C3). */

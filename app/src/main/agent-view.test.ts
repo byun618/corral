@@ -34,7 +34,7 @@ describe('F6 — 심링크 집 루트', () => {
     const realHome = fs.realpathSync.native(home)
     expect(realHome).not.toBe(home)
     expect(agentHomeSpellings(home)).toEqual([home, realHome])
-    const view = agentViewOf({ agentId: 'default', home, tool: { kind: 'ok', tool: 'claude' }, workspaces: [workspaceAt({ id: 'w7', stableCwd: realHome })],
+    const view = agentViewOf({ agents: [{ agentId: 'default', name: null, home, tool: { kind: 'ok', tool: 'claude' } }], workspaces: [workspaceAt({ id: 'w7', stableCwd: realHome })],
       skeleton: [], skeletonSocket: '/s', socketPath: '/s' })
     expect(view.agentHomes[0]?.workspace?.workspaceId).toBe('w7')
     expect([...view.agentWorkspaceIds]).toEqual(['w7'])

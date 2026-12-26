@@ -6,8 +6,8 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { emptyAgentState } from '../shared/agent-state.js'
 import { EMPTY_SESSION_DIGEST, type OpenAgentChatResult, type PaneRow, type WorkspaceRow } from '../shared/types.js'
-import { AGENT_CHAT_MEMORY_TTL_MS, OPEN_AGENT_CHAT_CHANNEL, agentHomeRowOf, agentWorkspaceIds, createAgentChatOpener, findAgentWorkspace, registerAgentChatIpc, type AgentChatDeps, type Bindings } from './agent-chat.js'
-import { AGENT_ID, AGENT_JSON, agentHomePath, prepareAgentHome, readAgentTool } from './agent-home.js'
+import { AGENT_CHAT_MEMORY_TTL_MS, OPEN_AGENT_CHAT_CHANNEL, agentHomeRowOf, agentWorkspaceIds, createAgentChatOpener, findAgentWorkspace, registerAgentChatIpc, type AgentChatDeps, type AgentRequests, type Bindings } from './agent-chat.js'
+import { AGENT_ID, AGENT_JSON, agentHomePath, archiveAgentHome, createAgentHome, listAgents, prepareAgentHome, readAgentTool } from './agent-home.js'
 
 const HOME = '/agents-root/default'
 const NONE: Bindings = { known: true, ids: new Set() }
@@ -169,10 +169,13 @@ afterEach(() => {
   fs.rmSync(scratch, { recursive: true, force: true })
 })
 
-function opener(input: { root: string; herdr: ReturnType<typeof fakeHerdr>; socket?: string | null | (() => string | null); prepareCalls?: string[] }): ReturnType<typeof createAgentChatOpener> {
-  return createAgentChatOpener({
-    agentId: AGENT_ID,
+function opener(input: { root: string; herdr: ReturnType<typeof fakeHerdr>; socket?: string | null | (() => string | null); prepareCalls?: string[] }): { open: () => Promise<OpenAgentChatResult>; requests: AgentRequests } {
+  const requests = createAgentChatOpener({
     root: input.root,
+    agents: () => listAgents({ root: input.root }),
+    create: createAgentHome,
+    archive: archiveAgentHome,
+    forgetRetained: () => undefined,
     homesOf: (home) => [home, fs.realpathSync.native(home)],
     prepare: (args) => {
       input.prepareCalls?.push(args.root)
@@ -182,6 +185,8 @@ function opener(input: { root: string; herdr: ReturnType<typeof fakeHerdr>; sock
     log: () => undefined,
     ...input.herdr.deps,
   })
+  // CORR-56 — 열기가 agentId 를 받는다. 이 파일의 시험은 기본 에이전트 경로다.
+  return { open: () => requests.open({ agentId: AGENT_ID }), requests }
 }
 
 describe('A5 — 여는 경로', () => {
@@ -378,16 +383,16 @@ describe('A5 — 여는 경로', () => {
     const herdr = fakeHerdr()
     const prepareCalls: string[] = []
     const chat = opener({ root, herdr, prepareCalls })
-    const handlers = new Map<string, (event: { ours: boolean }) => unknown>()
-    registerAgentChatIpc<{ ours: boolean }>({ handle: (channel, listener) => handlers.set(channel, listener), allowed: (event) => event.ours, open: chat.open })
+    const handlers = new Map<string, (event: { ours: boolean }, value: unknown) => unknown>()
+    registerAgentChatIpc<{ ours: boolean }>({ handle: (channel, listener) => handlers.set(channel, listener), allowed: (event) => event.ours, requests: chat.requests })
     const handler = handlers.get(OPEN_AGENT_CHAT_CHANNEL)
     expect(OPEN_AGENT_CHAT_CHANNEL).toBe('corral:openAgentChat')
-    const denied = await handler?.({ ours: false })
+    const denied = await handler?.({ ours: false }, { agentId: AGENT_ID })
     expect(denied).toEqual({ kind: 'rejected', reason: 'not_allowed', message: '허용되지 않은 발신자' })
     expect(prepareCalls).toEqual([])
     expect(herdr.calls).toEqual([])
     expect(fs.existsSync(root)).toBe(false)
-    const allowed = await handler?.({ ours: true })
+    const allowed = await handler?.({ ours: true }, { agentId: AGENT_ID })
     expect(allowed).toMatchObject({ kind: 'opened', createdWorkspace: true })
   })
 

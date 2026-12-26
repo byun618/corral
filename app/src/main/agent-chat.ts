@@ -17,11 +17,21 @@
 // 실행 도구(`agent.json`)로 `switch` 한다 — 채운 것은 claude 뿐. 거절은 집 준비 단계(`prepareAgentHome`)에서 아무것도 쓰기 전에 난다.
 // 여는 요청은 한 줄로 세운다: 두 번이 겹치면 둘 다 「workspace 없음」 을 보고 workspace 를 둘 만든다.
 // 방금 만든 workspace 는 store 가 아직 모를 수 있다(push 지연) — 그 id 를 기억해 store 가 그것을 보이기 전 다음 열기는 거기에 탭을 더한다(R1-B).
+//
+// # 여러 에이전트 (CORR-56)
+// 매칭은 에이전트마다 그 집 표기로 돈다 — 집은 집 루트의 형제 폴더라 한 workspace 에 두 에이전트의 강한 증거가 함께 설 수 없다. 약한 증거는 섞일 수 있어
+// (한 workspace 에 A 집 pane·B 집 pane) 목록 순서대로 앞 에이전트가 가져간 workspace 는 뒤 에이전트 후보에서 뺀다(`claimAgentWorkspaces` — 한 workspace 는 한 에이전트).
+// 방금 만든 workspace 기억은 에이전트마다 따로 둔다 — B 의 기억으로 A 를 열면 B workspace 에 A 탭을 더한다(M4④).
+// 열기·만들기·보관은 **한 직렬 줄**에 선다(D10) — 같은 에이전트에 「새 대화」 와 「보관」 이 겹쳐도 둘 중 하나만 효과가 난다(M9).
+// 렌더러가 준 `agentId` 는 형식(`isAgentId`)과 지금 목록 소속을 경로 조립·herdr 요청 전에 다시 본다(M3).
 
-import type { AgentHomeRow, AgentKind, AgentTool, AgentToolRead, OpenAgentChatResult, WorkspaceRow } from '../shared/types.js'
-import { isInsideHome, type PrepareAgentHomeResult } from './agent-home.js'
+import { DEFAULT_AGENT_ID, isAgentId } from '../shared/agent-name.js'
+import type { AgentHomeRow, AgentKind, AgentTool, AgentToolRead, ArchiveAgentResult, CreateAgentResult, OpenAgentChatResult, RetainedAgentRow, WorkspaceRow } from '../shared/types.js'
+import { homeIsDirectory, isInsideHome, type AgentEntry, type ArchiveAgentHomeResult, type CreateAgentHomeResult, type PrepareAgentHomeResult } from './agent-home.js'
 
 export const OPEN_AGENT_CHAT_CHANNEL = 'corral:openAgentChat'
+export const CREATE_AGENT_CHANNEL = 'corral:createAgent'
+export const ARCHIVE_AGENT_CHANNEL = 'corral:archiveAgent'
 
 /** 레포 카드 바인딩 — 골격이 지금 소켓으로 만든 것일 때만 안다(`agent-view.ts bindingsOf`). */
 export type Bindings = { known: true; ids: ReadonlySet<string> } | { known: false }
@@ -55,16 +65,58 @@ export function findAgentWorkspace(input: { workspaces: readonly WorkspaceRow[];
   )
 }
 
-/** 상태 조각 한 행 — `currentState` 가 내보낼 때마다 부른다. 읽기만 한다(`tool` 은 부르는 쪽이 읽어 넘긴다). */
+/** 상태 조각 한 행 — `currentState` 가 내보낼 때마다 부른다. 읽기만 한다(`tool`·`name` 은 부르는 쪽이 읽어 넘긴다). */
 export function agentHomeRowOf(input: {
   agentId: string
+  /** `agent.json` 이름(CORR-56) — 없으면 null. */
+  name?: string | null
   home: string
   homes: readonly string[]
   tool: AgentToolRead
   workspaces: readonly WorkspaceRow[]
   bindings: Bindings
 }): AgentHomeRow {
-  return { agentId: input.agentId, home: input.home, tool: input.tool, workspace: findAgentWorkspace({ workspaces: input.workspaces, homes: input.homes, bindings: input.bindings }) }
+  return { agentId: input.agentId, name: input.name ?? null, home: input.home, tool: input.tool, workspace: findAgentWorkspace({ workspaces: input.workspaces, homes: input.homes, bindings: input.bindings }) }
+}
+
+/**
+ * 에이전트마다 workspace 를 고른다 (CORR-56) — 목록 순서대로 매칭 규칙(`findAgentWorkspace`)을 돌리되, 앞 에이전트가 가져간 workspace 는
+ * 뒤 에이전트 후보에서 뺀다(약한 증거가 섞인 workspace 가 두 행에 동시에 실리지 않게). 강한 증거는 서로 겹칠 수 없어 빼도 결과가 같다.
+ */
+export function claimAgentWorkspaces(input: {
+  agents: readonly { agentId: string; homes: readonly string[] }[]
+  workspaces: readonly WorkspaceRow[]
+  bindings: Bindings
+}): Map<string, WorkspaceRow | null> {
+  const taken = new Set<string>()
+  const claimed = new Map<string, WorkspaceRow | null>()
+  for (const agent of input.agents) {
+    const found = findAgentWorkspace({ workspaces: input.workspaces.filter((row) => !taken.has(row.workspaceId)), homes: agent.homes, bindings: input.bindings })
+    if (found !== null) taken.add(found.workspaceId)
+    claimed.set(agent.agentId, found)
+  }
+  return claimed
+}
+
+/**
+ * 그 집 표기들 안에 pane 이 있는가 — 안정 cwd **또는** cwd(전경) 중 하나라도 집 안이면 센다(보관 막기 D5·F7 — 어느 workspace 든, 모르면 안 옮긴다).
+ * 둘 다 null 인 pane 은 세지 않는다 — 세면 어느 레포의 cwd 미상 pane 하나가 모든 보관을 막는다(방금 연 대화는 기억 시한이 덮는다).
+ */
+export function panesInsideHome(input: { workspaces: readonly WorkspaceRow[]; homes: readonly string[] }): string[] {
+  return input.workspaces.flatMap((row) => row.tabs.flatMap((tab) => tab.panes)).flatMap((pane) => {
+    const inside = [pane.stableCwd, pane.cwd].some((cwd) => typeof cwd === 'string' && isInsideHome({ cwd, homes: input.homes }))
+    return inside ? [pane.paneId] : []
+  })
+}
+
+/** 목록 한 에이전트의 집 표기 — 집 자신이 심링크면 원래 경로만(G2 — `agent-view.ts agentEntrySpellings` 와 같은 규칙). */
+function entryHomes(input: { deps: AgentChatDeps; agent: AgentEntry }): string[] {
+  return input.agent.tool.kind === 'unsafe_home' ? [input.agent.home] : input.deps.homesOf(input.agent.home)
+}
+
+/** 그 집의 「끝난 대화」 보존 행(cwd 가 집 안) — 보관 때 걷는다(M7③). */
+export function retainedInsideHome(input: { retained: readonly RetainedAgentRow[]; homes: readonly string[] }): string[] {
+  return input.retained.flatMap((row) => (row.cwd !== null && isInsideHome({ cwd: row.cwd, homes: input.homes }) ? [row.paneId] : []))
 }
 
 /** 조각에 실린 에이전트 workspace id — 카드 밖·`tree.unregistered` 판정에서 뺀다. */
@@ -84,11 +136,18 @@ function kindOf(tool: AgentTool): Exclude<AgentKind, 'shell'> {
 type Launched = { ok: true; workspaceId: string; tabId: string | null; paneId: string } | { ok: false; error: string; tabId: string | null; workspaceId: string | null }
 
 export type AgentChatDeps = {
-  agentId: string
   root: string
+  /** 지금 에이전트 목록(`agent-home.ts listAgents`) — 열기·보관이 id 소속을 보고, 매칭이 앞 에이전트가 가져간 workspace 를 뺀다. */
+  agents: () => AgentEntry[]
   /** 집 경로의 표기들 — 원래 경로와 실경로(준비 뒤에 푼다). */
   homesOf: (home: string) => string[]
   prepare: (input: { root: string; agentId: string }) => PrepareAgentHomeResult
+  /** 만들기(CORR-56) — `agent-home.ts createAgentHome`. */
+  create: (input: { root: string; name: unknown }) => CreateAgentHomeResult
+  /** 보관(CORR-56) — `agent-home.ts archiveAgentHome`. 검증은 이 줄이 먼저 한다. */
+  archive: (input: { root: string; agentId: string; now: Date }) => ArchiveAgentHomeResult
+  /** 보관한 집의 「끝난 대화」 보존 행을 걷는다(M7③) — 집 표기들을 준다. */
+  forgetRetained: (homes: readonly string[]) => void
   socketPath: () => string | null
   /** 링크가 live 인가 — 아니면 store 가 비었거나 덜 찼다(스냅샷 전). 열기를 `not_ready` 로 돌려보낸다(R3-A). */
   linkLive: () => boolean
@@ -106,20 +165,110 @@ export type AgentChatDeps = {
   log: (tag: string, data: Record<string, unknown>) => void
 }
 
-export function createAgentChatOpener(deps: AgentChatDeps): { open: () => Promise<OpenAgentChatResult> } {
+export type AgentRequests = {
+  open: (input: unknown) => Promise<OpenAgentChatResult>
+  create: (input: unknown) => Promise<CreateAgentResult>
+  archive: (input: unknown) => Promise<ArchiveAgentResult>
+}
+
+export function createAgentChatOpener(deps: AgentChatDeps): AgentRequests {
   let chain: Promise<unknown> = Promise.resolve()
-  // 방금 만든 에이전트 workspace — store 가 그것을 에이전트 workspace 로 보이기 전까지만 쓴다(R1-B). 만든 세션 소켓과 같이 둔다 —
+  // 방금 만든 에이전트 workspace — 에이전트마다(M4④). store 가 그것을 에이전트 workspace 로 보이기 전까지만 쓴다(R1-B). 만든 세션 소켓과 같이 둔다 —
   // 세션이 바뀌면 다른 herdr 서버의 같은 id 는 남의 workspace 다.
-  const memory: Memory = { recent: null }
-  const open = (): Promise<OpenAgentChatResult> => {
-    const next = chain.then(() => openOnce({ deps, memory }))
+  const memories = new Map<string, Memory>()
+  const memoryOf = (agentId: string): Memory => {
+    const found = memories.get(agentId)
+    if (found !== undefined) return found
+    const made: Memory = { recent: null }
+    memories.set(agentId, made)
+    return made
+  }
+  /** 한 직렬 줄(D10) — 앞 요청이 끝나야(성공·실패 무관) 다음이 돈다. */
+  const queue = <T>(run: () => Promise<T> | T): Promise<T> => {
+    const next = chain.then(run)
     chain = next.catch(() => undefined)
     return next
   }
-  return { open }
+  return {
+    open: (input) => queue(() => openRequest({ deps, input, memoryOf })),
+    create: (input) => queue(() => createRequest({ deps, input })),
+    archive: (input) => queue(() => archiveRequest({ deps, input, memoryOf })),
+  }
 }
 
 type Memory = { recent: { socketPath: string; workspaceId: string; at: number } | null }
+
+/** 렌더러 입력에서 `agentId` 를 꺼낸다 — 객체이고 `agentId` 가 id 형식이며 지금 목록에 있을 때만(M3). */
+function agentOf(input: { deps: AgentChatDeps; value: unknown }): AgentEntry | null {
+  const value = input.value
+  if (typeof value !== 'object' || value === null || !('agentId' in value)) return null
+  const agentId = value.agentId
+  if (!isAgentId(agentId)) return null
+  return input.deps.agents().find((agent) => agent.agentId === agentId) ?? null
+}
+
+/** 다른 에이전트가 앞서 가져간 workspace — 이 에이전트 매칭 후보에서 뺀다(`claimAgentWorkspaces`). */
+function claimedByOthers(input: { deps: AgentChatDeps; agentId: string; rows: readonly WorkspaceRow[] }): Set<string> {
+  const agents = input.deps.agents()
+  const index = agents.findIndex((agent) => agent.agentId === input.agentId)
+  const before = agents.slice(0, Math.max(index, 0)).map((agent) => ({ agentId: agent.agentId, homes: entryHomes({ deps: input.deps, agent }) }))
+  const claimed = claimAgentWorkspaces({ agents: before, workspaces: input.rows, bindings: input.deps.bindings() })
+  return new Set([...claimed.values()].flatMap((row) => (row === null ? [] : [row.workspaceId])))
+}
+
+async function openRequest(input: { deps: AgentChatDeps; input: unknown; memoryOf: (agentId: string) => Memory }): Promise<OpenAgentChatResult> {
+  const agent = agentOf({ deps: input.deps, value: input.input })
+  // 기본이 아닌 에이전트는 집이 실제 폴더로 있을 때만 연다(F12) — 목록이 낡았어도(F8 직전 목록) 보관한·사라진 집을 준비가 다시 만들지 않는다.
+  // 기본만 「없으면 첫 대화 때 준비」(CORR-46).
+  if (agent === null || (agent.agentId !== DEFAULT_AGENT_ID && !homeIsDirectory(agent.home))) {
+    input.deps.log('agent_chat.rejected', { reason: 'unknown_agent' })
+    return { kind: 'rejected', reason: 'unknown_agent', message: '모르는 에이전트다 — 목록을 다시 받은 뒤 연다' }
+  }
+  return openOnce({ deps: input.deps, agentId: agent.agentId, memory: input.memoryOf(agent.agentId) })
+}
+
+function createRequest(input: { deps: AgentChatDeps; input: unknown }): CreateAgentResult {
+  const value = input.input
+  const name = typeof value === 'object' && value !== null && 'name' in value ? value.name : undefined
+  const created = input.deps.create({ root: input.deps.root, name })
+  if (created.kind === 'rejected') {
+    input.deps.log('agent_create.rejected', { reason: created.reason })
+    return created
+  }
+  input.deps.log('agent_create.created', { agentId: created.agentId })
+  return { kind: 'created', agentId: created.agentId, name: created.name }
+}
+
+/**
+ * 보관(D4·D5·M7) — 순서: id 검증·목록 소속 → 기본 거절 → store 준비(링크 live) → 그 집 안 pane(어느 workspace 든)·방금 만든 workspace 기억
+ * (store 가 아직 못 본 pane — 모르면 안 옮긴다) → 옮기기 → 그 집 보존 행 걷기.
+ */
+function archiveRequest(input: { deps: AgentChatDeps; input: unknown; memoryOf: (agentId: string) => Memory }): ArchiveAgentResult {
+  const { deps } = input
+  const value = input.input
+  const rawId = typeof value === 'object' && value !== null && 'agentId' in value ? value.agentId : undefined
+  if (rawId === DEFAULT_AGENT_ID) return { kind: 'rejected', reason: 'default_agent', message: '기본 에이전트는 보관하지 않는다' }
+  const agent = agentOf({ deps, value })
+  if (agent === null) return { kind: 'rejected', reason: 'unknown_agent', message: '모르는 에이전트다' }
+  if (!deps.linkLive()) return { kind: 'rejected', reason: 'not_ready', message: 'herdr 세션 상태를 아직 다 받지 못했다 — 잠시 뒤 다시 보관한다' }
+  const homes = entryHomes({ deps, agent })
+  const panes = panesInsideHome({ workspaces: deps.workspaces(), homes })
+  const memory = input.memoryOf(agent.agentId)
+  const recent = memory.recent !== null && deps.now() - memory.recent.at <= AGENT_CHAT_MEMORY_TTL_MS
+  if (panes.length > 0 || recent) {
+    deps.log('agent_archive.rejected', { reason: 'has_panes', agentId: agent.agentId, panes: panes.length, recent })
+    return { kind: 'rejected', reason: 'has_panes', message: '이 에이전트의 열린 대화가 있다 — 대화를 먼저 닫는다' }
+  }
+  const moved = deps.archive({ root: deps.root, agentId: agent.agentId, now: new Date(deps.now()) })
+  if (moved.kind === 'failed') {
+    deps.log('agent_archive.failed', { agentId: agent.agentId })
+    return { kind: 'rejected', reason: 'archive_failed', message: moved.message }
+  }
+  memory.recent = null
+  deps.forgetRetained(homes)
+  deps.log('agent_archive.archived', { agentId: agent.agentId })
+  return { kind: 'archived', agentId: agent.agentId, archivedTo: moved.archivedTo }
+}
 
 /**
  * 기억 시한(R3-B) — 기억이 덮을 것은 「`workspace.create` 응답 뒤 store 가 그 workspace 의 pane 안정 cwd 를 받기까지」 push 지연 창 하나다.
@@ -135,10 +284,11 @@ export const AGENT_CHAT_MEMORY_TTL_MS = 5_000
  * (닫힌 뒤 다른 workspace 가 그 id 를 받음). store 에 없거나·탭 0·안정 cwd 모름(push 지연·봉투 순서)이면 유지한다 —
  * 그 사이 닫혔으면 `tab.create` 실패로 알게 되고 그때 버린다.
  */
-function targetWorkspace(input: { deps: AgentChatDeps; memory: Memory; homes: readonly string[]; socketPath: string }): { workspaceId: string; remembered: boolean } | null {
+function targetWorkspace(input: { deps: AgentChatDeps; agentId: string; memory: Memory; homes: readonly string[]; socketPath: string }): { workspaceId: string; remembered: boolean } | null {
   const { deps, memory } = input
   const rows = deps.workspaces()
-  const found = findAgentWorkspace({ workspaces: rows, homes: input.homes, bindings: deps.bindings() })
+  const others = claimedByOthers({ deps, agentId: input.agentId, rows })
+  const found = findAgentWorkspace({ workspaces: rows.filter((row) => !others.has(row.workspaceId)), homes: input.homes, bindings: deps.bindings() })
   if (found !== null) {
     memory.recent = null
     return { workspaceId: found.workspaceId, remembered: false }
@@ -158,8 +308,8 @@ function targetWorkspace(input: { deps: AgentChatDeps; memory: Memory; homes: re
   return { workspaceId: recent.workspaceId, remembered: true }
 }
 
-async function openOnce(input: { deps: AgentChatDeps; memory: Memory }): Promise<OpenAgentChatResult> {
-  const { deps, memory } = input
+async function openOnce(input: { deps: AgentChatDeps; agentId: string; memory: Memory }): Promise<OpenAgentChatResult> {
+  const { deps, memory, agentId } = input
   const socketPath = deps.socketPath()
   if (socketPath === null) return { kind: 'rejected', reason: 'no_session', message: '붙은 herdr 세션이 없다' }
   // 준비 안 된 창(R3-A) — 스냅샷 전 store·바인딩 모름(첫 골격 전·세션 전환 직후)이면 있는 에이전트 workspace 를 못 알아봐 둘째를 만들 수 있다.
@@ -168,19 +318,19 @@ async function openOnce(input: { deps: AgentChatDeps; memory: Memory }): Promise
     deps.log('agent_chat.rejected', { reason: 'not_ready' })
     return { kind: 'rejected', reason: 'not_ready', message: 'herdr 세션 상태를 아직 다 받지 못했다 — 잠시 뒤 다시 연다' }
   }
-  const prepared = deps.prepare({ root: deps.root, agentId: deps.agentId })
+  const prepared = deps.prepare({ root: deps.root, agentId })
   if (prepared.kind === 'rejected') {
     deps.log('agent_chat.rejected', { reason: prepared.reason })
     return { kind: 'rejected', reason: prepared.reason, message: prepared.message }
   }
   const kind = kindOf(prepared.tool)
   const homes = deps.homesOf(prepared.home)
-  const target = targetWorkspace({ deps, memory, homes, socketPath })
+  const target = targetWorkspace({ deps, agentId, memory, homes, socketPath })
   if (target !== null) {
     const tab = await deps.createTab({ socketPath, workspaceId: target.workspaceId, cwd: prepared.home, kind })
     if (tab.ok) {
       deps.log('agent_chat.tab_opened', { workspaceId: tab.workspaceId, paneId: tab.paneId, remembered: target.remembered })
-      return { kind: 'opened', agentId: deps.agentId, workspaceId: tab.workspaceId, tabId: tab.tabId, paneId: tab.paneId, createdWorkspace: false }
+      return { kind: 'opened', agentId, workspaceId: tab.workspaceId, tabId: tab.tabId, paneId: tab.paneId, createdWorkspace: false }
     }
     deps.log('agent_chat.tab_failed', { workspaceId: target.workspaceId, error: tab.error, remembered: target.remembered })
     if (tab.tabId !== null) {
@@ -201,15 +351,17 @@ async function openOnce(input: { deps: AgentChatDeps; memory: Memory }): Promise
   }
   memory.recent = { socketPath, workspaceId: created.workspaceId, at: deps.now() }
   deps.log('agent_chat.workspace_opened', { workspaceId: created.workspaceId, paneId: created.paneId })
-  return { kind: 'opened', agentId: deps.agentId, workspaceId: created.workspaceId, tabId: created.tabId, paneId: created.paneId, createdWorkspace: true }
+  return { kind: 'opened', agentId, workspaceId: created.workspaceId, tabId: created.tabId, paneId: created.paneId, createdWorkspace: true }
 }
 
-/** 여는 IPC — 우리 창(`allowed`)만. 다른 발신자는 집을 건드리기 전에 거절한다. */
+/** 여는·만드는·보관 IPC — 우리 창(`allowed`)만. 다른 발신자는 집을 건드리기 전에 거절한다. 입력은 unknown 으로 받아 줄 안에서 다시 본다(M3). */
 export function registerAgentChatIpc<TEvent>(input: {
-  handle: (channel: string, listener: (event: TEvent) => unknown) => void
+  handle: (channel: string, listener: (event: TEvent, value: unknown) => unknown) => void
   allowed: (event: TEvent) => boolean
-  open: () => Promise<OpenAgentChatResult>
+  requests: AgentRequests
 }): void {
-  input.handle(OPEN_AGENT_CHAT_CHANNEL, (event): Promise<OpenAgentChatResult> | OpenAgentChatResult =>
-    input.allowed(event) ? input.open() : { kind: 'rejected', reason: 'not_allowed', message: '허용되지 않은 발신자' })
+  const denied: { kind: 'rejected'; reason: 'not_allowed'; message: string } = { kind: 'rejected', reason: 'not_allowed', message: '허용되지 않은 발신자' }
+  input.handle(OPEN_AGENT_CHAT_CHANNEL, (event, value): Promise<OpenAgentChatResult> | OpenAgentChatResult => (input.allowed(event) ? input.requests.open(value) : denied))
+  input.handle(CREATE_AGENT_CHANNEL, (event, value): Promise<CreateAgentResult> | CreateAgentResult => (input.allowed(event) ? input.requests.create(value) : denied))
+  input.handle(ARCHIVE_AGENT_CHANNEL, (event, value): Promise<ArchiveAgentResult> | ArchiveAgentResult => (input.allowed(event) ? input.requests.archive(value) : denied))
 }

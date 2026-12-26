@@ -113,9 +113,9 @@ import { BackendRetry, BackendStarter, boundSessionName, decideBackend, makeBefo
 import { RepoRegistry } from './registry.js'
 import { RegistryGeneration, removeObserved } from './registry-generation.js'
 import { attachDigests, buildSkeleton, cardlessGate, collectSessionRefs, joinTree, readClaimedWorkspaceIds, viewablePaneIds, type RepoSkeleton } from './tree.js'
-import { AGENT_ID, agentHomePath, agentsRoot, prepareAgentHome, readAgentTool } from './agent-home.js'
-import { createAgentChatOpener, registerAgentChatIpc } from './agent-chat.js'
-import { agentHomeSpellings, agentViewOf, type AgentView } from './agent-view.js'
+import { agentsRoot, archiveAgentHome, createAgentHome, listAgents, prepareAgentHome } from './agent-home.js'
+import { createAgentChatOpener, registerAgentChatIpc, retainedInsideHome } from './agent-chat.js'
+import { agentHomeSpellings, agentViewOf, allAgentHomeSpellings, type AgentView } from './agent-view.js'
 import { createRebuildScheduler, skeletonHealth } from './rebuild-retry.js'
 import { clearTranscriptCache, digestsEqual, readSessionDigests } from './transcript.js'
 import { SessionHistory, defaultHistoryRoots, registerSessionRowIpc, resumeSession, revealSession } from './session-history.js'
@@ -562,14 +562,14 @@ function renderablePaneIds(): Set<string> {
  * 집을 만드는 것은 여는 요청(`agentChat.open`)뿐이다.
  */
 const AGENTS_ROOT = agentsRoot({ env: process.env, homedir: os.homedir(), platform: process.platform })
-const AGENT_HOME = agentHomePath({ root: AGENTS_ROOT, agentId: AGENT_ID })
 
 /**
  * 개인 에이전트 조각·바인딩 가드·보존 인자 — 합성은 `agent-view.ts agentViewOf` 한 곳(시험이 같은 함수를 돈다). 여기는 지금 값을 넘기기만 한다.
  * 내보낼 때마다 store 행으로 새로 만든다(재기동 뒤에도 같은 규칙으로 다시 붙는다 — `agent-chat.ts` 매칭 규칙).
+ * 에이전트 목록(CORR-56 D1)도 부를 때마다 집 루트에서 읽는다 — 캐시가 없어 만들기·보관·밖에서 넣고 뺀 폴더가 다음 내보내기에 그대로 실린다(M1⑧).
  */
 function agentView(rows: readonly WorkspaceRow[]): AgentView {
-  return agentViewOf({ agentId: AGENT_ID, home: AGENT_HOME, tool: readAgentTool(AGENT_HOME), workspaces: rows, skeleton, skeletonSocket, socketPath: currentSocketPath() })
+  return agentViewOf({ agents: listAgents({ root: AGENTS_ROOT }), workspaces: rows, skeleton, skeletonSocket, socketPath: currentSocketPath() })
 }
 
 /**
@@ -729,7 +729,7 @@ link.store.setRetentionPolicy(({ workspaceId, cwd, stableCwd }) => {
     homes: homesOf(homeDirReal()),
     isDirectory: directoryNow,
     isDeadSlot: deadSlotNow,
-    agentHomes: agentHomeSpellings(AGENT_HOME),
+    agentHomes: allAgentHomeSpellings(listAgents({ root: AGENTS_ROOT })),
   })
   // 정책은 실제로 보존될 pane 에만 불리므로 false 는 곧 「보존하지 않았다」 다.
   if (!keep) log('retained.skip_ownerless', { workspaceId, cwd })
@@ -2249,11 +2249,27 @@ app.whenReady().then(async () => {
   registerAgentDetectionIpc({ handle: (channel, listener) => ipcMain.handle(channel, listener), allowed: fromOurWindow, detector: () => agentDetector })
 
   // 개인 에이전트 대화 열기 (CORR-46) — 집 준비 → 에이전트 workspace 가 없으면 집에서 열고, 있으면 새 탭(새 대화).
+  // 만들기·보관(CORR-56)도 같은 직렬 줄에 선다(D10).
   const agentChat = createAgentChatOpener({
-    agentId: AGENT_ID,
     root: AGENTS_ROOT,
+    agents: () => listAgents({ root: AGENTS_ROOT }),
     homesOf: agentHomeSpellings,
     prepare: prepareAgentHome,
+    create: (input) => {
+      const created = createAgentHome(input)
+      scheduleEmit()
+      return created
+    },
+    archive: (input) => {
+      const archived = archiveAgentHome(input)
+      scheduleEmit()
+      return archived
+    },
+    forgetRetained: (homes) => {
+      const dropped = link.store.dropRetained(retainedInsideHome({ retained: link.store.retainedRows(), homes }))
+      if (dropped.length > 0) log('retained.dropped_archived_agent', { panes: dropped.join(',') })
+      scheduleEmit()
+    },
     socketPath: currentSocketPath,
     linkLive: () => link.linkState().phase === 'live',
     now: Date.now,
@@ -2278,7 +2294,7 @@ app.whenReady().then(async () => {
     },
     log,
   })
-  registerAgentChatIpc({ handle: (channel, listener) => ipcMain.handle(channel, listener), allowed: fromOurWindow, open: agentChat.open })
+  registerAgentChatIpc({ handle: (channel, listener) => ipcMain.handle(channel, listener), allowed: fromOurWindow, requests: agentChat })
 
   // 상태바 사용량 (LIFE-636) — 스냅숏은 창별 사용률·초기화 시각·상태 문구뿐이다(토큰·계정 값 없음, E6ⓒ).
   ipcMain.handle('corral:usageGet', (event) => (fromOurWindow(event) ? (usage?.snapshot() ?? EMPTY_USAGE_SNAPSHOT) : null))

@@ -267,7 +267,7 @@ describe('C2 레포가 사라지지 않는다 — 불변식 P', () => {
     const store: UserProfileStore = { profiles: [{ id: 'home', name: '개인' }, { id: 'home', name: '개인 사본' }, { id: 'work', name: '회사' }], activeId: 'home', repoOwners: { '/repo/a': 'home', '/repo/c': 'work' } }
     expect(invariantHolds({ store, roots: ['/repo/a', '/repo/c'] })).toBe(false)
     // 대조 — 사본을 빼면 참.
-    expect(invariantHolds({ store: { ...store, profiles: [store.profiles[0], store.profiles[2]] }, roots: ['/repo/a', '/repo/c'] })).toBe(true)
+    expect(invariantHolds({ store: { ...store, profiles: store.profiles.filter((profile) => profile.name !== '개인 사본') }, roots: ['/repo/a', '/repo/c'] })).toBe(true)
   })
   it('P 점검기 양성 대조 — 등록 레포가 어느 프로필에도 안 보이면(활성 id 가 없는 프로필) 거짓', () => {
     const store: UserProfileStore = { profiles: [{ id: 'home', name: '개인' }], activeId: 'gone', repoOwners: { '/repo/a': 'home' } }

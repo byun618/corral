@@ -559,6 +559,12 @@ describe('R1-claude-7 — 레포 끌기 행 밀림에 그룹 안 에이전트 �
     }
     throw new Error(`행 없음: ${key}`)
   }
+  /** 그 요소와 목록 안 조상의 translateY 합 — 실제 화면처럼 사각형에 밀림을 더할 때 쓴다(CORR-61 시험). */
+  function shiftOf(element: HTMLElement): number {
+    let shift = 0
+    for (let node: HTMLElement | null = element; node !== null && !node.hasAttribute('data-repo-list'); node = node.parentElement) shift += Number(/translateY\((-?[\d.]+)px\)/.exec(node.style.transform)?.[1] ?? 0)
+    return shift
+  }
   const frames = async (): Promise<void> => {
     for (let index = 0; index < 3; index++) await act(async () => void (await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))))
   }
@@ -604,8 +610,7 @@ describe('R1-claude-7 — 레포 끌기 행 밀림에 그룹 안 에이전트 �
     // 실제 화면처럼 사각형에 밀림(transform)을 더한다 — 훅은 잰 사각형에서 밀림을 빼고 밀리기 전 자리를 쓴다. 안 더하면 다음 프레임에 자리가 뒤집힌다.
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       const box = boxOf(this)
-      let shift = 0
-      for (let node: HTMLElement | null = this; node !== null && !node.hasAttribute('data-repo-list'); node = node.parentElement) shift += Number(/translateY\((-?[\d.]+)px\)/.exec(node.style.transform)?.[1] ?? 0)
+      const shift = shiftOf(this)
       return { x: 0, y: box.top + shift, left: 0, right: 200, top: box.top + shift, bottom: box.bottom + shift, width: 200, height: box.bottom - box.top, toJSON: () => ({}) }
     })
     await show(<Harness groups={{ ...GROUPS, members: { '/repo/a': 'g1', '/repo/b': 'g1' } }} />)
@@ -633,8 +638,7 @@ describe('R1-claude-7 — 레포 끌기 행 밀림에 그룹 안 에이전트 �
     // b 뒤 틈 40(덩어리)과 c 뒤 틈 0 이 달라, c 에서도 맞바꾸면 +140 이 된다(판별 장면).
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       const box = boxOf(this)
-      let shift = 0
-      for (let node: HTMLElement | null = this; node !== null && !node.hasAttribute('data-repo-list'); node = node.parentElement) shift += Number(/translateY\((-?[\d.]+)px\)/.exec(node.style.transform)?.[1] ?? 0)
+      const shift = shiftOf(this)
       return { x: 0, y: box.top + shift, left: 0, right: 200, top: box.top + shift, bottom: box.bottom + shift, width: 200, height: box.bottom - box.top, toJSON: () => ({}) }
     })
     await show(<Harness groups={{ ...GROUPS, members: { '/repo/a': 'g1', '/repo/b': 'g1' } }} />)

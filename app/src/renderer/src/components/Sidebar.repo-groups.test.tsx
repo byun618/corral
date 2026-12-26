@@ -211,7 +211,7 @@ function Harness(props: HarnessProps): React.JSX.Element {
       repoGrouping={
         groups.store === null
           ? undefined
-          : { store: groups.store, agentMembers: groups.agentMembers, profileId: profileStore.activeId, create: groups.create, moveTo: groups.moveTo, removeFrom: groups.removeFrom, rename: groups.rename, remove: groups.remove, setCollapsed: groups.setCollapsed }
+          : { store: groups.store, defaultName: groups.defaultName, profileId: profileStore.activeId, create: groups.create, moveTo: groups.moveTo, removeFrom: groups.removeFrom, rename: groups.rename, remove: groups.remove, setCollapsed: groups.setCollapsed }
       }
       cards={{
         pinned: new Set(props.pinned ?? PINNED),

@@ -201,3 +201,42 @@ describe('A4⑨ — 그룹 칸·지정 칸·프로필 칸의 도착 순서', () 
     expect(patches).toEqual([])
   })
 })
+
+describe('생존 표 — 에이전트가 살리는 그룹이 이름·접힘·소속과 함께 남는다(R2-claude-1 · 묶음 코디 덧붙임)', () => {
+  // 그룹 g1(회사 — 레포 a + 에이전트 x) · g2(회사 — 에이전트 y 만) · gh(개인 — 레포 c), g1·g2 접힘. 행마다 조작 하나 뒤 `target` 그룹이 `agent` 덕에 남아야 한다.
+  const START = { ...PROFILES, ...repoGroupStoreToPrefs({ ...GROUPS, collapsed: ['g1', 'g2'] }), ...AGENT_PREFS }
+  const NAMES = { g1: '묶음', g2: '에이전트만' }
+  const rows = [
+    { path: 'removeFrom — 마지막 레포 멤버 빼기', target: 'g1', agent: 'x', act: () => now().groups.removeFrom('/repo/a') },
+    { path: 'forgetRepo — GUI 제거', target: 'g1', agent: 'x', act: () => now().groups.forgetRepo('/repo/a') },
+    { path: 'moveTo — 마지막 레포 멤버를 다른 그룹으로', target: 'g1', agent: 'x', act: () => now().groups.moveTo({ root: '/repo/a', groupId: 'g2' }) },
+    { path: 'create — 마지막 레포 멤버로 새 그룹', target: 'g1', agent: 'x', act: () => now().groups.create({ root: '/repo/a', repoName: 'a', name: '새 묶음' }) },
+    { path: 'remove — 다른 그룹(g1) 삭제', target: 'g2', agent: 'y', act: () => now().groups.remove('g1') },
+    { path: 'rename — 다른 그룹(g1) 이름 바꾸기', target: 'g2', agent: 'y', act: () => now().groups.rename({ id: 'g1', name: '새 이름' }) },
+    {
+      path: '프로필 삭제(개인) — App 과 같은 두 단계',
+      target: 'g2',
+      agent: 'y',
+      act: () => {
+        const result = now().profiles.remove('home')
+        if (result.kind === 'ok') now().agents.moveFrom({ from: 'home', to: result.store.activeId })
+      },
+    },
+  ]
+  it.each(rows)('$path → $target($agent) 생존', async ({ target, agent, act }) => {
+    await hydrateAll(START)
+    // 전제 — 시작 화면에 g1·g2 가 둘 다 접힌 채 있고 소속이 선다.
+    expect(now().groups.store?.groups.map((group) => group.id)).toEqual(['g1', 'g2', 'gh'])
+    expect(now().groups.agentMembers).toEqual({ x: 'g1', y: 'g2' })
+    await run(act)
+    const store = now().groups.store
+    expect(store?.groups.find((group) => group.id === target)).toEqual({ id: target, profileId: 'work', name: NAMES[target] })
+    expect(store?.collapsed).toContain(target)
+    expect(now().groups.agentMembers[agent]).toBe(target)
+    // 원천 — 저장에 쓴 그룹 칸·소속 칸도 그 그룹·소속을 지킨다(쓴 것이 있으면).
+    const lastList = patches.filter((patch) => 'repoGroupList' in patch).at(-1)
+    if (lastList !== undefined) expect(lastList.repoGroupList.map((group) => group.id)).toContain(target)
+    const lastAgents = patches.filter((patch) => 'repoGroupAgents' in patch).at(-1)
+    if (lastAgents !== undefined) expect(lastAgents.repoGroupAgents[agent]).toBe(target)
+  })
+})

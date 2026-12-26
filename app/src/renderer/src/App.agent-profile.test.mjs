@@ -537,3 +537,20 @@ describe('A1③ 재기동 모사 — App 이 쓴 ui-prefs 로 다시 띄우면 �
     expect(second.agents()).not.toContain('kz')
   })
 })
+
+describe('R2-claude-2 — App 배선: 레포 「새 그룹으로」 기본 이름이 에이전트가 살리는 그룹과 겹치지 않는다', () => {
+  it('「개인」 그룹 「a 그룹」(레포 a + 에이전트 kx) — 레포 a 의 「새 그룹으로」 기본 이름은 「a 그룹 2」 · Enter 로 만들어진다(거절 없음)', async () => {
+    const app = await mount({ prefsExtra: { userProfileAgents: OWNERS, repoGroupList: [{ id: 'g1', profileId: 'home', name: 'a 그룹' }], repoGroupMembers: { '/repo/a': 'g1' }, repoGroupAgents: { kx: 'g1' }, collapsedRepoGroups: [] } })
+    expect(app.all('[data-repo-group-agents="g1"] [data-personal-agent]').map((element) => element.getAttribute('data-personal-agent'))).toEqual(['kx'])
+    await app.click('[data-repo-menu-toggle="/repo/a"]')
+    await app.click('[data-repo-menu-group-new="/repo/a"]')
+    const input = app.q('[data-repo-group-draft="/repo/a"] [data-repo-group-name-input]')
+    expect(input?.value).toBe('a 그룹 2')
+    await act(async () => void input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+    await app.settle()
+    expect(app.q('[data-repo-group-draft]')).toBeNull()
+    expect(app.q('[data-repo-group-name-error]')).toBeNull()
+    const names = app.all('[data-repo-group-name]').map((element) => element.textContent)
+    expect(names).toEqual(expect.arrayContaining(['a 그룹', 'a 그룹 2']))
+  })
+})

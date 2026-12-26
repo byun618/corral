@@ -48,6 +48,11 @@ export type RepoGroupAgentPrefs = { repoGroupAgents: RepoGroupAgents }
 /** 에이전트 멤버 판정 재료 — 소속과 지정(에이전트 → 프로필). */
 export type RepoGroupAgentInput = { members: RepoGroupAgents; owners: UserProfileAgents }
 /** 에이전트를 다루지 않는 자리(CORR-58 레포만 — 시험·옛 호출)가 **명시해** 넘기는 빈 재료. 이것을 넘기면 에이전트만 있는 그룹은 남지 않는다. */
+/**
+ * 그룹 칸 + 에이전트 소속 한 묶음(CORR-60 R2-claude-1) — 훅이 쥐고 레포 조작에 펼쳐 넘긴다(`createRepoGroup({ ...groups, … })`).
+ * 조작 함수의 `store`·`agentMembers` 칸과 같은 모양이라, 훅 안 호출처가 에이전트 소속을 따로 고르지 않는다.
+ */
+export type RepoGroupState = { store: RepoGroupStore; agentMembers: RepoGroupAgents }
 export const NO_REPO_GROUP_AGENTS: RepoGroupAgentInput = { members: {}, owners: {} }
 
 /** 에이전트 소속 읽기 — 문자열 → 문자열만(레포 소속과 같은 모양). */

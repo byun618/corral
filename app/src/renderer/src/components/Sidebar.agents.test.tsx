@@ -191,7 +191,7 @@ function Harness(props: HarnessProps): React.JSX.Element {
         repoGrouping={
           groups.store === null
             ? undefined
-            : { store: groups.store, agentMembers: groups.agentMembers, profileId: profiles.activeId, create: groups.create, moveTo: groups.moveTo, removeFrom: groups.removeFrom, rename: groups.rename, remove: groups.remove, setCollapsed: groups.setCollapsed }
+            : { store: groups.store, defaultName: groups.defaultName, profileId: profiles.activeId, create: groups.create, moveTo: groups.moveTo, removeFrom: groups.removeFrom, rename: groups.rename, remove: groups.remove, setCollapsed: groups.setCollapsed }
         }
         agents={{
           shown: rows.filter((agent) => agents.shown(agent.agentId)).map((agent) => agent.agentId),

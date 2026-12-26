@@ -14,6 +14,7 @@ import type { UserProfileStore } from '../../../shared/user-profiles.js'
 import type { UserProfileAgents } from '../../../shared/user-profile-agents.js'
 import {
   createRepoGroup,
+  defaultRepoGroupName,
   deleteRepoGroup,
   moveAgentToRepoGroup,
   moveToRepoGroup,
@@ -32,6 +33,7 @@ import {
   type RepoGroupAgents,
   type RepoGroupChange,
   type RepoGroupPrefs,
+  type RepoGroupState,
   type RepoGroupStore,
 } from '../../../shared/repo-groups.js'
 
@@ -42,6 +44,11 @@ export type RepoGroups = {
   agentMembers: RepoGroupAgents
   /** 첫 getUiPrefs 의 값(그룹 칸·에이전트 소속 칸만 본다, 읽기 실패면 null)과 같은 읽기로 프로필 칸을 읽었나(`useUserProfiles.hydrate` 에 null 이 아닌 값을 줬나). */
   hydrate: (input: { groups: Partial<RepoGroupPrefs & RepoGroupAgentPrefs> | null; profilesRead: boolean }) => void
+  /**
+   * 「새 그룹으로」 기본 이름 — 이 레포가 빠진 뒤 남는 그룹(에이전트 멤버가 살리는 그룹 포함)과 겹치지 않는 이름(CORR-60 R2-claude-2 — 에이전트 소속은 훅 안에서만 고른다).
+   * 읽기 전이면 null.
+   */
+  defaultName: (input: { root: string; repoName: string; profileId: string }) => string | null
   /** 「새 그룹으로」 — 그 레포 하나를 멤버로 한 새 그룹(거절이면 이유 — 이름 입력이 그대로 남는다). */
   create: (input: { root: string; repoName: string; name: string }) => RepoGroupChange
   moveTo: (input: { root: string; groupId: string }) => void
@@ -117,34 +124,45 @@ export function useRepoGroups(input: { profiles: UserProfileStore | null; agentO
     setRawAgents(groups === null || groups.repoGroupAgents === undefined ? NO_AGENT_MEMBERS : readRepoGroupAgents(groups.repoGroupAgents))
   }, [])
 
-  /** 바뀐 모델을 세우고 저장한다 — 읽기 전이면 거절, 같은 객체면 아무것도 안 한다. */
+  /** 지금 그룹 칸 + 지금 에이전트 소속 — 레포 조작·기본 이름이 에이전트 소속을 얻는 **유일한** 자리(R2-claude-1). 읽기 전이면 null. */
+  const currentGroups = useCallback((): RepoGroupState | null => (storeRef.current === null ? null : { store: storeRef.current, agentMembers: agentMembersRef.current }), [])
+  /**
+   * 바뀐 모델을 세우고 저장한다 — 읽기 전이면 거절, 같은 객체면 아무것도 안 한다.
+   * 변경 함수는 지금 그룹 칸과 지금 에이전트 소속을 **한 묶음**(`groups` — 순수 조작의 `store`·`agentMembers` 칸과 같은 모양)으로 받아 펼쳐 넘긴다 —
+   * 조작마다 에이전트 소속을 따로 고르는 자리가 없다(CORR-60 R2-claude-1 — R1-grok-1 부류를 구조로 닫음, `commitAgents` 와 같은 결).
+   */
   const commit = useCallback(
-    (change: (current: RepoGroupStore, profiles: UserProfileStore) => RepoGroupChange): RepoGroupChange => {
-      const current = storeRef.current
+    (change: (groups: RepoGroupState, profiles: UserProfileStore) => RepoGroupChange): RepoGroupChange => {
+      const groups = currentGroups()
       const profiles = profilesRef.current
-      if (current === null || profiles === null) return NOT_LOADED
-      const result = change(current, profiles)
+      if (groups === null || profiles === null) return NOT_LOADED
+      const current = groups.store
+      const result = change(groups, profiles)
       if (result.kind === 'ok' && result.store !== current) {
         storeRef.current = result.store
         save(result.store)
       }
       return result
     },
-    [save],
+    [currentGroups, save],
   )
   const ok = (next: RepoGroupStore): RepoGroupChange => ({ kind: 'ok', store: next })
 
-  // 레포 조작도 에이전트 멤버를 센다(Q③ 확장 — 마지막 레포가 빠져도 에이전트 멤버가 있으면 그룹이 남는다).
+  // 레포 조작도 에이전트 멤버를 센다(Q③ 확장 — 마지막 레포가 빠져도 에이전트 멤버가 있으면 그룹이 남는다). 묶음 `groups` 를 펼쳐 넘긴다(위 `commit`).
   const create = useCallback(
-    ({ root, repoName, name }: { root: string; repoName: string; name: string }) =>
-      commit((current, profiles) => createRepoGroup({ store: current, profiles, root, repoName, id: newGroupId(), name, agentMembers: agentMembersRef.current })),
+    ({ root, repoName, name }: { root: string; repoName: string; name: string }) => commit((groups, profiles) => createRepoGroup({ ...groups, profiles, root, repoName, id: newGroupId(), name })),
     [commit],
   )
-  const moveTo = useCallback(({ root, groupId }: { root: string; groupId: string }) => void commit((current, profiles) => moveToRepoGroup({ store: current, profiles, root, groupId, agentMembers: agentMembersRef.current })), [commit])
-  const removeFrom = useCallback((root: string) => void commit((current) => ok(removeFromRepoGroup({ store: current, root, agentMembers: agentMembersRef.current }))), [commit])
-  const rename = useCallback(({ id, name }: { id: string; name: string }) => commit((current) => renameRepoGroup({ store: current, id, name })), [commit])
-  const remove = useCallback((id: string) => void commit((current) => ok(deleteRepoGroup({ store: current, id, agentMembers: agentMembersRef.current }))), [commit])
-  const setCollapsed = useCallback(({ id, collapsed }: { id: string; collapsed: boolean }) => void commit((current) => ok(setRepoGroupCollapsed({ store: current, id, collapsed }))), [commit])
+  const moveTo = useCallback(({ root, groupId }: { root: string; groupId: string }) => void commit((groups, profiles) => moveToRepoGroup({ ...groups, profiles, root, groupId })), [commit])
+  const removeFrom = useCallback((root: string) => void commit((groups) => ok(removeFromRepoGroup({ ...groups, root }))), [commit])
+  const rename = useCallback(({ id, name }: { id: string; name: string }) => commit((groups) => renameRepoGroup({ store: groups.store, id, name })), [commit])
+  const remove = useCallback((id: string) => void commit((groups) => ok(deleteRepoGroup({ ...groups, id }))), [commit])
+  const setCollapsed = useCallback(({ id, collapsed }: { id: string; collapsed: boolean }) => void commit((groups) => ok(setRepoGroupCollapsed({ store: groups.store, id, collapsed }))), [commit])
+  const defaultName = useCallback(({ root, repoName, profileId }: { root: string; repoName: string; profileId: string }): string | null => {
+    const groups = currentGroups()
+    if (groups === null) return null
+    return defaultRepoGroupName({ groups: removeFromRepoGroup({ ...groups, root }).groups, profileId, repoName })
+  }, [currentGroups])
   const forgetRepo = removeFrom
 
   /** 에이전트 조작 — 그룹 칸·에이전트 소속 칸을 바뀐 쪽만 쓴다. 읽기 전(지정 포함)이면 거절. */
@@ -178,7 +196,7 @@ export function useRepoGroups(input: { profiles: UserProfileStore | null; agentO
   )
 
   return useMemo(
-    () => ({ store, agentMembers, hydrate, create, moveTo, removeFrom, rename, remove, setCollapsed, forgetRepo, moveAgentTo, removeAgentFrom }),
-    [store, agentMembers, hydrate, create, moveTo, removeFrom, rename, remove, setCollapsed, forgetRepo, moveAgentTo, removeAgentFrom],
+    () => ({ store, agentMembers, hydrate, defaultName, create, moveTo, removeFrom, rename, remove, setCollapsed, forgetRepo, moveAgentTo, removeAgentFrom }),
+    [store, agentMembers, hydrate, defaultName, create, moveTo, removeFrom, rename, remove, setCollapsed, forgetRepo, moveAgentTo, removeAgentFrom],
   )
 }

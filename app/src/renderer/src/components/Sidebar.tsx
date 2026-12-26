@@ -39,11 +39,9 @@ import type { RepoGroupMenuEntries } from './RepoRowMenu.js'
 import { RepoGroupNameInput, RepoGroupRow } from './RepoGroupRow.js'
 import {
   arrangeRepoGroups,
-  defaultRepoGroupName,
   expandRepoGroupDrop,
   limitRepoGroupDrop,
   placeSidebarAgents,
-  removeFromRepoGroup,
   REPO_GROUP_KEY_PREFIX,
   repoGroupKey,
   type RepoGroup,
@@ -90,8 +88,8 @@ export type SidebarCardProps = {
  */
 export type SidebarRepoGroups = {
   store: RepoGroupStore
-  /** 지금 에이전트 소속(CORR-60) — 기본 이름 계산이 「이 레포가 빠진 뒤 남는 그룹」 을 볼 때 에이전트 멤버가 그룹을 살린다(R1-grok-1 부류). */
-  agentMembers: RepoGroupAgents
+  /** 「새 그룹으로」 기본 이름(CORR-60 — 훅이 지금 에이전트 소속과 함께 계산한다, R1-grok-1 부류·R2-claude-2). 읽기 전이면 null. */
+  defaultName: (input: { root: string; repoName: string; profileId: string }) => string | null
   profileId: string
   create: (input: { root: string; repoName: string; name: string }) => RepoGroupChange
   moveTo: (input: { root: string; groupId: string }) => void
@@ -771,7 +769,10 @@ export function Sidebar({
     return {
       current: current === null ? null : { id: current.id, name: current.name },
       targets: own.filter((group) => group.id !== current?.id).map((group) => ({ id: group.id, name: group.name })),
-      onCreate: () => setRepoGroupDraft({ root: repo.root, repoName: repo.name, name: defaultRepoGroupName({ groups: removeFromRepoGroup({ store: repoGrouping.store, root: repo.root, agentMembers: repoGrouping.agentMembers }).groups, profileId: repoGrouping.profileId, repoName: repo.name }) }),
+      onCreate: () => {
+        const name = repoGrouping.defaultName({ root: repo.root, repoName: repo.name, profileId: repoGrouping.profileId })
+        if (name !== null) setRepoGroupDraft({ root: repo.root, repoName: repo.name, name })
+      },
       onMoveTo: (groupId) => repoGrouping.moveTo({ root: repo.root, groupId }),
       onRemoveFrom: () => repoGrouping.removeFrom(repo.root),
     }

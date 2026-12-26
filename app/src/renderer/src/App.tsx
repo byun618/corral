@@ -3493,7 +3493,7 @@ export function App(): React.JSX.Element {
               ? undefined
               : {
                   store: repoGrouping.store,
-                  agentMembers: repoGrouping.agentMembers,
+                  defaultName: repoGrouping.defaultName,
                   profileId: userProfiles.store.activeId,
                   create: repoGrouping.create,
                   moveTo: repoGrouping.moveTo,

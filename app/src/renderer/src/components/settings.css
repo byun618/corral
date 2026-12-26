@@ -416,6 +416,9 @@
 .connection-space-name { flex: 1; min-width: 0; font-size: 13px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .connection-space.is-hidden .connection-space-name { color: var(--fg-dim); }
 .connection-space-count { font-size: 11px; color: var(--fg-dim); }
+/* CORR-59 — 스페이스 행의 프로필 지정. 행 높이(36px) 안에 들게 작게. */
+.connection-space-profile { max-width: 140px; font-size: 11px; color: var(--fg); background: var(--bg-raised); border: 1px solid var(--line); border-radius: 4px; padding: 1px 4px; }
+.connection-space-profile:disabled { opacity: .5; cursor: not-allowed; }
 /* 실패 줄 = 행 아래 전폭 한 줄(LIFE-615) — 이름 칸을 밀지 않고, 긴 경로 문구도 줄바꿈으로 다 읽힌다. 스페이스 행·레포 기본 행 공통. */
 .connection-space-error { flex: 0 0 100%; min-width: 0; padding: 0 0 8px; font-size: 11px; line-height: 1.45; color: var(--st-error); overflow-wrap: anywhere; }
 .connection-space:has(> .connection-space-error) { padding-top: 8px; }

@@ -137,6 +137,7 @@ import { AGENT_GROUP_ID, agentRetainedRows, chatRows, findChat, primaryAgent, qu
 import { AGENT_CHAT_CLOSE_NONE, AGENT_CHAT_KEYS, AGENT_CHAT_PALETTE_DISABLED } from './agent-chat-keys.js'
 import { useUserProfiles } from './hooks/useUserProfiles.js'
 import { useRepoGroups } from './hooks/useRepoGroups.js'
+import { useUserProfileSpaces } from './hooks/useUserProfileSpaces.js'
 import { UserProfileButton } from './components/UserProfileButton.js'
 import { hiddenOwnerNames, ownerOf, reposOf, type ProfileChange } from '../../shared/user-profiles.js'
 import { registeredRootsOf, rememberedCard, repoOfPane, repoOfWorkspace } from './user-profile-view.js'
@@ -398,6 +399,8 @@ export function App(): React.JSX.Element {
    */
   const repoRoots = useMemo(() => (state?.repos ?? NO_REPOS).map((repo) => repo.root), [state?.repos])
   const userProfiles = useUserProfiles({ roots: repoRoots, registered: registeredRootsOf(state) })
+  // CORR-59 — 스페이스 → 프로필 지정. 작업 화면 보기만 거른다(사이드바·받은 함·작업 시작 모달은 그대로).
+  const profileSpaces = useUserProfileSpaces({ store: userProfiles.store })
   const userProfilesRef = useRef(userProfiles)
   userProfilesRef.current = userProfiles
   const viewRepos = useMemo(() => (state?.repos ?? NO_REPOS).filter((repo) => userProfiles.isVisible(repo.root)), [state?.repos, userProfiles.isVisible])
@@ -497,6 +500,8 @@ export function App(): React.JSX.Element {
     const result = userProfiles.remove(id)
     if (result.kind === 'ok') {
       profileCardMemory.current.delete(id)
+      // CORR-59 R6 — 지운 프로필에 지정한 스페이스도 레포와 같은 곳(삭제 뒤 활성 프로필)으로.
+      profileSpaces.moveFrom({ from: id, to: result.store.activeId })
       if (wasActive && !hadCard) restoreProfileCard(result.store.activeId)
     }
     return result
@@ -571,12 +576,14 @@ export function App(): React.JSX.Element {
         setRecentFiles(recentFilesRef.current)
         userProfiles.hydrate(prefs)
         repoGrouping.hydrate({ groups: prefs, profilesRead: true })
+        profileSpaces.hydrate(prefs)
       })
       .catch(() => {
         // 읽기 실패 — 빈 배정표로 간다.
         manualOrder.hydrate(null)
         userProfiles.hydrate(null)
         repoGrouping.hydrate({ groups: null, profilesRead: false })
+        profileSpaces.hydrate(null)
       })
       .finally(() => {
         if (cancelled) return
@@ -3528,6 +3535,8 @@ export function App(): React.JSX.Element {
             detailPanel={{ slot: detailSlot, shown: panelShown && rightPanel.view === 'detail', show: () => rightPanel.show('detail'), hide: rightPanel.hide, openPage: openTasks }}
             onModalChange={setTasksModalOpen}
             onItemWritten={(connectionId) => { if (!tasksOpen) setTitleReread((current) => new Map(current).set(connectionId, (current.get(connectionId) ?? 0) + 1)) }}
+            spaceShown={profileSpaces.shown}
+            userProfileSwitch={userProfiles.switchSeq()}
             headTail={rightPanel.ready && !rightPanel.open ? <RightPanelToggle label="오른쪽 패널 열기" shortcut={rightPanelToggleShortcut} onToggle={rightPanel.toggle} placement="tasks" /> : null}
           />
         </div>
@@ -3564,7 +3573,7 @@ export function App(): React.JSX.Element {
         <div className="settings-topbar" data-settings-topbar="">
           {showsTrafficLightPad(windowChrome) ? <div className="sidebar-head-traffic-pad" data-traffic-light-pad="" /> : null}
         </div>
-        <SettingsPage section={settingsView} onSelectSection={setSettingsView} onClose={closeSettings} overrides={keymap.overrides} onChangeOverrides={keymap.setOverrides} sidebarView={sidebarView.view} onChangeSidebarView={sidebarView.change} repos={state?.repos ?? NO_REPOS} userProfiles={((store) => (store === null ? undefined : { profiles: store.profiles, activeId: store.activeId, repoCountOf: (id: string) => reposOf({ store, id, roots: repoRoots }).length, onRename: userProfiles.rename, onDelete: removeUserProfile }))(userProfiles.store)} />
+        <SettingsPage section={settingsView} onSelectSection={setSettingsView} onClose={closeSettings} overrides={keymap.overrides} onChangeOverrides={keymap.setOverrides} sidebarView={sidebarView.view} onChangeSidebarView={sidebarView.change} repos={state?.repos ?? NO_REPOS} userProfiles={((store) => (store === null ? undefined : { profiles: store.profiles, activeId: store.activeId, repoCountOf: (id: string) => reposOf({ store, id, roots: repoRoots }).length, spaceCountOf: profileSpaces.countOf, onRename: userProfiles.rename, onDelete: removeUserProfile }))(userProfiles.store)} spaceProfiles={{ profiles: userProfiles.store?.profiles ?? null, ownerOf: profileSpaces.ownerOf, assign: profileSpaces.assign }} />
         </div>
       )}
       </div>

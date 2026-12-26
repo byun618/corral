@@ -142,6 +142,17 @@ describe('정리 한 곳 (A4④⑤⑦ · D8·D9 — 훅 배선)', () => {
     expect(now().groups.agentMembers).toEqual({ x: 'g1' })
     expect(now().agents.agents).toEqual(AGENT_PREFS.userProfileAgents)
   })
+  it('⑤ R1-grok-1 — 레포 그룹 g1 삭제 뒤 다른 에이전트만 그룹 g2 와 그 소속·접힘이 남는다(저장 칸도)', async () => {
+    await hydrateAll({ ...ALL, ...repoGroupStoreToPrefs({ ...GROUPS, collapsed: ['g2'] }) })
+    expect(now().groups.store?.collapsed).toEqual(['g2'])
+    await run(() => now().groups.remove('g1'))
+    expect(now().groups.store?.groups).toEqual([{ id: 'g2', profileId: 'work', name: '에이전트만' }, { id: 'gh', profileId: 'home', name: '개인 묶음' }])
+    expect(now().groups.store?.collapsed).toEqual(['g2'])
+    expect(now().groups.agentMembers).toEqual({ y: 'g2' })
+    // 원천 — 마지막으로 쓴 그룹 칸·소속 칸.
+    expect(patches.filter((patch) => 'repoGroupList' in patch).at(-1)?.repoGroupList.map((group) => group.id)).toEqual(['g2', 'gh'])
+    expect(patches.filter((patch) => 'repoGroupAgents' in patch).at(-1)).toEqual({ repoGroupAgents: { y: 'g2' } })
+  })
   it('⑦ 프로필 삭제(App 과 같은 두 단계) → 그 프로필 그룹 없어짐 · 에이전트는 활성 프로필 지정 · 그룹 밖', async () => {
     await hydrateAll(ALL)
     await run(() => {
@@ -153,15 +164,14 @@ describe('정리 한 곳 (A4④⑤⑦ · D8·D9 — 훅 배선)', () => {
     expect(now().groups.store?.groups.map((group) => group.id)).toEqual(['gh'])
     expect(now().groups.agentMembers).toEqual({})
   })
-  it('D9 보관 성공 정리 — 소속·지정을 지운다', async () => {
+  it('D9 보관 성공 정리 — 지정 `forget` 한 길만 부른다 → 소속은 정리 한 곳이 지운다(R1-claude-5 — 소속을 지우는 두 번째 호출 없음)', async () => {
     await hydrateAll(ALL)
-    await run(() => {
-      now().groups.removeAgentFrom('y')
-      now().agents.forget('y')
-    })
+    await run(() => now().agents.forget('y'))
     expect(now().groups.agentMembers).toEqual({ x: 'g1' })
     expect(now().agents.agents).toEqual({ x: 'work', p: 'home' })
     expect(now().groups.store?.groups.map((group) => group.id)).toEqual(['g1', 'gh'])
+    // 원천 — 소속 칸도 정리가 되쓴다.
+    expect(patches.filter((patch) => 'repoGroupAgents' in patch).at(-1)).toEqual({ repoGroupAgents: { x: 'g1' } })
   })
 })
 

@@ -90,6 +90,8 @@ export type SidebarCardProps = {
  */
 export type SidebarRepoGroups = {
   store: RepoGroupStore
+  /** 지금 에이전트 소속(CORR-60) — 기본 이름 계산이 「이 레포가 빠진 뒤 남는 그룹」 을 볼 때 에이전트 멤버가 그룹을 살린다(R1-grok-1 부류). */
+  agentMembers: RepoGroupAgents
   profileId: string
   create: (input: { root: string; repoName: string; name: string }) => RepoGroupChange
   moveTo: (input: { root: string; groupId: string }) => void
@@ -769,7 +771,7 @@ export function Sidebar({
     return {
       current: current === null ? null : { id: current.id, name: current.name },
       targets: own.filter((group) => group.id !== current?.id).map((group) => ({ id: group.id, name: group.name })),
-      onCreate: () => setRepoGroupDraft({ root: repo.root, repoName: repo.name, name: defaultRepoGroupName({ groups: removeFromRepoGroup({ store: repoGrouping.store, root: repo.root }).groups, profileId: repoGrouping.profileId, repoName: repo.name }) }),
+      onCreate: () => setRepoGroupDraft({ root: repo.root, repoName: repo.name, name: defaultRepoGroupName({ groups: removeFromRepoGroup({ store: repoGrouping.store, root: repo.root, agentMembers: repoGrouping.agentMembers }).groups, profileId: repoGrouping.profileId, repoName: repo.name }) }),
       onMoveTo: (groupId) => repoGrouping.moveTo({ root: repo.root, groupId }),
       onRemoveFrom: () => repoGrouping.removeFrom(repo.root),
     }
@@ -792,7 +794,7 @@ export function Sidebar({
       />
       {row.collapsed ? null : row.sections.map((section) => renderSection({ section, member: true }))}
       {row.collapsed || row.agents.length === 0 || agents === undefined ? null : (
-        <div className="repo-group-agents" data-repo-group-agents={row.group.id}>
+        <div className="repo-group-agents" data-repo-group-agents={row.group.id} data-reorder-follow="">
           {agents.blocks(row.agents)}
         </div>
       )}

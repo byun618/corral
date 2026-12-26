@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { UiPrefsStore } from './ui-prefs.js'
-import { readRepoGroupStore, reconcileRepoGroups, repoGroupStoreToPrefs, type RepoGroupStore } from '../shared/repo-groups.js'
+import { NO_REPO_GROUP_AGENTS, readRepoGroupStore, reconcileRepoGroups, repoGroupStoreToPrefs, type RepoGroupStore } from '../shared/repo-groups.js'
 import { normalizeUserProfiles, storeToPrefs } from '../shared/user-profiles.js'
 
 let dir = ''
@@ -77,7 +77,7 @@ describe('B1 레포 그룹 저장', () => {
     freshStore().update({ ...storeToPrefs(PROFILES), ...repoGroupStoreToPrefs(GROUPS) })
     freshStore().update({ sidebarWidth: 300 })
     const prefs = freshStore().get()
-    const reread = reconcileRepoGroups({ store: readRepoGroupStore(prefs), profiles: normalizeUserProfiles({ prefs, newId: () => 'never' }) })
+    const reread = reconcileRepoGroups({ agents: NO_REPO_GROUP_AGENTS, store: readRepoGroupStore(prefs), profiles: normalizeUserProfiles({ prefs, newId: () => 'never' }) })
     expect(reread).toEqual(GROUPS)
     // get 은 사본.
     prefs.repoGroupList?.push({ id: 'x', profileId: 'home', name: 'x' })

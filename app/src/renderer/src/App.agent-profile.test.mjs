@@ -215,6 +215,12 @@ async function mount({ repos = REPOS(), profiles = PROFILES, prefsExtra = { user
   return app
 }
 
+/**
+ * R1-claude-1 — 「안 들어감」 과 「들어갔다 곧바로 나감」 을 가르는 원천: `from` 뒤 그 pane 을 향한 화면 진입 호출(`selectPane`·`agentTalkSubscribe`·`repaintPane`).
+ * 최종 화면만 보면 들어갔다 `useHiddenAgentExit` 가 바로 나간 경우도 null 이다.
+ */
+const ENTRY_CALLS = ['selectPane', 'agentTalkSubscribe', 'repaintPane']
+const entryCalls = (app, { from, paneId }) => app.rec.calls.slice(from).filter((entry) => ENTRY_CALLS.includes(entry[0]) && entry[1]?.paneId === paneId).map((entry) => entry[0])
 const opened = (agentId, n = 2) => ({ kind: 'opened', agentId, workspaceId: `wk-${agentId}`, tabId: `t-${agentId}-${n}`, paneId: `p-${agentId}-${n}`, createdWorkspace: false })
 const withChat = (agentHomes, agentId) => agentHomes.map((row) => (row.agentId === agentId ? agentHome(agentId, { chats: 2 }) : row))
 
@@ -368,21 +374,26 @@ describe('A10 상태 표 — 보던·열려는 에이전트가 숨는 경우', (
     const app = await mount()
     await app.click('[data-agent-new-chat="kx"]')
     await app.switchTo('work')
+    const from = app.rec.calls.length
     await app.answer(opened('kx'))
     await app.push({ agentHomes: withChat(app.state.agentHomes, 'kx') })
     expect(app.agentScreen()).toBeNull()
+    expect(entryCalls(app, { from, paneId: 'p-kx-2' })).toEqual([])
     expect(app.q('[data-agent-chat-row="t-kx-2"]')).toBeNull()
     await app.switchTo('home')
     expect(app.agentScreen()).toBeNull()
+    expect(entryCalls(app, { from, paneId: 'p-kx-2' })).toEqual([])
     expect(app.q('[data-agent-chat-row="t-kx-2"]')).not.toBeNull()
   })
   it('7 응답이 먼저 오고 pane 도착 전 숨어도 같은 규칙(적용 시점 판정)', async () => {
     const app = await mount()
     await app.click('[data-agent-new-chat="kx"]')
+    const from = app.rec.calls.length
     await app.answer(opened('kx'))
     await app.switchTo('work')
     await app.push({ agentHomes: withChat(app.state.agentHomes, 'kx') })
     expect(app.agentScreen()).toBeNull()
+    expect(entryCalls(app, { from, paneId: 'p-kx-2' })).toEqual([])
   })
   // 8행 — 기준 기대 「들어간다(base 동작)」 와 base 가 어긋난다: 프로필 전환이 카드를 고르면(자동 승격·기억 카드 복원 → selectPane) CORR-47 S3 목적지 표지가
   // 올라 base 도 응답을 버린다. 기준 보강 1(코디 승인 2026-12-26 — 01-criteria 이력)로 8a·8b·8c 로 판정한다.
@@ -415,19 +426,24 @@ describe('A10 상태 표 — 보던·열려는 에이전트가 숨는 경우', (
     const during = app.rec.calls.slice(before).map((entry) => entry[0])
     expect(during.filter((name) => name === 'selectPane' || name === 'openWorktree' || name === 'activateWorkspace')).toEqual([])
     // 결과 — 돌아온 뒤 응답이면 들어간다(그때 고르는 pane 은 에이전트 pane 하나).
+    const from = app.rec.calls.length
     await app.answer(opened('kx'))
     await app.push({ agentHomes: withChat(app.state.agentHomes, 'kx') })
     expect(app.rec.of('selectPane').map((input) => input.paneId)).toEqual(['p-kx-2'])
     expect(app.agentScreen()).toBe('p-kx-2')
+    // 원천 장치의 양성 대조 — 들어가면 그 pane 진입 호출이 잡힌다(7·8c 의 「0회」 가 비어 있는 장치가 아니다).
+    expect(entryCalls(app, { from, paneId: 'p-kx-2' })).toContain('selectPane')
   })
   it('8c 카드를 고르지 않는 전환에서 숨은 채 응답 — 들어가지 않는다(7행과 같은 판정, 8b 의 대조)', async () => {
     const closed = (repo) => ({ ...repo, worktrees: repo.worktrees.map((worktree) => ({ ...worktree, workspace: null, openWorkspaceId: null })) })
     const app = await mount({ repos: REPOS().map(closed) })
     await app.click('[data-agent-new-chat="kx"]')
     await app.switchTo('work')
+    const from = app.rec.calls.length
     await app.answer(opened('kx'))
     await app.push({ agentHomes: withChat(app.state.agentHomes, 'kx') })
     expect(app.agentScreen()).toBeNull()
+    expect(entryCalls(app, { from, paneId: 'p-kx-2' })).toEqual([])
   })
   it('8 양성 대조 — 전환 없이 응답이 오면 들어간다', async () => {
     const app = await mount()

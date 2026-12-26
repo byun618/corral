@@ -10,7 +10,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { act, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptyAgentState } from '../../../shared/agent-state.js'
 import { DEFAULT_SIDEBAR_VIEW, type SidebarView } from '../../../shared/sidebar-view.js'
 import { EMPTY_SESSION_DIGEST, type AgentHomeRow, type RepoRow, type UiPrefs, type WorktreeRow } from '../../../shared/types.js'
@@ -122,6 +122,8 @@ type HarnessProps = {
   groups?: RepoGroupStore
   agentPrefs?: { userProfileAgents?: Record<string, string>; repoGroupAgents?: Record<string, string> }
   collapsedGroups?: string[]
+  /** 에이전트 목록 덮어쓰기(D9 대가 — 저장엔 소속이 있는데 목록에서 사라진 에이전트). */
+  agentRows?: AgentHomeRow[]
 }
 
 function Harness(props: HarnessProps): React.JSX.Element {
@@ -154,7 +156,8 @@ function Harness(props: HarnessProps): React.JSX.Element {
       onRemoveFromGroup: () => groups.removeAgentFrom(agent.agentId),
     }
   }
-  const input: AgentBlockInput = { agents: AGENTS, retained: [], activeTabId: null, openingAgentId: null, onEnter: noop, onClose: noop, onNewChat: noop, onDismissRetained: noop, onRequestArchive: archive.request, menuOf }
+  const rows = props.agentRows ?? AGENTS
+  const input: AgentBlockInput = { agents: rows, retained: [], activeTabId: null, openingAgentId: null, onEnter: noop, onClose: noop, onNewChat: noop, onDismissRetained: noop, onRequestArchive: archive.request, menuOf }
   const unread: UnreadView = { worktrees: new Set(), panes: new Set(), markRead: noop, markUnread: noop, toggle: noop }
   return (
     <>
@@ -188,14 +191,14 @@ function Harness(props: HarnessProps): React.JSX.Element {
         repoGrouping={
           groups.store === null
             ? undefined
-            : { store: groups.store, profileId: profiles.activeId, create: groups.create, moveTo: groups.moveTo, removeFrom: groups.removeFrom, rename: groups.rename, remove: groups.remove, setCollapsed: groups.setCollapsed }
+            : { store: groups.store, agentMembers: groups.agentMembers, profileId: profiles.activeId, create: groups.create, moveTo: groups.moveTo, removeFrom: groups.removeFrom, rename: groups.rename, remove: groups.remove, setCollapsed: groups.setCollapsed }
         }
         agents={{
-          shown: AGENTS.filter((agent) => agents.shown(agent.agentId)).map((agent) => agent.agentId),
+          shown: rows.filter((agent) => agents.shown(agent.agentId)).map((agent) => agent.agentId),
           members: groups.agentMembers,
           section: (ids) => (
             <PersonalAgentSection
-              agents={AGENTS}
+              agents={rows}
               retained={[]}
               activeTabId={null}
               openingAgentId={null}
@@ -437,6 +440,14 @@ describe('A6 에이전트 메뉴', () => {
     expect((await key('Tab', { shiftKey: true })).defaultPrevented).toBe(true)
     expect(q('[data-agent-menu]')).toBeNull()
     expect(docKeys).toEqual([])
+    // Space 도 고르기(R1-grok-2) — Home(「모든 프로필」) → Space: gx 는 지정이 풀려 그룹 「묶음」 에서 섹션으로.
+    await click('[data-agent-menu-toggle="gx"]')
+    await key('Home')
+    const space = await key(' ')
+    expect(space.defaultPrevented).toBe(true)
+    expect(q('[data-agent-menu]')).toBeNull()
+    expect(sectionAgents()).toContain('gx')
+    expect(docKeys).toEqual([])
     // 메뉴가 닫힌 뒤엔 키가 다시 아래로 간다(삼킴 층이 남지 않는다 — 양성 대조).
     await key('a')
     expect(docKeys).toEqual(['a'])
@@ -475,5 +486,106 @@ describe('A4 렌더 — 보관 확인 창은 한 곳', () => {
     expect(document.querySelectorAll('[data-agent-archive-confirm]').length).toBe(1)
     await click('[data-agent-archive="wf"]')
     expect(document.querySelectorAll('[data-agent-archive-confirm]').length).toBe(1)
+  })
+})
+
+describe('R1-grok-1 부류 — 레포 「새 그룹으로」 기본 이름도 에이전트 멤버를 센다', () => {
+  it('레포 a 가 빠져도 에이전트 gx 가 살리는 그룹 「a 그룹」 과 겹치지 않는 이름(「a 그룹 2」) · Enter 로 만들어진다', async () => {
+    const groups: RepoGroupStore = { ...GROUPS, groups: [{ id: 'g1', profileId: 'work', name: 'a 그룹' }, { id: 'g2', profileId: 'work', name: '에이전트만' }] }
+    await show(<Harness groups={groups} />)
+    await click('[data-repo-menu-toggle="/repo/a"]')
+    await click('[data-repo-menu-group-new="/repo/a"]')
+    const input = q('[data-repo-group-draft="/repo/a"] [data-repo-group-name-input]')
+    if (!(input instanceof HTMLInputElement)) throw new Error('입력 없음')
+    expect(input.value).toBe('a 그룹 2')
+    await act(async () => void input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+    await act(async () => {})
+    expect(q('[data-repo-group-draft]')).toBeNull()
+    // 옛 그룹 g1 은 gx 덕에 남고, 새 그룹이 끝에 선다.
+    expect(listRows().filter((row) => row.startsWith('group:')).length).toBe(3)
+    const names = [...document.querySelectorAll('[data-repo-group-name]')].map((element) => element.textContent)
+    expect(names).toContain('a 그룹')
+    expect(names).toContain('a 그룹 2')
+  })
+})
+
+describe('R1-claude-7 — 레포 끌기 행 밀림에 그룹 안 에이전트 덩어리가 앞 행과 같이 밀린다', () => {
+  /** 목록 직계 자식 높이 — 그룹 헤더 28, 레포 100(머리 28), 그 밖(에이전트 덩어리 등) 40. 행 순서대로 쌓는다(Sidebar.repo-groups.reorder.test 와 같은 가짜). */
+  const heightOf = (child: Element): number => (child.hasAttribute('data-repo-group') ? 28 : child.hasAttribute('data-repo') ? 100 : 40)
+  function boxOf(element: Element): { top: number; bottom: number } {
+    const list = q('[data-repo-list]')
+    if (list === null || element === list) return { top: 0, bottom: 2000 }
+    let top = 0
+    for (const child of list.children) {
+      const height = heightOf(child)
+      if (child === element) return { top, bottom: top + height }
+      if (child.contains(element)) return element.hasAttribute('data-repo-head') ? { top, bottom: top + 28 } : { top, bottom: top + height }
+      top += height
+    }
+    return { top: 0, bottom: 0 }
+  }
+  const topOf = (key: string): number => {
+    const list = q('[data-repo-list]')
+    let top = 0
+    for (const child of list?.children ?? []) {
+      if (child.getAttribute('data-repo') === key) return top
+      top += heightOf(child)
+    }
+    throw new Error(`행 없음: ${key}`)
+  }
+  const frames = async (): Promise<void> => {
+    for (let index = 0; index < 3; index++) await act(async () => void (await new Promise((resolve) => requestAnimationFrame(() => resolve(null)))))
+  }
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const box = boxOf(this)
+      return { x: 0, y: box.top, left: 0, right: 200, top: box.top, bottom: box.bottom, width: 200, height: box.bottom - box.top, toJSON: () => ({}) }
+    })
+  })
+  afterEach(() => vi.restoreAllMocks())
+
+  it('그룹 멤버 a 를 끄는 동안 — 덩어리는 측정 키가 아니고 · 덩어리 transform = 바로 앞 행 transform(실제로 밀림 — g1 은 b, g2 는 헤더) · 놓으면 지워진다', async () => {
+    await show(<Harness groups={{ ...GROUPS, members: { '/repo/a': 'g1', '/repo/b': 'g1' } }} />)
+    expect(listRows()).toEqual(['group:g1:3', 'repo:/repo/a', 'repo:/repo/b', 'agents(g1):gx', 'repo:/repo/c', 'group:g2:1', 'agents(g2):gy'])
+    // 측정 키 = 목록 직계 `[data-repo]` — 덩어리는 `[data-repo]` 가 아니다(자리 계산 불변, 밀림만 따라간다).
+    expect(q('[data-repo-group-agents="g1"]')?.hasAttribute('data-repo')).toBe(false)
+    const head = q('[data-repo-toggle="/repo/a"]')
+    if (head === null) throw new Error('머리 없음')
+    const fromY = topOf('/repo/a') + 10
+    await act(async () => void head.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: fromY })))
+    // 첫 이동은 문턱을 넘겨 끌기를 시작하고, 다음 이동이 목적지(b 의 아래쪽) — 프레임마다 자리·밀림을 다시 잰다.
+    // 가짜 사각형 위 목적지 y=300(c 안) — 실측으로 이 자리에서 b·c 이하가 밀린다(원자료 worklog).
+    for (const y of [fromY + 40, 300]) {
+      await act(async () => void document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 40, clientY: y, buttons: 1 })))
+      await frames()
+    }
+    expect(document.body.classList.contains('is-sidebar-reorder')).toBe(true)
+    const wrapper = q('[data-repo-group-agents="g1"]')
+    const before = q('[data-repo-list] > [data-repo="/repo/b"]')
+    if (wrapper === null || before === null) throw new Error('행 없음')
+    expect(before.style.transform).toMatch(/^translateY\(-?\d+(\.\d+)?px\)$/)
+    expect(wrapper.style.transform).toBe(before.style.transform)
+    // 에이전트만 그룹(g2)의 덩어리도 바로 앞 행(g2 헤더)과 같다.
+    const g2Head = q('[data-repo-list] > [data-repo-group="g2"]')
+    expect(g2Head?.style.transform).not.toBe('')
+    expect(q('[data-repo-group-agents="g2"]')?.style.transform).toBe(g2Head?.style.transform)
+    await act(async () => void document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 40, clientY: 300 })))
+    await act(async () => {})
+    expect(q('[data-repo-group-agents="g1"]')?.style.transform ?? '').toBe('')
+  })
+})
+
+describe('묶음 코디 ② — D9 의 대가: 목록에서 사라진 에이전트만 남은 그룹의 화면', () => {
+  it('에이전트만 그룹 「에이전트만」(g2 = gy) 에서 gy 가 목록에서 빠지면 — 그룹 줄이 그려지지 않는다(헤더 없음) · 저장 칸은 그대로(쓰기 0)', async () => {
+    await show(<Harness agentRows={AGENTS.filter((agent) => agent.agentId !== 'gy')} />)
+    expect(listRows()).toEqual(['group:g1:2', 'repo:/repo/a', 'agents(g1):gx', 'repo:/repo/b', 'repo:/repo/c'])
+    expect(q('[data-repo-group="g2"]')).toBeNull()
+    expect(allAgentBlocks()).not.toContain('gy')
+    // 저장 칸(그룹 목록·소속)은 지우지 않는다 — 집 폴더가 돌아오면 그대로 다시 선다.
+    expect(setUiPrefsPatches().filter((patch) => 'repoGroupList' in patch || 'repoGroupAgents' in patch)).toEqual([])
+  })
+  it('대조 — 같은 저장에서 gy 가 목록에 있으면 「에이전트만」 헤더(수 1)와 그 덩어리가 끝에 선다', async () => {
+    await show(<Harness />)
+    expect(listRows().slice(-2)).toEqual(['group:g2:1', 'agents(g2):gy'])
   })
 })

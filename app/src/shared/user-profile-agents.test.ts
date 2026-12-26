@@ -28,6 +28,7 @@ import {
   repoGroupInvariantHolds,
   setRepoGroupCollapsed,
   EMPTY_REPO_GROUPS,
+  NO_REPO_GROUP_AGENTS,
   type RepoGroupAgents,
   type RepoGroupStore,
 } from './repo-groups.js'
@@ -160,16 +161,29 @@ describe('에이전트를 그룹에 (A4 순수 · Q 확장)', () => {
   })
   it('⑤ 그룹 삭제 → 에이전트 멤버는 섹션으로(소속 지움), 지정 그대로', () => {
     const members: RepoGroupAgents = { x: 'g1' }
-    const deleted = deleteRepoGroup({ store: base, id: 'g1' })
+    const deleted = deleteRepoGroup({ store: base, id: 'g1', agentMembers: members })
     const store = reconcileRepoGroups({ store: deleted, profiles: PROFILES, agents: { members, owners } })
     expect(reconcileRepoGroupAgents({ store, agents: { members, owners } })).toEqual({})
     expect(owners).toEqual({ x: 'work', y: 'work', p: 'home' })
+  })
+  it('⑤ R1-grok-1 — 레포 그룹 삭제 뒤 **다른** 에이전트만 그룹이 이름·접힘과 함께 남는다', () => {
+    const onlyAgent: RepoGroupStore = { ...base, members: { '/repo/a': 'g1', '/repo/h': 'gh' }, collapsed: ['g2'] }
+    const members: RepoGroupAgents = { y: 'g2' }
+    expect(reconcileRepoGroups({ store: onlyAgent, profiles: PROFILES, agents: { members, owners } })).toBe(onlyAgent)
+    const deleted = deleteRepoGroup({ store: onlyAgent, id: 'g1', agentMembers: members })
+    expect(deleted.groups).toEqual([{ id: 'g2', profileId: 'work', name: '사이드' }, { id: 'gh', profileId: 'home', name: '개인 묶음' }])
+    expect(deleted.collapsed).toEqual(['g2'])
+    // 정리를 거쳐도 그대로(정리가 덮는 것이 아니라 조작 결과가 맞다).
+    expect(reconcileRepoGroups({ store: deleted, profiles: PROFILES, agents: { members, owners } })).toBe(deleted)
+    expect(reconcileRepoGroupAgents({ store: deleted, agents: { members, owners } })).toBe(members)
+    // 지운 그룹 자신의 에이전트 멤버는 그 그룹을 살리지 못한다.
+    expect(deleteRepoGroup({ store: onlyAgent, id: 'g2', agentMembers: members }).groups.map((group) => group.id)).toEqual(['g1', 'gh'])
   })
   it('⑥ 마지막 레포 멤버가 빠져도 에이전트 멤버가 있으면 남고, 에이전트도 0 이면 없어진다', () => {
     const kept = removeFromRepoGroup({ store: base, root: '/repo/a', agentMembers: { x: 'g1' } })
     expect(kept.groups.map((group) => group.id)).toContain('g1')
     // 같은 조작을 에이전트 재료 없이 하면 base 와 같다(레포만일 때 결과 불변 — A15③).
-    expect(removeFromRepoGroup({ store: base, root: '/repo/a' }).groups.map((group) => group.id)).not.toContain('g1')
+    expect(removeFromRepoGroup({ store: base, root: '/repo/a', agentMembers: {} }).groups.map((group) => group.id)).not.toContain('g1')
     const gone = removeAgentFromRepoGroup({ store: kept, agentMembers: { x: 'g1' }, agentId: 'x' })
     expect(gone.store.groups.map((group) => group.id)).not.toContain('g1')
     // 레포를 다른 그룹으로 옮겨도 같은 규칙.
@@ -185,7 +199,7 @@ describe('에이전트를 그룹에 (A4 순수 · Q 확장)', () => {
     const onlyAgent: RepoGroupStore = { ...base, members: { '/repo/b': 'g2', '/repo/h': 'gh' } }
     expect(reconcileRepoGroups({ store: onlyAgent, profiles: PROFILES, agents: { members: { x: 'g1' }, owners } })).toBe(onlyAgent)
     // 에이전트 재료가 없으면 base 정리(빈 그룹 지움).
-    expect(reconcileRepoGroups({ store: onlyAgent, profiles: PROFILES }).groups.map((group) => group.id)).toEqual(['g2', 'gh'])
+    expect(reconcileRepoGroups({ store: onlyAgent, profiles: PROFILES, agents: NO_REPO_GROUP_AGENTS }).groups.map((group) => group.id)).toEqual(['g2', 'gh'])
     // 지정이 다른 멤버는 그룹을 살리지 못한다(Q② 확장).
     expect(reconcileRepoGroups({ store: onlyAgent, profiles: PROFILES, agents: { members: { p: 'g1' }, owners } }).groups.map((group) => group.id)).toEqual(['g2', 'gh'])
   })
@@ -327,6 +341,7 @@ describe('무작위 조작 열 (A2 ⑧ — 시드 고정, 단계마다 A-P · Q 
     const done: Record<string, number> = {}
     let joined = 0
     let withAgentMembers = 0
+    let preSettleChecks = 0
     const modes: ('repo' | 'none' | 'filtered')[] = ['repo', 'none', 'filtered']
     for (let step = 0; step < 500; step++) {
       const op = Math.floor(random() * 18)
@@ -334,6 +349,9 @@ describe('무작위 조작 열 (A2 ⑧ — 시드 고정, 단계마다 A-P · Q 
       const profileIds = world.profiles.profiles.map((profile) => profile.id)
       const groupIds = world.groups.groups.map((group) => group.id)
       let name = ''
+      // 그룹 조작이면 조작 직후·정리 전 단언을 건다(R1-grok-1 — 정리가 조작 함수 결함을 덮지 못하게). `expectedMembers` = 그 조작 뒤 맞는 에이전트 소속.
+      let groupOp = false
+      let expectedMembers: RepoGroupAgents | null = null
       switch (op) {
         case 0: {
           name = 'profile-create'
@@ -374,29 +392,38 @@ describe('무작위 조작 열 (A2 ⑧ — 시드 고정, 단계마다 A-P · Q 
           const moved = moveAgentToRepoGroup({ store: world.groups, agents: { members: world.agentMembers, owners: world.owners }, agentId, groupId })
           if (moved.kind === 'ok' && moved.agentMembers !== world.agentMembers) joined += 1
           if (moved.kind === 'ok') world = { ...world, groups: moved.store, agentMembers: moved.agentMembers }
+          groupOp = true
           break
         }
         case 8: {
           name = 'agent-group-leave'
           const left = removeAgentFromRepoGroup({ store: world.groups, agentMembers: world.agentMembers, agentId: pick(random, world.agentIds) ?? '' })
           world = { ...world, groups: left.store, agentMembers: left.agentMembers }
+          groupOp = true
           break
         }
-        case 9:
+        case 9: {
           name = 'group-delete'
-          world = { ...world, groups: deleteRepoGroup({ store: world.groups, id: pick(random, groupIds) ?? '' }) }
+          const target = pick(random, groupIds) ?? ''
+          world = { ...world, groups: deleteRepoGroup({ store: world.groups, id: target, agentMembers: world.agentMembers }) }
+          // 지운 그룹의 에이전트 소속만 정리가 지운다(삭제는 그룹 칸만 돌려준다).
+          expectedMembers = Object.fromEntries(Object.entries(world.agentMembers).filter(([, groupId]) => groupId !== target))
+          groupOp = true
           break
+        }
         case 10: {
           name = 'repo-group-create'
           const root = pick(random, world.roots) ?? ''
           const made = createRepoGroup({ store: world.groups, profiles: world.profiles, root, repoName: root.slice(6), id: id('g'), agentMembers: world.agentMembers })
           if (made.kind === 'ok') world = { ...world, groups: made.store }
+          groupOp = true
           break
         }
         case 11: {
           name = 'repo-group-move'
           const moved = moveToRepoGroup({ store: world.groups, profiles: world.profiles, root: pick(random, world.roots) ?? '', groupId: pick(random, groupIds) ?? '', agentMembers: world.agentMembers })
           if (moved.kind === 'ok') world = { ...world, groups: moved.store }
+          groupOp = true
           break
         }
         case 12: {
@@ -409,7 +436,10 @@ describe('무작위 조작 열 (A2 ⑧ — 시드 고정, 단계마다 A-P · Q 
           name = 'repo-remove-or-readd'
           const root = pick(random, ALL_ROOTS) ?? ''
           if (world.roots.includes(root) && world.roots.length > 1)
+          {
             world = { ...world, roots: world.roots.filter((item) => item !== root), profiles: forgetRepo({ store: world.profiles, root }), groups: removeFromRepoGroup({ store: world.groups, root, agentMembers: world.agentMembers }) }
+            groupOp = true
+          }
           else if (!world.roots.includes(root)) world = { ...world, roots: [...world.roots, root] }
           break
         }
@@ -419,6 +449,7 @@ describe('무작위 조작 열 (A2 ⑧ — 시드 고정, 단계마다 A-P · Q 
           if (agentId !== undefined) {
             const left = removeAgentFromRepoGroup({ store: world.groups, agentMembers: world.agentMembers, agentId })
             world = { ...world, agentIds: world.agentIds.filter((item) => item !== agentId), owners: forgetAgent({ agents: world.owners, agentId }), groups: left.store, agentMembers: left.agentMembers }
+            groupOp = true
           }
           break
         }
@@ -439,9 +470,18 @@ describe('무작위 조작 열 (A2 ⑧ — 시드 고정, 단계마다 A-P · Q 
           else world = { ...world, groups: setRepoGroupCollapsed({ store: world.groups, id: pick(random, groupIds) ?? '', collapsed: random() < 0.5 }) }
       }
       done[name] = (done[name] ?? 0) + 1
+      const at = `seed ${seed} step ${step} (${name})`
+      if (groupOp) {
+        // 조작 직후·정리 전 — Q(확장)가 서 있고, 정리가 그룹 칸·에이전트 소속을 고칠 것이 없다(그룹 0 이 되는 등 정리가 덮어 주는 결함을 여기서 잡는다).
+        const members = expectedMembers ?? world.agentMembers
+        expect(repoGroupInvariantHolds({ store: world.groups, profiles: claimRepos({ store: world.profiles, roots: world.roots }), agents: { members, owners: world.owners } }), `${at} 정리 전 Q`).toBe(true)
+        const settled = settle(world)
+        expect(settled.groups, `${at} 정리할 그룹 없음`).toEqual(world.groups)
+        expect(settled.agentMembers, `${at} 정리할 소속 없음`).toEqual(members)
+        preSettleChecks += 1
+      }
       world = settle(world)
       if (Object.keys(world.agentMembers).length > 0) withAgentMembers += 1
-      const at = `seed ${seed} step ${step} (${name})`
       expect(repoGroupInvariantHolds({ store: world.groups, profiles: world.profiles, agents: { members: world.agentMembers, owners: world.owners } }), at).toBe(true)
       for (const mode of modes)
         expect(agentInvariantHolds({ store: world.profiles, agents: world.owners, agentIds: world.agentIds, drawn: (profileId) => drawn(world, profileId, mode) }), `${at} ${mode}`).toBe(true)
@@ -453,6 +493,7 @@ describe('무작위 조작 열 (A2 ⑧ — 시드 고정, 단계마다 A-P · Q 
     // 에이전트가 실제로 그룹에 들어간 단계가 있다(Q 확장 검사가 빈 소속만 보지 않게) — 마지막 상태가 아니라 열 전체로.
     expect(joined).toBeGreaterThan(0)
     expect(withAgentMembers).toBeGreaterThan(15)
+    expect(preSettleChecks).toBeGreaterThan(100)
     console.log(`seed ${seed}: joined ${joined} · steps with agent members ${withAgentMembers}/500`)
   })
 })

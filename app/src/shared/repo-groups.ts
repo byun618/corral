@@ -47,6 +47,8 @@ export type RepoGroupAgentPrefs = { repoGroupAgents: RepoGroupAgents }
 
 /** 에이전트 멤버 판정 재료 — 소속과 지정(에이전트 → 프로필). */
 export type RepoGroupAgentInput = { members: RepoGroupAgents; owners: UserProfileAgents }
+/** 에이전트를 다루지 않는 자리(CORR-58 레포만 — 시험·옛 호출)가 **명시해** 넘기는 빈 재료. 이것을 넘기면 에이전트만 있는 그룹은 남지 않는다. */
+export const NO_REPO_GROUP_AGENTS: RepoGroupAgentInput = { members: {}, owners: {} }
 
 /** 에이전트 소속 읽기 — 문자열 → 문자열만(레포 소속과 같은 모양). */
 export function readRepoGroupAgents(value: unknown): RepoGroupAgents {
@@ -126,7 +128,7 @@ export function checkRepoGroupName(input: { groups: readonly RepoGroup[]; profil
  * 뒤쪽 그룹 · 없는 그룹을 가리키는 소속 · 레포의 기록된 귀속이 그룹의 프로필과 다른 소속(옮겨짐·지워짐·등록에서 사라짐) · 멤버 0 그룹 · 없는 그룹의 접힘.
  * 바뀐 것이 없으면 같은 객체.
  */
-export function reconcileRepoGroups(input: { store: RepoGroupStore; profiles: UserProfileStore; agents?: RepoGroupAgentInput }): RepoGroupStore {
+export function reconcileRepoGroups(input: { store: RepoGroupStore; profiles: UserProfileStore; agents: RepoGroupAgentInput }): RepoGroupStore {
   const { store, profiles } = input
   const profileIds = new Set(profiles.profiles.map((profile) => profile.id))
   const named: RepoGroup[] = []
@@ -142,7 +144,8 @@ export function reconcileRepoGroups(input: { store: RepoGroupStore; profiles: Us
     if (profileId !== undefined && profiles.repoOwners[root] === profileId) members[root] = groupId
   }
   // CORR-60 — 에이전트 멤버(Q② 확장을 지키는 것만)도 그룹을 살린다(Q③ 확장).
-  const agentMembers = input.agents === undefined ? {} : validAgentMembers({ agents: input.agents, profileOf })
+  // `agents` 는 필수(R1-grok-1 부류) — 빠뜨리면 에이전트만 남은 그룹이 조용히 지워진다. 에이전트를 모르는 자리는 `NO_REPO_GROUP_AGENTS` 를 명시해 넘긴다.
+  const agentMembers = validAgentMembers({ agents: input.agents, profileOf })
   const used = new Set([...Object.values(members), ...Object.values(agentMembers)])
   const groups = named.filter((group) => used.has(group.id))
   const live = new Set(groups.map((group) => group.id))
@@ -162,9 +165,12 @@ export function reconcileRepoGroupAgents(input: { store: RepoGroupStore; agents:
 
 export type RepoGroupChange = { kind: 'ok'; store: RepoGroupStore } | { kind: 'rejected'; reason: string }
 
-/** 소속을 바꾼 뒤 빈 그룹과 그 접힘을 지운다(Q③ — CORR-60 부터 에이전트 멤버도 센다). `agentMembers` 는 정리된 에이전트 소속. */
-function withMembers(input: { store: RepoGroupStore; members: Record<string, string>; groups?: RepoGroup[]; agentMembers?: RepoGroupAgents }): RepoGroupStore {
-  const used = new Set([...Object.values(input.members), ...Object.values(input.agentMembers ?? {})])
+/**
+ * 소속을 바꾼 뒤 빈 그룹과 그 접힘을 지운다(Q③ — CORR-60 부터 에이전트 멤버도 센다). `agentMembers` 는 정리된 에이전트 소속.
+ * ⚠ 필수 인자다(CORR-60 R1-grok-1) — 빠뜨리면 「에이전트 멤버 없음」 으로 읽혀 에이전트만 남은 그룹이 조용히 지워진다. 부르는 조작도 모두 필수로 받는다.
+ */
+function withMembers(input: { store: RepoGroupStore; members: Record<string, string>; groups?: RepoGroup[]; agentMembers: RepoGroupAgents }): RepoGroupStore {
+  const used = new Set([...Object.values(input.members), ...Object.values(input.agentMembers)])
   const groups = (input.groups ?? input.store.groups).filter((group) => used.has(group.id))
   const live = new Set(groups.map((group) => group.id))
   return { groups, members: input.members, collapsed: input.store.collapsed.filter((id) => live.has(id)) }
@@ -194,7 +200,7 @@ const NO_OWNER = '이 레포의 프로필 귀속을 아직 기록하지 않았�
  * 「새 그룹으로」 — 그 레포 하나를 멤버로 한 새 그룹(레포의 프로필 안, 목록 끝). `name` 이 없으면 기본 이름. 다른 그룹에 있었으면 거기서 빠진다
  * (빈 그룹이 되면 없어진다).
  */
-export function createRepoGroup(input: { store: RepoGroupStore; profiles: UserProfileStore; root: string; repoName: string; id: string; name?: string; agentMembers?: RepoGroupAgents }): RepoGroupChange {
+export function createRepoGroup(input: { store: RepoGroupStore; profiles: UserProfileStore; root: string; repoName: string; id: string; name?: string; agentMembers: RepoGroupAgents }): RepoGroupChange {
   const profileId = recordedOwner({ profiles: input.profiles, root: input.root })
   if (profileId === null) return { kind: 'rejected', reason: NO_OWNER }
   // 이름은 이 조작 뒤 남는 그룹과 견준다 — 이 레포가 유일한 멤버였던 옛 그룹은 곧 없어지므로 이름이 겹쳐도 된다.
@@ -207,7 +213,7 @@ export function createRepoGroup(input: { store: RepoGroupStore; profiles: UserPr
 }
 
 /** 「그룹으로 옮기기」 — 같은 프로필의 다른 그룹으로. 옛 그룹에서 빠진다. */
-export function moveToRepoGroup(input: { store: RepoGroupStore; profiles: UserProfileStore; root: string; groupId: string; agentMembers?: RepoGroupAgents }): RepoGroupChange {
+export function moveToRepoGroup(input: { store: RepoGroupStore; profiles: UserProfileStore; root: string; groupId: string; agentMembers: RepoGroupAgents }): RepoGroupChange {
   const target = input.store.groups.find((group) => group.id === input.groupId)
   if (target === undefined) return { kind: 'rejected', reason: '없는 그룹입니다' }
   if (recordedOwner({ profiles: input.profiles, root: input.root }) !== target.profileId) return { kind: 'rejected', reason: '다른 프로필의 그룹입니다' }
@@ -216,7 +222,7 @@ export function moveToRepoGroup(input: { store: RepoGroupStore; profiles: UserPr
 }
 
 /** 「그룹에서 빼기」·GUI 제거 — 묶이지 않은 레포로. 소속이 없으면 같은 객체. */
-export function removeFromRepoGroup(input: { store: RepoGroupStore; root: string; agentMembers?: RepoGroupAgents }): RepoGroupStore {
+export function removeFromRepoGroup(input: { store: RepoGroupStore; root: string; agentMembers: RepoGroupAgents }): RepoGroupStore {
   if (!(input.root in input.store.members)) return input.store
   const members = { ...input.store.members }
   delete members[input.root]
@@ -232,11 +238,15 @@ export function renameRepoGroup(input: { store: RepoGroupStore; id: string; name
   return { kind: 'ok', store: { ...input.store, groups: input.store.groups.map((item) => (item.id === input.id ? { ...item, name: check.name } : item)) } }
 }
 
-/** 삭제 — 멤버는 묶이지 않은 레포(레포 등록·귀속·순서는 그대로). 에이전트 멤버는 `reconcileRepoGroupAgents` 가 지운다(지정은 그대로). 없는 그룹이면 같은 객체. */
-export function deleteRepoGroup(input: { store: RepoGroupStore; id: string }): RepoGroupStore {
+/**
+ * 삭제 — 멤버는 묶이지 않은 레포(레포 등록·귀속·순서는 그대로). 그 그룹의 에이전트 멤버는 `reconcileRepoGroupAgents` 가 지운다(지정은 그대로).
+ * `agentMembers` 는 지금 에이전트 소속 — **다른** 그룹의 에이전트 멤버가 그 그룹을 살린다(R1-grok-1). 없는 그룹이면 같은 객체.
+ */
+export function deleteRepoGroup(input: { store: RepoGroupStore; id: string; agentMembers: RepoGroupAgents }): RepoGroupStore {
   if (!input.store.groups.some((group) => group.id === input.id)) return input.store
   const members = Object.fromEntries(Object.entries(input.store.members).filter(([, groupId]) => groupId !== input.id))
-  return withMembers({ store: input.store, members, groups: input.store.groups.filter((group) => group.id !== input.id) })
+  const agentMembers = Object.fromEntries(Object.entries(input.agentMembers).filter(([, groupId]) => groupId !== input.id))
+  return withMembers({ store: input.store, members, groups: input.store.groups.filter((group) => group.id !== input.id), agentMembers })
 }
 
 /** 접기·펼치기 — 없는 그룹이면 같은 객체. 멤버 레포의 자기 접힘(`collapsedRepos`)은 건드리지 않는다. */

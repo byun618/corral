@@ -117,7 +117,7 @@ function Harness(props: { repos: RepoRow[]; groups: RepoGroupStore; profilesRead
       repoGrouping={
         groups.store === null
           ? undefined
-          : { store: groups.store, profileId: profileStore.activeId, create: groups.create, moveTo: groups.moveTo, removeFrom: groups.removeFrom, rename: groups.rename, remove: groups.remove, setCollapsed: groups.setCollapsed }
+          : { store: groups.store, agentMembers: groups.agentMembers, profileId: profileStore.activeId, create: groups.create, moveTo: groups.moveTo, removeFrom: groups.removeFrom, rename: groups.rename, remove: groups.remove, setCollapsed: groups.setCollapsed }
       }
       cards={{
         pinned: new Set(),

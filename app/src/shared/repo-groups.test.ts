@@ -10,6 +10,7 @@ import {
   expandRepoGroupDrop,
   limitRepoGroupDrop,
   moveToRepoGroup,
+  NO_REPO_GROUP_AGENTS,
   readRepoGroupStore,
   reconcileRepoGroups,
   removeFromRepoGroup,
@@ -52,7 +53,7 @@ function twoProfiles(): UserProfileStore {
 }
 const nameOf = (root: string): string => root.split('/').at(-1) ?? root
 const create = (input: { store: RepoGroupStore; profiles: UserProfileStore; root: string; id: string; name?: string }): RepoGroupStore =>
-  groupsOk(createRepoGroup({ ...input, repoName: nameOf(input.root) }))
+  groupsOk(createRepoGroup({ agentMembers: {}, ...input, repoName: nameOf(input.root) }))
 
 describe('B2 그룹 조작과 불변식 Q', () => {
   const profiles = twoProfiles()
@@ -61,11 +62,11 @@ describe('B2 그룹 조작과 불변식 Q', () => {
     let store = create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'g1' })
     expect(store.groups).toEqual([{ id: 'g1', profileId: 'home', name: 'a 그룹' }])
     expect(store.members).toEqual({ '/repo/a': 'g1' })
-    store = groupsOk(createRepoGroup({ store, profiles, root: '/repo/b', repoName: 'a', id: 'g2' }))
-    store = groupsOk(createRepoGroup({ store, profiles, root: '/repo/c', repoName: 'A', id: 'g3' }))
+    store = groupsOk(createRepoGroup({ agentMembers: {}, store, profiles, root: '/repo/b', repoName: 'a', id: 'g2' }))
+    store = groupsOk(createRepoGroup({ agentMembers: {}, store, profiles, root: '/repo/c', repoName: 'A', id: 'g3' }))
     expect(store.groups.map((group) => group.name)).toEqual(['a 그룹', 'a 그룹 2', 'A 그룹 3'])
     // 다른 프로필은 같은 이름을 쓴다.
-    store = groupsOk(createRepoGroup({ store, profiles, root: '/repo/d', repoName: 'a', id: 'g4' }))
+    store = groupsOk(createRepoGroup({ agentMembers: {}, store, profiles, root: '/repo/d', repoName: 'a', id: 'g4' }))
     expect(store.groups.find((group) => group.id === 'g4')?.name).toBe('a 그룹')
     expect(repoGroupInvariantHolds({ store, profiles })).toBe(true)
   })
@@ -74,18 +75,18 @@ describe('B2 그룹 조작과 불변식 Q', () => {
     expect(old.groups.map((group) => group.name)).toEqual(['a 그룹'])
     const byDefault = create({ store: old, profiles, root: '/repo/a', id: 'g2' })
     expect(byDefault.groups).toEqual([{ id: 'g2', profileId: 'home', name: 'a 그룹' }])
-    expect(defaultRepoGroupName({ groups: removeFromRepoGroup({ store: old, root: '/repo/a' }).groups, profileId: 'home', repoName: 'a' })).toBe('a 그룹')
+    expect(defaultRepoGroupName({ groups: removeFromRepoGroup({ agentMembers: {}, store: old, root: '/repo/a' }).groups, profileId: 'home', repoName: 'a' })).toBe('a 그룹')
     const typed = create({ store: old, profiles, root: '/repo/a', id: 'g3', name: 'A 그룹' })
     expect(typed.groups).toEqual([{ id: 'g3', profileId: 'home', name: 'A 그룹' }])
     expect(repoGroupInvariantHolds({ store: typed, profiles })).toBe(true)
     // 양성 대조 — 옛 그룹에 다른 멤버가 남으면 그 이름은 그대로 막힌다.
-    const shared = groupsOk(moveToRepoGroup({ store: old, profiles, root: '/repo/b', groupId: 'g1' }))
-    expect(createRepoGroup({ store: shared, profiles, root: '/repo/a', repoName: 'a', id: 'g4', name: 'a 그룹' })).toEqual({ kind: 'rejected', reason: '같은 이름의 그룹이 이미 있습니다' })
-    expect(groupsOk(createRepoGroup({ store: shared, profiles, root: '/repo/a', repoName: 'a', id: 'g5' })).groups.at(-1)?.name).toBe('a 그룹 2')
+    const shared = groupsOk(moveToRepoGroup({ agentMembers: {}, store: old, profiles, root: '/repo/b', groupId: 'g1' }))
+    expect(createRepoGroup({ agentMembers: {}, store: shared, profiles, root: '/repo/a', repoName: 'a', id: 'g4', name: 'a 그룹' })).toEqual({ kind: 'rejected', reason: '같은 이름의 그룹이 이미 있습니다' })
+    expect(groupsOk(createRepoGroup({ agentMembers: {}, store: shared, profiles, root: '/repo/a', repoName: 'a', id: 'g5' })).groups.at(-1)?.name).toBe('a 그룹 2')
   })
   it('B2① 다른 그룹에 있던 레포를 「새 그룹으로」 — 옛 그룹에서 빠지고, 빈 그룹이 되면 없어진다', () => {
     let store = create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'g1' })
-    store = groupsOk(moveToRepoGroup({ store: create({ store, profiles, root: '/repo/b', id: 'g2' }), profiles, root: '/repo/c', groupId: 'g1' }))
+    store = groupsOk(moveToRepoGroup({ agentMembers: {}, store: create({ store, profiles, root: '/repo/b', id: 'g2' }), profiles, root: '/repo/c', groupId: 'g1' }))
     store = create({ store, profiles, root: '/repo/b', id: 'g3' })
     expect(store.groups.map((group) => group.id)).toEqual(['g1', 'g3'])
     expect(store.members).toEqual({ '/repo/a': 'g1', '/repo/c': 'g1', '/repo/b': 'g3' })
@@ -97,22 +98,22 @@ describe('B2 그룹 조작과 불변식 Q', () => {
   })
   it('B2② 「그룹으로 옮기기」 — 대상 그룹으로, 옛 그룹에서 빠짐(마지막 멤버면 옛 그룹 없어짐)', () => {
     let store = create({ store: create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'g1' }), profiles, root: '/repo/b', id: 'g2' })
-    store = groupsOk(moveToRepoGroup({ store, profiles, root: '/repo/a', groupId: 'g2' }))
+    store = groupsOk(moveToRepoGroup({ agentMembers: {}, store, profiles, root: '/repo/a', groupId: 'g2' }))
     expect(store.groups.map((group) => group.id)).toEqual(['g2'])
     expect(store.members).toEqual({ '/repo/a': 'g2', '/repo/b': 'g2' })
   })
   it('B2② 다른 프로필의 그룹·없는 그룹으로는 거절', () => {
     const store = create({ store: create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'g1' }), profiles, root: '/repo/d', id: 'gw' })
-    expect(moveToRepoGroup({ store, profiles, root: '/repo/a', groupId: 'gw' }).kind).toBe('rejected')
-    expect(moveToRepoGroup({ store, profiles, root: '/repo/a', groupId: 'gone' }).kind).toBe('rejected')
+    expect(moveToRepoGroup({ agentMembers: {}, store, profiles, root: '/repo/a', groupId: 'gw' }).kind).toBe('rejected')
+    expect(moveToRepoGroup({ agentMembers: {}, store, profiles, root: '/repo/a', groupId: 'gone' }).kind).toBe('rejected')
   })
   it('B2③ 「그룹에서 빼기」 — 묶이지 않은 레포, 마지막 멤버면 그룹이 없어지고 그 접힘도 지운다', () => {
     let store = create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'g1' })
-    store = groupsOk(moveToRepoGroup({ store, profiles, root: '/repo/b', groupId: 'g1' }))
+    store = groupsOk(moveToRepoGroup({ agentMembers: {}, store, profiles, root: '/repo/b', groupId: 'g1' }))
     store = setRepoGroupCollapsed({ store, id: 'g1', collapsed: true })
-    store = removeFromRepoGroup({ store, root: '/repo/a' })
+    store = removeFromRepoGroup({ agentMembers: {}, store, root: '/repo/a' })
     expect(store).toEqual({ groups: [{ id: 'g1', profileId: 'home', name: 'a 그룹' }], members: { '/repo/b': 'g1' }, collapsed: ['g1'] })
-    store = removeFromRepoGroup({ store, root: '/repo/b' })
+    store = removeFromRepoGroup({ agentMembers: {}, store, root: '/repo/b' })
     expect(store).toEqual(EMPTY_REPO_GROUPS)
   })
   it('B2④ 이름 바꾸기 — 빈 이름·41자·제어 문자·같은 프로필 안 같은 이름(대소문자 무시)은 이유 있는 거절·변화 0, 다른 프로필의 같은 이름은 허용', () => {
@@ -138,21 +139,21 @@ describe('B2 그룹 조작과 불변식 Q', () => {
   })
   it('B2⑤ 그룹 삭제 — 멤버는 묶이지 않은 레포, 레포 등록·귀속·순서 변화 0(프로필 저장은 손대지 않는다)', () => {
     let store = create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'g1' })
-    store = groupsOk(moveToRepoGroup({ store, profiles, root: '/repo/b', groupId: 'g1' }))
+    store = groupsOk(moveToRepoGroup({ agentMembers: {}, store, profiles, root: '/repo/b', groupId: 'g1' }))
     store = setRepoGroupCollapsed({ store, id: 'g1', collapsed: true })
     const profilesBefore = JSON.stringify(profiles)
-    expect(deleteRepoGroup({ store, id: 'g1' })).toEqual(EMPTY_REPO_GROUPS)
+    expect(deleteRepoGroup({ agentMembers: {}, store, id: 'g1' })).toEqual(EMPTY_REPO_GROUPS)
     expect(JSON.stringify(profiles)).toBe(profilesBefore)
-    expect(deleteRepoGroup({ store, id: 'gone' })).toBe(store)
+    expect(deleteRepoGroup({ agentMembers: {}, store, id: 'gone' })).toBe(store)
   })
   it('B2⑥ 마지막 멤버가 빠지면 그룹이 없어진다 — 옮기기·빼기·프로필 옮기기·GUI 제거·prune 모든 경로', () => {
     const one = create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'g1' })
     const other = create({ store: one, profiles, root: '/repo/b', id: 'g2' })
-    expect(groupsOk(moveToRepoGroup({ store: other, profiles, root: '/repo/a', groupId: 'g2' })).groups.map((group) => group.id)).toEqual(['g2'])
-    expect(removeFromRepoGroup({ store: one, root: '/repo/a' }).groups).toEqual([])
-    expect(reconcileRepoGroups({ store: one, profiles: profilesOk(moveRepo({ store: profiles, root: '/repo/a', to: 'work' })) }).groups).toEqual([])
-    expect(reconcileRepoGroups({ store: one, profiles: forgetRepo({ store: profiles, root: '/repo/a' }) }).groups).toEqual([])
-    expect(reconcileRepoGroups({ store: one, profiles: pruneRepos({ store: profiles, registered: ['/repo/b'] }) }).groups).toEqual([])
+    expect(groupsOk(moveToRepoGroup({ agentMembers: {}, store: other, profiles, root: '/repo/a', groupId: 'g2' })).groups.map((group) => group.id)).toEqual(['g2'])
+    expect(removeFromRepoGroup({ agentMembers: {}, store: one, root: '/repo/a' }).groups).toEqual([])
+    expect(reconcileRepoGroups({ agents: NO_REPO_GROUP_AGENTS, store: one, profiles: profilesOk(moveRepo({ store: profiles, root: '/repo/a', to: 'work' })) }).groups).toEqual([])
+    expect(reconcileRepoGroups({ agents: NO_REPO_GROUP_AGENTS, store: one, profiles: forgetRepo({ store: profiles, root: '/repo/a' }) }).groups).toEqual([])
+    expect(reconcileRepoGroups({ agents: NO_REPO_GROUP_AGENTS, store: one, profiles: pruneRepos({ store: profiles, registered: ['/repo/b'] }) }).groups).toEqual([])
   })
 
   it('B2⑦ 무작위 조작 열(시드 고정, 400 단계) — 그룹 조작 직후(정리 전)·매 단계 정리 뒤 불변식 Q·P', () => {
@@ -186,18 +187,18 @@ describe('B2 그룹 조작과 불변식 Q', () => {
         case 'group-new':
           if (roots.length > 0) {
             const root = pick(roots)
-            const result = createRepoGroup({ store: groups, profiles: people, root, repoName: random() < 0.3 ? 'same' : nameOf(root), id: `g${next++}` })
+            const result = createRepoGroup({ agentMembers: {}, store: groups, profiles: people, root, repoName: random() < 0.3 ? 'same' : nameOf(root), id: `g${next++}` })
             if (result.kind === 'ok') groups = result.store
           }
           break
         case 'group-move':
           if (roots.length > 0 && groups.groups.length > 0) {
-            const result = moveToRepoGroup({ store: groups, profiles: people, root: pick(roots), groupId: pick(groups.groups).id })
+            const result = moveToRepoGroup({ agentMembers: {}, store: groups, profiles: people, root: pick(roots), groupId: pick(groups.groups).id })
             if (result.kind === 'ok') groups = result.store
           }
           break
         case 'group-leave':
-          if (roots.length > 0) groups = removeFromRepoGroup({ store: groups, root: pick(roots) })
+          if (roots.length > 0) groups = removeFromRepoGroup({ agentMembers: {}, store: groups, root: pick(roots) })
           break
         case 'group-rename':
           if (groups.groups.length > 0) {
@@ -206,7 +207,7 @@ describe('B2 그룹 조작과 불변식 Q', () => {
           }
           break
         case 'group-delete':
-          if (groups.groups.length > 0) groups = deleteRepoGroup({ store: groups, id: pick(groups.groups).id })
+          if (groups.groups.length > 0) groups = deleteRepoGroup({ agentMembers: {}, store: groups, id: pick(groups.groups).id })
           break
         case 'group-collapse':
           if (groups.groups.length > 0) groups = setRepoGroupCollapsed({ store: groups, id: pick(groups.groups).id, collapsed: random() < 0.5 })
@@ -235,7 +236,7 @@ describe('B2 그룹 조작과 불변식 Q', () => {
             const root = pick(roots)
             roots = roots.filter((item) => item !== root)
             people = forgetRepo({ store: people, root })
-            groups = removeFromRepoGroup({ store: groups, root })
+            groups = removeFromRepoGroup({ agentMembers: {}, store: groups, root })
           }
           break
         case 'gui-add': {
@@ -256,7 +257,7 @@ describe('B2 그룹 조작과 불변식 Q', () => {
       if (op.startsWith('group-')) expect(repoGroupInvariantHolds({ store: groups, profiles: people }), `단계 ${step} ${op} 정리 전 Q`).toBe(true)
       // 상태 도착 = 처음 본 레포 기록(훅과 같은 자리) → 그룹 훅의 정리.
       people = claimRepos({ store: people, roots })
-      groups = reconcileRepoGroups({ store: groups, profiles: people })
+      groups = reconcileRepoGroups({ agents: NO_REPO_GROUP_AGENTS, store: groups, profiles: people })
       if (groups !== before || people !== beforePeople) accepted[op] = (accepted[op] ?? 0) + 1
       expect(repoGroupInvariantHolds({ store: groups, profiles: people }), `단계 ${step} ${op} Q`).toBe(true)
       expect(invariantHolds({ store: people, roots }), `단계 ${step} ${op} P`).toBe(true)
@@ -304,26 +305,26 @@ describe('B2 그룹 조작과 불변식 Q', () => {
       const op = groups.groups.length === 0 ? 'group-new' : pick(ops)
       switch (op) {
         case 'group-new':
-          take(op, createRepoGroup({ store: groups, profiles: people, root: pick(roots), repoName: pick(['a', 'b', 'same']), id: `g${next++}`, name: random() < 0.4 ? pick(NAMES) : undefined }))
+          take(op, createRepoGroup({ agentMembers: {}, store: groups, profiles: people, root: pick(roots), repoName: pick(['a', 'b', 'same']), id: `g${next++}`, name: random() < 0.4 ? pick(NAMES) : undefined }))
           break
         case 'group-move':
-          take(op, moveToRepoGroup({ store: groups, profiles: people, root: pick(roots), groupId: pick(groups.groups).id }))
+          take(op, moveToRepoGroup({ agentMembers: {}, store: groups, profiles: people, root: pick(roots), groupId: pick(groups.groups).id }))
           break
         case 'group-leave':
-          keep(op, removeFromRepoGroup({ store: groups, root: pick(Object.keys(groups.members).length > 0 && random() < 0.7 ? Object.keys(groups.members) : roots) }))
+          keep(op, removeFromRepoGroup({ agentMembers: {}, store: groups, root: pick(Object.keys(groups.members).length > 0 && random() < 0.7 ? Object.keys(groups.members) : roots) }))
           break
         case 'group-rename':
           take(op, renameRepoGroup({ store: groups, id: pick(groups.groups).id, name: random() < 0.15 ? `이름${next++}` : pick(NAMES) }))
           break
         case 'group-delete':
-          if (random() < 0.5) keep(op, deleteRepoGroup({ store: groups, id: pick(groups.groups).id }))
+          if (random() < 0.5) keep(op, deleteRepoGroup({ agentMembers: {}, store: groups, id: pick(groups.groups).id }))
           break
         case 'group-collapse':
           keep(op, setRepoGroupCollapsed({ store: groups, id: pick(groups.groups).id, collapsed: random() < 0.5 }))
           break
       }
       expect(repoGroupInvariantHolds({ store: groups, profiles: people }), `단계 ${step} ${op} 조작 직후 Q`).toBe(true)
-      expect(reconcileRepoGroups({ store: groups, profiles: people }), `단계 ${step} ${op} 정리할 것 없음`).toBe(groups)
+      expect(reconcileRepoGroups({ agents: NO_REPO_GROUP_AGENTS, store: groups, profiles: people }), `단계 ${step} ${op} 정리할 것 없음`).toBe(groups)
     }
     for (const op of ops) expect(applied[op] ?? 0, `${op} 실제 적용`).toBeGreaterThanOrEqual(20)
     expect(rejected['다른 프로필의 그룹입니다'] ?? 0, '거절 — 다른 프로필의 그룹').toBeGreaterThanOrEqual(1)
@@ -376,7 +377,7 @@ describe('B1④ 깨진 저장 — 예외 없이 뜨고 불변식 Q', () => {
   ]
   it.each(cases)('「%s」', (_label, prefs) => {
     const read = readRepoGroupStore(isPrefs(prefs) ? prefs : null)
-    const store = reconcileRepoGroups({ store: read, profiles })
+    const store = reconcileRepoGroups({ agents: NO_REPO_GROUP_AGENTS, store: read, profiles })
     expect(repoGroupInvariantHolds({ store, profiles })).toBe(true)
   })
   it('없는 그룹 칸은 그룹 0', () => {
@@ -385,11 +386,11 @@ describe('B1④ 깨진 저장 — 예외 없이 뜨고 불변식 Q', () => {
   })
   it('같은 프로필 안 이름 중복 — 뒤쪽 그룹을 버리고 그 멤버는 묶이지 않은 레포', () => {
     const read = readRepoGroupStore({ repoGroupList: [{ id: 'g1', profileId: 'home', name: '묶음' }, { id: 'g2', profileId: 'home', name: '묶음' }], repoGroupMembers: { '/repo/a': 'g1', '/repo/b': 'g2' } })
-    expect(reconcileRepoGroups({ store: read, profiles }).members).toEqual({ '/repo/a': 'g1' })
+    expect(reconcileRepoGroups({ agents: NO_REPO_GROUP_AGENTS, store: read, profiles }).members).toEqual({ '/repo/a': 'g1' })
   })
   it('정리할 것이 없으면 같은 객체(저장 되쓰기 없음)', () => {
     const store = create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'g1' })
-    expect(reconcileRepoGroups({ store, profiles })).toBe(store)
+    expect(reconcileRepoGroups({ agents: NO_REPO_GROUP_AGENTS, store, profiles })).toBe(store)
   })
 })
 
@@ -403,7 +404,7 @@ describe('B8③ 프로필 삭제 — 그 프로필의 그룹은 없어지고 옮
     let store = create({ store: EMPTY_REPO_GROUPS, profiles, root: '/repo/a', id: 'gh', name: '묶음' })
     store = create({ store, profiles, root: '/repo/d', id: 'gw', name: '묶음' })
     const after = profilesOk(deleteProfile({ store: profiles, id: 'work' }))
-    const next = reconcileRepoGroups({ store, profiles: after })
+    const next = reconcileRepoGroups({ agents: NO_REPO_GROUP_AGENTS, store, profiles: after })
     expect(next.groups.map((group) => group.id)).toEqual(['gh'])
     expect(next.members).toEqual({ '/repo/a': 'gh' })
     expect(after.repoOwners['/repo/d']).toBe('home')

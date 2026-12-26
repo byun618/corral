@@ -422,19 +422,16 @@ export function App(): React.JSX.Element {
   agentShownRef.current = profileAgents.shown
   const repoGrouping = useRepoGroups({ profiles: userProfiles.store, agentOwners: profileAgents.agents })
   /**
-   * CORR-60 D9 — 보관 확인 창은 여기 한 곳(섹션·그룹 줄 어느 블록의 보관 단추든). 보관 **성공 응답에서만** 그 id 의 그룹 소속·지정을 지운다 —
-   * 목록 차집합으로는 지우지 않는다(집 목록 첫 읽기 실패 = 기본 한 행).
+   * CORR-60 D9 — 보관 확인 창은 여기 한 곳(섹션·그룹 줄 어느 블록의 보관 단추든). 보관 **성공 응답에서만** 그 id 의 지정을 지운다 —
+   * 목록 차집합으로는 지우지 않는다(집 목록 첫 읽기 실패 = 기본 한 행). 그룹 소속은 따로 지우지 않는다 — 지정이 없어지면 정리 한 곳
+   * (`reconcileRepoGroupAgents` — Q② 확장)이 지운다(R1-claude-5 — 정리 규칙 하나).
    */
-  const agentArchive = useAgentArchive({
-    onArchive: (agentId: string): Promise<ArchiveAgentResult> =>
-      window.corral.archiveAgent({ agentId }).then((result) => {
-        if (result.kind === 'archived') {
-          repoGrouping.removeAgentFrom(agentId)
-          profileAgents.forget(agentId)
-        }
-        return result
-      }),
-  })
+  const archiveAgent = (agentId: string): Promise<ArchiveAgentResult> =>
+    window.corral.archiveAgent({ agentId }).then((result) => {
+      if (result.kind === 'archived') profileAgents.forget(agentId)
+      return result
+    })
+  const agentArchive = useAgentArchive({ onArchive: archiveAgent })
   const [profilePopoverOpen, setProfilePopoverOpen] = useState(false)
   // E4 — 자동 승격은 활성 프로필 workspace 안에서만. 저장을 읽기 전에는 범위 없음(base).
   lifecycle.promoteScopeRef.current =
@@ -3461,7 +3458,7 @@ export function App(): React.JSX.Element {
                 onNewChat={personalAgent.newChat}
                 onDismissRetained={(paneId) => void window.corral.dismissRetained({ paneId })}
                 onCreate={(name) => window.corral.createAgent({ name })}
-                onArchive={(agentId) => window.corral.archiveAgent({ agentId })}
+                onArchive={archiveAgent}
                 sectionIds={ids}
                 menuOf={agentMenuOf}
                 onRequestArchive={agentArchive.request}
@@ -3496,6 +3493,7 @@ export function App(): React.JSX.Element {
               ? undefined
               : {
                   store: repoGrouping.store,
+                  agentMembers: repoGrouping.agentMembers,
                   profileId: userProfiles.store.activeId,
                   create: repoGrouping.create,
                   moveTo: repoGrouping.moveTo,

@@ -90,6 +90,16 @@ function rectOf(input: { list: HTMLElement; element: Element }): ItemRect {
   return { top: rect.top - listTop - shift, bottom: rect.bottom - listTop - shift }
 }
 
+/**
+ * 행 바로 뒤에 붙어 그려지는 덧붙임(`data-reorder-follow` — 그룹 안 에이전트 덩어리, CORR-60 R1-claude-7). 측정 키·자리 계산에는 들지 않고, 밀림만 바로 앞 행과 같이 받는다
+ * — 레이아웃상 그 행 아래에 이어 그려지므로 앞 행이 밀리면 같이 밀려야 겹치지 않는다.
+ */
+function followersOf(element: HTMLElement): HTMLElement[] {
+  const followers: HTMLElement[] = []
+  for (let node = element.nextElementSibling; node instanceof HTMLElement && node.hasAttribute('data-reorder-follow'); node = node.nextElementSibling) followers.push(node)
+  return followers
+}
+
 function repoGroups(list: HTMLElement): HTMLElement[] {
   return [...list.querySelectorAll<HTMLElement>(':scope > [data-repo]')]
 }
@@ -471,7 +481,9 @@ export function useSidebarReorder(input: {
         const offset = shiftInput.offsets[index] ?? 0
         if (offset === 0) return
         const current = shifted.get(element)
-        next.set(element, current !== undefined && Math.abs(current - offset) < 0.5 ? current : offset)
+        const value = current !== undefined && Math.abs(current - offset) < 0.5 ? current : offset
+        next.set(element, value)
+        for (const follower of followersOf(element)) next.set(follower, value)
       })
       for (const [element] of shifted) if (!next.has(element)) element.style.removeProperty('transform')
       for (const [element, offset] of next) if (shifted.get(element) !== offset) element.style.transform = `translateY(${offset}px)`

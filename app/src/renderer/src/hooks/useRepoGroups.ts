@@ -17,6 +17,7 @@ import {
   deleteRepoGroup,
   moveAgentToRepoGroup,
   moveToRepoGroup,
+  NO_REPO_GROUP_AGENTS,
   readRepoGroupAgents,
   readRepoGroupStore,
   reconcileRepoGroupAgents,
@@ -79,7 +80,7 @@ export function useRepoGroups(input: { profiles: UserProfileStore | null; agentO
     () =>
       raw === null || input.profiles === null || !writable || agentInput === null
         ? null
-        : reconcileRepoGroups({ store: raw, profiles: input.profiles, ...(agentInput === undefined ? {} : { agents: agentInput }) }),
+        : reconcileRepoGroups({ store: raw, profiles: input.profiles, agents: agentInput ?? NO_REPO_GROUP_AGENTS }),
     [raw, input.profiles, writable, agentInput],
   )
   const agentMembers = useMemo(() => (store === null || agentInput === null || agentInput === undefined ? NO_AGENT_MEMBERS : reconcileRepoGroupAgents({ store, agents: agentInput })), [store, agentInput])
@@ -142,7 +143,7 @@ export function useRepoGroups(input: { profiles: UserProfileStore | null; agentO
   const moveTo = useCallback(({ root, groupId }: { root: string; groupId: string }) => void commit((current, profiles) => moveToRepoGroup({ store: current, profiles, root, groupId, agentMembers: agentMembersRef.current })), [commit])
   const removeFrom = useCallback((root: string) => void commit((current) => ok(removeFromRepoGroup({ store: current, root, agentMembers: agentMembersRef.current }))), [commit])
   const rename = useCallback(({ id, name }: { id: string; name: string }) => commit((current) => renameRepoGroup({ store: current, id, name })), [commit])
-  const remove = useCallback((id: string) => void commit((current) => ok(deleteRepoGroup({ store: current, id }))), [commit])
+  const remove = useCallback((id: string) => void commit((current) => ok(deleteRepoGroup({ store: current, id, agentMembers: agentMembersRef.current }))), [commit])
   const setCollapsed = useCallback(({ id, collapsed }: { id: string; collapsed: boolean }) => void commit((current) => ok(setRepoGroupCollapsed({ store: current, id, collapsed }))), [commit])
   const forgetRepo = removeFrom
 

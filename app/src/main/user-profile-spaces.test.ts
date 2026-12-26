@@ -85,6 +85,8 @@ describe('C1 저장·모델', () => {
       expect({ tasksPage: prefs.tasksPage, userProfiles: prefs.userProfiles, activeUserProfileId: prefs.activeUserProfileId, userProfileRepos: prefs.userProfileRepos, sidebarWidth: prefs.sidebarWidth }, label).toEqual(others)
     }
   })
+  // 판별력 없음(r3 R3-claude-1) — `UiPrefsStore` 는 처음부터 이 파일들을 열지 않아 구현을 지워도 통과한다. 남겨 두는 것은 저장소 쪽 회귀 그물일 뿐,
+  // C1⑤ 의 판별 시험은 렌더러 쓰기 경로 장면(`hooks/useUserProfileSpaces.test.tsx` 「C1⑤」)이다.
   it('C1⑤ 지정을 바꿔도 work-connections.json·corral-local.sqlite·repos.json·settings.json 바이트가 같다', () => {
     const files = ['work-connections.json', 'corral-local.sqlite', 'repos.json', 'settings.json']
     for (const name of files) fs.writeFileSync(path.join(dir, name), crypto.randomBytes(64))

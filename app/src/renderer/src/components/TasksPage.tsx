@@ -1261,8 +1261,12 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   // CORR-59 R5 — 스페이스는 있는데(첫 실행 아님) 활성 프로필에 보이는 것이 0개면(남은 것이 모두 다른 프로필 지정) 이 프로필의 안내와 설정 열기. 지정은 막지 않는다.
   // 목록을 모르는 연결(받는 중·받기 실패 — `spaces` null)이 하나라도 있으면 안내하지 않는다 — 기존 로딩·연결 오류 안내가 보이게(`noSpaces` 와 같은 사정, r1 R1-claude-2).
   // 「프로필을 빼면 보이는 행이 있다」 는 같은 `spaceGroups` 로 센다 — 숨김 규칙을 한 곳에 둔다(r2 R2-claude-4).
+  const unprofiledGroups = settings === null ? [] : spaceGroups({ settings, repoRoot: null, shown: ALL_SPACES_SHOWN })
   const profileEmpty = !noSpaces && settings !== null && settings.connections.every((connection) => connection.spaces !== null) && groups.every((group) => group.rows.length === 0)
-    && spaceGroups({ settings, repoRoot: null, shown: ALL_SPACES_SHOWN }).some((group) => group.rows.length > 0)
+    && unprofiledGroups.some((group) => group.rows.length > 0)
+  // 스페이스 메뉴 — 프로필 보기 때문에만 행이 0 인 연결(목록을 알고, 프로필을 빼면 보이는 행이 있음)은 머리째 뺀다(r3 R3-claude-3).
+  // 받는 중·받기 실패·숨김만으로 0 인 연결은 기존대로 머리와 안내 줄을 그린다.
+  const menuGroups = groups.filter((group) => group.rows.length > 0 || !unprofiledGroups.some((entry) => entry.connectionId === group.connectionId && entry.rows.length > 0))
   const loading = (load.phase === 'loading' && load.data.length === 0) || page.choosing
   // 「스페이스가 비었다」 는 받아 둔 목록으로 가른다 — 서버 필터 결과가 비면 검색·필터 원인이다(CORR-33).
   const total = view === 'working' ? workingInSpace.length : receivedRows.length
@@ -1458,7 +1462,7 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
                 <span className="tasks-space-all" aria-hidden>◎</span>
                 <span className="tasks-menu-name">전체</span>
               </button>
-              {groups.map((group) => (
+              {menuGroups.map((group) => (
                 <div key={group.connectionId} className="tasks-menu-group" data-space-connection={group.connectionId}>
                   <div className="tasks-menu-head"><span>{group.name}</span><span className="tasks-menu-sub" data-connection-sub="">{group.sub}</span></div>
                   {group.rows.length === 0 ? <div className="tasks-menu-note">{settings?.connections.find((connection) => connection.id === group.connectionId)?.spaces === null ? '스페이스를 받는 중…' : '보이는 스페이스가 없습니다'}</div> : null}

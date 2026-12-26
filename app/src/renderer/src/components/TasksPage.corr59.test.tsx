@@ -259,6 +259,24 @@ describe('C2 작업 화면 거르기 — 소비자마다 보이는 집합 = 「�
       expect(toasts().some((text) => text.includes('K-3'))).toBe(active === 'home')
     })
   }
+  it('C2① 한 연결의 스페이스가 모두 다른 프로필 지정이면 그 프로필 메뉴에서 연결 머리째 빠진다 — 받는 중·숨김만으로 0 인 연결은 머리가 남는다(r3 R3-claude-3)', async () => {
+    const heads = (): string[] => {
+      click(q('[data-space-switch]'))
+      const found = qa('[data-tasks-menu="space"] [data-space-connection]').map((group) => group.getAttribute('data-space-connection') ?? '')
+      click(q('[data-space-switch]'))
+      return found
+    }
+    const spaces: UserProfileSpaces = { ...ASSIGNED, c2: { E: 'work' } }
+    await render({ active: 'home', seq: 0, spaces })
+    expect(heads()).toEqual(['c1'])
+    await switchTo('work')
+    expect(heads()).toEqual(['c1', 'c2'])
+    // 숨김만으로 0 — 머리와 안내 줄이 남는다(기존).
+    settings.connections = settings.connections.map((connection) => (connection.id === 'c2' ? { ...connection, spaces: [space('E', true)], hiddenSpaceKeys: ['E'] } : connection))
+    act(() => pushSettings?.({ ...settings }))
+    await render({ ...scene, active: 'home', spaces: ASSIGNED })
+    expect(heads()).toEqual(['c1', 'c2'])
+  })
   it('미지정 A·E 는 두 프로필 모두, 숨긴 D 는 두 프로필 모두에서 안 보인다', async () => {
     for (const active of ['home', 'work'] as const) {
       await render({ active, seq: 0 })

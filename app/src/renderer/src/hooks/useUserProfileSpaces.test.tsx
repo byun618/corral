@@ -74,3 +74,39 @@ it('삭제 확인 수 — 작업 설정 받기가 실패해 아직 모르면 지
   act(() => { push?.({ sources: [], connections: [connection], repoDefaults: [] }) })
   expect(last().countOf('work')).toBe(1)
 })
+
+it('C1⑤ 지정 바꾸기·삭제 옮기기의 쓰기는 setUiPrefs 뿐 — 다른 쓰기 메서드(작업 요청·숨김·레포 기본 등)는 0 회(r3 R3-claude-1)', () => {
+  const calls: string[] = []
+  const reads = new Set(['getWorkSettings', 'onWorkSettings'])
+  Reflect.set(window, 'corral', new Proxy({}, {
+    get: (_target, key) => () => {
+      calls.push(String(key))
+      if (key === 'onWorkSettings') return () => {}
+      return Promise.resolve(null)
+    },
+  }))
+  draw({ profiles: PROFILES, activeId: 'home', repoOwners: {} })
+  act(() => last().hydrate({ userProfileSpaces: { c1: { B: 'work' } } }))
+  act(() => last().assign({ space: { connectionId: 'c1', spaceKey: 'C' }, to: 'work' }))
+  act(() => last().assign({ space: { connectionId: 'c1', spaceKey: 'B' }, to: null }))
+  act(() => last().moveFrom({ from: 'work', to: 'home' }))
+  const writes = calls.filter((name) => !reads.has(name))
+  expect(writes).toEqual(['setUiPrefs', 'setUiPrefs', 'setUiPrefs'])
+})
+
+it('첫 읽기보다 push 가 먼저 왔으면 늦게 온 첫 읽기는 버린다(r3 R3-claude-4)', async () => {
+  let push: ((value: unknown) => void) | null = null
+  let answer: ((value: unknown) => void) | null = null
+  Reflect.set(window, 'corral', {
+    getWorkSettings: () => new Promise<unknown>((resolve) => { answer = resolve }),
+    onWorkSettings: (listener: (value: unknown) => void) => { push = listener; return () => { push = null } },
+    setUiPrefs: () => {},
+  })
+  draw({ profiles: PROFILES, activeId: 'home', repoOwners: {} })
+  act(() => last().hydrate({ userProfileSpaces: { c1: { B: 'work', C: 'work' } } }))
+  act(() => { push?.({ sources: [], connections: [{ id: 'c1', spaces: [{ key: 'B' }, { key: 'C' }] }], repoDefaults: [] }) })
+  expect(last().countOf('work')).toBe(2)
+  // 옛 값(B 만 있던 때)이 늦게 온다.
+  await act(async () => { answer?.({ sources: [], connections: [{ id: 'c1', spaces: [{ key: 'B' }] }], repoDefaults: [] }); await new Promise((resolve) => setTimeout(resolve, 0)) })
+  expect(last().countOf('work')).toBe(2)
+})

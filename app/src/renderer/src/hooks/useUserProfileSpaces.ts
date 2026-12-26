@@ -52,9 +52,14 @@ export function useUserProfileSpaces({ store }: { store: UserProfileStore | null
   const [known, setKnown] = useState<ReadonlyMap<string, readonly string[] | null> | null>(null)
   useEffect(() => {
     let alive = true
+    // push 를 이미 받았으면 늦게 온 첫 읽기는 옛 값이다 — 버린다(r3 R3-claude-4).
+    let pushed = false
     const take = (value: WorkSettingsState): void => setKnown(new Map(value.connections.map((connection) => [connection.id, connection.spaces?.map((space) => space.key) ?? null])))
-    void window.corral.getWorkSettings().then((value) => { if (alive && value !== null) take(value) }).catch(() => {})
-    const off = window.corral.onWorkSettings(take)
+    void window.corral.getWorkSettings().then((value) => { if (alive && !pushed && value !== null) take(value) }).catch(() => {})
+    const off = window.corral.onWorkSettings((value) => {
+      pushed = true
+      take(value)
+    })
     return () => { alive = false; off() }
   }, [])
 

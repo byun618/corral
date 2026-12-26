@@ -19,8 +19,23 @@ import { connectionStatusOf } from '../../../shared/work.js'
 import { SettingsSubsectionHeader, SettingsSwitch } from './SettingsControls.js'
 import { SpaceCreateForm, takenPrefixes } from './SpaceCreateForm.js'
 import { ArchivedSpaces, SpaceActions } from './SpaceManage.js'
+import type { UserProfile } from '../../../shared/user-profiles.js'
+import type { SpaceRef } from '../../../shared/user-profile-spaces.js'
 
 export type ConnectionsRepo = { root: string; name: string }
+
+/**
+ * 스페이스 → 프로필 지정 (CORR-59 R3) — 스페이스 행마다 선택지. 관리 화면이라 목록은 거르지 않는다(숨긴·가린 스페이스 모두 보인다).
+ * `profiles` 가 null 이면 프로필 저장을 아직 못 읽었다 — 선택지가 꺼진다(C5⑥).
+ */
+export type SpaceProfileAssign = {
+  profiles: readonly UserProfile[] | null
+  ownerOf: (space: SpaceRef) => string | null
+  assign: (input: { space: SpaceRef; to: string | null }) => void
+}
+
+/** 선택지 값 — 「모든 프로필」(미지정). 프로필 id 는 비지 않으므로 빈 문자열과 겹치지 않는다. */
+const ALL_PROFILES = ''
 
 const EMPTY: WorkSettingsState = { sources: [], connections: [], repoDefaults: [] }
 
@@ -185,7 +200,7 @@ function StatusPill({ connection }: { connection: WorkConnectionSummary }): Reac
   )
 }
 
-function SpaceRow({ connection, space, index, visibleCount, onManaged }: { connection: WorkConnectionSummary; space: WorkSpaceToggle; index: number; visibleCount: number; onManaged: () => void }): React.JSX.Element {
+function SpaceRow({ connection, space, index, visibleCount, onManaged, profileAssign }: { connection: WorkConnectionSummary; space: WorkSpaceToggle; index: number; visibleCount: number; onManaged: () => void; profileAssign?: SpaceProfileAssign }): React.JSX.Element {
   const on = !space.hidden
   const last = on && visibleCount === 1
   const [error, setError] = useState<string | null>(null)
@@ -200,12 +215,32 @@ function SpaceRow({ connection, space, index, visibleCount, onManaged }: { conne
       <span className="connection-space-dot" style={{ background: spaceColor({ color: space.color, index }) }} />
       <span className="connection-space-name">{space.name}</span>
       <span className="connection-space-count">{space.openCount === null ? '' : `열린 작업 ${space.openCount}`}</span>
+      {profileAssign === undefined ? null : <SpaceProfileSelect space={{ connectionId: connection.id, spaceKey: space.key }} name={space.name} assign={profileAssign} />}
       <span className={`connection-space-switch${last ? ' is-locked' : ''}`} title={title} data-space-locked={last ? '' : undefined}>
         <SettingsSwitch checked={on} label={`${space.name} 보이기`} disabled={last} onChange={(next) => void toggle(next)} />
       </span>
       {error === null ? null : <span className="connection-space-error" role="alert">{error}</span>}
       <SpaceActions connectionId={connection.id} capabilities={connection.capabilities} space={{ key: space.key, name: space.name, prefix: space.keyPrefix ?? space.key }} archived={false} onDone={onManaged} />
     </div>
+  )
+}
+
+/** 스페이스 한 줄의 프로필 지정 (CORR-59 C5) — 「모든 프로필」 + 프로필 이름(만든 순서). 없는 프로필을 가리키는 지정은 「모든 프로필」 로 보인다(R7). */
+function SpaceProfileSelect({ space, name, assign }: { space: SpaceRef; name: string; assign: SpaceProfileAssign }): React.JSX.Element {
+  const owner = assign.ownerOf(space)
+  return (
+    <select
+      className="connection-space-profile"
+      data-space-profile={space.spaceKey}
+      aria-label={`${name} 보일 프로필`}
+      title={assign.profiles === null ? '프로필을 읽는 중입니다' : '이 스페이스를 작업 페이지에 보일 프로필'}
+      disabled={assign.profiles === null}
+      value={owner ?? ALL_PROFILES}
+      onChange={(event) => assign.assign({ space, to: event.target.value === ALL_PROFILES ? null : event.target.value })}
+    >
+      <option value={ALL_PROFILES}>모든 프로필</option>
+      {(assign.profiles ?? []).map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+    </select>
   )
 }
 
@@ -219,7 +254,7 @@ async function settledAt(connectionId: string): Promise<number | null | undefine
   }
 }
 
-function ConnectionCard({ connection, source, claimAutoTest, onReplaceToken, onRemove }: { connection: WorkConnectionSummary; source: WorkSourceDescriptor | null; claimAutoTest: (connectionId: string) => boolean; onReplaceToken: () => void; onRemove: () => void }): React.JSX.Element {
+function ConnectionCard({ connection, source, claimAutoTest, onReplaceToken, onRemove, profileAssign }: { connection: WorkConnectionSummary; source: WorkSourceDescriptor | null; claimAutoTest: (connectionId: string) => boolean; onReplaceToken: () => void; onRemove: () => void; profileAssign?: SpaceProfileAssign }): React.JSX.Element {
   // 사용자가 누른 연결 테스트의 실패는 연결 상태로 남지 않는 것(invalid_response·rejected 등)까지 이 카드에 보인다(R2-E).
   // 일반 작업 요청의 실패는 연결 상태 정책을 따른다 — 이 줄은 누른 테스트의 결과만.
   // 수명 = 누른 순간의 자격 세대(R3-C) — 토큰을 바꾸면(세대가 오르면) 이전 자격의 실패 줄은 버린다. 늦게 끝난 옛 테스트도 같은 규칙.
@@ -314,7 +349,7 @@ function ConnectionCard({ connection, source, claimAutoTest, onReplaceToken, onR
         {spaces === null ? (
           <div className="connection-spaces-empty" data-connection-spaces-empty>{connection.status === 'testing' ? '스페이스 목록을 받는 중…' : '스페이스 목록을 아직 받지 못했습니다 — 연결 테스트로 받아 옵니다.'}</div>
         ) : (
-          spaces.map((space, index) => <SpaceRow key={space.key} connection={connection} space={space} index={index} visibleCount={visibleCount} onManaged={() => setManaged((value) => value + 1)} />)
+          spaces.map((space, index) => <SpaceRow key={space.key} connection={connection} space={space} index={index} visibleCount={visibleCount} onManaged={() => setManaged((value) => value + 1)} profileAssign={profileAssign} />)
         )}
         {spaces === null ? null : <ArchivedSpaces connectionId={connection.id} capabilities={connection.capabilities} seq={archivedSeq} onDone={() => setManaged((value) => value + 1)} />}
         {canCreateSpace && !creatingSpace ? <button type="button" className="connection-link connection-space-create" data-space-create-open={connection.id} onClick={() => setCreatingSpace(true)}>+ 스페이스 만들기</button> : null}
@@ -397,7 +432,7 @@ function RepoDefaultRow({ repo, state, first }: { repo: ConnectionsRepo; state: 
   )
 }
 
-export function ConnectionsSection({ repos }: { repos: readonly ConnectionsRepo[] }): React.JSX.Element {
+export function ConnectionsSection({ repos, profileAssign }: { repos: readonly ConnectionsRepo[]; profileAssign?: SpaceProfileAssign }): React.JSX.Element {
   const state = useWorkSettings() ?? EMPTY
   const [adding, setAdding] = useState<Adding | null>(null)
   const [removing, setRemoving] = useState<string | null>(null)
@@ -449,6 +484,7 @@ export function ConnectionsSection({ repos }: { repos: readonly ConnectionsRepo[
           {state.connections.map((connection) => (
             <ConnectionCard
               key={connection.id}
+              profileAssign={profileAssign}
               connection={connection}
               source={state.sources.find((source) => source.id === connection.sourceId) ?? null}
               claimAutoTest={claimAutoTest}

@@ -16,7 +16,10 @@ export function SidebarFooterToolbar({
   onReveal,
   onOpenShortcuts,
   onOpenSettings,
+  profileButton,
 }: {
+  /** CORR-57 C9① — 왼쪽 묶음 첫 칸의 프로필 버튼(App 이 그린다). 없으면 base 그대로. */
+  profileButton?: React.ReactNode
   onRefresh: () => void
   onReveal: () => void
   onOpenShortcuts: () => void
@@ -27,6 +30,7 @@ export function SidebarFooterToolbar({
   return (
     <div className="sidebar-footer" data-sidebar-footer>
       <div className="sidebar-footer-group">
+        {profileButton}
         <button className="sidebar-footer-btn" data-settings-open="" title="설정" aria-label="설정" onClick={onOpenSettings}>
           <SettingsGearIcon className="sidebar-footer-icon" />
         </button>

@@ -5,6 +5,10 @@ import type { GhosttyImportPreview } from './ghostty-import.js'
 import type { Keybindings, ShortcutMatch } from './keybindings.js'
 import type { TerminalRevealRequest, TerminalRevealResult, TerminalSearchRequest, TerminalSearchResult } from './terminal-search.js'
 import type { SidebarViewPrefs } from './sidebar-view.js'
+import type { UserProfilePrefs } from './user-profiles.js'
+import type { RepoGroupAgentPrefs, RepoGroupPrefs } from './repo-groups.js'
+import type { UserProfileAgentPrefs } from './user-profile-agents.js'
+import type { UserProfileSpacePrefs } from './user-profile-spaces.js'
 import type { WindowChrome } from './window-chrome.js'
 import type { MobilePairingResult, MobileStatus } from './mobile.js'
 import type { UsageSnapshot } from './usage.js'
@@ -832,7 +836,33 @@ export type UiPrefs = {
    * 기준 빌드는 이 칸을 모르고 읽고, 다음 저장 때 버린다(다른 칸은 그대로 — 589 인계).
    */
   recentFiles: Record<string, string[]>
-} & SidebarViewPrefs
+} & SidebarViewPrefs &
+  /**
+   * 스페이스 → 프로필 지정 (CORR-59) — 연결 id → 스페이스 키 → 프로필 id. 지정이 없으면 「모든 프로필」. 작업 화면 보기만 거른다(`shared/user-profile-spaces.ts`).
+   * 모양은 main 이 읽을 때 지키고, 없는 프로필 id 는 렌더러가 미지정으로 읽는다. 옛 파일은 칸이 없다(없으면 main 이 파일에도 쓰지 않는다).
+   */
+  Partial<UserProfileSpacePrefs> &
+  /**
+   * 사용자 프로필 (CORR-57) — 프로필 목록(만든 순서)·활성 프로필 id·레포 root → 프로필 id. 보기 상태라 이 파일에 둔다(`shared/user-profiles.ts` 머리 주석).
+   * 모양은 main 이 읽을 때 지키고 불변식(빈 목록이면 「기본」·없는 프로필 귀속 버림)은 렌더러가 세운다. 기준 빌드는 모르는 칸이라 다음 저장 때 버린다.
+   * 옛 파일은 칸이 없다(없으면 main 이 파일에도 쓰지 않는다 — 다른 칸 바이트 그대로).
+   */
+  Partial<UserProfilePrefs>
+  /**
+   * 레포 그룹 (CORR-58) — 그룹 목록(만든 순서, 그룹마다 프로필 id)·레포 root → 그룹 id·접은 그룹 id. 보기 상태라 이 파일에 둔다(`shared/repo-groups.ts` 머리 주석).
+   * 모양은 main 이 읽을 때 지키고 불변식 Q 는 렌더러가 세운다. 옛 파일은 칸이 없다(없으면 main 이 파일에도 쓰지 않는다 — 다른 칸 바이트 그대로).
+   */
+  & Partial<RepoGroupPrefs>
+  /**
+   * 개인 에이전트 → 프로필 지정 (CORR-60) — 에이전트 id → 프로필 id. 지정이 없으면(없는 프로필 id 포함) 「모든 프로필」. 사이드바 보기만 거른다
+   * (`shared/user-profile-agents.ts`). 집 루트·`agent.json` 에 쓰지 않는다. 옛 파일은 칸이 없다(없으면 main 이 파일에도 쓰지 않는다).
+   */
+  & Partial<UserProfileAgentPrefs>
+  /**
+   * 그룹 에이전트 멤버 (CORR-60) — 에이전트 id → 레포 그룹 id. 레포 소속(`repoGroupMembers`)과 따로 둔다(`shared/repo-groups.ts` 머리 주석).
+   * 불변식 Q 확장(그 그룹의 프로필에 지정된 에이전트만)은 렌더러가 세운다. 옛 파일은 칸이 없다(없으면 main 이 파일에도 쓰지 않는다).
+   */
+  & Partial<RepoGroupAgentPrefs>
 
 /** 오른쪽 패널 보기 (LIFE-682) — 목록·아이콘·제목은 렌더러 `right-panel-views.ts` 한 곳. */
 export type RightPanelView = 'explorer' | 'scm' | 'search' | 'pr' | 'sessions' | 'detail'

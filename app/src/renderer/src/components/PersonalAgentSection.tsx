@@ -3,8 +3,11 @@
 // → 그 에이전트의 끝난 대화(보존 행) → 그 에이전트의 「새 대화」 단추.
 // 만들기는 섹션 안 입력 줄이다(Electron 렌더러는 `window.prompt` 를 지원하지 않는다 — D6). 보관은 확인 창을 거친다(D4·M5⑧).
 // 이름은 설정 › 에이전트 화면(`AgentsSection`)과 겹치지 않게 `PersonalAgentSection` 이다.
+// CORR-60 — 에이전트 블록은 「개인 에이전트」 섹션 또는 레포 그룹 줄(Sidebar) 둘 중 한 곳에 그려진다. 두 자리가 같은 블록 목록(`AgentBlockList` —
+// 전체 목록 순서의 보존 행 나누기·같은 입력)을 쓰고, 보관 확인 창은 한 곳(`useAgentArchive` — App 이 쥐면 그것, 아니면 섹션 안)에서만 뜬다.
+// 에이전트 행 ⋯(`AgentRowMenu`)은 프로필 지정·그룹 옮기기 — 레포 ⋯ 처럼 쉬는 화면에서는 폭·불투명도 0 이다(A6⑥).
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { AgentHomeRow, ArchiveAgentResult, CreateAgentResult, RetainedAgentRow } from '../../../shared/types.js'
 import { AGENT_DOT_LABEL } from '../../../shared/agent-dot.js'
@@ -12,7 +15,8 @@ import { agentDisplayName, DEFAULT_AGENT_ID } from '../../../shared/agent-name.j
 import { agentRetainedRows, agentToolNotice, archiveRejectionNotice, chatRows, createRejectionNotice, MANAGE_FAILED_NOTICE, type ChatRow } from '../personal-agent.js'
 import { inBlockedGrace } from '../agent-talk.js'
 import { useGraceClock } from '../hooks/useGraceClock.js'
-import { AgentStateDot, PlusIcon } from './AgentStateDot.js'
+import { AgentStateDot, EllipsisIcon, PlusIcon } from './AgentStateDot.js'
+import { AgentRowMenu, type AgentRowMenuModel } from './AgentRowMenu.js'
 import './personal-agent.css'
 
 /** 섹션 머리 (C7 — 맨 「에이전트」 는 Claude·Codex 세션을 가리키는 기존 낱말과 부딪친다). */
@@ -43,6 +47,118 @@ function toolLabel(agent: AgentHomeRow): string {
   }
 }
 
+/** 블록 하나를 그리는 입력 — 섹션과 그룹 줄이 같은 것을 쓴다(CORR-60). */
+export type AgentBlockInput = {
+  /** `AppState.agentHomes` 전체(거르지 않은 목록) — 보존 행 나누기는 이 순서로 한다(한 행은 앞 에이전트 하나에만 — 거르기 전후 같게). */
+  agents: readonly AgentHomeRow[] | undefined
+  /** 보존 행 전부(`AppState.retainedAgents`) — 에이전트마다 `agentRetainedRows` 로 나눈다(한 행은 앞 에이전트 하나에만). */
+  retained: readonly RetainedAgentRow[]
+  /** 에이전트 화면에서 보는 대화 — 레포 화면이면 null. */
+  activeTabId: string | null
+  /** 「새 대화」 여는 중인 에이전트 — 그동안 「새 대화」 단추는 모두 잠긴다(한 번에 하나). */
+  openingAgentId: string | null
+  onEnter: (tabId: string) => void
+  /** 대화 닫기(✕ — CORR-50 C1). 행 클릭(들어가기)과 따로다. */
+  onClose: (tabId: string) => void
+  onNewChat: (agentId: string) => void
+  onDismissRetained: (paneId: string) => void
+  /** 보관 단추 — 확인 창을 띄운다(`useAgentArchive().request`). */
+  onRequestArchive: (agent: AgentHomeRow) => void
+  /** 에이전트 행 ⋯ (CORR-60) — 없으면 단추 없음(base). */
+  menuOf?: (agent: AgentHomeRow) => AgentRowMenuModel | undefined
+  /** 시험이 시계를 꽂는다(T3 유예). */
+  now?: () => number
+}
+
+/** 보관 확인 창 상태 (D4·M5⑧) — 창은 이 상태를 쥔 한 곳에서만 뜬다(CORR-60 — 섹션·그룹 줄 어느 블록의 보관 단추든 여기로). */
+export function useAgentArchive(input: { onArchive: (agentId: string) => Promise<ArchiveAgentResult> }): { request: (agent: AgentHomeRow) => void; dialog: React.ReactNode } {
+  const [archiving, setArchiving] = useState<{ agent: AgentHomeRow; notice: string | null; busy: boolean } | null>(null)
+  const onArchiveRef = useRef(input.onArchive)
+  onArchiveRef.current = input.onArchive
+  const request = useCallback((agent: AgentHomeRow) => setArchiving({ agent, notice: null, busy: false }), [])
+  const cancel = useCallback(() => setArchiving((current) => (current !== null && current.busy ? current : null)), [])
+
+  const confirmArchive = (): void => {
+    if (archiving === null || archiving.busy) return
+    const agent = archiving.agent
+    setArchiving({ agent, notice: null, busy: true })
+    void onArchiveRef.current(agent.agentId)
+      .then((result) => {
+        switch (result.kind) {
+          case 'archived':
+            setArchiving(null)
+            return
+          case 'rejected':
+            setArchiving((current) => (current === null ? null : { ...current, notice: archiveRejectionNotice(result), busy: false }))
+            return
+        }
+      })
+      .catch(() => setArchiving((current) => (current === null ? null : { ...current, notice: MANAGE_FAILED_NOTICE, busy: false })))
+  }
+
+  const dialog =
+    archiving === null
+      ? null
+      : createPortal(
+          <ArchiveConfirm
+            agent={archiving.agent}
+            notice={archiving.notice}
+            busy={archiving.busy}
+            onConfirm={confirmArchive}
+            // 보관 요청 중에는 닫지 않는다 — 닫으면 뒤따라 오는 거절 사유가 보일 자리가 없다(R1-11).
+            onCancel={cancel}
+          />,
+          document.body,
+        )
+  return { request, dialog }
+}
+
+/**
+ * 에이전트 블록 목록 — `ids` 의 에이전트를 그 순서로 그린다(CORR-60 — 섹션·그룹 줄 공용). 보존 행은 전체 목록 순서로 나눈 뒤 고른다.
+ * 막힘 유예 시계는 그리는 블록의 대화 행만 본다.
+ */
+export function AgentBlockList({ input, ids }: { input: AgentBlockInput; ids: readonly string[] }): React.JSX.Element {
+  const agents = input.agents ?? []
+  const now = input.now ?? Date.now
+  const byId = new Map(agents.map((agent) => [agent.agentId, agent]))
+  const drawn = ids.flatMap((agentId) => {
+    const agent = byId.get(agentId)
+    return agent === undefined ? [] : [agent]
+  })
+  const rowsOf = new Map(drawn.map((agent) => [agent.agentId, chatRows(agent.workspace)]))
+  useGraceClock({ ends: [...rowsOf.values()].flat().map((row) => row.grace?.until ?? null), now })
+  const at = now()
+  // 보존 행 나누기 — 전체 목록 순서(앞 에이전트 우선). 그리지 않는 에이전트 몫도 먼저 떼어 둔다(숨은 앞 에이전트 몫이 뒤로 옮겨 붙지 않게).
+  const shown = new Set<string>()
+  const retainedOf = new Map<string, RetainedAgentRow[]>()
+  for (const agent of agents) {
+    const rows = agentRetainedRows({ agent, retained: input.retained }).filter((row) => !shown.has(row.paneId))
+    for (const row of rows) shown.add(row.paneId)
+    retainedOf.set(agent.agentId, rows)
+  }
+  return (
+    <>
+      {drawn.map((agent) => (
+        <AgentBlock
+          key={agent.agentId}
+          agent={agent}
+          rows={rowsOf.get(agent.agentId) ?? []}
+          retained={retainedOf.get(agent.agentId) ?? []}
+          at={at}
+          activeTabId={input.activeTabId}
+          openingAgentId={input.openingAgentId}
+          onEnter={input.onEnter}
+          onClose={input.onClose}
+          onNewChat={input.onNewChat}
+          onDismissRetained={input.onDismissRetained}
+          onArchive={() => input.onRequestArchive(agent)}
+          menu={input.menuOf?.(agent)}
+        />
+      ))}
+    </>
+  )
+}
+
 export function PersonalAgentSection({
   agents: given,
   retained,
@@ -55,6 +171,9 @@ export function PersonalAgentSection({
   onCreate,
   onArchive,
   now = Date.now,
+  sectionIds,
+  menuOf,
+  onRequestArchive,
 }: {
   /** `AppState.agentHomes` — 기본 먼저(CORR-56 M1④). 비었거나 없으면(조각 전 상태 — `primaryAgent` 와 같은 결) 섹션을 그리지 않는다. */
   agents: readonly AgentHomeRow[] | undefined
@@ -71,16 +190,20 @@ export function PersonalAgentSection({
   onDismissRetained: (paneId: string) => void
   /** 만들기 IPC(CORR-56) — 결과로 입력 줄을 닫거나 안내를 보인다. */
   onCreate: (name: string) => Promise<CreateAgentResult>
-  /** 보관 IPC(CORR-56) — 확인 창의 「보관」 뒤에만 부른다. */
+  /** 보관 IPC(CORR-56) — 확인 창의 「보관」 뒤에만 부른다. `onRequestArchive` 를 주면 쓰지 않는다(창이 거기서 뜬다). */
   onArchive: (agentId: string) => Promise<ArchiveAgentResult>
   /** 시험이 시계를 꽂는다(T3 유예). */
   now?: () => number
+  /** 섹션에 그릴 에이전트 id(CORR-60 — 보이는 에이전트 중 그려지는 그룹 밖, 목록 순서). 없으면 전부(base). */
+  sectionIds?: readonly string[]
+  /** 에이전트 행 ⋯ (CORR-60). */
+  menuOf?: (agent: AgentHomeRow) => AgentRowMenuModel | undefined
+  /** 보관 확인 창을 밖(App)이 쥘 때 — 그룹 줄 블록과 같은 창(CORR-60). 없으면 섹션 안에서 띄운다(base). */
+  onRequestArchive?: (agent: AgentHomeRow) => void
 }): React.JSX.Element | null {
   const agents = given ?? []
-  const rowsOf = new Map(agents.map((agent) => [agent.agentId, chatRows(agent.workspace)]))
-  useGraceClock({ ends: [...rowsOf.values()].flat().map((row) => row.grace?.until ?? null), now })
+  const ownArchive = useAgentArchive({ onArchive })
   const [creating, setCreating] = useState<{ name: string; notice: string | null; busy: boolean } | null>(null)
-  const [archiving, setArchiving] = useState<{ agent: AgentHomeRow; notice: string | null; busy: boolean } | null>(null)
   const createInput = useRef<HTMLInputElement | null>(null)
   // 요청 중엔 입력 줄이 disabled 라 포커스를 잃는다 — 거절로 풀리면(입력 줄이 남아 있으면) 포커스를 돌린다(F15 · R3-03).
   const createBusy = creating?.busy ?? null
@@ -90,13 +213,7 @@ export function PersonalAgentSection({
     wasCreateBusy.current = createBusy === true
   }, [createBusy])
   if (agents.length === 0) return null
-  const at = now()
-  const shown = new Set<string>()
-  const retainedOf = (agent: AgentHomeRow): RetainedAgentRow[] => {
-    const rows = agentRetainedRows({ agent, retained }).filter((row) => !shown.has(row.paneId))
-    for (const row of rows) shown.add(row.paneId)
-    return rows
-  }
+  const blockInput: AgentBlockInput = { agents, retained, activeTabId, openingAgentId, onEnter, onClose, onNewChat, onDismissRetained, onRequestArchive: onRequestArchive ?? ownArchive.request, menuOf, now }
 
   const submitCreate = (): void => {
     if (creating === null || creating.busy) return
@@ -114,24 +231,6 @@ export function PersonalAgentSection({
         }
       })
       .catch(() => setCreating((current) => (current === null ? null : { ...current, notice: MANAGE_FAILED_NOTICE, busy: false })))
-  }
-
-  const confirmArchive = (): void => {
-    if (archiving === null || archiving.busy) return
-    const agent = archiving.agent
-    setArchiving({ agent, notice: null, busy: true })
-    void onArchive(agent.agentId)
-      .then((result) => {
-        switch (result.kind) {
-          case 'archived':
-            setArchiving(null)
-            return
-          case 'rejected':
-            setArchiving((current) => (current === null ? null : { ...current, notice: archiveRejectionNotice(result), busy: false }))
-            return
-        }
-      })
-      .catch(() => setArchiving((current) => (current === null ? null : { ...current, notice: MANAGE_FAILED_NOTICE, busy: false })))
   }
 
   return (
@@ -190,35 +289,8 @@ export function PersonalAgentSection({
           )}
         </div>
       )}
-      {agents.map((agent) => (
-        <AgentBlock
-          key={agent.agentId}
-          agent={agent}
-          rows={rowsOf.get(agent.agentId) ?? []}
-          retained={retainedOf(agent)}
-          at={at}
-          activeTabId={activeTabId}
-          openingAgentId={openingAgentId}
-          onEnter={onEnter}
-          onClose={onClose}
-          onNewChat={onNewChat}
-          onDismissRetained={onDismissRetained}
-          onArchive={() => setArchiving({ agent, notice: null, busy: false })}
-        />
-      ))}
-      {archiving === null
-        ? null
-        : createPortal(
-            <ArchiveConfirm
-              agent={archiving.agent}
-              notice={archiving.notice}
-              busy={archiving.busy}
-              onConfirm={confirmArchive}
-              // 보관 요청 중에는 닫지 않는다 — 닫으면 뒤따라 오는 거절 사유가 보일 자리가 없다(R1-11).
-              onCancel={() => setArchiving((current) => (current !== null && current.busy ? current : null))}
-            />,
-            document.body,
-          )}
+      <AgentBlockList input={blockInput} ids={sectionIds ?? agents.map((agent) => agent.agentId)} />
+      {onRequestArchive === undefined ? ownArchive.dialog : null}
     </div>
   )
 }
@@ -235,6 +307,7 @@ function AgentBlock({
   onNewChat,
   onDismissRetained,
   onArchive,
+  menu,
 }: {
   agent: AgentHomeRow
   rows: readonly ChatRow[]
@@ -247,7 +320,10 @@ function AgentBlock({
   onNewChat: (agentId: string) => void
   onDismissRetained: (paneId: string) => void
   onArchive: () => void
+  menu?: AgentRowMenuModel
 }): React.JSX.Element {
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
+  const closeMenu = useCallback(() => setMenuAt(null), [])
   // CORR-52 T3 — 막힘 유예 동안은 막히기 전 점(`grace.dot`), 지나면 공유 판정 그대로.
   const shown = rows.map((row): ChatRow => (row.grace !== null && inBlockedGrace({ end: row.grace.until, now: at }) ? { ...row, dot: row.grace.dot } : row))
   const notice = agentToolNotice(agent)
@@ -255,7 +331,7 @@ function AgentBlock({
   const opening = openingAgentId === agent.agentId
   return (
     <div className="personal-agent-block" data-personal-agent={agent.agentId}>
-      <div className="personal-agent-row" data-personal-agent-row={agent.agentId} title={agent.home === '' ? undefined : agent.home}>
+      <div className={`personal-agent-row${menuAt === null ? '' : ' is-menu-open'}`} data-personal-agent-row={agent.agentId} title={agent.home === '' ? undefined : agent.home}>
         <span className="personal-agent-name">{label}</span>
         <span className="personal-agent-tool">{toolLabel(agent)}</span>
         {agent.agentId === DEFAULT_AGENT_ID ? null : (
@@ -270,7 +346,30 @@ function AgentBlock({
             <ArchiveIcon />
           </button>
         )}
+        {menu === undefined ? null : (
+          <button
+            type="button"
+            className="personal-agent-icon-button personal-agent-menu-toggle"
+            data-agent-menu-toggle={agent.agentId}
+            aria-label={`에이전트 메뉴 — ${label}`}
+            aria-haspopup="menu"
+            aria-expanded={menuAt !== null}
+            title="더보기"
+            onClick={(event) => {
+              if (menuAt !== null) {
+                setMenuAt(null)
+                return
+              }
+              // 왼쪽 클릭이라 창은 이미 앞이다 — 카드 우클릭 메뉴의 `activateWindow`(#14545) 는 부르지 않는다(지정·그룹 조작의 IPC 는 setUiPrefs 뿐 — A13).
+              const rect = event.currentTarget.getBoundingClientRect()
+              setMenuAt({ x: rect.left, y: rect.bottom + 2 })
+            }}
+          >
+            <EllipsisIcon className="personal-agent-new-icon" />
+          </button>
+        )}
       </div>
+      {menu === undefined || menuAt === null ? null : <AgentRowMenu agentId={agent.agentId} x={menuAt.x} y={menuAt.y} model={menu} onClose={closeMenu} />}
       {notice === null ? null : (
         <div className="personal-agent-notice" data-personal-agent-notice={agent.tool.kind} role="note">
           {notice}

@@ -19,6 +19,10 @@ import { readRecentFiles, type RecentFiles } from '../shared/recent-files.js'
 import type { RightPanelView } from '../shared/types.js'
 import { arrangeRightPanelOrder, storedRightPanelOrder } from '../shared/right-panel-order.js'
 import { DEFAULT_HISTORY_AGENTS, readHistoryAgents, type HistoryAgents } from '../shared/session-history.js'
+import { readActiveUserProfileId, readUserProfileRepos, readUserProfiles, type UserProfilePrefs } from '../shared/user-profiles.js'
+import { readCollapsedRepoGroups, readRepoGroupAgents, readRepoGroupMembers, readRepoGroups, type RepoGroupAgentPrefs, type RepoGroupPrefs } from '../shared/repo-groups.js'
+import { readUserProfileAgents, type UserProfileAgentPrefs } from '../shared/user-profile-agents.js'
+import { readUserProfileSpaces, type UserProfileSpacePrefs } from '../shared/user-profile-spaces.js'
 
 /** 폴백 번호 배정 한 칸 (LIFE-366 C13) — `shared/types.ts` 의 `TabOrdinal` 과 같은 모양이다. */
 export type TabOrdinal = { tabId: string; groupId: string; ordinal: number }
@@ -97,7 +101,16 @@ export type UiPrefs = {
   sessionHistoryAgents: HistoryAgents
   /** 최근 연 파일 (LIFE-593) — `shared/types.ts` 의 같은 칸 주석. 읽을 때 `readRecentFiles` 로 모양을 본다. */
   recentFiles: RecentFiles
-} & SidebarViewPrefs
+} & SidebarViewPrefs &
+  /** 스페이스 → 프로필 지정 (CORR-59) — `shared/types.ts` 의 같은 칸 주석. 옛 파일은 칸이 없다 — 없으면 파일에도 쓰지 않는다. */
+  Partial<UserProfileSpacePrefs> &
+  /** 사용자 프로필 (CORR-57) — `shared/types.ts` 의 같은 칸 주석. 옛 파일은 칸이 없다 — 없으면 파일에도 쓰지 않는다(`tasksPage` 와 같다). */
+  Partial<UserProfilePrefs>
+  /** 레포 그룹 (CORR-58) — `shared/types.ts` 의 같은 칸 주석. 옛 파일은 칸이 없다 — 없으면 파일에도 쓰지 않는다(프로필 칸과 같다). */
+  & Partial<RepoGroupPrefs>
+  /** 에이전트 지정·그룹 에이전트 멤버 (CORR-60) — `shared/types.ts` 의 같은 칸 주석. 옛 파일은 칸이 없다 — 없으면 파일에도 쓰지 않는다. */
+  & Partial<UserProfileAgentPrefs>
+  & Partial<RepoGroupAgentPrefs>
 
 const VERSION = 1
 const DEFAULT_PREFS: UiPrefs = {
@@ -222,6 +235,20 @@ export class UiPrefsStore {
         recentFiles: readRecentFiles(parsed['recentFiles']),
         // 칸마다 따로 기본값으로 떨어진다 — 손상된 모드 문자열이 다른 칸을 버리지 않게(LIFE-470 K9ⓓ).
         ...sidebarViewToPrefs(readSidebarView(parsed)),
+        // CORR-57 — 칸이 있을 때만 싣고 칸마다 모양만 본다(틀리면 그 칸만 빈 값). 없는 칸 = 아직 프로필 없음 — 렌더러가 첫 실행 이행으로 「기본」 을 만든다.
+        // 불변식은 렌더러 `normalizeUserProfiles`.
+        ...('userProfiles' in parsed ? { userProfiles: readUserProfiles(parsed['userProfiles']) } : {}),
+        ...('activeUserProfileId' in parsed ? { activeUserProfileId: readActiveUserProfileId(parsed['activeUserProfileId']) } : {}),
+        ...('userProfileRepos' in parsed ? { userProfileRepos: readUserProfileRepos(parsed['userProfileRepos']) } : {}),
+        // CORR-58 — 레포 그룹도 칸이 있을 때만 싣고 칸마다 모양만 본다. 불변식 Q 는 렌더러 `reconcileRepoGroups`.
+        ...('repoGroupList' in parsed ? { repoGroupList: readRepoGroups(parsed['repoGroupList']) } : {}),
+        ...('repoGroupMembers' in parsed ? { repoGroupMembers: readRepoGroupMembers(parsed['repoGroupMembers']) } : {}),
+        ...('collapsedRepoGroups' in parsed ? { collapsedRepoGroups: readCollapsedRepoGroups(parsed['collapsedRepoGroups']) } : {}),
+        // CORR-59 — 칸이 있을 때만 싣는다. 틀린 연결·빈 키·빈 값은 그것만 버린다(`readUserProfileSpaces`).
+        ...('userProfileSpaces' in parsed ? { userProfileSpaces: readUserProfileSpaces(parsed['userProfileSpaces']) } : {}),
+        // CORR-60 — 칸이 있을 때만 싣는다. 문자열 → 문자열 줄만 남긴다. 불변식(A-P·Q 확장)은 렌더러.
+        ...('userProfileAgents' in parsed ? { userProfileAgents: readUserProfileAgents(parsed['userProfileAgents']) } : {}),
+        ...('repoGroupAgents' in parsed ? { repoGroupAgents: readRepoGroupAgents(parsed['repoGroupAgents']) } : {}),
       }
       log('ui_prefs.load', { file: this.file })
     } catch (error) {
@@ -250,6 +277,14 @@ export class UiPrefsStore {
       sidebarCardProperties: [...this.prefs.sidebarCardProperties],
       sessionHistoryAgents: { ...this.prefs.sessionHistoryAgents },
       rightPanelOrder: [...this.prefs.rightPanelOrder],
+      ...(this.prefs.userProfiles === undefined ? {} : { userProfiles: this.prefs.userProfiles.map((profile) => ({ ...profile })) }),
+      ...(this.prefs.userProfileRepos === undefined ? {} : { userProfileRepos: { ...this.prefs.userProfileRepos } }),
+      ...(this.prefs.repoGroupList === undefined ? {} : { repoGroupList: this.prefs.repoGroupList.map((group) => ({ ...group })) }),
+      ...(this.prefs.repoGroupMembers === undefined ? {} : { repoGroupMembers: { ...this.prefs.repoGroupMembers } }),
+      ...(this.prefs.collapsedRepoGroups === undefined ? {} : { collapsedRepoGroups: [...this.prefs.collapsedRepoGroups] }),
+      ...(this.prefs.userProfileSpaces === undefined ? {} : { userProfileSpaces: Object.fromEntries(Object.entries(this.prefs.userProfileSpaces).map(([key, row]) => [key, { ...row }])) }),
+      ...(this.prefs.userProfileAgents === undefined ? {} : { userProfileAgents: { ...this.prefs.userProfileAgents } }),
+      ...(this.prefs.repoGroupAgents === undefined ? {} : { repoGroupAgents: { ...this.prefs.repoGroupAgents } }),
     }
   }
 

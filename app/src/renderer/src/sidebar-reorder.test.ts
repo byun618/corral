@@ -242,3 +242,81 @@ describe('자동 스크롤 (K3ⓕ, 198 56px · 960px/s)', () => {
     expect(nextAutoscrollTop({ ...base, scrollHeight: 600, point: { x: 100, y: 699 } })).toBeNull()
   })
 })
+
+// CORR-61 결함 2 — 그룹 마지막 멤버(그룹 에이전트 덩어리 주인)를 끄는 동안. 수치 = 묶음 dev 창 실측(c6-p5): G 356-384 · δ 388-472 · γ 474-558 ·
+// 덩어리 A 558-639(측정 키가 아니다 — γ 뒤 틈 81 로만 보인다) · ε 639-723. 회귀 장면 기대값은 b45bcdab 에 같은 입력을 넣어 얻은 값(원자료 worklog).
+describe('CORR-61 — 덩어리 주인 행을 끄는 동안 덩어리는 제자리, 어떤 행도 겹치지 않는다', () => {
+  const WIDE = { top: -1000, bottom: 10_000 }
+  const P5 = [{ top: 356, bottom: 384 }, { top: 388, bottom: 472 }, { top: 474, bottom: 558 }, { top: 639, bottom: 723 }]
+  /** 덩어리 하나 — `owner` 행 바로 뒤에 붙어 그 행의 밀림을 같이 받는다(끄는 행이면 밀림 0 — 제자리). */
+  type Trail = { owner: number; rect: { top: number; bottom: number } }
+  /** 끄는 행을 뺀 행·덩어리의 (자리 + 밀림) 구간 중 0.5px 넘게 겹치는 짝 — 빈 배열 = 겹침 없음. */
+  function overlaps(input: { rects: readonly { top: number; bottom: number }[]; trail: Trail; from: number; offsets: readonly number[] }): string[] {
+    const { rects, trail, from, offsets } = input
+    const boxes: Array<{ name: string; top: number; bottom: number }> = []
+    rects.forEach((rect, index) => {
+      if (index !== from) boxes.push({ name: `row${index}`, top: rect.top + (offsets[index] ?? 0), bottom: rect.bottom + (offsets[index] ?? 0) })
+    })
+    const trailShift = trail.owner === from ? 0 : (offsets[trail.owner] ?? 0)
+    boxes.push({ name: 'trail', top: trail.rect.top + trailShift, bottom: trail.rect.bottom + trailShift })
+    const found: string[] = []
+    for (let a = 0; a < boxes.length; a++)
+      for (let b = a + 1; b < boxes.length; b++) {
+        const first = boxes[a]
+        const second = boxes[b]
+        if (first === undefined || second === undefined) continue
+        if (Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top) > 0.5) found.push(`${first.name}/${second.name}`)
+      }
+    return found
+  }
+
+  it('결함 장면 — γ 를 δ 앞으로: δ 만 +86(γ 높이 84 + δ·γ 틈 2 → 놓은 뒤 윗변 474), 덩어리·ε 제자리, 표시 줄 388, 겹침 0', () => {
+    const built = buildReorderPreview({ rects: P5, from: 2, slot: 1, view: WIDE, sourceTrailStays: true })
+    expect(built).toEqual({ offsets: [0, 86, 0, 0], indicatorY: 388 })
+    expect(overlaps({ rects: P5, trail: { owner: 2, rect: { top: 558, bottom: 639 } }, from: 2, offsets: built.offsets })).toEqual([])
+  })
+
+  it('멤버 셋 그룹 — 마지막 γ 를 첫 자리로: 건너뛴 α·β 각각 +86, 덩어리·ε 제자리, 밀린 윗변 = 놓은 뒤 윗변, 겹침 0', () => {
+    // G 356-384 · α 388-472 · β 474-558 · γ 560-644 · 덩어리 644-725 · ε 725-809 → 놓은 뒤 γ 388 · α 474 · β 560 · 덩어리 644 · ε 725.
+    const rects = [{ top: 356, bottom: 384 }, { top: 388, bottom: 472 }, { top: 474, bottom: 558 }, { top: 560, bottom: 644 }, { top: 725, bottom: 809 }]
+    const built = buildReorderPreview({ rects, from: 3, slot: 1, view: WIDE, sourceTrailStays: true })
+    expect(built).toEqual({ offsets: [0, 86, 86, 0, 0], indicatorY: 388 })
+    expect([474, 560, 725]).toEqual([1, 2, 4].map((index) => (rects[index]?.top ?? 0) + (built.offsets[index] ?? 0)))
+    expect(overlaps({ rects, trail: { owner: 3, rect: { top: 644, bottom: 725 } }, from: 3, offsets: built.offsets })).toEqual([])
+  })
+
+  it('I4 회귀 — 첫 멤버 δ 를 마지막 뒤로: b45bcdab 와 같다(γ −86 · 덩어리 γ 따라 −86 · 표시 줄 553 = 덩어리 아래 · ε 0)', () => {
+    const built = buildReorderPreview({ rects: P5, from: 1, slot: 3, view: WIDE, sourceTrailStays: false })
+    expect(built).toEqual({ offsets: [0, 0, -86, 0], indicatorY: 553 })
+    // 덩어리 558-639 가 γ 를 따라 472-553 — 표시 줄은 그 아랫변.
+    expect(639 + (built.offsets[2] ?? 0)).toBe(built.indicatorY)
+    expect(overlaps({ rects: P5, trail: { owner: 2, rect: { top: 558, bottom: 639 } }, from: 1, offsets: built.offsets })).toEqual([])
+  })
+
+  it('묶이지 않은 레포를 그룹 위→아래 · 아래→위 — b45bcdab 와 같다(헤더·멤버·덩어리가 같이 밀림)', () => {
+    // U 268-352 · G 356-384 · δ 388-472 · γ 474-558 · 덩어리 558-639 · Z 643-727.
+    const rects = [{ top: 268, bottom: 352 }, ...P5.slice(0, 3), { top: 643, bottom: 727 }]
+    const trail = { owner: 3, rect: { top: 558, bottom: 639 } }
+    const down = buildReorderPreview({ rects, from: 0, slot: 4, view: WIDE, sourceTrailStays: false })
+    expect(down).toEqual({ offsets: [0, -88, -88, -88, 0], indicatorY: 555 })
+    expect(overlaps({ rects, trail, from: 0, offsets: down.offsets })).toEqual([])
+    const up = buildReorderPreview({ rects, from: 4, slot: 1, view: WIDE, sourceTrailStays: false })
+    expect(up).toEqual({ offsets: [0, 88, 88, 88, 0], indicatorY: 356 })
+    expect(overlaps({ rects, trail, from: 4, offsets: up.offsets })).toEqual([])
+  })
+
+  it('덩어리 없는 그룹의 마지막 멤버를 위로 — b45bcdab 와 같다', () => {
+    const rects = [...P5.slice(0, 3), { top: 562, bottom: 646 }]
+    expect(buildReorderPreview({ rects, from: 2, slot: 1, view: WIDE, sourceTrailStays: false })).toEqual({ offsets: [0, 88, 0, 0], indicatorY: 388 })
+  })
+
+  it('덧붙임이 있어도 아래로 끄는 입력(to > from)은 맞바꾸지 않는다 — b45bcdab 와 같다', () => {
+    // 그룹 마지막 멤버라 실제로는 아래로 갈 자리가 없다(CORR-58) — 가드가 풀리면 δ·G 틈이 바뀌어 값이 달라진다.
+    expect(buildReorderPreview({ rects: P5, from: 1, slot: 3, view: WIDE, sourceTrailStays: true })).toEqual({ offsets: [0, 0, -86, 0], indicatorY: 553 })
+  })
+
+  it('끄는 행을 제자리로 — 모든 밀림 0', () => {
+    expect(buildReorderPreview({ rects: P5, from: 2, slot: 2, view: WIDE, sourceTrailStays: true })).toEqual({ offsets: [0, 0, 0, 0], indicatorY: 474 })
+    expect(buildReorderPreview({ rects: P5, from: 2, slot: 3, view: WIDE, sourceTrailStays: true })).toEqual({ offsets: [0, 0, 0, 0], indicatorY: 474 })
+  })
+})

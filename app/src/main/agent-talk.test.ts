@@ -147,7 +147,7 @@ function talkState(input: { paPane?: Partial<PaneRow> } = {}): { talk: TalkState
   const pa = fixturePane('pa1', 'claude', { agentSession: SESSION_REF, cwd: AGENT_HOME, stableCwd: AGENT_HOME, ...input.paPane })
   const pb = fixturePane('pb1', 'claude', { agentSession: null, cwd: AGENT_HOME, stableCwd: AGENT_HOME })
   const workspace = fixtureWorktree({ path: AGENT_HOME, branch: 'agent', repoName: 'agent', panes: [pa, pb] }).workspace
-  const home: AgentHomeRow = { agentId: 'default', home: AGENT_HOME, tool: { kind: 'ok', tool: 'claude' }, workspace }
+  const home: AgentHomeRow = { agentId: 'default', name: null, home: AGENT_HOME, tool: { kind: 'ok', tool: 'claude' }, workspace }
   const repo = fixtureWorktree({ path: REPO, branch: 'main', repoName: 'demo', isLinked: false, panes: [fixturePane('r1', 'claude', { agentSession: { kind: 'id', agent: 'claude', source: 'herdr', id: 'repo-session' }, cwd: REPO })] })
   const list: ListState = { repos: [{ root: REPO, name: 'demo', error: null, worktrees: [repo] }], retainedAgents: [], orchestrationLineage: { state: 'ready', entries: [] }, integrations: [], home: USER_HOME, link: liveLink() }
   return { talk: { agentHomes: [home], home: USER_HOME }, list }

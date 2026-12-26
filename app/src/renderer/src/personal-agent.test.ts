@@ -34,7 +34,7 @@ function tab(input: { tabId: string; order: number; panes: PaneRow[]; workspaceI
 }
 
 function agent(tabs: TabRow[] | null, tool: AgentHomeRow['tool'] = { kind: 'ok', tool: 'claude' }): AgentHomeRow {
-  return { agentId: 'default', home: HOME, tool, workspace: tabs === null ? null : { workspaceId: 'wa', label: 'default', number: 9, agentStatus: 'idle', focused: false, tabs } }
+  return { agentId: 'default', name: null, home: HOME, tool, workspace: tabs === null ? null : { workspaceId: 'wa', label: 'default', number: 9, agentStatus: 'idle', focused: false, tabs } }
 }
 
 function retained(input: { paneId: string; workspaceId: string; cwd: string | null }): RetainedAgentRow {

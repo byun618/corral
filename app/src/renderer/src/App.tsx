@@ -133,7 +133,8 @@ import { DictationIndicator } from './components/DictationIndicator.js'
 import { usePersonalAgent } from './hooks/usePersonalAgent.js'
 import { PersonalAgentSection } from './components/PersonalAgentSection.js'
 import { AgentChatView } from './components/AgentChatView.js'
-import { AGENT_GROUP_ID, agentRetainedRows, chatRows, findChat, primaryAgent, quietChatPanes, visiblePane } from './personal-agent.js'
+import { AGENT_GROUP_ID, agentOfTab, chatRows, findChat, quietChatPanes, visiblePane } from './personal-agent.js'
+import { agentDisplayName } from '../../shared/agent-name.js'
 import { AGENT_CHAT_CLOSE_NONE, AGENT_CHAT_KEYS, AGENT_CHAT_PALETTE_DISABLED } from './agent-chat-keys.js'
 
 function findWorkspace(state: AppState, workspaceId: string | null): WorkspaceRow | null {
@@ -1072,7 +1073,8 @@ export function App(): React.JSX.Element {
    * 탭이 없는 영역은 선언하지 않는다 — 붙을 탭이 없으면 연결을 열 이유가 없다(빈 상태 카드만).
    */
   // CORR-47 C2 — 에이전트 화면이면 고른 대화의 보일 pane 을 영역 하나로 더한다(맨 뒤·활성 — 그 pane 이 herdr 포커스를 받는다). 레포 영역 선언은 활성만 내린다(연결은 그대로).
-  const agentRow = primaryAgent(state?.agentHomes)
+  // CORR-56 — 보는 대화가 속한 에이전트(탭 id 로 가른다).
+  const agentRow = agentOfTab({ agentHomes: state?.agentHomes, tabId: personalAgent.open ? personalAgent.tabId : null })
   const agentChat = personalAgent.open ? findChat({ workspace: agentRow?.workspace ?? null, tabId: personalAgent.tabId }) : null
   const agentChatPane = agentChat === null ? null : visiblePane(agentChat)
   const agentChatTabId = agentChat?.tabId ?? null
@@ -1604,7 +1606,7 @@ export function App(): React.JSX.Element {
   // 「다시 묻지 않기」 설정·핀 확인은 main·기존 길 그대로.
   closeAgentTabRef.current = ({ tabId, onClosed }) => {
     const quietOf = (): string[] => {
-      const chat = findChat({ workspace: primaryAgent(stateRef.current?.agentHomes)?.workspace ?? null, tabId })
+      const chat = findChat({ workspace: agentOfTab({ agentHomes: stateRef.current?.agentHomes, tabId })?.workspace ?? null, tabId })
       return chat === null ? [] : quietChatPanes(chat)
     }
     closeTabsByUser({ tabIds: [tabId], onClosed, quietOf })
@@ -3222,14 +3224,16 @@ export function App(): React.JSX.Element {
           onOpenSettings={() => openSettings()}
           agentSection={
             <PersonalAgentSection
-              agent={agentRow}
-              retained={agentRetainedRows({ agent: agentRow, retained: state.retainedAgents })}
+              agents={state.agentHomes}
+              retained={state.retainedAgents}
               activeTabId={personalAgent.open ? personalAgent.tabId : null}
-              opening={personalAgent.opening}
+              openingAgentId={personalAgent.openingAgentId}
               onEnter={enterAgentChat}
               onClose={personalAgent.close}
               onNewChat={personalAgent.newChat}
               onDismissRetained={(paneId) => void window.corral.dismissRetained({ paneId })}
+              onCreate={(name) => window.corral.createAgent({ name })}
+              onArchive={(agentId) => window.corral.archiveAgent({ agentId })}
             />
           }
           leaveAgentChat={() => leaveAgent()}
@@ -3294,6 +3298,7 @@ export function App(): React.JSX.Element {
             <AgentChatView
               chat={agentChat}
               title={agentChat === null ? null : (chatRows(agentRow?.workspace ?? null).find((row) => row.tabId === agentChat.tabId)?.title ?? null)}
+              agentName={agentRow === null ? null : agentDisplayName(agentRow)}
               home={agentRow?.home ?? null}
               userHome={state.home}
               groupState={state.terminalGroups.find((group) => group.groupId === AGENT_GROUP_ID) ?? null}

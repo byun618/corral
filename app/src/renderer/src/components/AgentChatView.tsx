@@ -20,6 +20,7 @@ const TALK_MODES: readonly TalkMode[] = ['chat', 'terminal']
 export function AgentChatView({
   chat,
   title,
+  agentName = null,
   home,
   userHome,
   groupState,
@@ -33,6 +34,8 @@ export function AgentChatView({
   /** 보는 대화 — 없으면(고르지 않음·사라짐) 빈 안내. */
   chat: TabRow | null
   title: string | null
+  /** 그 대화가 속한 에이전트의 화면 이름(CORR-56 M5⑤) — 모르면 섹션 이름 「개인 에이전트」. */
+  agentName?: string | null
   /** 그 대화 집(신뢰 카드) — 모르면 null. */
   home: string | null
   /** 사용자 홈 — 집 경로를 `~` 로 줄인다. */
@@ -67,7 +70,9 @@ export function AgentChatView({
     <div className="agent-chat-page" data-agent-chat-page="">
       <div className="agent-chat-drag-strip" />
       <div className="agent-chat-head" data-agent-chat-head="">
-        <span className="agent-chat-kicker">{PERSONAL_AGENT_TITLE}</span>
+        <span className="agent-chat-kicker" data-agent-chat-agent="">
+          {agentName ?? PERSONAL_AGENT_TITLE}
+        </span>
         <span className="agent-chat-title" data-agent-chat-title="">
           {title ?? ''}
         </span>

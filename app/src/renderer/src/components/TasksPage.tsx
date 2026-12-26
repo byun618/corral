@@ -252,7 +252,9 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   })()
   useEffect(() => {
     if (switchCheck === null) return
-    if (selectedId !== switchCheck.uid || userProfileSwitch !== switchCheck.seq || detailTarget === null) {
+    // 다시 전환했으면(순번이 앞섬) 앞 판정은 위 효과가 같은 커밋에서 새 순번의 판정으로 **대체**한다 — 여기서 지우면 그 새 판정까지 지운다(r1 R1-claude-1).
+    if (userProfileSwitch !== switchCheck.seq) return
+    if (selectedId !== switchCheck.uid || detailTarget === null) {
       setSwitchCheck(null)
       return
     }
@@ -1251,7 +1253,8 @@ export function TasksPage({ open, repos, activeRepoRoot, shortcut, yieldKeys, on
   const firstSpace = noSpaces && settings !== null ? settings.connections.find((connection) => connection.capabilities?.spaceCreate.state === 'on') ?? null : null
   const noConnection = noSpaces && firstSpace === null
   // CORR-59 R5 — 스페이스는 있는데(첫 실행 아님) 활성 프로필에 보이는 것이 0개면(남은 것이 모두 다른 프로필 지정) 이 프로필의 안내와 설정 열기. 지정은 막지 않는다.
-  const profileEmpty = !noSpaces && settings !== null && groups.every((group) => group.rows.length === 0)
+  // 목록을 모르는 연결(받는 중·받기 실패 — `spaces` null)이 하나라도 있으면 안내하지 않는다 — 기존 로딩·연결 오류 안내가 보이게(`noSpaces` 와 같은 사정, r1 R1-claude-2).
+  const profileEmpty = !noSpaces && settings !== null && settings.connections.every((connection) => connection.spaces !== null) && groups.every((group) => group.rows.length === 0)
     && settings.connections.some((connection) => (connection.spaces ?? []).some((entry) => !entry.hidden && !connection.hiddenSpaceKeys.includes(entry.key) && !spaceShown({ connectionId: connection.id, spaceKey: entry.key })))
   const loading = (load.phase === 'loading' && load.data.length === 0) || page.choosing
   // 「스페이스가 비었다」 는 받아 둔 목록으로 가른다 — 서버 필터 결과가 비면 검색·필터 원인이다(CORR-33).

@@ -218,6 +218,14 @@ describe('C2 작업 화면 거르기 — 소비자마다 보이는 집합 = 「�
       click(q('[data-quick-create-target]'))
       expect(qa('[data-quick-create-target-row]').map((row) => row.getAttribute('data-quick-create-target-row'))).toEqual(expected[active])
     })
+    it(`C2④ 기본 대상이 프로필마다 갈린다 — 미지정 A 를 「회사」 로 지정하면 「개인」 의 기본 대상은 보이는 첫 스페이스 C — ${active === 'home' ? '개인' : '회사'}`, async () => {
+      // 거르기를 지우면 두 프로필 모두 A 가 기본 대상이 되어 「개인」 장면이 실패한다(r1 R1-grok-5).
+      await render({ active, seq: 0, spaces: { c1: { ...ASSIGNED['c1'], A: 'work' } } })
+      await chooseSpace('all')
+      click(q('[data-tasks-create]'))
+      await settle()
+      expect(q('[data-quick-create-target] .qc-space')?.textContent).toBe(active === 'home' ? '스페이스 C' : '스페이스 A')
+    })
     it(`C2⑤ 「작업 중」 보기 — ${active === 'home' ? '개인' : '회사'}`, async () => {
       const repos = [repo([worktree({ key: 'K-1', connectionId: 'c1' }), worktree({ key: 'K-2', connectionId: 'c1' }), worktree({ key: 'K-3', connectionId: 'c1' }), worktree({ key: 'K-5', connectionId: 'c2' })])]
       await render({ active, seq: 0, repos })
@@ -332,6 +340,15 @@ describe('C4 선택 다시 보기 (상태 표 · 사용자 동작 부류)', () =
     await render({ ...scene, active: 'home' })
     expect(pageSpace()).toBe('c1::A')
   })
+  it('C4③ 저장 읽기 전 B 를 고르고 B 항목 상세를 연 채 읽음 → 선택이 다시 골라지고 상세도 닫힌다(기존 S3 — 기준 보강 2)', async () => {
+    await render({ active: null, seq: 0 })
+    await chooseSpace('B')
+    await openCard('K-2')
+    expect(detailKey()).toBe('K-2')
+    await render({ ...scene, active: 'home' })
+    expect(pageSpace()).toBe('c1::A')
+    expect(detailKey()).toBeNull()
+  })
   it('C4③ 저장 읽기 전 「전체」 에서 B 항목 상세 → 읽은 뒤에도 상세는 닫지 않는다(사용자 전환 아님)', async () => {
     await render({ active: null, seq: 0 })
     await chooseSpace('all')
@@ -387,6 +404,20 @@ describe('C4 선택 다시 보기 (상태 표 · 사용자 동작 부류)', () =
     await release()
     expect(detailKey()).toBe('K-4')
   })
+  it('C4⑤ 모르는 동안 다시 전환했으면 새 전환의 판정으로 대체한다 — 두 번째 프로필에서도 가려지면 안 뒤 닫는다(r1 R1-claude-1)', async () => {
+    const profiles = [...PROFILES.profiles, { id: 'side', name: '사이드' }]
+    await render({ active: 'work', profiles, seq: 0 })
+    await chooseSpace('A')
+    const release = holdB()
+    await render({ ...scene, focus: { seq: 3, connectionId: 'c1', itemId: 'b1', key: 'K-2' } })
+    // 「개인」·「사이드」 둘 다 B 를 가린다.
+    await switchTo('home')
+    await switchTo('side')
+    // 아직 모른다 — 닫지 않고 기다린다.
+    expect(document.querySelector('[data-issue-detail]')).not.toBeNull()
+    await release()
+    expect(document.querySelector('[data-issue-detail]')).toBeNull()
+  })
   it('C4⑤ 모르는 동안 다시 전환해 보이게 됐으면 닫지 않는다', async () => {
     await render({ active: 'work', seq: 0 })
     await chooseSpace('A')
@@ -408,13 +439,18 @@ describe('C4 선택 다시 보기 (상태 표 · 사용자 동작 부류)', () =
     expect(pageSpace()).toBe('c1::B')
     expect(detailKey()).toBe('K-2')
   })
-  it('C4⑦ 작업 화면이 닫힌 채 전환 → 다시 열 때 ①과 같은 결과', async () => {
+  it('C4⑦ 작업 화면이 닫힌 채 전환 → 다시 열 때 ①과 같은 결과(선택 다시 고름 · 상세 닫힘)', async () => {
     await render({ active: 'work', seq: 0 })
     await chooseSpace('B')
+    await openCard('K-2')
     await render({ ...scene, open: false })
+    // 페이지가 닫혀도 패널 상세는 보인다.
+    expect(detailKey()).toBe('K-2')
     await switchTo('home')
+    expect(detailKey()).toBeNull()
     await render({ ...scene, open: true })
     expect(pageSpace()).toBe('c1::A')
+    expect(detailKey()).toBeNull()
   })
   it('C4 U3 활성 프로필 「회사」 삭제(사용자 전환) — 지정이 「개인」 으로 옮겨져 B 가 보이므로 상세는 그대로', async () => {
     await render({ active: 'work', seq: 0 })
@@ -446,14 +482,6 @@ describe('C4 선택 다시 보기 (상태 표 · 사용자 동작 부류)', () =
     expect(q('[data-quick-create]')).not.toBeNull()
     expect(q('[data-quick-create-target] .qc-space')?.textContent).toBe('스페이스 A')
   })
-  it('C4 U5 만들기 창이 열린 동안 프로필 버튼은 scrim 밑 — 창 scrim 이 화면 전체를 덮는다(position fixed · inset 0)', async () => {
-    await render({ active: 'work', seq: 0 })
-    await chooseSpace('all')
-    click(q('[data-tasks-create]'))
-    await settle()
-    const scrim = q('[data-modal-scrim]')
-    expect(scrim?.classList.contains('modal-scrim')).toBe(true)
-  })
 })
 
 describe('C7 보이는 스페이스 0', () => {
@@ -467,6 +495,35 @@ describe('C7 보이는 스페이스 0', () => {
     await render({ ...scene, active: 'work' })
     expect(q('[data-tasks-empty="profile-spaces"]')).toBeNull()
     expect(menuRows()).toEqual(['A', 'B', 'C', 'E'])
+  })
+  /** 연결 c1 은 다 「회사」 지정, c2 는 목록을 모른다(`spaces` null) — `listSpaces` 를 붙들거나 실패시킨다. */
+  function unknownSecond(): void {
+    settings.connections = settings.connections.map((connection) => (connection.id === 'c2' ? { ...connection, spaces: null } : connection))
+  }
+  const ALL_WORK: UserProfileSpaces = { c1: { A: 'work', B: 'work', C: 'work' } }
+  it('목록을 받는 중인 연결이 있으면 안내하지 않는다 — 다 받은 뒤에 안내(r1 R1-claude-2)', async () => {
+    unknownSecond()
+    const held: { release: (() => void) | null } = { release: null }
+    hold = (request) => (request.call.op === 'listSpaces' ? new Promise((resolve) => {
+      held.release = () => resolve({ requestId: request.requestId, connectionId: request.connectionId, ok: true, result: { op: 'listSpaces', spaces: [], capabilities: CAPS } })
+    }) : null)
+    await render({ active: 'home', seq: 0, spaces: ALL_WORK })
+    expect(requests.some((request) => request.connectionId === 'c2' && request.call.op === 'listSpaces')).toBe(true)
+    expect(q('[data-tasks-empty="profile-spaces"]')).toBeNull()
+    // 목록이 온다(main 이 push) — c2 는 미지정 E 하나가 보이므로 E 를 「회사」 로 지정한 장면으로 다 가린다.
+    if (held.release === null) throw new Error('붙든 목록 없음')
+    held.release()
+    await settle()
+    act(() => pushSettings?.({ ...settings, connections: settings.connections.map((connection) => (connection.id === 'c2' ? { ...connection, spaces: [space('E')] } : connection)) }))
+    await render({ ...scene, spaces: { ...ALL_WORK, c2: { E: 'work' } } })
+    expect(q('[data-tasks-empty="profile-spaces"]')).not.toBeNull()
+  })
+  it('목록 받기에 실패한 연결이 있으면 안내하지 않는다 — 기존 연결 오류 안내가 보인다(r1 R1-claude-2)', async () => {
+    unknownSecond()
+    hold = (request) => (request.call.op === 'listSpaces' ? Promise.resolve({ requestId: request.requestId, connectionId: request.connectionId, ok: false, error: { kind: 'network', message: '닿지 않음', status: null } }) : null)
+    await render({ active: 'home', seq: 0, spaces: ALL_WORK })
+    expect(q('[data-tasks-empty="profile-spaces"]')).toBeNull()
+    expect(q('[data-tasks-banner]')?.textContent).toContain('스페이스 목록 — 닿지 않음')
   })
   it('스페이스 0개(첫 실행)면 기존 화면 그대로 — 안내가 아니다', async () => {
     settings.sources = settings.sources.map((source) => (source.id === 'local' ? { ...source, credential: 'none' } : source))

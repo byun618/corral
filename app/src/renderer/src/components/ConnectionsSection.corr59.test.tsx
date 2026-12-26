@@ -4,12 +4,14 @@
 // 프로필 모델은 시험이 쥔다(`store` prop — App 에서는 `useUserProfiles` 의 것). 연결·스페이스 이름은 지어낸 값.
 import { act, createElement, Fragment, useEffect, useRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UiPrefs } from '../../../shared/types.js'
 import type { WorkCapabilities, WorkRequest, WorkResponse, WorkSettingsState } from '../../../shared/work.js'
 import { deleteProfile, type ProfileChange, type UserProfileStore } from '../../../shared/user-profiles.js'
 import { useUserProfileSpaces } from '../hooks/useUserProfileSpaces.js'
 import { ConnectionsSection } from './ConnectionsSection.js'
+import { SettingsPage } from './SettingsPage.js'
+import { DEFAULT_SIDEBAR_VIEW } from '../../../shared/sidebar-view.js'
 import { TasksPageInPanel } from './TasksPage.harness.js'
 import { UserProfilesSection } from './UserProfilesSection.js'
 
@@ -181,10 +183,46 @@ describe('C5 설정 › 연결에서 지정', () => {
     expect(select('B').disabled).toBe(true)
     expect(spaceWrites()).toEqual([])
   })
-  it('C5⑦ 선택지는 메뉴·팝오버가 아니라 네이티브 선택 상자다(열린 동안 아래 목록 키가 샐 자리가 없다)', async () => {
-    await render({ store: STORE, prefs: { userProfileSpaces: ASSIGNED } })
-    expect(select('B').tagName).toBe('SELECT')
-    expect(q('[data-space-profile="B"][role="menu"], [data-space-profile-menu]')).toBeNull()
+  // C5⑦ — 선택지는 메뉴·팝오버가 아니라 네이티브 선택 상자다. 실제 설정 페이지(설정 › 연결)에 싣고 선택 상자에 키를 보낸다.
+  // 가정 — D1 에서 실측: 팝업이 **열린 동안**의 방향키·Esc·한글 입력은 OS 팝업이 가져가 문서로 오지 않는다. happy-dom 은 네이티브 팝업을 흉내내지 못해
+  // 여기서 보내는 keydown 은 「닫힌 채 포커스만 가진 선택 상자」 의 것이다. 그래서 이 시험이 보는 것은 선택 상자가 새 키 처리를 들이지 않았다는 것 —
+  // ↓ 는 설정 페이지를 움직이지 않고(섹션 그대로·닫기 없음·값 그대로), Esc 는 설정의 기존 규칙(포커스가 어디든 Esc = 설정 닫기, 단축키 섹션만 2단계)과
+  // 같은 결과(검색 칸에서 보낸 Esc 와 같다)다. 열린 팝업에서의 Esc 가 설정을 닫지 않는지는 이 시험으로 판별할 수 없다(r1 R1-claude-5).
+  it('C5⑦ 선택 상자의 키 — ↓ 는 설정 페이지를 움직이지 않고, Esc 는 기존 규칙과 같다(열린 팝업은 가정 — D1 에서 실측)', async () => {
+    const onClose = vi.fn()
+    const onSelectSection = vi.fn()
+    function Page(): React.JSX.Element {
+      const spaces = useUserProfileSpaces({ store: STORE })
+      const hydrated = useRef(false)
+      useEffect(() => {
+        if (hydrated.current) return
+        hydrated.current = true
+        spaces.hydrate({ userProfileSpaces: ASSIGNED })
+      }, [spaces])
+      return createElement(SettingsPage, { section: 'connections', onSelectSection, onClose, overrides: {}, onChangeOverrides: () => {}, sidebarView: DEFAULT_SIDEBAR_VIEW, onChangeSidebarView: () => {},
+        repos: [{ root: '/repo', name: 'repo' }], spaceProfiles: { profiles: STORE.profiles, ownerOf: spaces.ownerOf, assign: spaces.assign } })
+    }
+    await act(async () => { root.render(createElement(Page)) })
+    for (let index = 0; index < 6; index += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    const target = select('B')
+    expect(target.tagName).toBe('SELECT')
+    const key = (init: KeyboardEventInit, on: Element): void => { act(() => { on.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })) }) }
+    act(() => target.focus())
+    key({ key: 'ArrowDown' }, target)
+    key({ key: 'ArrowUp' }, target)
+    expect(onSelectSection).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(q('[data-settings-nav-item="connections"]')?.getAttribute('aria-current')).toBe('page')
+    expect(select('B').value).toBe('work')
+    expect(spaceWrites()).toEqual([])
+    expect(document.activeElement).toBe(target)
+    key({ key: 'Escape' }, target)
+    const fromSelect = onClose.mock.calls.length
+    const search = q('[data-settings-search]')
+    if (search === null) throw new Error('검색 칸 없음')
+    key({ key: 'Escape' }, search)
+    expect(onClose.mock.calls.length - fromSelect).toBe(fromSelect)
+    expect(onSelectSection).not.toHaveBeenCalled()
   })
 })
 

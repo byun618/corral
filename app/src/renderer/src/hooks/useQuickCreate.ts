@@ -371,6 +371,8 @@ export function useQuickCreate({ page, space, writeBlockOf, onCreated, openItem,
 
   // CORR-59 — 창이 열린 동안 보이는 스페이스가 바뀌어(OS 알림으로 다른 프로필로 가는 명시 이동 — 프로필 버튼·단축키는 창이 막는다) **보이던** 대상이 가려지면
   // 기본 대상 규칙(`defaultTarget`)으로 다시 고른다. 연 때부터 안 보이던 대상(가린·숨긴 스페이스 항목의 「자식으로 만들기」)은 그대로 — 사용자가 그 항목에서 연 창이다.
+  // 프로필로 가린 것이 아니라 숨김·삭제로 대상이 사라져도 같은 규칙이다(갈 곳이 없어진 대상). 연결 재시험·토큰 바꾸기는 그 연결의 스페이스 목록을 비우지 않으므로(`main/work/service.ts` —
+  // 목록이 null 인 것은 처음 받기 전뿐, 연결 해제는 연결이 사라진다) 받는 중 깜빡임으로 대상이 바뀌지 않는다(r1 R1-claude-6).
   const modalTargetShown = modal === null ? null : targets.some((entry) => targetKey(entry) === targetKey(modal.target))
   const targetShownBefore = useRef<boolean | null>(null)
   useEffect(() => {

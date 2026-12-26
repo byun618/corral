@@ -20,6 +20,7 @@ import type { RightPanelView } from '../shared/types.js'
 import { arrangeRightPanelOrder, storedRightPanelOrder } from '../shared/right-panel-order.js'
 import { DEFAULT_HISTORY_AGENTS, readHistoryAgents, type HistoryAgents } from '../shared/session-history.js'
 import { readActiveUserProfileId, readUserProfileRepos, readUserProfiles, type UserProfilePrefs } from '../shared/user-profiles.js'
+import { readCollapsedRepoGroups, readRepoGroupMembers, readRepoGroups, type RepoGroupPrefs } from '../shared/repo-groups.js'
 import { readUserProfileSpaces, type UserProfileSpacePrefs } from '../shared/user-profile-spaces.js'
 
 /** 폴백 번호 배정 한 칸 (LIFE-366 C13) — `shared/types.ts` 의 `TabOrdinal` 과 같은 모양이다. */
@@ -104,6 +105,8 @@ export type UiPrefs = {
   Partial<UserProfileSpacePrefs> &
   /** 사용자 프로필 (CORR-57) — `shared/types.ts` 의 같은 칸 주석. 옛 파일은 칸이 없다 — 없으면 파일에도 쓰지 않는다(`tasksPage` 와 같다). */
   Partial<UserProfilePrefs>
+  /** 레포 그룹 (CORR-58) — `shared/types.ts` 의 같은 칸 주석. 옛 파일은 칸이 없다 — 없으면 파일에도 쓰지 않는다(프로필 칸과 같다). */
+  & Partial<RepoGroupPrefs>
 
 const VERSION = 1
 const DEFAULT_PREFS: UiPrefs = {
@@ -233,6 +236,10 @@ export class UiPrefsStore {
         ...('userProfiles' in parsed ? { userProfiles: readUserProfiles(parsed['userProfiles']) } : {}),
         ...('activeUserProfileId' in parsed ? { activeUserProfileId: readActiveUserProfileId(parsed['activeUserProfileId']) } : {}),
         ...('userProfileRepos' in parsed ? { userProfileRepos: readUserProfileRepos(parsed['userProfileRepos']) } : {}),
+        // CORR-58 — 레포 그룹도 칸이 있을 때만 싣고 칸마다 모양만 본다. 불변식 Q 는 렌더러 `reconcileRepoGroups`.
+        ...('repoGroupList' in parsed ? { repoGroupList: readRepoGroups(parsed['repoGroupList']) } : {}),
+        ...('repoGroupMembers' in parsed ? { repoGroupMembers: readRepoGroupMembers(parsed['repoGroupMembers']) } : {}),
+        ...('collapsedRepoGroups' in parsed ? { collapsedRepoGroups: readCollapsedRepoGroups(parsed['collapsedRepoGroups']) } : {}),
         // CORR-59 — 칸이 있을 때만 싣는다. 틀린 연결·빈 키·빈 값은 그것만 버린다(`readUserProfileSpaces`).
         ...('userProfileSpaces' in parsed ? { userProfileSpaces: readUserProfileSpaces(parsed['userProfileSpaces']) } : {}),
       }
@@ -265,6 +272,9 @@ export class UiPrefsStore {
       rightPanelOrder: [...this.prefs.rightPanelOrder],
       ...(this.prefs.userProfiles === undefined ? {} : { userProfiles: this.prefs.userProfiles.map((profile) => ({ ...profile })) }),
       ...(this.prefs.userProfileRepos === undefined ? {} : { userProfileRepos: { ...this.prefs.userProfileRepos } }),
+      ...(this.prefs.repoGroupList === undefined ? {} : { repoGroupList: this.prefs.repoGroupList.map((group) => ({ ...group })) }),
+      ...(this.prefs.repoGroupMembers === undefined ? {} : { repoGroupMembers: { ...this.prefs.repoGroupMembers } }),
+      ...(this.prefs.collapsedRepoGroups === undefined ? {} : { collapsedRepoGroups: [...this.prefs.collapsedRepoGroups] }),
       ...(this.prefs.userProfileSpaces === undefined ? {} : { userProfileSpaces: Object.fromEntries(Object.entries(this.prefs.userProfileSpaces).map(([key, row]) => [key, { ...row }])) }),
     }
   }

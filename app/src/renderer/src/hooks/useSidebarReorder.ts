@@ -94,6 +94,20 @@ function repoGroups(list: HTMLElement): HTMLElement[] {
   return [...list.querySelectorAll<HTMLElement>(':scope > [data-repo]')]
 }
 
+/**
+ * 끄는 레포가 놓일 수 있는 서로 다른 자리 수(제자리 포함) — 경계마다 놓일 자리 제한(`limit`)을 걸고, 자기 앞뒤 경계(= 제자리)는 한 자리로 센다.
+ * 그룹 헤더는 측정 키라 자리 계산에 들어가지만 제한이 「묶이지 않은 레포는 최상위 칸 사이 · 묶인 레포는 같은 그룹 멤버 사이」 로 자른다(CORR-58 B10).
+ */
+function repoDropPlaces(input: { keys: readonly string[]; root: string; limit: RepoSlotLimit | undefined }): number {
+  const from = input.keys.indexOf(input.root)
+  const places = new Set<number>()
+  for (let slot = 0; slot <= input.keys.length; slot++) {
+    const limited = input.limit === undefined ? slot : input.limit({ keys: input.keys, root: input.root, slot })
+    places.add(from >= 0 && limited > from ? limited - 1 : limited)
+  }
+  return places.size
+}
+
 /** 한 번 잰 목록 — `keys`·`rects`·`elements` 는 같은 자리끼리 짝이다(화면 순서). */
 type Measured<R extends ItemRect> = { keys: string[]; rects: R[]; elements: HTMLElement[] }
 
@@ -252,7 +266,10 @@ type DropMeasure = Measured<ItemRect> & {
   blockElements: HTMLElement[]
 }
 
-function measureDrop(input: { list: HTMLElement; source: ReorderSource; point: Point; candidates: ReadonlySet<string> | null }): DropMeasure {
+/** 레포 헤더 끌기의 놓일 자리 제한(CORR-58 — 레포 그룹). 없으면 잰 자리 그대로. */
+type RepoSlotLimit = (input: { keys: readonly string[]; root: string; slot: number }) => number
+
+function measureDrop(input: { list: HTMLElement; source: ReorderSource; point: Point; candidates: ReadonlySet<string> | null; limitRepoSlot?: RepoSlotLimit }): DropMeasure {
   const { list, source, point } = input
   const listRect = list.getBoundingClientRect()
   const outside = point.x < listRect.left || point.x > listRect.right || point.y < listRect.top || point.y > listRect.bottom
@@ -260,9 +277,10 @@ function measureDrop(input: { list: HTMLElement; source: ReorderSource; point: P
   switch (source.kind) {
     case 'repo': {
       const repos = measureRepos(list)
+      const slot = outside ? null : resolveRepoDropSlot({ rects: repos.rects, y })
       return {
         ...repos,
-        slot: outside ? null : resolveRepoDropSlot({ rects: repos.rects, y }),
+        slot: slot === null || input.limitRepoSlot === undefined ? slot : input.limitRepoSlot({ keys: repos.keys, root: source.root, slot }),
         all: repos.keys,
         block: [source.root],
         sizes: repos.keys.map(() => 1),
@@ -386,6 +404,8 @@ export function useSidebarReorder(input: {
    */
   nestCandidates?: (path: string) => ReadonlySet<string>
   onNest?: (nest: NestCommit) => void
+  /** 레포 그룹 (CORR-58) — 레포 헤더를 놓을 수 있는 경계를 자른다(드래그는 소속을 바꾸지 않는다). 표시 줄·밀림·놓기가 같은 값을 쓴다. */
+  limitRepoSlot?: RepoSlotLimit
 }): {
   state: ReorderState | null
   /** 레포 헤더(`.repo-row`)의 `onMouseDown`. 레포가 1개면 시작하지 않는다(198 — 헤더 2개 이상일 때만, K1ⓒ). */
@@ -410,7 +430,8 @@ export function useSidebarReorder(input: {
     if (!isHandleTarget(event.target)) return
     switch (source.kind) {
       case 'repo':
-        if (repoGroups(list).length < 2) return
+        // 끄는 레포가 놓일 수 있는 자리(제자리 포함)가 둘 이상일 때만 — 그룹이 없으면 「레포 2개 이상」 과 같다(CORR-58 — 놓일 자리 제한을 따른다).
+        if (repoDropPlaces({ keys: repoGroups(list).map((element) => element.getAttribute('data-repo') ?? ''), root: source.root, limit: inputRef.current.limitRepoSlot }) < 2) return
         // 헤더는 누르는 순간 글자 선택 시작을 막는다(C4). click 은 그대로 온다 — 문턱 미만이면 접기로 처리된다.
         event.preventDefault()
         break
@@ -460,7 +481,7 @@ export function useSidebarReorder(input: {
 
     /** 지금 DOM 으로 다시 잰다 — 끄는 행이 사라졌으면(목록 갱신) 드래그를 취소한다(R1-03). */
     const update = (): void => {
-      const measured = measureDrop({ list, source, point, candidates })
+      const measured = measureDrop({ list, source, point, candidates, limitRepoSlot: inputRef.current.limitRepoSlot })
       if (!measured.all.includes(key)) {
         finish({ commit: false })
         return
@@ -545,7 +566,7 @@ export function useSidebarReorder(input: {
       point = { x: moveEvent.clientX, y: moveEvent.clientY }
       if (!dragging) {
         if (!hasCrossedReorderThreshold({ start, current: point })) return
-        const measured = measureDrop({ list, source, point, candidates: null })
+        const measured = measureDrop({ list, source, point, candidates: null, limitRepoSlot: inputRef.current.limitRepoSlot })
         const sourceElement = measured.sourceElement
         if (sourceElement === undefined) {
           finish({ commit: false })

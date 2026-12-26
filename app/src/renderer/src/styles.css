@@ -294,6 +294,31 @@ button, input { font: inherit; letter-spacing: inherit; }
 }
 .repo-row-error { margin: 0; padding: 2px 12px 4px 33px; color: var(--st-error); font-size: 11px; }
 
+/* CORR-58 레포 그룹 — 헤더는 「전체」·「고정됨」 머리(.all-group-head)의 결, 멤버 레포는 한 단계 들여 그린다. 헤더·멤버 행은 목록의 직계 형제다. */
+.repo-group-row { position: relative; }
+.repo-group-row + .repo-row-group, .repo-row-group + .repo-group-row, .repo-group-row + .repo-group-row { margin-top: 4px; }
+.repo-group-head { position: relative; }
+.repo-group-head.is-menu-open { z-index: 30; }
+.repo-group-title {
+  position: relative; display: flex; align-items: center; gap: 6px; height: var(--h-repo-row); padding: 0 8px 0 6px; cursor: pointer;
+  font-size: 13px; font-weight: 600; color: var(--fg); background: var(--bg-sidebar);
+}
+.repo-group-caret { display: block; width: 14px; height: 14px; color: var(--fg-muted); flex: 0 0 auto; transition: transform 150ms; }
+.repo-group-caret.is-collapsed { transform: rotate(-90deg); }
+.repo-group-name { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.repo-group-count { font-size: 11px; font-weight: 500; color: var(--fg-muted); }
+.repo-group-menu-toggle { margin-left: auto; opacity: 0; }
+.repo-group-title.is-active .repo-group-menu-toggle { opacity: 1; }
+.repo-row-group.is-repo-group-member { margin-left: 12px; }
+.repo-row-group.is-repo-group-member + .repo-row-group.is-repo-group-member { margin-top: 2px; }
+.repo-group-name-edit { padding: 3px 8px 3px 6px; }
+.repo-group-name-input {
+  width: 100%; height: 22px; padding: 0 6px; font-size: 13px; color: var(--fg); background: var(--bg-input, var(--bg));
+  border: 1px solid var(--ring-sidebar); border-radius: 4px; outline: none;
+}
+.repo-group-name-error { margin: 2px 0 0; color: var(--st-error); font-size: 11px; }
+.sidebar.is-reordering .repo-group-menu-toggle { opacity: 0; pointer-events: none; }
+
 /* Orca `PROJECT_HEADER_ACTIONS_CLASS_NAME` — 행 오른쪽에 겹쳐 뜬다(absolute right-1, 세로 가운데, 패널 바탕, pl-1, rounded-md).
    평소 투명, 행 hover·메뉴 열림 때 보인다. */
 .repo-row-actions {

@@ -40,6 +40,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { RepoRow } from '../../../shared/types.js'
 import { WORK_FILTER_RESULT_MAX, WORK_SEARCH_SPACES_MAX, type WorkCall, type WorkError, type WorkItem, type WorkListFilter, type WorkResolutionChoice, type WorkResponse, type WorkResult, type WorkSettingsState, type WorkStatus } from '../../../shared/work.js'
 import {
+  ALL_SPACES_SHOWN,
   DEFAULT_TASKS_PREFS,
   LatestGate,
   applyIntent,
@@ -302,7 +303,7 @@ export { looksLikeQuery }
 
 const NO_UNREAD: ReadonlySet<string> = new Set()
 
-export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot, notify, unreadPanes = NO_UNREAD }: {
+export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot, notify, unreadPanes = NO_UNREAD, spaceShown = ALL_SPACES_SHOWN }: {
   open: boolean
   /** 상세가 패널에 보이는가(LIFE-755) — 페이지가 닫혀 있어도 상세 연결의 스페이스 목록(머리 이름·색)을 받는다. */
   detailShown?: boolean
@@ -311,6 +312,11 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   /** 사이드바와 같은 안 읽음 pane 집합(`useUnread`) — 링크된 worktree 의 점이 사이드바와 같게(LIFE-603 C10). */
   unreadPanes?: ReadonlySet<string>
   notify: (notice: MoveNotice) => void
+  /**
+   * 활성 프로필에 보이는 스페이스인가(CORR-59) — 다른 프로필에 지정한 스페이스는 숨긴 스페이스와 같은 자리(스페이스 목록·「전체」 대상·질의 범위·만들기 대상·작업 중)에서 빠진다.
+   * 보이는 집합이 바뀌면 새 함수가 온다 — 스페이스 선택 효과가 이 함수로 다시 본다(C4). 없으면 모두 보임.
+   */
+  spaceShown?: (space: { connectionId: string; spaceKey: string }) => boolean
 }) {
   const gate = useRef(new LatestGate()).current
   const [prefs, setPrefsState] = useState<TasksPrefs>(DEFAULT_TASKS_PREFS)
@@ -530,7 +536,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
     const off = window.corral.onWorkSettings((value) => setSettings(value))
     return () => { alive = false; off() }
   }, [])
-  const groups = useMemo(() => (settings === null ? [] : spaceGroups({ settings, repoRoot: activeRepoRoot })), [settings, activeRepoRoot])
+  const groups = useMemo(() => (settings === null ? [] : spaceGroups({ settings, repoRoot: activeRepoRoot, shown: spaceShown })), [settings, activeRepoRoot, spaceShown])
 
   const send = useCallback(async ({ key, connectionId, call }: { key: string; connectionId: string; call: WorkCall }): Promise<{ accepted: boolean; response: WorkResponse }> => {
     const requestId = gate.issue(key)
@@ -1029,7 +1035,7 @@ export function useTasksPage({ open, detailShown = false, repos, activeRepoRoot,
   // 질의 검색은 보이는 스페이스 안에서만 — 스페이스 열기·숨기기·고른 스페이스가 바뀌면 다시 찾는다.
   const scopeOf = (current: WorkSettingsState, connectionId: string): string[] => {
     if (space?.kind === 'space') return space.connectionId === connectionId ? [space.spaceKey] : []
-    return (current.connections.find((entry) => entry.id === connectionId)?.spaces ?? []).filter((entry) => !entry.hidden).map((entry) => entry.key)
+    return (current.connections.find((entry) => entry.id === connectionId)?.spaces ?? []).filter((entry) => !entry.hidden && spaceShown({ connectionId, spaceKey: entry.key })).map((entry) => entry.key)
   }
   const patternsId = settings === null ? '' : settings.connections.map((connection) => `${connection.id}#${connection.generation}#${patternOf({ settings, sourceId: connection.sourceId }) ?? ''}#${queryPatternOf({ settings, connectionId: connection.id }) ?? ''}#${scopeOf(settings, connection.id).join(',')}`).join('|')
   /** 「다시 시도」 가 키 조회도 다시 보내게 하는 번호(R2-G). */

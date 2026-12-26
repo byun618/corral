@@ -179,14 +179,18 @@ export function spaceId(space: TasksSpace): string {
 
 // --- 스페이스 목록 (C2) ---
 
+/** 프로필 거르기가 없을 때(CORR-59) — 모든 스페이스가 보인다. */
+export const ALL_SPACES_SHOWN = (): boolean => true
+
 export type SpaceRow = { connectionId: string; key: string; name: string; color: string | null; openCount: number | null; repoDefault: boolean; colorIndex: number }
 export type SpaceGroup = { connectionId: string; name: string; sub: string; status: WorkConnectionSummary['status']; rows: SpaceRow[] }
 
 /**
  * 연결별 묶음. 같은 출처 연결이 둘 이상이면 머리 sub 에 토큰 끝 4자를 붙여 가른다(D3 · T1 잔여 결함).
  * 숨긴 스페이스는 빠진다. 색이 없으면 `--space-N` 을 전체 순서대로(1–7 순환).
+ * CORR-59 — `shown` 이 거짓인 스페이스(다른 프로필에 지정)도 숨긴 스페이스와 같은 자리에서 빠진다(R1). 없으면 모두 보임.
  */
-export function spaceGroups({ settings, repoRoot }: { settings: WorkSettingsState; repoRoot: string | null }): SpaceGroup[] {
+export function spaceGroups({ settings, repoRoot, shown = ALL_SPACES_SHOWN }: { settings: WorkSettingsState; repoRoot: string | null; shown?: (space: { connectionId: string; spaceKey: string }) => boolean }): SpaceGroup[] {
   const bySource = new Map<string, number>()
   for (const connection of settings.connections) bySource.set(connection.sourceId, (bySource.get(connection.sourceId) ?? 0) + 1)
   let colorIndex = 0
@@ -194,7 +198,7 @@ export function spaceGroups({ settings, repoRoot }: { settings: WorkSettingsStat
     const twins = (bySource.get(connection.sourceId) ?? 0) > 1
     const hidden = new Set(connection.hiddenSpaceKeys)
     const rows = (connection.spaces ?? [])
-      .filter((space) => !hidden.has(space.key) && !space.hidden)
+      .filter((space) => !hidden.has(space.key) && !space.hidden && shown({ connectionId: connection.id, spaceKey: space.key }))
       .map((space): SpaceRow => ({
         connectionId: connection.id,
         key: space.key,

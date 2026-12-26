@@ -13,6 +13,7 @@ const HOME = '/Users/Shared/c47t/agents/default'
 const home = (paneIds: string[]): AgentHomeRow[] => [
   {
     agentId: 'default',
+    name: null,
     home: HOME,
     tool: { kind: 'ok', tool: 'claude' },
     workspace: {
@@ -49,7 +50,7 @@ afterEach(() => {
 describe('S2 기한', () => {
   it('기한 안에 나타나면 띄운다', async () => {
     act(() => root.render(<Harness agentHomes={home(['p1'])} />))
-    act(() => view.newChat())
+    act(() => view.newChat('default'))
     await act(async () => { answer({ kind: 'opened', agentId: 'default', workspaceId: 'wa', tabId: 't-p2', paneId: 'p2', createdWorkspace: false }) })
     expect(view.open).toBe(false)
     act(() => vi.advanceTimersByTime(PENDING_CHAT_MS - 1000))
@@ -58,7 +59,7 @@ describe('S2 기한', () => {
   })
   it('기한이 지나면 조용히 포기 — 늦게 나타나도 화면을 옮기지 않는다', async () => {
     act(() => root.render(<Harness agentHomes={home(['p1'])} />))
-    act(() => view.newChat())
+    act(() => view.newChat('default'))
     await act(async () => { answer({ kind: 'opened', agentId: 'default', workspaceId: 'wa', tabId: 't-p2', paneId: 'p2', createdWorkspace: false }) })
     act(() => vi.advanceTimersByTime(PENDING_CHAT_MS + 1))
     act(() => root.render(<Harness agentHomes={home(['p1', 'p2'])} />))

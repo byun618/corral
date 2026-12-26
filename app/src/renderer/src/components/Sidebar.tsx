@@ -42,10 +42,12 @@ import {
   defaultRepoGroupName,
   expandRepoGroupDrop,
   limitRepoGroupDrop,
+  placeSidebarAgents,
   removeFromRepoGroup,
   REPO_GROUP_KEY_PREFIX,
   repoGroupKey,
   type RepoGroup,
+  type RepoGroupAgents,
   type RepoGroupChange,
   type RepoGroupStore,
   type RepoSection,
@@ -97,6 +99,21 @@ export type SidebarRepoGroups = {
   setCollapsed: (input: { id: string; collapsed: boolean }) => void
 }
 
+/**
+ * 개인 에이전트 배치 (CORR-60) — 보이는 에이전트(활성 프로필 보기)를 그려지는 레포 그룹 안 또는 「개인 에이전트」 섹션 중 **한 곳에** 그린다(D3).
+ * 블록은 App 이 그린다(섹션·그룹 줄 같은 입력 — `AgentBlockList`). 없으면 `agentSection` 그대로(base).
+ */
+export type SidebarAgents = {
+  /** 지금 보이는 에이전트 id(목록 순서 — 기본 먼저). */
+  shown: readonly string[]
+  /** 정리된 그룹 에이전트 소속(`repoGroupAgents`). 그룹을 못 읽었으면 빈 값. */
+  members: RepoGroupAgents
+  /** 섹션 — 그룹 밖 보이는 에이전트 id 를 받는다. */
+  section: (ids: readonly string[]) => React.ReactNode
+  /** 그룹 줄 안 블록. */
+  blocks: (ids: readonly string[]) => React.ReactNode
+}
+
 /** 「N 하위」 접기 (LIFE-576 D6) — 접은 부모 경로 집합(ui-prefs `collapsedLineage`). */
 export type LineageCollapse = { values: ReadonlySet<string>; toggle: (path: string) => void; remove: (path: string) => void; loaded: boolean }
 
@@ -142,8 +159,11 @@ export function Sidebar({
   personalAgentOpen = false,
   userProfile,
   repoGrouping,
+  agents,
 }: {
   repoGrouping?: SidebarRepoGroups
+  /** 개인 에이전트 배치 (CORR-60) — 주면 `agentSection` 대신 이것으로 섹션을 그린다. */
+  agents?: SidebarAgents
   /**
    * 사용자 프로필 (CORR-57) — 보기만 거른다: 구획·Projects 필터 메뉴·빈 문구는 보이는 레포로, 계보 그래프·행 찾기는 전체 그대로(00-analysis 3.1).
    * 프로필 거르기는 「필터」 가 아니다(E7) — `filtersOn`·「필터 지우기」·Reveal 확인 대화에 들어가지 않는다. 없으면 base 그대로.
@@ -272,7 +292,11 @@ export function Sidebar({
   const shownRepos = userProfile === undefined ? state.repos : state.repos.filter((repo) => userProfile.isVisible(repo.root))
   const sections = useSettledSections({ sections: buildSidebarSections({ repos: shownRepos, view, order: manualOrder, now, pinned: cards.pinned }), view, order: manualOrder })
   // CORR-58 — 다 지은 구획을 화면 줄로 묶기만 한다(구획 빌드·지연·폰은 그대로). 그룹이 없으면 구획마다 한 줄 = base.
-  const rows = repoGrouping === undefined ? sections.map((section) => ({ kind: 'section' as const, section })) : arrangeRepoGroups({ sections, store: repoGrouping.store, profileId: repoGrouping.profileId })
+  // CORR-60 — 그룹이 그려지는 모드(groupBy repo)에서만 그룹에 에이전트를 싣는다(D3·D4 — 그 밖의 모드는 에이전트가 섹션).
+  const rows =
+    repoGrouping === undefined
+      ? sections.map((section) => ({ kind: 'section' as const, section }))
+      : arrangeRepoGroups({ sections, store: repoGrouping.store, profileId: repoGrouping.profileId, agents: agents === undefined || view.groupBy !== 'repo' ? undefined : { members: agents.members, shown: agents.shown } })
   /** 그린 그룹 id → 그 줄. 끌기 키·드러내기가 본다. */
   const shownRepoGroups = new Map(rows.flatMap((row) => (row.kind === 'repo-group' ? [[row.group.id, row] as const] : [])))
   const repoGroupIdOf = (root: string): string | null => {
@@ -312,6 +336,11 @@ export function Sidebar({
   /** 구획별 「접힌 상위 → 가린 후손 중 기다리는 카드 수」 (C3). */
   const hiddenWaitingOf = new Map(sections.map((section) => [sectionKey(section), hiddenWaitingCounts({ items: section.items, graph: lineage, collapsed: lineageCollapse.values, waiting })]))
   const filtersOn = activeFilterCount({ view, repos: shownRepos }) > 0
+  /** 레포 목록 분기 — 줄(그룹 헤더 포함)을 실제로 그리는 것은 `rows` 뿐이다. */
+  const listBranch: 'none-registered' | 'empty-profile' | 'empty-filtered' | 'rows' =
+    state.repos.length === 0 ? 'none-registered' : shownRepos.length === 0 ? 'empty-profile' : filtersOn && visibleCardCount(sections) === 0 ? 'empty-filtered' : 'rows'
+  // CORR-60 D3 — 「한 번만 그린다」: 실제로 그리는 그룹 줄에 실린 에이전트는 그룹 안, 나머지 보이는 에이전트는 섹션.
+  const agentPlacement = agents === undefined ? null : placeSidebarAgents({ shown: agents.shown, drawnRows: listBranch === 'rows' ? rows : [] })
   /** 레포 헤더 드래그 게이트 — Project 그룹 + Project order Manual 일 때만(198 `use-header-drag.ts:81-82`, K6ⓒ). 그 밖은 클릭(접기)만. */
   const repoDragEnabled = view.groupBy === 'repo' && view.projectOrderBy === 'manual'
 
@@ -747,13 +776,14 @@ export function Sidebar({
   }
 
   /** 그룹 줄 — 헤더 + (펼쳤으면) 멤버 레포 구획. 헤더·멤버 행 모두 레포 목록의 직계 자식이다(끌기 측정). */
-  const renderRepoGroup = (row: { group: RepoGroup; sections: RepoSection[]; collapsed: boolean }): React.JSX.Element => (
+  const renderRepoGroup = (row: { group: RepoGroup; sections: RepoSection[]; collapsed: boolean; agents: string[] }): React.JSX.Element => (
     <Fragment key={repoGroupKey(row.group.id)}>
       <RepoGroupRow
         id={row.group.id}
         measureKey={repoGroupKey(row.group.id)}
         name={row.group.name}
-        count={row.sections.length}
+        // CORR-60 D4 — 보이는 멤버 레포 구획 + 이 그룹에 그려지는 에이전트.
+        count={row.sections.length + row.agents.length}
         collapsed={row.collapsed}
         reordering={reorder.state !== null}
         onToggleCollapse={() => repoGrouping?.setCollapsed({ id: row.group.id, collapsed: !row.collapsed })}
@@ -761,20 +791,25 @@ export function Sidebar({
         onDelete={() => repoGrouping?.remove(row.group.id)}
       />
       {row.collapsed ? null : row.sections.map((section) => renderSection({ section, member: true }))}
+      {row.collapsed || row.agents.length === 0 || agents === undefined ? null : (
+        <div className="repo-group-agents" data-repo-group-agents={row.group.id}>
+          {agents.blocks(row.agents)}
+        </div>
+      )}
     </Fragment>
   )
 
   return (
     <div className={`sidebar ${reorder.state !== null ? 'is-reordering' : ''}`} data-sidebar ref={sidebarRef} style={{ width }}>
       <SidebarSearch shortcut={searchShortcut} onOpen={onOpenSearch} tasks={tasks} />
-      {agentSection}
+      {agents === undefined || agentPlacement === null ? agentSection : agents.section(agentPlacement.section)}
       <ReposSectionHeader view={view} repos={shownRepos} onChangeView={onChangeView} onAddRepo={onAddRepo} />
       <div className="repo-list" data-repo-list ref={listRef}>
-        {state.repos.length === 0 ? (
+        {listBranch === 'none-registered' ? (
           <p className="sidebar-empty" data-empty>
             등록된 레포가 없다. 위의 「+」 로 폴더를 고른다.
           </p>
-        ) : shownRepos.length === 0 ? (
+        ) : listBranch === 'empty-profile' ? (
           // CORR-57 C3② — 등록 레포는 있는데 이 프로필 것이 없다(등록 0 문구와 다르다). 프로필은 필터가 아니라 「필터 지우기」 를 두지 않는다(E7).
           <div className="sidebar-empty sidebar-empty-profile" data-empty-profile="">
             <span>이 프로필에 레포가 없습니다</span>
@@ -782,7 +817,7 @@ export function Sidebar({
               레포 추가…
             </button>
           </div>
-        ) : filtersOn && visibleCardCount(sections) === 0 ? (
+        ) : listBranch === 'empty-filtered' ? (
           // 198 `EmptyState.tsx` — 필터로 목록이 비면 문구 + 「필터 지우기」(K2ⓕ).
           <div className="sidebar-empty" data-empty-filtered="">
             <span>워크스페이스가 없다</span>

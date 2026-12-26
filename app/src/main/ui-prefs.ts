@@ -20,7 +20,8 @@ import type { RightPanelView } from '../shared/types.js'
 import { arrangeRightPanelOrder, storedRightPanelOrder } from '../shared/right-panel-order.js'
 import { DEFAULT_HISTORY_AGENTS, readHistoryAgents, type HistoryAgents } from '../shared/session-history.js'
 import { readActiveUserProfileId, readUserProfileRepos, readUserProfiles, type UserProfilePrefs } from '../shared/user-profiles.js'
-import { readCollapsedRepoGroups, readRepoGroupMembers, readRepoGroups, type RepoGroupPrefs } from '../shared/repo-groups.js'
+import { readCollapsedRepoGroups, readRepoGroupAgents, readRepoGroupMembers, readRepoGroups, type RepoGroupAgentPrefs, type RepoGroupPrefs } from '../shared/repo-groups.js'
+import { readUserProfileAgents, type UserProfileAgentPrefs } from '../shared/user-profile-agents.js'
 import { readUserProfileSpaces, type UserProfileSpacePrefs } from '../shared/user-profile-spaces.js'
 
 /** 폴백 번호 배정 한 칸 (LIFE-366 C13) — `shared/types.ts` 의 `TabOrdinal` 과 같은 모양이다. */
@@ -107,6 +108,9 @@ export type UiPrefs = {
   Partial<UserProfilePrefs>
   /** 레포 그룹 (CORR-58) — `shared/types.ts` 의 같은 칸 주석. 옛 파일은 칸이 없다 — 없으면 파일에도 쓰지 않는다(프로필 칸과 같다). */
   & Partial<RepoGroupPrefs>
+  /** 에이전트 지정·그룹 에이전트 멤버 (CORR-60) — `shared/types.ts` 의 같은 칸 주석. 옛 파일은 칸이 없다 — 없으면 파일에도 쓰지 않는다. */
+  & Partial<UserProfileAgentPrefs>
+  & Partial<RepoGroupAgentPrefs>
 
 const VERSION = 1
 const DEFAULT_PREFS: UiPrefs = {
@@ -242,6 +246,9 @@ export class UiPrefsStore {
         ...('collapsedRepoGroups' in parsed ? { collapsedRepoGroups: readCollapsedRepoGroups(parsed['collapsedRepoGroups']) } : {}),
         // CORR-59 — 칸이 있을 때만 싣는다. 틀린 연결·빈 키·빈 값은 그것만 버린다(`readUserProfileSpaces`).
         ...('userProfileSpaces' in parsed ? { userProfileSpaces: readUserProfileSpaces(parsed['userProfileSpaces']) } : {}),
+        // CORR-60 — 칸이 있을 때만 싣는다. 문자열 → 문자열 줄만 남긴다. 불변식(A-P·Q 확장)은 렌더러.
+        ...('userProfileAgents' in parsed ? { userProfileAgents: readUserProfileAgents(parsed['userProfileAgents']) } : {}),
+        ...('repoGroupAgents' in parsed ? { repoGroupAgents: readRepoGroupAgents(parsed['repoGroupAgents']) } : {}),
       }
       log('ui_prefs.load', { file: this.file })
     } catch (error) {
@@ -276,6 +283,8 @@ export class UiPrefsStore {
       ...(this.prefs.repoGroupMembers === undefined ? {} : { repoGroupMembers: { ...this.prefs.repoGroupMembers } }),
       ...(this.prefs.collapsedRepoGroups === undefined ? {} : { collapsedRepoGroups: [...this.prefs.collapsedRepoGroups] }),
       ...(this.prefs.userProfileSpaces === undefined ? {} : { userProfileSpaces: Object.fromEntries(Object.entries(this.prefs.userProfileSpaces).map(([key, row]) => [key, { ...row }])) }),
+      ...(this.prefs.userProfileAgents === undefined ? {} : { userProfileAgents: { ...this.prefs.userProfileAgents } }),
+      ...(this.prefs.repoGroupAgents === undefined ? {} : { repoGroupAgents: { ...this.prefs.repoGroupAgents } }),
     }
   }
 

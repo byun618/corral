@@ -22,7 +22,7 @@ import { DEFAULT_SETTINGS_SECTION, SETTINGS_SECTIONS, type SettingsSectionId } f
 // 계측이 누를 수 있게 손잡이마다 `data-*` 를 단다 — 선택자가 화면 계약이다 (C7 매핑표 참고).
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { AgentStatus, AppState, PaneDirection, PaneSplitDirection, RepoRow as RepoRowData, TabRow, WorkspaceRow, WorktreeRow } from '../../shared/types.js'
+import type { AgentHomeRow, AgentStatus, AppState, ArchiveAgentResult, PaneDirection, PaneSplitDirection, RepoRow as RepoRowData, TabRow, WorkspaceRow, WorktreeRow } from '../../shared/types.js'
 import { AddRepoModal } from './components/AddRepoModal.js'
 import { ConfirmClose } from './components/ConfirmClose.js'
 import { CreateWorktreeModal } from './components/CreateWorktreeModal.js'
@@ -131,7 +131,10 @@ import { terminalCssVars } from './terminal-appearance.js'
 import { useDictation } from './hooks/useDictation.js'
 import { DictationIndicator } from './components/DictationIndicator.js'
 import { usePersonalAgent } from './hooks/usePersonalAgent.js'
-import { PersonalAgentSection } from './components/PersonalAgentSection.js'
+import { AgentBlockList, PersonalAgentSection, useAgentArchive, type AgentBlockInput } from './components/PersonalAgentSection.js'
+import { agentMenuGroups, type AgentRowMenuModel } from './components/AgentRowMenu.js'
+import { useUserProfileAgents } from './hooks/useUserProfileAgents.js'
+import { useHiddenAgentExit } from './hooks/useHiddenAgentExit.js'
 import { AgentChatView } from './components/AgentChatView.js'
 import { AGENT_GROUP_ID, agentOfTab, chatRows, findChat, quietChatPanes, visiblePane } from './personal-agent.js'
 import { agentDisplayName } from '../../shared/agent-name.js'
@@ -336,7 +339,9 @@ export function App(): React.JSX.Element {
   // R1-claude-2 — 에이전트 화면이 열리는 모든 길(대화 행·「새 대화」 응답)이 「작업」 을 닫는다(서로 배타).
   // CORR-50 C1 — 대화 닫기는 레포 탭 닫기와 같은 길(`closeTabsByUser` — 확인·보존 억제)이다. 그 함수가 아래에서 정의되므로 거울로 잇는다.
   const closeAgentTabRef = useRef<(request: { tabId: string; onClosed: (closed: readonly string[]) => void }) => void>(() => undefined)
-  const personalAgent = usePersonalAgent({ agentHomes: state?.agentHomes, notify, onShow: () => setTasksOpen(false), intentMark: lifecycle.intentMark, closeTab: (request) => closeAgentTabRef.current(request), focusChat: () => setFocusToken((value) => value + 1) })
+  /** CORR-60 — 지금 프로필 보기에 보이는 에이전트인가(아래 `profileAgents` 가 서면 그것으로 잇는다). 「새 대화」 응답 적용 때 본다. */
+  const agentShownRef = useRef<(agentId: string) => boolean>(() => true)
+  const personalAgent = usePersonalAgent({ agentHomes: state?.agentHomes, notify, onShow: () => setTasksOpen(false), intentMark: lifecycle.intentMark, closeTab: (request) => closeAgentTabRef.current(request), focusChat: () => setFocusToken((value) => value + 1), isAgentShown: (agentId) => agentShownRef.current(agentId) })
   /** 에이전트 화면을 나갈 때 herdr 포커스를 돌려줄 레포 쪽 선택 pane(C6) — 나가는 길이 effect·IPC 콜백에서도 오므로 거울로 읽는다. */
   const repoSelectedPaneRef = useRef<string | null>(null)
   /** 레포 트리에 살아 있는 pane 인가 — 나가는 길·IPC 콜백이 최신 상태로 읽는다. */
@@ -409,7 +414,27 @@ export function App(): React.JSX.Element {
    * CORR-58 레포 그룹 — 표시 배치뿐이다(보이는 레포 집합·`viewRepos`·rescope 는 그대로). 저장은 아래 첫 getUiPrefs 에서 싣는다.
    * 프로필 조작(옮기기·삭제·prune)으로 어긋난 소속은 훅이 프로필 저장과 맞춰 지운다(`reconcileRepoGroups`).
    */
-  const repoGrouping = useRepoGroups({ profiles: userProfiles.store })
+  /**
+   * CORR-60 개인 에이전트 → 프로필 지정 — 사이드바 보기만 거른다(`state.agentHomes`·대화 찾기·닫기·매칭은 전체 그대로 — 소비자 표 raw/claude/agent-consumers.md).
+   * 그룹 에이전트 소속은 `repoGrouping` 이 이 지정과 맞춰 정리한다(Q 확장).
+   */
+  const profileAgents = useUserProfileAgents({ store: userProfiles.store })
+  agentShownRef.current = profileAgents.shown
+  const repoGrouping = useRepoGroups({ profiles: userProfiles.store, agentOwners: profileAgents.agents })
+  /**
+   * CORR-60 D9 — 보관 확인 창은 여기 한 곳(섹션·그룹 줄 어느 블록의 보관 단추든). 보관 **성공 응답에서만** 그 id 의 그룹 소속·지정을 지운다 —
+   * 목록 차집합으로는 지우지 않는다(집 목록 첫 읽기 실패 = 기본 한 행).
+   */
+  const agentArchive = useAgentArchive({
+    onArchive: (agentId: string): Promise<ArchiveAgentResult> =>
+      window.corral.archiveAgent({ agentId }).then((result) => {
+        if (result.kind === 'archived') {
+          repoGrouping.removeAgentFrom(agentId)
+          profileAgents.forget(agentId)
+        }
+        return result
+      }),
+  })
   const [profilePopoverOpen, setProfilePopoverOpen] = useState(false)
   // E4 — 자동 승격은 활성 프로필 workspace 안에서만. 저장을 읽기 전에는 범위 없음(base).
   lifecycle.promoteScopeRef.current =
@@ -503,6 +528,8 @@ export function App(): React.JSX.Element {
       profileCardMemory.current.delete(id)
       // CORR-59 R6 — 지운 프로필에 지정한 스페이스도 레포와 같은 곳(삭제 뒤 활성 프로필)으로.
       profileSpaces.moveFrom({ from: id, to: result.store.activeId })
+      // CORR-60 D8 — 에이전트 지정도 같은 곳으로(그 프로필의 그룹은 없어지므로 에이전트는 그룹 밖 — 정리는 `repoGrouping`).
+      profileAgents.moveFrom({ from: id, to: result.store.activeId })
       if (wasActive && !hadCard) restoreProfileCard(result.store.activeId)
     }
     return result
@@ -578,6 +605,7 @@ export function App(): React.JSX.Element {
         userProfiles.hydrate(prefs)
         repoGrouping.hydrate({ groups: prefs, profilesRead: true })
         profileSpaces.hydrate(prefs)
+        profileAgents.hydrate(prefs)
       })
       .catch(() => {
         // 읽기 실패 — 빈 배정표로 간다.
@@ -585,6 +613,7 @@ export function App(): React.JSX.Element {
         userProfiles.hydrate(null)
         repoGrouping.hydrate({ groups: null, profilesRead: false })
         profileSpaces.hydrate(null)
+        profileAgents.hydrate(null)
       })
       .finally(() => {
         if (cancelled) return
@@ -1221,6 +1250,9 @@ export function App(): React.JSX.Element {
   const agentRow = agentOfTab({ agentHomes: state?.agentHomes, tabId: personalAgent.open ? personalAgent.tabId : null })
   const agentChat = personalAgent.open ? findChat({ workspace: agentRow?.workspace ?? null, tabId: personalAgent.tabId }) : null
   const agentChatPane = agentChat === null ? null : visiblePane(agentChat)
+  // CORR-60 D11·A10 — 보던 에이전트가 지금 프로필 보기에서 빠졌으면 에이전트 화면을 나간다(판정 한 곳 — 훅 머리 주석). 나간 뒤 카드·포커스는 나가기 길
+  // (`leaveAgent` — CORR-47 C6)과 CORR-57 전환 규칙(기억 카드 복원·자동 승격)을 그대로 탄다.
+  useHiddenAgentExit({ viewedAgentId: agentRow?.agentId ?? null, shown: profileAgents.shown, leave: leaveAgent })
   const agentChatTabId = agentChat?.tabId ?? null
   const agentChatPaneId = agentChatPane?.paneId ?? null
   const termGroups = useMemo<GroupDeclaration[]>(() => {
@@ -3291,6 +3323,40 @@ export function App(): React.JSX.Element {
       }
     }
 
+  /**
+   * CORR-60 D7 — 에이전트 행 ⋯ 의 재료. 프로필 저장·지정을 읽기 전이면 단추 없음. 그룹 항목은 그룹을 읽었을 때만(지정 프로필의 그룹 — 보이는 지정 에이전트는
+   * 지정 프로필 = 활성 프로필이다).
+   */
+  const agentMenuOf = (agent: AgentHomeRow): AgentRowMenuModel | undefined => {
+    const store = userProfiles.store
+    if (store === null || profileAgents.agents === null) return undefined
+    const agentId = agent.agentId
+    const ownerId = profileAgents.ownerOf(agentId)
+    return {
+      profiles: store.profiles,
+      ownerId,
+      groups: agentMenuGroups({ store: repoGrouping.store, agentMembers: repoGrouping.agentMembers, agentId, ownerId }),
+      onAssign: (to) => profileAgents.assign({ agentId, to }),
+      onMoveToGroup: (groupId) => void repoGrouping.moveAgentTo({ agentId, groupId }),
+      onRemoveFromGroup: () => repoGrouping.removeAgentFrom(agentId),
+    }
+  }
+  /** 에이전트 블록 입력 — 섹션과 그룹 줄이 같은 것을 쓴다(CORR-60). 목록은 거르지 않은 전체(보존 행 나누기·대화 찾기). */
+  const agentBlockInput: AgentBlockInput = {
+    agents: state?.agentHomes,
+    retained: state?.retainedAgents ?? [],
+    activeTabId: personalAgent.open ? personalAgent.tabId : null,
+    openingAgentId: personalAgent.openingAgentId,
+    onEnter: enterAgentChat,
+    onClose: personalAgent.close,
+    onNewChat: personalAgent.newChat,
+    onDismissRetained: (paneId) => void window.corral.dismissRetained({ paneId }),
+    onRequestArchive: agentArchive.request,
+    menuOf: agentMenuOf,
+  }
+  /** 지금 보이는 에이전트 id(목록 순서) — 사이드바 배치만 이것을 본다. */
+  const shownAgentIds = (state?.agentHomes ?? []).filter((agent) => profileAgents.shown(agent.agentId)).map((agent) => agent.agentId)
+
   // 사이드바 토글의 단축키 표시 — 비운 칸(null, fix2 R2-01)이면 툴팁에 단축키를 싣지 않는다.
   const sidebarToggleShortcut = ((binding) => (binding == null ? null : formatBinding(binding)))(bindingsFor('sidebar.toggle', keymap.overrides)[0])
   const rightPanelToggleShortcut = ((binding) => (binding == null ? null : formatBinding(binding)))(bindingsFor('rightPanel.toggle', keymap.overrides)[0])
@@ -3381,20 +3447,28 @@ export function App(): React.JSX.Element {
           cards={{ ...cardActions.sidebarCards, unread, deleteShortcut: ((binding) => (binding == null ? null : formatBinding(binding)))(bindingsFor('workspace.delete', keymap.overrides)[0]) }}
           onOpenShortcuts={() => openSettings('shortcuts')}
           onOpenSettings={() => openSettings()}
-          agentSection={
-            <PersonalAgentSection
-              agents={state.agentHomes}
-              retained={state.retainedAgents}
-              activeTabId={personalAgent.open ? personalAgent.tabId : null}
-              openingAgentId={personalAgent.openingAgentId}
-              onEnter={enterAgentChat}
-              onClose={personalAgent.close}
-              onNewChat={personalAgent.newChat}
-              onDismissRetained={(paneId) => void window.corral.dismissRetained({ paneId })}
-              onCreate={(name) => window.corral.createAgent({ name })}
-              onArchive={(agentId) => window.corral.archiveAgent({ agentId })}
-            />
-          }
+          agents={{
+            shown: shownAgentIds,
+            members: repoGrouping.agentMembers,
+            section: (ids) => (
+              <PersonalAgentSection
+                agents={state.agentHomes}
+                retained={state.retainedAgents}
+                activeTabId={personalAgent.open ? personalAgent.tabId : null}
+                openingAgentId={personalAgent.openingAgentId}
+                onEnter={enterAgentChat}
+                onClose={personalAgent.close}
+                onNewChat={personalAgent.newChat}
+                onDismissRetained={(paneId) => void window.corral.dismissRetained({ paneId })}
+                onCreate={(name) => window.corral.createAgent({ name })}
+                onArchive={(agentId) => window.corral.archiveAgent({ agentId })}
+                sectionIds={ids}
+                menuOf={agentMenuOf}
+                onRequestArchive={agentArchive.request}
+              />
+            ),
+            blocks: (ids) => <AgentBlockList input={agentBlockInput} ids={ids} />,
+          }}
           leaveAgentChat={() => leaveAgent()}
           personalAgentOpen={personalAgent.open}
           userProfile={
@@ -3437,6 +3511,7 @@ export function App(): React.JSX.Element {
             return layout.splitDirectionOf(worktreePath) === 'column' ? '⊟' : '◫'
           }}
         />
+        {agentArchive.dialog}
         </div>
         {/* LIFE-468 D19 — 리사이저는 레이아웃 폭 0 의 닻 위에 겹쳐 뜬다(Orca `absolute -right-1.5 w-3`). 패널과 본문의 구분선은
             본문 왼쪽 테두리가 진다(Orca `border-l border-border`). */}
@@ -3578,7 +3653,7 @@ export function App(): React.JSX.Element {
         <div className="settings-topbar" data-settings-topbar="">
           {showsTrafficLightPad(windowChrome) ? <div className="sidebar-head-traffic-pad" data-traffic-light-pad="" /> : null}
         </div>
-        <SettingsPage section={settingsView} onSelectSection={setSettingsView} onClose={closeSettings} overrides={keymap.overrides} onChangeOverrides={keymap.setOverrides} sidebarView={sidebarView.view} onChangeSidebarView={sidebarView.change} repos={state?.repos ?? NO_REPOS} userProfiles={((store) => (store === null ? undefined : { profiles: store.profiles, activeId: store.activeId, repoCountOf: (id: string) => reposOf({ store, id, roots: repoRoots }).length, spaceCountOf: profileSpaces.countOf, onRename: userProfiles.rename, onDelete: removeUserProfile }))(userProfiles.store)} spaceProfiles={{ profiles: userProfiles.store?.profiles ?? null, ownerOf: profileSpaces.ownerOf, assign: profileSpaces.assign }} />
+        <SettingsPage section={settingsView} onSelectSection={setSettingsView} onClose={closeSettings} overrides={keymap.overrides} onChangeOverrides={keymap.setOverrides} sidebarView={sidebarView.view} onChangeSidebarView={sidebarView.change} repos={state?.repos ?? NO_REPOS} userProfiles={((store) => (store === null ? undefined : { profiles: store.profiles, activeId: store.activeId, repoCountOf: (id: string) => reposOf({ store, id, roots: repoRoots }).length, spaceCountOf: profileSpaces.countOf, agentCountOf: (id: string) => profileAgents.countOf({ id, agentIds: (state?.agentHomes ?? []).map((agent) => agent.agentId) }), onRename: userProfiles.rename, onDelete: removeUserProfile }))(userProfiles.store)} spaceProfiles={{ profiles: userProfiles.store?.profiles ?? null, ownerOf: profileSpaces.ownerOf, assign: profileSpaces.assign }} />
         </div>
       )}
       </div>

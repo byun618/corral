@@ -110,7 +110,20 @@ export function Sidebar({
   agentSection,
   leaveAgentChat,
   personalAgentOpen = false,
+  userProfile,
 }: {
+  /**
+   * 사용자 프로필 (CORR-57) — 보기만 거른다: 구획·Projects 필터 메뉴·빈 문구는 보이는 레포로, 계보 그래프·행 찾기는 전체 그대로(00-analysis 3.1).
+   * 프로필 거르기는 「필터」 가 아니다(E7) — `filtersOn`·「필터 지우기」·Reveal 확인 대화에 들어가지 않는다. 없으면 base 그대로.
+   */
+  userProfile?: {
+    isVisible: (root: string) => boolean
+    /** 좌하단 툴바 왼쪽 첫 칸(C9①). */
+    button: React.ReactNode
+    /** 레포 ⋯ 「프로필로 옮기기」 대상 — 지금 프로필 제외, 만든 순서(E14). */
+    moveTargets: readonly { id: string; name: string }[]
+    onMoveRepo: (input: { root: string; to: string }) => void
+  }
   cards: SidebarCardProps
   lineageCollapse: LineageCollapse
   /** 하단 ? 메뉴 「단축키」 (K8ⓐ) — LIFE-511 부터 설정 › 단축키. */
@@ -220,7 +233,9 @@ export function Sidebar({
   const dragBlock = new Set(reorder.state?.block ?? [])
   const livePaneIds = livePaneIdsOf(state.repos)
   const retainedOf = retainedByWorktree({ repos: state.repos, retained: state.retainedAgents })
-  const sections = useSettledSections({ sections: buildSidebarSections({ repos: state.repos, view, order: manualOrder, now, pinned: cards.pinned }), view, order: manualOrder })
+  // CORR-57 — 활성 프로필의 레포만 보기에 넣는다(고정 카드도 — 숨은 레포 핀은 안 보인다, C4②).
+  const shownRepos = userProfile === undefined ? state.repos : state.repos.filter((repo) => userProfile.isVisible(repo.root))
+  const sections = useSettledSections({ sections: buildSidebarSections({ repos: shownRepos, view, order: manualOrder, now, pinned: cards.pinned }), view, order: manualOrder })
   // 계보 덩어리 (LIFE-576) — 구획은 평면 그대로 두고 그리기 직전에만 묶는다(`nestSectionItems`).
   // 유효 간선·순환은 표시 구획이 아니라 전체 그래프에서 한 번(수정 r3 R2-D) — 중첩·순서 줄 부모 해제·조상 펼침이 공유한다.
   const lineage = lineageGraph(state.repos)
@@ -232,7 +247,7 @@ export function Sidebar({
   const waiting = waitingWorktrees({ state, unreadPanes: cards.unread.panes })
   /** 구획별 「접힌 상위 → 가린 후손 중 기다리는 카드 수」 (C3). */
   const hiddenWaitingOf = new Map(sections.map((section) => [sectionKey(section), hiddenWaitingCounts({ items: section.items, graph: lineage, collapsed: lineageCollapse.values, waiting })]))
-  const filtersOn = activeFilterCount({ view, repos: state.repos }) > 0
+  const filtersOn = activeFilterCount({ view, repos: shownRepos }) > 0
   /** 레포 헤더 드래그 게이트 — Project 그룹 + Project order Manual 일 때만(198 `use-header-drag.ts:81-82`, K6ⓒ). 그 밖은 클릭(접기)만. */
   const repoDragEnabled = view.groupBy === 'repo' && view.projectOrderBy === 'manual'
 
@@ -549,12 +564,20 @@ export function Sidebar({
     <div className={`sidebar ${reorder.state !== null ? 'is-reordering' : ''}`} data-sidebar ref={sidebarRef} style={{ width }}>
       <SidebarSearch shortcut={searchShortcut} onOpen={onOpenSearch} tasks={tasks} />
       {agentSection}
-      <ReposSectionHeader view={view} repos={state.repos} onChangeView={onChangeView} onAddRepo={onAddRepo} />
+      <ReposSectionHeader view={view} repos={shownRepos} onChangeView={onChangeView} onAddRepo={onAddRepo} />
       <div className="repo-list" data-repo-list ref={listRef}>
         {state.repos.length === 0 ? (
           <p className="sidebar-empty" data-empty>
             등록된 레포가 없다. 위의 「+」 로 폴더를 고른다.
           </p>
+        ) : shownRepos.length === 0 ? (
+          // CORR-57 C3② — 등록 레포는 있는데 이 프로필 것이 없다(등록 0 문구와 다르다). 프로필은 필터가 아니라 「필터 지우기」 를 두지 않는다(E7).
+          <div className="sidebar-empty sidebar-empty-profile" data-empty-profile="">
+            <span>이 프로필에 레포가 없습니다</span>
+            <button type="button" className="sidebar-empty-clear" data-empty-profile-add="" onClick={onAddRepo}>
+              레포 추가…
+            </button>
+          </div>
         ) : filtersOn && visibleCardCount(sections) === 0 ? (
           // 198 `EmptyState.tsx` — 필터로 목록이 비면 문구 + 「필터 지우기」(K2ⓕ).
           <div className="sidebar-empty" data-empty-filtered="">
@@ -630,6 +653,8 @@ export function Sidebar({
                     onToggleCollapse={() => toggleRepoCollapsed(repo.root)}
                     onCreateWorktree={() => actions.openCreateWorktree(repo.root)}
                     onRemove={() => onRemoveRepo(repo.root)}
+                    moveTargets={userProfile?.moveTargets}
+                    onMoveToProfile={userProfile === undefined ? undefined : (to) => userProfile.onMoveRepo({ root: repo.root, to })}
                     onRevealInFinder={() => {
                       void window.corral.revealInFinder({ path: repo.root, kind: 'repo' }).then((result) => {
                         if (!result.ok) cards.notify(`Finder 에서 열지 못했습니다: ${result.error}`)
@@ -656,7 +681,7 @@ export function Sidebar({
       </div>
       <SidebarFooterToolbar onRefresh={onRefresh} onReveal={() => {
         if (activePath !== null) reveal({ path: activePath, rename: false })
-      }} onOpenShortcuts={onOpenShortcuts} onOpenSettings={onOpenSettings} />
+      }} onOpenShortcuts={onOpenShortcuts} onOpenSettings={onOpenSettings} profileButton={userProfile?.button} />
       {menu !== null && menuRow !== undefined ? (
         <ContextMenu
           x={menu.x}

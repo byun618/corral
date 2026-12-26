@@ -4,18 +4,25 @@
 import { useEffect, useRef } from 'react'
 import { useMenuBus } from '../menu-bus.js'
 
+const NO_TARGETS: readonly { id: string; name: string }[] = []
+
 export function RepoRowMenu({
   repoRoot,
   onCreateWorktree,
   onRemove,
   onRevealInFinder,
   onClose,
+  moveTargets = NO_TARGETS,
+  onMoveToProfile,
 }: {
   repoRoot: string
   onCreateWorktree: (event: React.MouseEvent) => void
   onRemove: (event: React.MouseEvent) => void
   onRevealInFinder: (event: React.MouseEvent) => void
   onClose: () => void
+  /** CORR-57 E14 — 「프로필로 옮기기」 대상(지금 프로필 제외, 만든 순서). 비면 항목 없음. */
+  moveTargets?: readonly { id: string; name: string }[]
+  onMoveToProfile?: (profileId: string) => void
 }): React.JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null)
   useMenuBus({ open: true, close: onClose })
@@ -51,6 +58,29 @@ export function RepoRowMenu({
         <span className="repo-row-menu-glyph">↗</span>
         <span>Finder 에서 열기</span>
       </div>
+      {moveTargets.length === 0 || onMoveToProfile === undefined ? null : (
+        <>
+          <div className="repo-row-menu-sep" />
+          <div className="repo-row-menu-label" data-repo-menu-move-label={repoRoot}>
+            프로필로 옮기기
+          </div>
+          {moveTargets.map((target) => (
+            <div
+              key={target.id}
+              className="repo-row-menu-item repo-row-menu-sub"
+              data-repo-menu-move={target.id}
+              onClick={(event) => {
+                event.stopPropagation()
+                onMoveToProfile(target.id)
+                onClose()
+              }}
+            >
+              <span className="repo-row-menu-glyph">→</span>
+              <span>{target.name}</span>
+            </div>
+          ))}
+        </>
+      )}
       <div className="repo-row-menu-sep" />
       <div className="repo-row-menu-item repo-row-menu-danger" data-repo-menu-remove={repoRoot} onClick={onRemove}>
         <span className="repo-row-menu-glyph">−</span>

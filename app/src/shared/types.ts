@@ -5,6 +5,7 @@ import type { GhosttyImportPreview } from './ghostty-import.js'
 import type { Keybindings, ShortcutMatch } from './keybindings.js'
 import type { TerminalRevealRequest, TerminalRevealResult, TerminalSearchRequest, TerminalSearchResult } from './terminal-search.js'
 import type { SidebarViewPrefs } from './sidebar-view.js'
+import type { UserProfilePrefs } from './user-profiles.js'
 import type { WindowChrome } from './window-chrome.js'
 import type { MobilePairingResult, MobileStatus } from './mobile.js'
 import type { UsageSnapshot } from './usage.js'
@@ -832,7 +833,13 @@ export type UiPrefs = {
    * 기준 빌드는 이 칸을 모르고 읽고, 다음 저장 때 버린다(다른 칸은 그대로 — 589 인계).
    */
   recentFiles: Record<string, string[]>
-} & SidebarViewPrefs
+} & SidebarViewPrefs &
+  /**
+   * 사용자 프로필 (CORR-57) — 프로필 목록(만든 순서)·활성 프로필 id·레포 root → 프로필 id. 보기 상태라 이 파일에 둔다(`shared/user-profiles.ts` 머리 주석).
+   * 모양은 main 이 읽을 때 지키고 불변식(빈 목록이면 「기본」·없는 프로필 귀속 버림)은 렌더러가 세운다. 기준 빌드는 모르는 칸이라 다음 저장 때 버린다.
+   * 옛 파일은 칸이 없다(없으면 main 이 파일에도 쓰지 않는다 — 다른 칸 바이트 그대로).
+   */
+  Partial<UserProfilePrefs>
 
 /** 오른쪽 패널 보기 (LIFE-682) — 목록·아이콘·제목은 렌더러 `right-panel-views.ts` 한 곳. */
 export type RightPanelView = 'explorer' | 'scm' | 'search' | 'pr' | 'sessions' | 'detail'

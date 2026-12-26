@@ -334,6 +334,9 @@ button, input { font: inherit; letter-spacing: inherit; }
 .repo-row-menu-item:hover { background: var(--bg-menu-hover); color: var(--fg); }
 .repo-row-menu-glyph { font-family: var(--font-mono); font-size: 13px; color: var(--fg-muted); min-width: 18px; display: inline-flex; align-items: center; }
 .repo-row-menu-sep { height: 1px; margin: 4px 2px; background: var(--line-strong); }
+/* CORR-57 — 「프로필로 옮기기」 머리(고를 수 없는 글자)와 그 아래 대상 행(들여쓰기). */
+.repo-row-menu-label { padding: 4px 8px 2px; color: var(--fg-muted); font-size: 11px; }
+.repo-row-menu-sub { padding-left: 16px; }
 .repo-row-menu-danger { color: var(--st-error); }
 .repo-row-menu-danger .repo-row-menu-glyph { color: inherit; }
 .repo-row-menu-danger:hover { background: var(--bg-danger-hover); }
@@ -757,6 +760,35 @@ button, input { font: inherit; letter-spacing: inherit; }
 .sidebar-footer-btn:hover { color: var(--fg); background: color-mix(in srgb, var(--bg-accent) 50%, transparent); }
 .sidebar-footer-btn:focus-visible { outline: 1px solid var(--line-strong); outline-offset: -1px; }
 .sidebar-footer-icon { display: block; flex-shrink: 0; width: 14px; height: 14px; pointer-events: none; }
+
+/* CORR-57 — 프로필 버튼(툴바 왼쪽 첫 칸)·팝오버. 버튼은 하단 바 단추 모양에 이름을 붙인 폭 가변, 팝오버는 버튼 위로(? 메뉴와 같은 방향). */
+.user-profile { position: relative; display: flex; min-width: 0; }
+.user-profile-btn { width: auto; max-width: 128px; gap: 4px; padding: 0 6px; }
+.user-profile-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.user-profile-badge {
+  flex-shrink: 0; min-width: 14px; height: 14px; padding: 0 4px; box-sizing: border-box; border-radius: 7px;
+  background: var(--st-warn, var(--fg)); color: var(--bg-window); font-size: 10px; line-height: 14px; text-align: center;
+}
+.user-profile-popover {
+  position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 40; min-width: 200px; max-width: 260px; padding: 4px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg-window); box-shadow: 0 6px 24px rgb(0 0 0 / 0.35);
+  display: flex; flex-direction: column; gap: 1px;
+}
+.user-profile-list { display: flex; flex-direction: column; gap: 1px; max-height: 240px; overflow-y: auto; }
+.user-profile-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 26px; padding: 0 8px; border: 0; border-radius: 6px;
+  background: none; color: var(--fg); font: inherit; font-size: 12px; text-align: left; cursor: pointer;
+}
+.user-profile-item:hover, .user-profile-item:focus-visible { background: var(--bg-row-hover); outline: none; }
+.user-profile-item.is-active { font-weight: 600; }
+.user-profile-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-profile-item-check, .user-profile-item-icon { flex-shrink: 0; width: 14px; height: 14px; color: var(--fg-muted); }
+.user-profile-sep { height: 1px; margin: 3px 0; background: var(--line-weak); }
+.user-profile-new { display: flex; flex-direction: column; gap: 4px; padding: 2px 4px; }
+.user-profile-input { height: 24px; padding: 0 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg-input, var(--bg-window)); color: var(--fg); font: inherit; font-size: 12px; }
+.user-profile-error { margin: 0; color: var(--st-error); font-size: 11px; }
+/* 빈 프로필 안내 — 등록 레포 0 과 다른 문구(C3②). */
+.sidebar-empty-profile { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 
 /* --- MainTabBar — 영역마다 탭 줄 하나. 탭 1개여도 존재한다(C5′) ------------------------------------------
    LIFE-493 T1: 탭 모양·선두·닫기 = Orca 1.4.198 (`SortableTab.tsx` · `drop-indicator.ts` · `tab-width-rules.ts` ·

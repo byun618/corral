@@ -135,6 +135,10 @@ import { PersonalAgentSection } from './components/PersonalAgentSection.js'
 import { AgentChatView } from './components/AgentChatView.js'
 import { AGENT_GROUP_ID, agentRetainedRows, chatRows, findChat, primaryAgent, quietChatPanes, visiblePane } from './personal-agent.js'
 import { AGENT_CHAT_CLOSE_NONE, AGENT_CHAT_KEYS, AGENT_CHAT_PALETTE_DISABLED } from './agent-chat-keys.js'
+import { useUserProfiles } from './hooks/useUserProfiles.js'
+import { UserProfileButton } from './components/UserProfileButton.js'
+import { hiddenOwnerNames, ownerOf, reposOf, type ProfileChange } from '../../shared/user-profiles.js'
+import { registeredRootsOf, rememberedCard, repoOfPane, repoOfWorkspace } from './user-profile-view.js'
 
 function findWorkspace(state: AppState, workspaceId: string | null): WorkspaceRow | null {
   if (workspaceId === null) return null
@@ -387,6 +391,110 @@ export function App(): React.JSX.Element {
   const manualOrder = useManualOrder({ repos: state?.repos ?? NO_REPOS, registry: { roots: state?.registry.roots ?? NO_ROOTS, generation: state?.registryGeneration ?? 0 } })
   // LIFE-470 — Workspace options(그룹·정렬·필터). 읽기는 manualOrder 와 같은 첫 getUiPrefs 에 얹는다.
   const sidebarView = useSidebarView()
+  /**
+   * CORR-57 사용자 프로필 — 거르는 것은 보기뿐이다(사이드바·받은 함 목록·MRU·팔레트). 안 읽음 장부·수동 순서·탭 번호·알림 판정·Dock 은 전체 `state` 그대로(00-analysis 3.1).
+   * 저장은 아래 첫 getUiPrefs 에서 싣는다(`hydrate`) — 상태가 먼저 와도 귀속을 쓰지 않는다(C2③).
+   */
+  const repoRoots = useMemo(() => (state?.repos ?? NO_REPOS).map((repo) => repo.root), [state?.repos])
+  const userProfiles = useUserProfiles({ roots: repoRoots, registered: registeredRootsOf(state) })
+  const userProfilesRef = useRef(userProfiles)
+  userProfilesRef.current = userProfiles
+  const viewRepos = useMemo(() => (state?.repos ?? NO_REPOS).filter((repo) => userProfiles.isVisible(repo.root)), [state?.repos, userProfiles.isVisible])
+  const [profilePopoverOpen, setProfilePopoverOpen] = useState(false)
+  // E4 — 자동 승격은 활성 프로필 workspace 안에서만. 저장을 읽기 전에는 범위 없음(base).
+  lifecycle.promoteScopeRef.current =
+    userProfiles.store === null
+      ? null
+      : (workspaceId) => {
+          const root = repoOfWorkspace({ repos: reposRef.current, workspaceId })
+          return root === null || userProfiles.isVisible(root)
+        }
+  // 수정 r3 — 기다리는 열기의 목적지 판정 재료(활성 프로필 바뀜 순번·지금 보이는 레포). 저장을 읽기 전에는 없음(늘 현재).
+  lifecycle.destinationRef.current = userProfiles.store === null ? null : { stamp: userProfiles.switchSeq, visible: userProfiles.isVisible }
+  const visibleRootsKey = viewRepos.map((repo) => repo.root).join('\n')
+  // 보이는 레포가 바뀌었다(전환·만들기·삭제·옮기기·저장 읽기) — 활성 카드가 숨은 레포에 남지 않게 동기화를 다시 돈다(s1 「아니면」·s5·s11·s12).
+  // 기다리는 열기의 목적지도 여기서 다시 본다(수정 r3 — 활성 프로필이 바뀐 길이 무엇이든 이 한 곳).
+  useEffect(() => {
+    lifecycle.rescope()
+  }, [visibleRootsKey, userProfiles.store?.activeId, lifecycle.rescope])
+  /** 프로필별 기억 카드(세션 안 — C6 s1·s11) — 떠날 때의 활성 workspace. */
+  const profileCardMemory = useRef(new Map<string, string>())
+  const activeWorkspaceRef = useRef<string | null>(null)
+  activeWorkspaceRef.current = lifecycle.activeWorkspaceId
+  /** 기억 카드 되살리기 — 카드 클릭과 같은 길(`activateWorktreeCard`). 그 길의 함수들이 아래에서 정의되므로 거울로 잇는다. */
+  const restoreProfileCardRef = useRef<(target: { repoRoot: string; worktree: WorktreeRow }) => void>(() => undefined)
+  /** 떠나는 프로필의 활성 카드를 기억한다 — 보이는(그 프로필의) 카드일 때만. */
+  const rememberLeavingCard = (): void => {
+    const profiles = userProfilesRef.current
+    const current = activeWorkspaceRef.current
+    if (profiles.store === null || current === null) return
+    const root = repoOfWorkspace({ repos: reposRef.current, workspaceId: current })
+    if (root !== null && profiles.isVisible(root)) profileCardMemory.current.set(profiles.store.activeId, current)
+  }
+  /**
+   * 기억 카드 되살리기 동안은 개인 에이전트 화면을 닫지 않는다(R1-5·보강 2 — 전환은 보기만 바꾼다). 카드 클릭 길(`revealPane`)이 이 표지를 보고 나가기를 건너뛴다.
+   */
+  const keepAgentScreenRef = useRef(false)
+  /** 도착 프로필의 기억 카드가 아직 열려 있으면 되살린다 — 아니면 위 rescope 효과가 그 프로필 안에서 자동 승격한다. */
+  const restoreProfileCard = (profileId: string): void => {
+    const store = userProfilesRef.current.store
+    if (store === null) return
+    const target = rememberedCard({ repos: reposRef.current, workspaceId: profileCardMemory.current.get(profileId), ownedBy: (root) => ownerOf({ store, root }) === profileId })
+    if (target === null) return
+    keepAgentScreenRef.current = true
+    try {
+      restoreProfileCardRef.current(target)
+    } finally {
+      keepAgentScreenRef.current = false
+    }
+  }
+  /**
+   * 프로필 전환 (s1·s9). `restore` = 도착 프로필의 기억 카드로(사용자 전환). 명시 이동(알림·CLI)은 대상 카드로 가므로 되살리지 않는다.
+   */
+  const switchUserProfile = (input: { id: string; restore: boolean }): void => {
+    const profiles = userProfilesRef.current
+    if (profiles.store === null || profiles.store.activeId === input.id) return
+    rememberLeavingCard()
+    profiles.switchTo(input.id)
+    if (input.restore) restoreProfileCard(input.id)
+  }
+  /**
+   * 명시 이동의 대상 레포가 숨은 프로필이면 그 프로필로(E8·s9). 보이는 레포면 아무것도 안 한다(C7③).
+   * 이동 공통 입구(`revealPane`·`inboxActivate`·작업 화면 「작업 중」 줄)가 부른다 — 알림·작업 화면·세션 히스토리·pane 링크가 모두 이 길을 탄다(R1-1).
+   * 그 입구들이 이 함수보다 아래에서 `useCallback` 으로 정의되므로 거울로 잇는다(이 함수는 ref 만 읽는다).
+   */
+  const switchToProfileOf = (root: string | null): void => {
+    const profiles = userProfilesRef.current
+    if (root === null || profiles.store === null || profiles.isVisible(root)) return
+    switchUserProfile({ id: ownerOf({ store: profiles.store, root }), restore: false })
+  }
+  /**
+   * worktree 로 가는 명시 이동의 전환(`inboxActivate`·작업 화면 「작업 중」 줄). 닫힌 숨은 카드면 열기 응답까지 그 프로필 안 자동 승격을 미룬다
+   * (수정 r2 관찰 1 — 응답 전 다른 카드가 승격돼 일어나지 않은 이동으로 `selectPane` 이 나가던 것).
+   */
+  const switchToProfileOfWorktree = (input: { repoRoot: string; worktree: WorktreeRow }): void => {
+    if (input.worktree.workspace === null && !userProfilesRef.current.isVisible(input.repoRoot)) lifecycle.holdPromotionForNextOpen()
+    switchToProfileOf(input.repoRoot)
+  }
+  const switchToProfileOfRef = useRef(switchToProfileOf)
+  switchToProfileOfRef.current = switchToProfileOf
+  const createUserProfile = (name: string): ProfileChange => {
+    rememberLeavingCard()
+    return userProfiles.create(name)
+  }
+  const removeUserProfile = (id: string): ProfileChange => {
+    const wasActive = userProfiles.store?.activeId === id
+    // s3(보강 2) — 지운 프로필에 활성 카드가 있었으면 그 레포와 함께 옮겨지므로(E9) 그대로 둔다. 없었을 때만 s1 규칙(기억 카드 → 자동 승격).
+    const current = activeWorkspaceRef.current
+    const currentRoot = current === null ? null : repoOfWorkspace({ repos: reposRef.current, workspaceId: current })
+    const hadCard = currentRoot !== null && userProfiles.isVisible(currentRoot)
+    const result = userProfiles.remove(id)
+    if (result.kind === 'ok') {
+      profileCardMemory.current.delete(id)
+      if (wasActive && !hadCard) restoreProfileCard(result.store.activeId)
+    }
+    return result
+  }
 
   /**
    * 상태가 화면에 오기 **전에** pane 제목의 스피너 프레임을 억제한다 (C12).
@@ -399,6 +507,8 @@ export function App(): React.JSX.Element {
   const receive = useCallback((next: AppState) => {
     const stabilized = { ...next, repos: stabilizePaneTitles({ repos: next.repos, frames: paneTitleFrames }) }
     stateRef.current = stabilized
+    // CORR-57 R1-4 — 새 root 의 귀속은 이 상태가 **도착한 그때**의 활성 프로필(E3). 렌더 뒤 효과까지 미루면 그 사이 전환이 끼어든다.
+    userProfilesRef.current.observe({ roots: next.repos.map((repo) => repo.root), registered: registeredRootsOf(next) })
     setState(stabilized)
   }, [])
   // LIFE-834 음성 받아쓰기 — FINAL 이 도착한 순간 대상 pane 이 아직 있는지는 최신 상태로 본다(닫혔으면 넣지 않고 멈춘다).
@@ -453,10 +563,12 @@ export function App(): React.JSX.Element {
         setSidebarCollapsed(prefs.sidebarCollapsed)
         recentFilesRef.current = readRecentFiles(prefs.recentFiles)
         setRecentFiles(recentFilesRef.current)
+        userProfiles.hydrate(prefs)
       })
       .catch(() => {
         // 읽기 실패 — 빈 배정표로 간다.
         manualOrder.hydrate(null)
+        userProfiles.hydrate(null)
       })
       .finally(() => {
         if (cancelled) return
@@ -688,7 +800,9 @@ export function App(): React.JSX.Element {
   const requestRename = useCallback((tabId: string) => setRenameRequest((previous) => ({ tabId, token: (previous?.token ?? 0) + 1 })), [])
   const revealPane = useCallback(
     (paneId: string) => {
-      leaveAgent()
+      if (!keepAgentScreenRef.current) leaveAgent()
+      // CORR-57 R1-1 — 숨은 프로필 pane 으로 가는 명시 이동이면 먼저 그 프로필로(보이는 pane 이면 아무것도 안 함).
+      switchToProfileOfRef.current(repoOfPane({ repos: stateRef.current?.repos ?? NO_REPOS, paneId }))
       const owner = stateRef.current?.repos
         .flatMap((repo) => repo.worktrees)
         .flatMap((worktree) => worktree.workspace?.tabs ?? [])
@@ -725,6 +839,8 @@ export function App(): React.JSX.Element {
 
   const [requestedPane, setRequestedPane] = useState<string | null>(null)
   const requestedDeadline = useRef<number | null>(null)
+  /** CORR-57 s10 — 요청이 왔을 때의 프로필 전환 순번. 적용 때 달라졌으면(사용자가 그 사이 프로필을 바꿨으면) 숨은 프로필 대상은 버린다. */
+  const requestedProfileSeq = useRef(0)
   // LIFE-675 — 이동(Resource 「이동」·CLI `worktree create --activate`)은 덮는 설정·작업 페이지를 닫고 간다(작업 페이지 안 이동과 같은 규칙).
   // 닫기와 요청이 한 렌더에 걸리므로 아래 효과의 `selectPane` 이 올리는 focusToken 은 덮개가 걷힌 뒤에 닿는다.
   useEffect(() => window.corral.onRevealPane(pane => {
@@ -732,6 +848,7 @@ export function App(): React.JSX.Element {
     setTasksOpen(false)
     leaveAgentRef.current()
     requestedDeadline.current = null
+    requestedProfileSeq.current = userProfilesRef.current.switchSeq()
     setRequestedPane(pane)
   }), [])
   useEffect(() => {
@@ -743,6 +860,7 @@ export function App(): React.JSX.Element {
       // 레포 트리에 없는 pane(에이전트 pane 등)이면 화면은 그대로 — 실제로 일어난 이동만(R2-claude-5). 그 요청은 base 처럼 시한으로 끝난다.
       if (isRepoPane(request.paneId)) leaveAgentRef.current()
       requestedDeadline.current = request.deadlineAt
+      requestedProfileSeq.current = userProfilesRef.current.switchSeq()
       setRequestedPane(request.paneId)
       const confirm = () => {
         if (Date.now() >= request.deadlineAt) { setRequestedPane(null); return }
@@ -847,9 +965,11 @@ export function App(): React.JSX.Element {
     // R1-claude-6 — 받은 함·알림의 「그 worktree 로」 도 나가는 길이다.
     leaveAgent()
     const worktree = state?.repos.find((repo) => repo.root === repoRoot)?.worktrees.find((row) => row.path === worktreePath)
+    // CORR-57 R1-1 — 숨은 프로필 worktree 면 먼저 그 프로필로(받은 함·알림·세션 히스토리 「열기」 공통). 갈 곳이 있을 때만(R2-claude-4).
+    if (worktree !== undefined) switchToProfileOfWorktree({ repoRoot, worktree })
     if (worktree !== undefined) activateWorktreeCard({ actions: lifecycle.actions, repoRoot, worktree, selectPane: revealPane, returnTo: returnToWorktree })
   }
-  const inbox = useInbox({ state, unread, revealPane, activateWorktree: inboxActivate })
+  const inbox = useInbox({ state, unread, revealPane, activateWorktree: inboxActivate, isVisible: userProfiles.isVisible })
   // LIFE-854 데스크톱 알림 — 받은 함과 같은 판정·같은 이동 길(OS 알림·대체 토스트 누름 = 받은 함 줄 누름).
   // 알림 누름은 덮는 설정·작업 페이지를 닫고 간다(main 이동 요청 `onRevealPane` 과 같은 규칙 — LIFE-675).
   const uncover = (): void => {
@@ -860,7 +980,9 @@ export function App(): React.JSX.Element {
   useDesktopNotify({
     state,
     unread,
-    inboxCount: inbox.count,
+    // CORR-57 E6 — Dock 은 프로필과 무관한 전체 줄 수(base 의 `inbox.count` 와 같은 값).
+    inboxCount: inbox.allCount,
+    // CORR-57 E8 — 숨은 프로필 줄이면 그 프로필로 바꾸고 간다(전환은 `revealPane`·`inboxActivate` 공통 입구가 한다 — R1-1).
     revealPane: (paneId) => {
       uncover()
       revealPane(paneId)
@@ -941,6 +1063,13 @@ export function App(): React.JSX.Element {
     const owner = state?.repos.flatMap(repo => repo.worktrees).flatMap(row => row.workspace?.tabs ?? [])
       .find(tab => tab.panes.some(pane => pane.paneId === requestedPane))
     if (!owner) return
+    // CORR-57 E8·s9·s10 — 대상이 숨은 프로필이면 그 프로필로 바꾸고 간다. 요청 뒤 사용자가 프로필을 바꿨으면 늦은 요청은 프로필을 바꾸지 않는다(버린다).
+    const requestedRoot = repoOfPane({ repos: state?.repos ?? NO_REPOS, paneId: requestedPane })
+    if (requestedRoot !== null && !userProfilesRef.current.isVisible(requestedRoot)) {
+      if (requestedProfileSeq.current !== userProfilesRef.current.switchSeq()) { setRequestedPane(null); return }
+      switchToProfileOf(requestedRoot)
+      requestedProfileSeq.current = userProfilesRef.current.switchSeq()
+    }
     // low H2 — CLI·main reveal 은 순번을 안 올리지만 실제로 일어난 이동이다: 미뤄 둔 메뉴 포커스가 닫힘 때 되돌리지 않게 칸을 비운다.
     if (lifecycle.activeWorkspaceId !== owner.workspaceId) { menuDeferredFocusRef.current = null; selectPane(requestedPane); return }
     if (!layout.revealTab(owner.tabId)) return
@@ -1296,7 +1425,8 @@ export function App(): React.JSX.Element {
       worktree: string
       sameWorktree: boolean
     }[] = []
-    for (const repo of state.repos) {
+    // CORR-57 E5 — 활성 프로필 worktree 의 pane 만.
+    for (const repo of viewRepos) {
       for (const worktree of repo.worktrees) {
         const workspace = worktree.workspace
         if (workspace === null) continue
@@ -1318,7 +1448,7 @@ export function App(): React.JSX.Element {
       }
     }
     return rows
-  }, [state, lifecycle.activeWorkspaceId])
+  }, [state, lifecycle.activeWorkspaceId, viewRepos])
   const mruPanesRef = useRef(mruPanes)
   mruPanesRef.current = mruPanes
   /**
@@ -1328,7 +1458,8 @@ export function App(): React.JSX.Element {
   const mruEditors = useMemo(() => {
     if (state === null) return []
     const rows: { key: string; worktreePath: string; tabId: string; groupId: string; title: string; kindLabel: string; worktree: string; sameWorktree: boolean }[] = []
-    for (const repo of state.repos) {
+    // CORR-57 E5 — 활성 프로필 worktree 의 편집기 탭만.
+    for (const repo of viewRepos) {
       for (const worktree of repo.worktrees) {
         const workspace = worktree.workspace
         if (workspace === null) continue
@@ -1354,7 +1485,7 @@ export function App(): React.JSX.Element {
       }
     }
     return rows
-  }, [state, lifecycle.activeWorkspaceId, layout.layout, layout.layoutOf, pinnedTabs])
+  }, [state, lifecycle.activeWorkspaceId, layout.layout, layout.layoutOf, pinnedTabs, viewRepos])
   const mruEditorsRef = useRef(mruEditors)
   mruEditorsRef.current = mruEditors
   /**
@@ -2052,6 +2183,8 @@ export function App(): React.JSX.Element {
     revealPane(pane.paneId)
     return true
   }
+  // CORR-57 s1 — 기억 카드 되살리기는 사이드바 카드 클릭과 같은 길이다(새 활성 길을 만들지 않는다).
+  restoreProfileCardRef.current = ({ repoRoot, worktree }) => activateWorktreeCard({ actions: lifecycle.actions, repoRoot, worktree, selectPane: revealPane, returnTo: returnToWorktree })
 
   // LIFE-592 F4 — 탐색기 파일 조작(만들기·이름 바꾸기·이동·삭제·복제·가져오기·실행 취소).
   const fileOps = useFileOps({
@@ -2595,7 +2728,7 @@ export function App(): React.JSX.Element {
   // 레포 화면의 키는 키 자체로 순번을 올리지 않는다 — 선택을 바꾸는 키(탭 순환·N번째 탭·영역/pane 포커스·새 탭 …)는 그 처리 길(pane 고르기·탭 바꾸기)이 센다(R3-claude-2).
   const activeHandlers: ShortcutHandlers = personalAgent.open ? agentChatHandlers : { ...handlers }
   if (tasksOpen) for (const action of ACTIONS) if (!TASKS_PAGE_SHORTCUTS.includes(action.id)) activeHandlers[action.id] = () => undefined
-  const keymap = useKeybindings(activeHandlers, modalBlocked || paletteOpen || quickOpenOpen || tasksModalOpen, () => {
+  const keymap = useKeybindings(activeHandlers, modalBlocked || paletteOpen || quickOpenOpen || tasksModalOpen || profilePopoverOpen, () => {
     if (mruRef.current === null) return false
     mruCancel()
     return true
@@ -2617,9 +2750,15 @@ export function App(): React.JSX.Element {
     try {
       const result = await window.corral.browseForRepos()
       if (result.canceled) return
+      // CORR-57 C2① — GUI 로 더한 레포는 그때의 활성 프로필(상태 도착 전에 기록 — 그 사이 전환해도 따라가지 않는다).
+      userProfiles.claim(result.added)
       if (result.added.length > 0 || result.alreadyRegistered.length > 0) {
         setModalOpen(false)
-        if (result.message !== null) notify(result.message)
+        // CORR-57 R1-9 — 이미 있던 레포가 숨은 프로필 것이면 그 프로필 이름을 알린다(옮기지는 않는다 — 옮기기는 레포 ⋯ 메뉴).
+        const store = userProfilesRef.current.store
+        const hidden = store === null ? [] : hiddenOwnerNames({ store, roots: result.alreadyRegistered })
+        const note = hidden.length === 0 ? null : `다른 프로필(${hidden.join(', ')})에 있다`
+        if (result.message !== null || note !== null) notify([result.message, note].filter((part) => part !== null).join(' — '))
         return
       }
       setModalNote(result.message)
@@ -2637,6 +2776,8 @@ export function App(): React.JSX.Element {
     }
     setPendingRemove(null)
     manualOrder.forget({ root: repo.root, registryGeneration: result.registryGeneration ?? null })
+    // CORR-57 C2④ — GUI 제거는 귀속도 지운다(재추가는 그때의 활성 프로필).
+    userProfiles.forgetRepo(repo.root)
   }
 
   /**
@@ -3095,7 +3236,8 @@ export function App(): React.JSX.Element {
   }
   // LIFE-520 fix2 R2-01 — 감지된 에이전트만(감지 전·실패면 3종 그대로 = base).
   for (const kind of DETECTABLE_AGENTS.filter((agent) => isAgentAvailable({ agent, detection: agentDetection }))) paletteEntries.push({ id: `agent.start.${kind}`, title: `새 ${kind} 에이전트`, detail: activeWorktree?.path ?? 'worktree 선택 필요', disabled: !connected ? '연결된 세션이 없습니다' : !activeWorkspace ? '열린 worktree를 선택하세요' : undefined, run: () => { if (activeWorkspace) lifecycle.actions.createRow(activeWorkspace.workspaceId, kind) } })
-  for (const repo of state.repos) {
+  // CORR-57 E5 — 레포·worktree·pane 항목은 활성 프로필 것만.
+  for (const repo of viewRepos) {
     const primary = repo.worktrees.find(worktree => !worktree.isLinked)
     paletteEntries.push({ id: `repo.select:${repo.root}`, title: `레포 선택 · ${repo.root.split('/').at(-1)}`, detail: repo.root, disabled: !connected ? '연결된 세션이 없습니다' : undefined, run: () => { if (primary) lifecycle.actions.openWorktree(repo.root, primary) } })
     paletteEntries.push({ id: `worktree.create:${repo.root}`, title: '새 worktree 만들기', detail: repo.root, disabled: !connected ? '연결된 세션이 없습니다' : undefined, run: () => lifecycle.actions.openCreateWorktree(repo.root) })
@@ -3234,6 +3376,26 @@ export function App(): React.JSX.Element {
           }
           leaveAgentChat={() => leaveAgent()}
           personalAgentOpen={personalAgent.open}
+          userProfile={
+            userProfiles.store === null
+              ? undefined
+              : {
+                  isVisible: userProfiles.isVisible,
+                  button: (
+                    <UserProfileButton
+                      profiles={userProfiles.store.profiles}
+                      activeId={userProfiles.store.activeId}
+                      otherInboxCount={inbox.allCount - inbox.count}
+                      onSwitch={(id) => switchUserProfile({ id, restore: true })}
+                      onCreate={createUserProfile}
+                      onOpenSettings={() => openSettings('profiles')}
+                      onOpenChange={setProfilePopoverOpen}
+                    />
+                  ),
+                  moveTargets: userProfiles.store.profiles.filter((profile) => profile.id !== userProfiles.store?.activeId),
+                  onMoveRepo: userProfiles.moveRepo,
+                }
+          }
           groupGlyphOf={(worktreePath) => {
             // R17-2 공백 2 — 영속 스키마(R3-h)가 영역 수를 그대로 주므로 **넣는다**(비용 0).
             if (layout.groupCountOf(worktreePath) < 2) return null
@@ -3328,6 +3490,8 @@ export function App(): React.JSX.Element {
               // 작업 중 줄 클릭 = 페이지 닫힘 + 그 worktree 활성 + 첫 세션 선택 — 사이드바 카드 클릭과 같은 함수(C11).
               const worktree = state.repos.find((repo) => repo.root === tree.repoRoot)?.worktrees.find((entry) => entry.path === tree.path)
               closeTasks()
+              // CORR-57 R1-1 — 숨은 프로필 레포의 작업이면 먼저 그 프로필로(닫힌 카드는 `revealPane` 을 안 지나므로 여기서).
+              if (worktree !== undefined) switchToProfileOfWorktree({ repoRoot: tree.repoRoot, worktree })
               if (worktree !== undefined) activateWorktreeCard({ actions: lifecycle.actions, repoRoot: tree.repoRoot, worktree, selectPane: revealPane, returnTo: returnToWorktree })
             }}
             unreadPanes={unread.panes}
@@ -3376,7 +3540,7 @@ export function App(): React.JSX.Element {
         <div className="settings-topbar" data-settings-topbar="">
           {showsTrafficLightPad(windowChrome) ? <div className="sidebar-head-traffic-pad" data-traffic-light-pad="" /> : null}
         </div>
-        <SettingsPage section={settingsView} onSelectSection={setSettingsView} onClose={closeSettings} overrides={keymap.overrides} onChangeOverrides={keymap.setOverrides} sidebarView={sidebarView.view} onChangeSidebarView={sidebarView.change} repos={state?.repos ?? NO_REPOS} />
+        <SettingsPage section={settingsView} onSelectSection={setSettingsView} onClose={closeSettings} overrides={keymap.overrides} onChangeOverrides={keymap.setOverrides} sidebarView={sidebarView.view} onChangeSidebarView={sidebarView.change} repos={state?.repos ?? NO_REPOS} userProfiles={((store) => (store === null ? undefined : { profiles: store.profiles, activeId: store.activeId, repoCountOf: (id: string) => reposOf({ store, id, roots: repoRoots }).length, onRename: userProfiles.rename, onDelete: removeUserProfile }))(userProfiles.store)} />
         </div>
       )}
       </div>
@@ -3481,7 +3645,8 @@ export function App(): React.JSX.Element {
           create={async (input) => {
             const result = await lifecycle.createWorktree(input)
             // R2-claude-1 — 새 worktree 가 열려 활성이 되면 레포 화면으로 가는 길이다(만들기 실패·취소면 머문다).
-            if (result.ok && result.workspaceId !== null) leaveAgent()
+            // CORR-57 R4-claude-3 — 응답이 활성으로 채택됐을 때만(그 사이 활성 프로필이 바뀌어 버려졌으면 머문다).
+            if (result.adopted) leaveAgent()
             return result
           }}
           onClose={lifecycle.closeWorktreeModal}

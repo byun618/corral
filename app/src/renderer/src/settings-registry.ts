@@ -59,6 +59,16 @@ export const SETTINGS_SECTIONS = [
       { title: '워크트리를 삭제하기 전에 확인', description: '사이드바에서 워크트리를 삭제하기 전에 확인 대화상자를 표시합니다.', keywords: ['delete', 'worktree', 'workspace', 'confirm', 'dialog', 'skip', 'prompt', '삭제', '워크트리', '워크스페이스', '확인', '다시 묻지'] },
     ],
   },
+  // 프로필 — CORR-57 C3⑤. 「설정 시작」 그룹, 일반 뒤. 아이콘 lucide UserRound(사이드바 프로필 버튼과 같다).
+  {
+    id: 'profiles',
+    group: 'setup',
+    title: '프로필',
+    description: '프로필마다 사이드바에 보일 레포를 나눕니다 — 이름 바꾸기·삭제.',
+    searchEntries: [
+      { title: '프로필', description: '프로필 목록·이름 바꾸기·삭제.', keywords: ['profile', 'profiles', 'user profile', 'workspace', '프로필', '사용자', '전환', '이름 바꾸기', '삭제'] },
+    ],
+  },
   // 작업 연결 — LIFE-600 E. 비어 있던 「워크플로」 그룹의 첫 섹션(목업 tasks-settings.dc.html 의 자리). 아이콘은 목업의 칸반 모양.
   {
     id: 'connections',

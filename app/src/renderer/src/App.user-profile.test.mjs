@@ -109,7 +109,7 @@ function recorder() {
   return { calls, of }
 }
 
-async function mount({ repos = REPOS(), profiles = PROFILES, prefsExtra = {}, agentHomes = [], prefsDelay = null, focus = false, registry = null, browse = ['/repo/d'], alreadyRegistered = [] } = {}) {
+async function mount({ repos = REPOS(), profiles = PROFILES, prefsExtra = {}, agentHomes = [], prefsDelay = null, focus = false, registry = null, browse = ['/repo/d'], alreadyRegistered = [], openResponse = null } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'c57-app-'))
   const store = new KeybindingStore(folder)
   store.load()
@@ -137,7 +137,8 @@ async function mount({ repos = REPOS(), profiles = PROFILES, prefsExtra = {}, ag
     onState: on(listeners.state),
     onTerminalFocus: on(listeners.focus),
     onDesktopNotifyEvent: on(listeners.notify),
-    openWorktree: async (input) => { rec.calls.push(['openWorktree', input]); return { ok: false, error: 'fake open refused', rejection: null, deduped: false } },
+    // `openResponse` — 열기 응답을 시험이 정한다(수정 r2 관찰 1 — 지연 응답). 없으면 거절.
+    openWorktree: async (input) => { rec.calls.push(['openWorktree', input]); return openResponse === null ? { ok: false, error: 'fake open refused', rejection: null, deduped: false } : openResponse(input) },
     createRow: async (input) => { rec.calls.push(['createRow', input]); return { ok: false, error: 'fake create refused' } },
     browseForRepos: async () => { rec.calls.push(['browseForRepos', null]); return { canceled: false, added: browse, alreadyRegistered, message: alreadyRegistered.length > 0 ? `${alreadyRegistered.length}개는 이미 있었다` : null } },
     removeRepo: async (root) => { rec.calls.push(['removeRepo', root]); return { ok: true, registryGeneration: 1 } },
@@ -1028,6 +1029,32 @@ describe('C15 반드시 전체 소비자 — 숨은 프로필 레포 데이터�
     expect(writes.at(-1).tabOrdinals.some((row) => row.tabId === 't-wa2')).toBe(true)
     for (const patch of writes) expect(patch.tabOrdinals.some((row) => row.tabId === 't-wc')).toBe(true)
   })
+  // 보강 3 — 탭 번호·수동 순서 정리는 입력에 없는 키를 원래 지우지 않는다. 아래 두 건은 그 가드만이 숨은 값을 지키는 장면이라
+  // 가드 제거 변이가 죽인다(위 두 건은 전체 state 입력도 지켜 가드 제거 단독으로는 살아남는다 — raw/claude/quick-r2-mut-*.txt).
+  it('C15 탭 번호 정리 — 숨은 레포의 닫힌 워크스페이스 번호(정리 입력에 없는 키)를 지우지 않는다(보강 3 가드)', async () => {
+    const app = await mount({ repos: withRepo(REPOS(), '/repo/c', closeCard), prefsExtra: { tabOrdinals: [{ tabId: 't-wc', groupId: 'wc', ordinal: 1 }, { tabId: 't-wa', groupId: 'wa', ordinal: 1 }] } })
+    const start = writesOf(app, 'tabOrdinals').length
+    await app.push({ repos: withRepo(app.state.repos, '/repo/a', (repo) => ({ ...repo, worktrees: repo.worktrees.map((worktree, index) => (index !== 0 ? worktree : { ...worktree, workspace: { ...worktree.workspace, tabs: [...worktree.workspace.tabs, { ...tab('t-wa2', 'wa', [pane('pa2', 't-wa2', 'wa')]), order: 1 }] } })) })) })
+    await churn(app)
+    const writes = writesOf(app, 'tabOrdinals').slice(start)
+    expect(writes.length).toBeGreaterThanOrEqual(1)
+    expect(writes.at(-1).tabOrdinals.some((row) => row.tabId === 't-wa2')).toBe(true)
+    for (const patch of writes) expect(patch.tabOrdinals.some((row) => row.tabId === 't-wc')).toBe(true)
+  })
+  it('C15 수동 순서 정리 — 숨은 레포 행이 정리 입력에서 잠시 빠져도 저장 순서에서 지우지 않는다(보강 3 가드)', async () => {
+    const app = await mount({ prefsExtra: { sidebarProjectOrderBy: 'manual', manualRepoOrder: ['/repo/c', '/repo/b', '/repo/a'] } })
+    const start = writesOf(app, 'manualRepoOrder').length
+    const rowD = repoRow({ root: '/repo/d', ws: null, paneId: 'pd' })
+    const registry = { ...app.state.registry, roots: ['/repo/a', '/repo/b', '/repo/c', '/repo/d'] }
+    // 등록에는 c 가 그대로이고 행만 한 번 빠진 상태 + 새 레포 d(쓰기를 일으킨다) → 다음 상태에 c 가 돌아온다.
+    await app.push({ repos: [...app.state.repos.filter((repo) => repo.root !== '/repo/c'), rowD], registry })
+    await app.push({ repos: [...REPOS(), rowD], registry })
+    await churn(app)
+    const writes = writesOf(app, 'manualRepoOrder').slice(start)
+    expect(writes.length).toBeGreaterThanOrEqual(1)
+    expect(writes.at(-1).manualRepoOrder).toContain('/repo/d')
+    for (const patch of writes) expect(patch.manualRepoOrder).toContain('/repo/c')
+  })
   it('C15 Dock 배지 — 활성 프로필과 무관한 전체 줄 수', async () => {
     const { app } = await notifyRun({ active: 'work' })
     expect(app.badges.length).toBeGreaterThanOrEqual(1)
@@ -1104,6 +1131,26 @@ describe('s9(보강 2) 숨은 프로필 카드·pane 으로 가는 명시 이동
     await act(async () => { captured.sessions.onActivateWorktree({ repoRoot: '/repo/c', worktreePath: '/repo/c' }) })
     await app.settle()
     await expectArrived(app, { profile: '회사', pane: 'pc' })
+  })
+  it('s9 세션 히스토리 「그 worktree 로」 — 닫힌 카드는 열기 요청 + 전환(inboxActivate 의 전환 — R2-claude-3a)', async () => {
+    const app = await mount({ repos: withRepo(REPOS(), '/repo/c', closeCard) })
+    await act(async () => { captured.sessions.onActivateWorktree({ repoRoot: '/repo/c', worktreePath: '/repo/c' }) })
+    await app.settle()
+    expect(app.profileName()).toBe('회사')
+    expect(new Set(app.rec.of('openWorktree').map((input) => input.repoRoot))).toEqual(new Set(['/repo/c']))
+  })
+  it('s9 「그 worktree 로」 — 대상 worktree 가 이미 없으면 프로필을 바꾸지 않는다(R2-claude-4)', async () => {
+    const app = await mount()
+    const before = app.rec.of('setUiPrefs').filter((patch) => 'activeUserProfileId' in patch).length
+    await act(async () => { captured.sessions.onActivateWorktree({ repoRoot: '/repo/c', worktreePath: '/repo/c-gone' }) })
+    await app.settle()
+    expect(app.profileName()).toBe('개인')
+    expect(app.rec.of('setUiPrefs').filter((patch) => 'activeUserProfileId' in patch).length).toBe(before)
+    expect(app.rec.of('openWorktree')).toEqual([])
+    // 대조 — 같은 레포의 있는 worktree 면 전환한다.
+    await act(async () => { captured.sessions.onActivateWorktree({ repoRoot: '/repo/c', worktreePath: '/repo/c' }) })
+    await app.settle()
+    expect(app.profileName()).toBe('회사')
   })
   it('s9 터미널 pane 이름 ⌘클릭(pane 링크)', async () => {
     const app = await mount()
@@ -1187,6 +1234,16 @@ describe('귀속 찌꺼기 정리 (R1-claude-2)', () => {
     const writes = app.rec.of('setUiPrefs').filter((patch) => 'userProfileRepos' in patch)
     for (const patch of writes) expect(patch.userProfileRepos['/repo/gone']).toBe('work')
   })
+  it('레지스트리 읽기 실패 상태로 상태가 다시 도착해도(receive 경로) 지우지 않는다(R2-claude-3b)', async () => {
+    const app = await mount({ profiles: STALE, registry: { roots: [], lastError: 'read failed' } })
+    const start = app.rec.of('setUiPrefs').filter((patch) => 'userProfileRepos' in patch).length
+    // 새 레포 d 가 귀속 쓰기를 일으킨다(양성 대조) — 레지스트리는 여전히 읽기 실패.
+    await app.push({ repos: [...app.state.repos, repoRow({ root: '/repo/d', ws: null, paneId: 'pd' })] })
+    const writes = app.rec.of('setUiPrefs').filter((patch) => 'userProfileRepos' in patch).slice(start)
+    expect(writes.length).toBeGreaterThanOrEqual(1)
+    expect(writes.at(-1).userProfileRepos['/repo/d']).toBe('home')
+    for (const patch of writes) expect(patch.userProfileRepos['/repo/gone']).toBe('work')
+  })
 })
 
 describe('보강 2 — 프로필 전환은 개인 에이전트 화면을 닫지 않는다 (R1-5)', () => {
@@ -1248,5 +1305,129 @@ describe('폴더 고르기 — 이미 있던 레포가 숨은 프로필 것이�
     const text = toasts.map((entry) => entry.message).join('\n')
     expect(text).toContain('1개는 이미 있었다')
     expect(text).not.toContain('다른 프로필')
+  })
+})
+
+describe('수정 r2 관찰 1 — 닫힌 숨은 worktree 로 가는 명시 이동: 열기 응답까지 그 프로필 안 자동 승격을 미룬다(코디 답 A)', () => {
+  // 「회사」 에 열린 카드 e(we/pe)와 닫힌 카드 c 가 있다. 「개인」 에서 b 를 보다가 c 로 명시 이동 → 응답을 시험이 쥔다.
+  const WORK = { ...PROFILES, userProfileRepos: { ...PROFILES.userProfileRepos, '/repo/e': 'work' } }
+  const OPENED = { ok: true, workspaceId: 'wc', rejection: null, error: null, deduped: false, parentOpened: false }
+  const REFUSED = { ok: false, workspaceId: null, rejection: null, error: 'fake open failed', deduped: false }
+  const PATHS = [
+    ['작업 화면 onOpenWorktree', () => captured.tasks.onOpenWorktree({ repoRoot: '/repo/c', path: '/repo/c' })],
+    ['세션 히스토리 onActivateWorktree(inboxActivate)', () => captured.sessions.onActivateWorktree({ repoRoot: '/repo/c', worktreePath: '/repo/c' })],
+  ]
+  async function start(go) {
+    const box = { respond: null }
+    const repos = [...withRepo(REPOS(), '/repo/c', closeCard), repoRow({ root: '/repo/e', ws: 'we', paneId: 'pe' })]
+    const app = await mount({ repos, profiles: WORK, openResponse: () => new Promise((resolve) => { box.respond = resolve }) })
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    expect(app.selected()).toBe('pb')
+    const points = []
+    let seen = app.rec.calls.length
+    const mark = (at) => {
+      points.push({ at, profile: app.profileName(), selected: app.selected(), mainPanes: app.mainPanes(), calls: app.rec.calls.slice(seen).map((entry) => entry[0]).filter((name) => name !== 'setUiPrefs' && name !== 'reportRendered') })
+      seen = app.rec.calls.length
+      return points.at(-1)
+    }
+    mark('t0 개인 · b 선택')
+    await act(async () => { go() })
+    await app.settle()
+    return { app, box, points, mark }
+  }
+  const record = ({ label, points }) => {
+    const raw = process.env.C57_RAW_DIR
+    if (raw !== undefined && raw.length > 0) fs.appendFileSync(path.join(raw, 'r2-obs1-timeline.jsonl'), JSON.stringify({ path: label, points }) + '\n')
+  }
+  for (const [label, go] of PATHS) {
+    it(`관찰 1 — ${label}: 응답 전 활성 없음·selectPane 0 → 응답·도착 뒤 연 카드`, async () => {
+      const { app, box, points, mark } = await start(go)
+      const t1 = mark('t1 누름 뒤 · 열기 응답 전')
+      expect(t1.profile).toBe('회사')
+      expect(t1.selected).toBe(null)
+      expect(t1.mainPanes).toEqual([])
+      expect(t1.calls.filter((name) => name === 'selectPane')).toEqual([])
+      await app.push({ revision: app.state.revision + 5 })
+      const t1b = mark('t1b 응답 전 다음 상태')
+      expect(t1b.selected).toBe(null)
+      expect(t1b.calls.filter((name) => name === 'selectPane')).toEqual([])
+      await act(async () => { box.respond(OPENED) })
+      await app.settle()
+      const t2 = mark('t2 응답(wc) 뒤 · wc 상태 도착 전')
+      expect(t2.selected).toBe(null)
+      expect(t2.calls.filter((name) => name === 'selectPane')).toEqual([])
+      await app.push({ repos: withRepo(app.state.repos, '/repo/c', () => repoRow({ root: '/repo/c', ws: 'wc', paneId: 'pc' })) })
+      mark('t3 wc 상태 도착 뒤')
+      await app.push({ revision: app.state.revision + 10 })
+      mark('t4 다음 상태')
+      record({ label, points })
+      for (const point of points.slice(1)) {
+        expect(point.profile).toBe('회사')
+        expect(['pa', 'pb', 'pe']).not.toContain(point.selected)
+      }
+      expect(points.at(-2).selected).toBe('pc')
+      expect(points.at(-1).selected).toBe('pc')
+    })
+  }
+  it('관찰 1 — 열기가 실패하면 그때 그 프로필 안에서 자동 승격(s1 「아니면」)', async () => {
+    const { app, box, points, mark } = await start(PATHS[0][1])
+    expect(mark('t1 응답 전').selected).toBe(null)
+    await act(async () => { box.respond(REFUSED) })
+    await app.settle()
+    mark('t2 실패 응답 뒤')
+    record({ label: '실패 응답', points })
+    expect(app.profileName()).toBe('회사')
+    expect(app.selected()).toBe('pe')
+  })
+  it('관찰 1 — 미룸 중 사용자가 다른 카드를 누르면 그 카드 · 늦은 응답이 활성을 빼앗지 않는다', async () => {
+    const { app, box, points, mark } = await start(PATHS[1][1])
+    expect(mark('t1 응답 전').selected).toBe(null)
+    await app.click('[data-worktree="/repo/e"] [data-worktree-card-surface]')
+    expect(mark('t2 e 누름').selected).toBe('pe')
+    await act(async () => { box.respond(OPENED) })
+    await app.settle()
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', () => repoRow({ root: '/repo/c', ws: 'wc', paneId: 'pc' })) })
+    mark('t3 늦은 응답·wc 도착 뒤')
+    record({ label: '미룸 중 사용자 클릭', points })
+    expect(app.selected()).toBe('pe')
+  })
+  it('관찰 1 — 미룸 중 사용자가 프로필을 바꾸면 미룸이 풀리고 그 프로필 규칙(기억 카드)을 따른다', async () => {
+    const { app, box, points, mark } = await start(PATHS[0][1])
+    expect(mark('t1 응답 전').selected).toBe(null)
+    await app.switchTo('home')
+    expect(mark('t2 개인으로 전환').selected).toBe('pb')
+    await act(async () => { box.respond(OPENED) })
+    await app.settle()
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', () => repoRow({ root: '/repo/c', ws: 'wc', paneId: 'pc' })) })
+    mark('t3 늦은 응답·wc 도착 뒤')
+    record({ label: '미룸 중 프로필 전환', points })
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBe('pb')
+  })
+  it('관찰 1 — 미룸 중 기억 카드가 없는 프로필로 바꿔도(자동 승격) 늦은 응답이 숨은 카드로 활성을 가져가지 않는다', async () => {
+    const { app, box, points, mark } = await start(PATHS[0][1])
+    expect(mark('t1 응답 전').selected).toBe(null)
+    // 「개인」 의 기억 카드 b 가 그 사이 닫힌다 → 돌아가면 기억 복원 없이 자동 승격(a).
+    await app.push({ repos: withRepo(app.state.repos, '/repo/b', closeCard) })
+    await app.switchTo('home')
+    expect(mark('t2 개인으로 전환(기억 카드 닫힘)').selected).toBe('pa')
+    await act(async () => { box.respond(OPENED) })
+    await app.settle()
+    await app.push({ repos: withRepo(app.state.repos, '/repo/c', () => repoRow({ root: '/repo/c', ws: 'wc', paneId: 'pc' })) })
+    await app.push({ revision: app.state.revision + 10 })
+    mark('t3 늦은 응답·wc 도착 뒤')
+    record({ label: '미룸 중 기억 없는 전환', points })
+    expect(app.profileName()).toBe('개인')
+    expect(app.selected()).toBe('pa')
+  })
+  it('대조 — 같은 프로필 안 닫힌 카드는 미루지 않는다(응답 전 지금 카드 그대로)', async () => {
+    const box = { respond: null }
+    const app = await mount({ repos: withRepo(REPOS(), '/repo/a', closeCard), openResponse: () => new Promise((resolve) => { box.respond = resolve }) })
+    await app.click('[data-worktree="/repo/b"] [data-worktree-card-surface]')
+    await act(async () => { captured.tasks.onOpenWorktree({ repoRoot: '/repo/a', path: '/repo/a' }) })
+    await app.settle()
+    expect(app.selected()).toBe('pb')
+    await app.push({ revision: app.state.revision + 5 })
+    expect(app.selected()).toBe('pb')
   })
 })

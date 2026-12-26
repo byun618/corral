@@ -452,6 +452,8 @@ export function App(): React.JSX.Element {
     const profiles = userProfilesRef.current
     if (profiles.store === null || profiles.store.activeId === input.id) return
     rememberLeavingCard()
+    // 수정 r2(관찰 1) — 앞서 걸린 승격 미룸은 프로필이 바뀌면 푼다(사용자 동작을 따른다). 새 명시 이동의 미룸은 이 뒤 열기가 다시 건다.
+    lifecycle.releasePromotionHold()
     profiles.switchTo(input.id)
     if (input.restore) restoreProfileCard(input.id)
   }
@@ -464,6 +466,14 @@ export function App(): React.JSX.Element {
     const profiles = userProfilesRef.current
     if (root === null || profiles.store === null || profiles.isVisible(root)) return
     switchUserProfile({ id: ownerOf({ store: profiles.store, root }), restore: false })
+  }
+  /**
+   * worktree 로 가는 명시 이동의 전환(`inboxActivate`·작업 화면 「작업 중」 줄). 닫힌 숨은 카드면 열기 응답까지 그 프로필 안 자동 승격을 미룬다
+   * (수정 r2 관찰 1 — 응답 전 다른 카드가 승격돼 일어나지 않은 이동으로 `selectPane` 이 나가던 것).
+   */
+  const switchToProfileOfWorktree = (input: { repoRoot: string; worktree: WorktreeRow }): void => {
+    if (input.worktree.workspace === null && !userProfilesRef.current.isVisible(input.repoRoot)) lifecycle.holdPromotionForNextOpen()
+    switchToProfileOf(input.repoRoot)
   }
   const switchToProfileOfRef = useRef(switchToProfileOf)
   switchToProfileOfRef.current = switchToProfileOf
@@ -953,9 +963,9 @@ export function App(): React.JSX.Element {
   const inboxActivate = ({ repoRoot, worktreePath }: { repoRoot: string; worktreePath: string }): void => {
     // R1-claude-6 — 받은 함·알림의 「그 worktree 로」 도 나가는 길이다.
     leaveAgent()
-    // CORR-57 R1-1 — 숨은 프로필 worktree 면 먼저 그 프로필로(받은 함·알림·세션 히스토리 「열기」 공통).
-    switchToProfileOf(repoRoot)
     const worktree = state?.repos.find((repo) => repo.root === repoRoot)?.worktrees.find((row) => row.path === worktreePath)
+    // CORR-57 R1-1 — 숨은 프로필 worktree 면 먼저 그 프로필로(받은 함·알림·세션 히스토리 「열기」 공통). 갈 곳이 있을 때만(R2-claude-4).
+    if (worktree !== undefined) switchToProfileOfWorktree({ repoRoot, worktree })
     if (worktree !== undefined) activateWorktreeCard({ actions: lifecycle.actions, repoRoot, worktree, selectPane: revealPane, returnTo: returnToWorktree })
   }
   const inbox = useInbox({ state, unread, revealPane, activateWorktree: inboxActivate, isVisible: userProfiles.isVisible })
@@ -3480,7 +3490,7 @@ export function App(): React.JSX.Element {
               const worktree = state.repos.find((repo) => repo.root === tree.repoRoot)?.worktrees.find((entry) => entry.path === tree.path)
               closeTasks()
               // CORR-57 R1-1 — 숨은 프로필 레포의 작업이면 먼저 그 프로필로(닫힌 카드는 `revealPane` 을 안 지나므로 여기서).
-              if (worktree !== undefined) switchToProfileOf(tree.repoRoot)
+              if (worktree !== undefined) switchToProfileOfWorktree({ repoRoot: tree.repoRoot, worktree })
               if (worktree !== undefined) activateWorktreeCard({ actions: lifecycle.actions, repoRoot: tree.repoRoot, worktree, selectPane: revealPane, returnTo: returnToWorktree })
             }}
             unreadPanes={unread.panes}

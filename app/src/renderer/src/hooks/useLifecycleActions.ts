@@ -45,6 +45,14 @@ export function useLifecycleActions(state: AppState | null): {
   promoteScopeRef: { current: ((workspaceId: string) => boolean) | null }
   /** 승격 범위(`promoteScopeRef`)가 바뀌었다 — 동기화를 다시 돌린다(전환·옮기기·삭제·저장 읽기 뒤). */
   rescope: () => void
+  /**
+   * CORR-57 수정 r2(관찰 1) — **바로 다음** `openWorktree` 의 응답이 올 때까지 자동 승격을 미룬다(활성은 지금 것이 범위 안일 때만 남고, 다른 카드로 가지 않는다).
+   * 닫힌 숨은 카드로 가는 명시 이동이 프로필을 바꾼 때만 App 이 부른다 — 응답 전 승격이 일어나지 않은 이동으로 `selectPane` 을 내보내지 않게.
+   * 풀림: 응답(채택이면 보류 장치가 잇고, 거절·실패면 그때 승격) · 기한 · 새 사용자 의도(`intentSeq`) · `releasePromotionHold`.
+   */
+  holdPromotionForNextOpen: () => void
+  /** 미룸을 푼다(프로필 전환 — 사용자 동작을 따른다). 기다리던 열기는 버린다 — 늦은 응답이 활성을 빼앗지 않는다(새 의도와 같은 규칙). */
+  releasePromotionHold: () => void
   selectPane: (paneId: string) => void
   /** 아직 store 에 없는 pane 을 **도착하면** 선택한다 (분할 직후 — F2-7). */
   selectPaneWhenReady: (paneId: string) => void
@@ -196,6 +204,22 @@ export function useLifecycleActions(state: AppState | null): {
    * 그 선택이 이긴다(늦게 도착한 앞 요청이 활성을 빼앗지 않는다).
    */
   const intentSeq = useRef(0)
+  /** 다음 열기가 미룸을 건다(`holdPromotionForNextOpen`) · 건 미룸 = 그 열기의 의도 순번(새 의도가 오면 저절로 무효). */
+  const holdNextOpenRef = useRef(false)
+  const promotionHoldRef = useRef<{ seq: number; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const holdPromotionForNextOpen = useCallback(() => {
+    holdNextOpenRef.current = true
+  }, [])
+  /** `abandon` — 사용자가 다른 데로 갔다: 기다리던 열기의 의도를 지난 것으로 만든다(`adoptOpened` 가 버린다). 응답·기한으로 풀 때는 그대로. */
+  const clearPromotionHold = useCallback((input: { abandon: boolean }) => {
+    const hold = promotionHoldRef.current
+    if (hold === null) return
+    clearTimeout(hold.timer)
+    promotionHoldRef.current = null
+    if (input.abandon && hold.seq === intentSeq.current) intentSeq.current += 1
+    setScopeTick((tick) => tick + 1)
+  }, [])
+  const releasePromotionHold = useCallback(() => clearPromotionHold({ abandon: true }), [clearPromotionHold])
 
   /** 활성만 바꾼다(의도 순번·보류는 그대로) — 동기화 effect 의 승격과 응답 채택이 쓴다. */
   const assignActive = useCallback((workspaceId: string | null) => {
@@ -235,6 +259,9 @@ export function useLifecycleActions(state: AppState | null): {
   useEffect(() => () => {
     if (pendingTimer.current !== null) clearTimeout(pendingTimer.current)
   }, [])
+  useEffect(() => () => {
+    if (promotionHoldRef.current !== null) clearTimeout(promotionHoldRef.current.timer)
+  }, [])
 
   /**
    * `activeWorkspaceId` 동기화 — 사용자 상호작용(worktree 열기·pane 선택·행 생성) 밖에서도
@@ -251,7 +278,10 @@ export function useLifecycleActions(state: AppState | null): {
     const current = lastWorkspaceRef.current
     // CORR-57 E4 — 후보를 활성 프로필 workspace 로 좁힌다. 범위 밖이 된 활성(전환·옮기기)은 「닫힘」 과 같은 길로 승격된다.
     const scope = promoteScopeRef.current
-    const sync = syncActiveWorkspace({ current, pending: pendingActiveRef.current, open: scope === null ? openWorkspaces : openWorkspaces.filter((workspace) => scope(workspace.workspaceId)) })
+    const scoped = scope === null ? openWorkspaces : openWorkspaces.filter((workspace) => scope(workspace.workspaceId))
+    // 수정 r2(관찰 1) — 열기 응답을 기다리는 미룸 동안은 다른 카드로 승격하지 않는다(지금 활성이 범위 안이면 그대로).
+    const held = promotionHoldRef.current !== null && promotionHoldRef.current.seq === intentSeq.current
+    const sync = syncActiveWorkspace({ current, pending: pendingActiveRef.current, open: held ? scoped.filter((workspace) => workspace.workspaceId === current) : scoped })
     pendingActiveRef.current = sync.pending
     if (sync.next !== current) assignActive(sync.next)
     // 활성이 없어지는 칸(s2·s12)에 숨은 카드 pane 선택이 남지 않게 — 선택 pane 이 범위 밖 workspace 의 것일 때만 비운다(범위 없음·base 는 그대로).
@@ -581,11 +611,20 @@ export function useLifecycleActions(state: AppState | null): {
   const openWorktree = useCallback(
     async (repoRoot: string, worktree: WorktreeRow): Promise<void> => {
       // in-flight 재클릭 무시 (M5) — 진행 중이면 두 번째는 아무것도 안 한다 (고아 workspace 방지).
+      const hold = holdNextOpenRef.current
+      holdNextOpenRef.current = false
       if (openingWorktrees.current.has(worktree.path)) return
       openingWorktrees.current.add(worktree.path)
       // 여는 것도 사용자 의도다 — 앞서 기다리던 열기는 이 열기에 진다(LIFE-490 K2ⓒ).
       intentSeq.current += 1
       const seq = intentSeq.current
+      if (hold) {
+        if (promotionHoldRef.current !== null) clearTimeout(promotionHoldRef.current.timer)
+        const timer = setTimeout(() => {
+          if (promotionHoldRef.current?.seq === seq) clearPromotionHold({ abandon: false })
+        }, pendingActiveMs({ repoCount: stateRef.current?.repos.length ?? 0 }))
+        promotionHoldRef.current = { seq, timer }
+      }
       setLifecycleNotice(null)
       try {
         const result = await window.corral.openWorktree({ repoRoot, path: worktree.path, isLinked: worktree.isLinked })
@@ -600,9 +639,11 @@ export function useLifecycleActions(state: AppState | null): {
         if (result.ok && result.workspaceId !== null) adoptOpened({ workspaceId: result.workspaceId, seq })
       } finally {
         openingWorktrees.current.delete(worktree.path)
+        // 응답이 왔다 — 미룸을 푼다. 채택했으면 보류 장치가 그 workspace 를 지키고, 아니면(거절·실패) 이제 그 프로필 안에서 승격한다.
+        if (promotionHoldRef.current?.seq === seq) clearPromotionHold({ abandon: false })
       }
     },
-    [adoptOpened],
+    [adoptOpened, clearPromotionHold],
   )
 
   /**
@@ -677,6 +718,8 @@ export function useLifecycleActions(state: AppState | null): {
     newTabRequestRef,
     promoteScopeRef,
     rescope,
+    holdPromotionForNextOpen,
+    releasePromotionHold,
     selectPane,
     selectPaneWhenReady,
     reserveCreatedRow,

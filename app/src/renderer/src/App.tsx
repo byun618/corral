@@ -136,6 +136,8 @@ import { AgentChatView } from './components/AgentChatView.js'
 import { AGENT_GROUP_ID, agentRetainedRows, chatRows, findChat, primaryAgent, quietChatPanes, visiblePane } from './personal-agent.js'
 import { AGENT_CHAT_CLOSE_NONE, AGENT_CHAT_KEYS, AGENT_CHAT_PALETTE_DISABLED } from './agent-chat-keys.js'
 import { useUserProfiles } from './hooks/useUserProfiles.js'
+import { useRepoGroups } from './hooks/useRepoGroups.js'
+import { useUserProfileSpaces } from './hooks/useUserProfileSpaces.js'
 import { UserProfileButton } from './components/UserProfileButton.js'
 import { hiddenOwnerNames, ownerOf, reposOf, type ProfileChange } from '../../shared/user-profiles.js'
 import { registeredRootsOf, rememberedCard, repoOfPane, repoOfWorkspace } from './user-profile-view.js'
@@ -397,9 +399,16 @@ export function App(): React.JSX.Element {
    */
   const repoRoots = useMemo(() => (state?.repos ?? NO_REPOS).map((repo) => repo.root), [state?.repos])
   const userProfiles = useUserProfiles({ roots: repoRoots, registered: registeredRootsOf(state) })
+  // CORR-59 — 스페이스 → 프로필 지정. 작업 화면 보기만 거른다(사이드바·받은 함·작업 시작 모달은 그대로).
+  const profileSpaces = useUserProfileSpaces({ store: userProfiles.store })
   const userProfilesRef = useRef(userProfiles)
   userProfilesRef.current = userProfiles
   const viewRepos = useMemo(() => (state?.repos ?? NO_REPOS).filter((repo) => userProfiles.isVisible(repo.root)), [state?.repos, userProfiles.isVisible])
+  /**
+   * CORR-58 레포 그룹 — 표시 배치뿐이다(보이는 레포 집합·`viewRepos`·rescope 는 그대로). 저장은 아래 첫 getUiPrefs 에서 싣는다.
+   * 프로필 조작(옮기기·삭제·prune)으로 어긋난 소속은 훅이 프로필 저장과 맞춰 지운다(`reconcileRepoGroups`).
+   */
+  const repoGrouping = useRepoGroups({ profiles: userProfiles.store })
   const [profilePopoverOpen, setProfilePopoverOpen] = useState(false)
   // E4 — 자동 승격은 활성 프로필 workspace 안에서만. 저장을 읽기 전에는 범위 없음(base).
   lifecycle.promoteScopeRef.current =
@@ -491,6 +500,8 @@ export function App(): React.JSX.Element {
     const result = userProfiles.remove(id)
     if (result.kind === 'ok') {
       profileCardMemory.current.delete(id)
+      // CORR-59 R6 — 지운 프로필에 지정한 스페이스도 레포와 같은 곳(삭제 뒤 활성 프로필)으로.
+      profileSpaces.moveFrom({ from: id, to: result.store.activeId })
       if (wasActive && !hadCard) restoreProfileCard(result.store.activeId)
     }
     return result
@@ -564,11 +575,15 @@ export function App(): React.JSX.Element {
         recentFilesRef.current = readRecentFiles(prefs.recentFiles)
         setRecentFiles(recentFilesRef.current)
         userProfiles.hydrate(prefs)
+        repoGrouping.hydrate({ groups: prefs, profilesRead: true })
+        profileSpaces.hydrate(prefs)
       })
       .catch(() => {
         // 읽기 실패 — 빈 배정표로 간다.
         manualOrder.hydrate(null)
         userProfiles.hydrate(null)
+        repoGrouping.hydrate({ groups: null, profilesRead: false })
+        profileSpaces.hydrate(null)
       })
       .finally(() => {
         if (cancelled) return
@@ -2778,6 +2793,8 @@ export function App(): React.JSX.Element {
     manualOrder.forget({ root: repo.root, registryGeneration: result.registryGeneration ?? null })
     // CORR-57 C2④ — GUI 제거는 귀속도 지운다(재추가는 그때의 활성 프로필).
     userProfiles.forgetRepo(repo.root)
+    // CORR-58 — 그룹 소속도 지운다(같은 root 재추가는 묶이지 않은 레포).
+    repoGrouping.forgetRepo(repo.root)
   }
 
   /**
@@ -3396,6 +3413,20 @@ export function App(): React.JSX.Element {
                   onMoveRepo: userProfiles.moveRepo,
                 }
           }
+          repoGrouping={
+            repoGrouping.store === null || userProfiles.store === null
+              ? undefined
+              : {
+                  store: repoGrouping.store,
+                  profileId: userProfiles.store.activeId,
+                  create: repoGrouping.create,
+                  moveTo: repoGrouping.moveTo,
+                  removeFrom: repoGrouping.removeFrom,
+                  rename: repoGrouping.rename,
+                  remove: repoGrouping.remove,
+                  setCollapsed: repoGrouping.setCollapsed,
+                }
+          }
           groupGlyphOf={(worktreePath) => {
             // R17-2 공백 2 — 영속 스키마(R3-h)가 영역 수를 그대로 주므로 **넣는다**(비용 0).
             if (layout.groupCountOf(worktreePath) < 2) return null
@@ -3504,6 +3535,8 @@ export function App(): React.JSX.Element {
             detailPanel={{ slot: detailSlot, shown: panelShown && rightPanel.view === 'detail', show: () => rightPanel.show('detail'), hide: rightPanel.hide, openPage: openTasks }}
             onModalChange={setTasksModalOpen}
             onItemWritten={(connectionId) => { if (!tasksOpen) setTitleReread((current) => new Map(current).set(connectionId, (current.get(connectionId) ?? 0) + 1)) }}
+            spaceShown={profileSpaces.shown}
+            userProfileSwitch={userProfiles.switchSeq()}
             headTail={rightPanel.ready && !rightPanel.open ? <RightPanelToggle label="오른쪽 패널 열기" shortcut={rightPanelToggleShortcut} onToggle={rightPanel.toggle} placement="tasks" /> : null}
           />
         </div>
@@ -3540,7 +3573,7 @@ export function App(): React.JSX.Element {
         <div className="settings-topbar" data-settings-topbar="">
           {showsTrafficLightPad(windowChrome) ? <div className="sidebar-head-traffic-pad" data-traffic-light-pad="" /> : null}
         </div>
-        <SettingsPage section={settingsView} onSelectSection={setSettingsView} onClose={closeSettings} overrides={keymap.overrides} onChangeOverrides={keymap.setOverrides} sidebarView={sidebarView.view} onChangeSidebarView={sidebarView.change} repos={state?.repos ?? NO_REPOS} userProfiles={((store) => (store === null ? undefined : { profiles: store.profiles, activeId: store.activeId, repoCountOf: (id: string) => reposOf({ store, id, roots: repoRoots }).length, onRename: userProfiles.rename, onDelete: removeUserProfile }))(userProfiles.store)} />
+        <SettingsPage section={settingsView} onSelectSection={setSettingsView} onClose={closeSettings} overrides={keymap.overrides} onChangeOverrides={keymap.setOverrides} sidebarView={sidebarView.view} onChangeSidebarView={sidebarView.change} repos={state?.repos ?? NO_REPOS} userProfiles={((store) => (store === null ? undefined : { profiles: store.profiles, activeId: store.activeId, repoCountOf: (id: string) => reposOf({ store, id, roots: repoRoots }).length, spaceCountOf: profileSpaces.countOf, onRename: userProfiles.rename, onDelete: removeUserProfile }))(userProfiles.store)} spaceProfiles={{ profiles: userProfiles.store?.profiles ?? null, ownerOf: profileSpaces.ownerOf, assign: profileSpaces.assign }} />
         </div>
       )}
       </div>

@@ -6,6 +6,15 @@ import { useMenuBus } from '../menu-bus.js'
 
 const NO_TARGETS: readonly { id: string; name: string }[] = []
 
+/** CORR-58 — 레포 ⋯ 의 그룹 항목. `targets` = 같은 프로필의 다른 그룹(지금 그룹 제외, 만든 순서). */
+export type RepoGroupMenuEntries = {
+  current: { id: string; name: string } | null
+  targets: readonly { id: string; name: string }[]
+  onCreate: () => void
+  onMoveTo: (groupId: string) => void
+  onRemoveFrom: () => void
+}
+
 export function RepoRowMenu({
   repoRoot,
   onCreateWorktree,
@@ -14,6 +23,7 @@ export function RepoRowMenu({
   onClose,
   moveTargets = NO_TARGETS,
   onMoveToProfile,
+  repoGroupMenu,
 }: {
   repoRoot: string
   onCreateWorktree: (event: React.MouseEvent) => void
@@ -23,6 +33,8 @@ export function RepoRowMenu({
   /** CORR-57 E14 — 「프로필로 옮기기」 대상(지금 프로필 제외, 만든 순서). 비면 항목 없음. */
   moveTargets?: readonly { id: string; name: string }[]
   onMoveToProfile?: (profileId: string) => void
+  /** CORR-58 — 「새 그룹으로」·「그룹으로 옮기기」·「그룹에서 빼기」. 없으면 항목 없음. */
+  repoGroupMenu?: RepoGroupMenuEntries
 }): React.JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null)
   useMenuBus({ open: true, close: onClose })
@@ -58,6 +70,59 @@ export function RepoRowMenu({
         <span className="repo-row-menu-glyph">↗</span>
         <span>Finder 에서 열기</span>
       </div>
+      {repoGroupMenu === undefined ? null : (
+        <>
+          <div className="repo-row-menu-sep" />
+          <div
+            className="repo-row-menu-item"
+            data-repo-menu-group-new={repoRoot}
+            onClick={(event) => {
+              event.stopPropagation()
+              onClose()
+              repoGroupMenu.onCreate()
+            }}
+          >
+            <span className="repo-row-menu-glyph">+</span>
+            <span>새 그룹으로</span>
+          </div>
+          {repoGroupMenu.targets.length === 0 ? null : (
+            <>
+              <div className="repo-row-menu-label" data-repo-menu-group-move-label={repoRoot}>
+                그룹으로 옮기기
+              </div>
+              {repoGroupMenu.targets.map((target) => (
+                <div
+                  key={target.id}
+                  className="repo-row-menu-item repo-row-menu-sub"
+                  data-repo-menu-group-move={target.id}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    repoGroupMenu.onMoveTo(target.id)
+                    onClose()
+                  }}
+                >
+                  <span className="repo-row-menu-glyph">→</span>
+                  <span>{target.name}</span>
+                </div>
+              ))}
+            </>
+          )}
+          {repoGroupMenu.current === null ? null : (
+            <div
+              className="repo-row-menu-item"
+              data-repo-menu-group-leave={repoRoot}
+              onClick={(event) => {
+                event.stopPropagation()
+                repoGroupMenu.onRemoveFrom()
+                onClose()
+              }}
+            >
+              <span className="repo-row-menu-glyph">←</span>
+              <span>그룹에서 빼기</span>
+            </div>
+          )}
+        </>
+      )}
       {moveTargets.length === 0 || onMoveToProfile === undefined ? null : (
         <>
           <div className="repo-row-menu-sep" />

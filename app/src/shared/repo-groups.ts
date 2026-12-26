@@ -1,0 +1,323 @@
+// 레포 그룹 (CORR-58) — 프로필 안에서 레포를 이름 있는 묶음 하나로 모은다. 순수 함수 한 곳(판정·조작·사이드바 배치).
+//
+// 모델: 그룹 목록(만든 순서, 그룹마다 속한 프로필 id) · 레포 root → 그룹 id · 접은 그룹 id. 저장은 ui-prefs 의 세 칸
+// (`repoGroupList`·`repoGroupMembers`·`collapsedRepoGroups`) — 보기 상태라 `repos.json`·`settings.json`·`corral-local.sqlite` 에 쓰지 않고,
+// 수동 순서(`manualRepoOrder` 등)·레포 접힘(`collapsedRepos`)도 쓰지 않는다(폰이 그 칸들을 읽는다 — G9).
+//
+// 불변식 Q: ① 레포는 그룹 0~1개(소속이 레포 쪽 키 하나라 구조로 선다) ② 멤버는 모두 그 그룹의 프로필에 **기록된** 귀속을 가진 레포다
+// ③ 빈 그룹은 없다 ④ 같은 프로필 안 그룹 이름은 대소문자 무시 서로 다르다. 프로필 쪽 변화(레포 옮기기·프로필 삭제·GUI 제거·등록에서 사라짐)는
+// 귀속 기록을 바꾸므로 `reconcileRepoGroups` 하나가 그 결과로 Q 를 다시 세운다 — 프로필 조작이 어느 길로 일어나도 같은 규칙이다.
+import { isRecord } from './json.js'
+import type { SidebarSection } from './sidebar-sections.js'
+import type { UserProfileStore } from './user-profiles.js'
+
+export type RepoGroup = { id: string; profileId: string; name: string }
+
+export type RepoGroupStore = {
+  /** 만든 순서. */
+  groups: RepoGroup[]
+  /** 레포 root → 그룹 id. 묶이지 않은 레포는 키가 없다. */
+  members: Record<string, string>
+  /** 접은 그룹 id. */
+  collapsed: string[]
+}
+
+/** ui-prefs 의 그룹 칸 — main 은 모양만 지키고 뜻(불변식 Q)은 렌더러가 `reconcileRepoGroups` 로 세운다. */
+export type RepoGroupPrefs = {
+  repoGroupList: RepoGroup[]
+  repoGroupMembers: Record<string, string>
+  collapsedRepoGroups: string[]
+}
+
+export const REPO_GROUP_NAME_MAX = 40
+export const EMPTY_REPO_GROUPS: RepoGroupStore = { groups: [], members: {}, collapsed: [] }
+
+/** 그룹 목록 읽기 — 모양이 틀린 칸·빈 id·빈 이름·같은 id 는 버린다(손상된 칸이 다른 칸까지 깨뜨리지 않게). */
+export function readRepoGroups(value: unknown): RepoGroup[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: RepoGroup[] = []
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const id = item['id']
+    const profileId = item['profileId']
+    const name = item['name']
+    if (typeof id !== 'string' || id.length === 0 || seen.has(id)) continue
+    if (typeof profileId !== 'string' || profileId.length === 0) continue
+    if (typeof name !== 'string' || name.trim().length === 0) continue
+    seen.add(id)
+    out.push({ id, profileId, name })
+  }
+  return out
+}
+
+/** 소속 읽기 — 문자열 → 문자열만. */
+export function readRepoGroupMembers(value: unknown): Record<string, string> {
+  if (!isRecord(value)) return {}
+  const out: Record<string, string> = {}
+  for (const [root, group] of Object.entries(value)) if (root.length > 0 && typeof group === 'string' && group.length > 0) out[root] = group
+  return out
+}
+
+/** 접은 그룹 읽기 — 문자열만, 겹침 없이. */
+export function readCollapsedRepoGroups(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return [...new Set(value.filter((item): item is string => typeof item === 'string' && item.length > 0))]
+}
+
+/** 저장값 → 모양만 선 모델(불변식은 아직 — 프로필 저장을 읽은 뒤 `reconcileRepoGroups`). 칸이 없으면 그룹 0. */
+export function readRepoGroupStore(prefs: Partial<RepoGroupPrefs> | null): RepoGroupStore {
+  if (prefs === null) return EMPTY_REPO_GROUPS
+  return { groups: readRepoGroups(prefs.repoGroupList), members: readRepoGroupMembers(prefs.repoGroupMembers), collapsed: readCollapsedRepoGroups(prefs.collapsedRepoGroups) }
+}
+
+export function repoGroupStoreToPrefs(store: RepoGroupStore): RepoGroupPrefs {
+  return { repoGroupList: store.groups.map((group) => ({ ...group })), repoGroupMembers: { ...store.members }, collapsedRepoGroups: [...store.collapsed] }
+}
+
+export type RepoGroupNameCheck = { kind: 'ok'; name: string } | { kind: 'rejected'; reason: string }
+
+/** 이름 검증 — 앞뒤 공백 뗀 뒤 1..40자 · 제어 문자 없음 · 같은 프로필 안 다른 그룹과 같은 이름(대소문자 무시) 없음(프로필 이름 규칙과 같은 결). */
+export function checkRepoGroupName(input: { groups: readonly RepoGroup[]; profileId: string; name: string; exceptId?: string }): RepoGroupNameCheck {
+  const name = input.name.trim()
+  if (name.length === 0) return { kind: 'rejected', reason: '이름을 입력하세요' }
+  if ([...name].length > REPO_GROUP_NAME_MAX) return { kind: 'rejected', reason: `이름은 ${REPO_GROUP_NAME_MAX}자 이하로 입력하세요` }
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(name)) return { kind: 'rejected', reason: '이름에 제어 문자를 쓸 수 없습니다' }
+  const lower = name.toLowerCase()
+  if (input.groups.some((group) => group.profileId === input.profileId && group.id !== input.exceptId && group.name.trim().toLowerCase() === lower))
+    return { kind: 'rejected', reason: '같은 이름의 그룹이 이미 있습니다' }
+  return { kind: 'ok', name }
+}
+
+/**
+ * 불변식 Q 세우기 — 프로필 저장(`profiles`)과 맞춘다. 버리는 것: 없는 프로필의 그룹 · 이름이 규칙에 어긋나는 그룹 · 같은 프로필 안 이름이 겹치는
+ * 뒤쪽 그룹 · 없는 그룹을 가리키는 소속 · 레포의 기록된 귀속이 그룹의 프로필과 다른 소속(옮겨짐·지워짐·등록에서 사라짐) · 멤버 0 그룹 · 없는 그룹의 접힘.
+ * 바뀐 것이 없으면 같은 객체.
+ */
+export function reconcileRepoGroups(input: { store: RepoGroupStore; profiles: UserProfileStore }): RepoGroupStore {
+  const { store, profiles } = input
+  const profileIds = new Set(profiles.profiles.map((profile) => profile.id))
+  const named: RepoGroup[] = []
+  for (const group of store.groups) {
+    if (!profileIds.has(group.profileId)) continue
+    const check = checkRepoGroupName({ groups: named, profileId: group.profileId, name: group.name })
+    if (check.kind === 'ok') named.push(group)
+  }
+  const profileOf = new Map(named.map((group) => [group.id, group.profileId]))
+  const members: Record<string, string> = {}
+  for (const [root, groupId] of Object.entries(store.members)) {
+    const profileId = profileOf.get(groupId)
+    if (profileId !== undefined && profiles.repoOwners[root] === profileId) members[root] = groupId
+  }
+  const used = new Set(Object.values(members))
+  const groups = named.filter((group) => used.has(group.id))
+  const live = new Set(groups.map((group) => group.id))
+  const collapsed = store.collapsed.filter((id) => live.has(id))
+  const next = { groups, members, collapsed }
+  return JSON.stringify(next) === JSON.stringify(store) ? store : next
+}
+
+export type RepoGroupChange = { kind: 'ok'; store: RepoGroupStore } | { kind: 'rejected'; reason: string }
+
+/** 소속을 바꾼 뒤 빈 그룹과 그 접힘을 지운다(Q③). */
+function withMembers(input: { store: RepoGroupStore; members: Record<string, string>; groups?: RepoGroup[] }): RepoGroupStore {
+  const used = new Set(Object.values(input.members))
+  const groups = (input.groups ?? input.store.groups).filter((group) => used.has(group.id))
+  const live = new Set(groups.map((group) => group.id))
+  return { groups, members: input.members, collapsed: input.store.collapsed.filter((id) => live.has(id)) }
+}
+
+/** 기본 이름 「<레포 이름> 그룹」 — 같은 프로필에 이미 있으면 「… 2」, 「… 3」 …. 40자를 넘으면 레포 이름 쪽을 자른다. */
+export function defaultRepoGroupName(input: { groups: readonly RepoGroup[]; profileId: string; repoName: string }): string {
+  // eslint-disable-next-line no-control-regex
+  const repoName = input.repoName.replace(/[\u0000-\u001f\u007f]/g, '').trim()
+  for (let index = 1; ; index++) {
+    const suffix = index === 1 ? ' 그룹' : ` 그룹 ${index}`
+    const head = [...repoName].slice(0, REPO_GROUP_NAME_MAX - [...suffix].length).join('').trim()
+    const name = `${head}${suffix}`.trim()
+    if (checkRepoGroupName({ groups: input.groups, profileId: input.profileId, name }).kind === 'ok') return name
+  }
+}
+
+/** 레포의 기록된 귀속 — 그룹 조작은 이것이 있을 때만(Q② 가 기록된 귀속으로 판정한다). */
+function recordedOwner(input: { profiles: UserProfileStore; root: string }): string | null {
+  const owner = input.profiles.repoOwners[input.root]
+  return owner !== undefined && input.profiles.profiles.some((profile) => profile.id === owner) ? owner : null
+}
+
+const NO_OWNER = '이 레포의 프로필 귀속을 아직 기록하지 않았습니다'
+
+/**
+ * 「새 그룹으로」 — 그 레포 하나를 멤버로 한 새 그룹(레포의 프로필 안, 목록 끝). `name` 이 없으면 기본 이름. 다른 그룹에 있었으면 거기서 빠진다
+ * (빈 그룹이 되면 없어진다).
+ */
+export function createRepoGroup(input: { store: RepoGroupStore; profiles: UserProfileStore; root: string; repoName: string; id: string; name?: string }): RepoGroupChange {
+  const profileId = recordedOwner({ profiles: input.profiles, root: input.root })
+  if (profileId === null) return { kind: 'rejected', reason: NO_OWNER }
+  // 이름은 이 조작 뒤 남는 그룹과 견준다 — 이 레포가 유일한 멤버였던 옛 그룹은 곧 없어지므로 이름이 겹쳐도 된다.
+  const left = removeFromRepoGroup({ store: input.store, root: input.root })
+  const raw = input.name ?? defaultRepoGroupName({ groups: left.groups, profileId, repoName: input.repoName })
+  const check = checkRepoGroupName({ groups: left.groups, profileId, name: raw })
+  if (check.kind === 'rejected') return check
+  const groups = [...left.groups, { id: input.id, profileId, name: check.name }]
+  return { kind: 'ok', store: withMembers({ store: left, groups, members: { ...left.members, [input.root]: input.id } }) }
+}
+
+/** 「그룹으로 옮기기」 — 같은 프로필의 다른 그룹으로. 옛 그룹에서 빠진다. */
+export function moveToRepoGroup(input: { store: RepoGroupStore; profiles: UserProfileStore; root: string; groupId: string }): RepoGroupChange {
+  const target = input.store.groups.find((group) => group.id === input.groupId)
+  if (target === undefined) return { kind: 'rejected', reason: '없는 그룹입니다' }
+  if (recordedOwner({ profiles: input.profiles, root: input.root }) !== target.profileId) return { kind: 'rejected', reason: '다른 프로필의 그룹입니다' }
+  if (input.store.members[input.root] === input.groupId) return { kind: 'ok', store: input.store }
+  return { kind: 'ok', store: withMembers({ store: input.store, members: { ...input.store.members, [input.root]: input.groupId } }) }
+}
+
+/** 「그룹에서 빼기」·GUI 제거 — 묶이지 않은 레포로. 소속이 없으면 같은 객체. */
+export function removeFromRepoGroup(input: { store: RepoGroupStore; root: string }): RepoGroupStore {
+  if (!(input.root in input.store.members)) return input.store
+  const members = { ...input.store.members }
+  delete members[input.root]
+  return withMembers({ store: input.store, members })
+}
+
+/** 이름 바꾸기 — 소속·순서·접힘은 그대로. */
+export function renameRepoGroup(input: { store: RepoGroupStore; id: string; name: string }): RepoGroupChange {
+  const group = input.store.groups.find((item) => item.id === input.id)
+  if (group === undefined) return { kind: 'rejected', reason: '없는 그룹입니다' }
+  const check = checkRepoGroupName({ groups: input.store.groups, profileId: group.profileId, name: input.name, exceptId: input.id })
+  if (check.kind === 'rejected') return check
+  return { kind: 'ok', store: { ...input.store, groups: input.store.groups.map((item) => (item.id === input.id ? { ...item, name: check.name } : item)) } }
+}
+
+/** 삭제 — 멤버는 묶이지 않은 레포(레포 등록·귀속·순서는 그대로). 없는 그룹이면 같은 객체. */
+export function deleteRepoGroup(input: { store: RepoGroupStore; id: string }): RepoGroupStore {
+  if (!input.store.groups.some((group) => group.id === input.id)) return input.store
+  const members = Object.fromEntries(Object.entries(input.store.members).filter(([, groupId]) => groupId !== input.id))
+  return withMembers({ store: input.store, members, groups: input.store.groups.filter((group) => group.id !== input.id) })
+}
+
+/** 접기·펼치기 — 없는 그룹이면 같은 객체. 멤버 레포의 자기 접힘(`collapsedRepos`)은 건드리지 않는다. */
+export function setRepoGroupCollapsed(input: { store: RepoGroupStore; id: string; collapsed: boolean }): RepoGroupStore {
+  if (!input.store.groups.some((group) => group.id === input.id)) return input.store
+  const has = input.store.collapsed.includes(input.id)
+  if (has === input.collapsed) return input.store
+  return { ...input.store, collapsed: input.collapsed ? [...input.store.collapsed, input.id] : input.store.collapsed.filter((id) => id !== input.id) }
+}
+
+/** 불변식 Q 점검(시험·진단용). */
+export function repoGroupInvariantHolds(input: { store: RepoGroupStore; profiles: UserProfileStore }): boolean {
+  const { store, profiles } = input
+  const ids = new Set<string>()
+  for (const group of store.groups) {
+    if (ids.has(group.id) || !profiles.profiles.some((profile) => profile.id === group.profileId)) return false
+    if (checkRepoGroupName({ groups: store.groups, profileId: group.profileId, name: group.name, exceptId: group.id }).kind !== 'ok') return false
+    ids.add(group.id)
+  }
+  const used = new Set<string>()
+  for (const [root, groupId] of Object.entries(store.members)) {
+    const group = store.groups.find((item) => item.id === groupId)
+    if (group === undefined || profiles.repoOwners[root] !== group.profileId) return false
+    used.add(groupId)
+  }
+  return store.groups.every((group) => used.has(group.id)) && store.collapsed.every((id) => ids.has(id))
+}
+
+// --- 사이드바 배치 --------------------------------------------------------------------------------------
+//
+// 구획 빌드(`buildSidebarSections` — 폰도 같은 함수)는 그대로 두고, 렌더러가 다 지은 구획(지연 `useSettledSections` 뒤)을 화면 줄로 묶기만 한다.
+// 그룹은 **첫 멤버가 선 자리**에 헤더 + 멤버 레포(구획 순서 그대로)를 모은다 — 수동이면 `manualRepoOrder` 의 첫 멤버 자리, 최근이면 가장 최근
+// 멤버의 자리(구획이 이미 최근순이다 — 같으면 수동 순서). 레포 구획이 없는 모드(groupBy none)·고정 구획은 그대로다.
+
+export type RepoSection = Extract<SidebarSection, { kind: 'repo' }>
+
+export type SidebarRow =
+  | { kind: 'section'; section: SidebarSection }
+  /** `sections` 는 지금 그려지는(필터 뒤) 멤버 레포 구획 — 비지 않는다. 접혀 있어도 원천 데이터로 남는다(카드 한 번 세기). */
+  | { kind: 'repo-group'; group: RepoGroup; sections: RepoSection[]; collapsed: boolean }
+
+export function arrangeRepoGroups(input: { sections: readonly SidebarSection[]; store: RepoGroupStore; profileId: string }): SidebarRow[] {
+  const { store } = input
+  const shown = new Map(store.groups.filter((group) => group.profileId === input.profileId).map((group) => [group.id, group]))
+  const groupOf = (section: SidebarSection): RepoGroup | null => (section.kind === 'repo' ? (shown.get(store.members[section.repo.root] ?? '') ?? null) : null)
+  const membersOf = new Map<string, RepoSection[]>()
+  for (const section of input.sections) {
+    const group = groupOf(section)
+    if (group !== null && section.kind === 'repo') membersOf.set(group.id, [...(membersOf.get(group.id) ?? []), section])
+  }
+  const rows: SidebarRow[] = []
+  const placed = new Set<string>()
+  for (const section of input.sections) {
+    const group = groupOf(section)
+    if (group === null) {
+      rows.push({ kind: 'section', section })
+      continue
+    }
+    if (placed.has(group.id)) continue
+    placed.add(group.id)
+    rows.push({ kind: 'repo-group', group, sections: membersOf.get(group.id) ?? [], collapsed: store.collapsed.includes(group.id) })
+  }
+  return rows
+}
+
+/** 줄의 카드 경로(원천 — 접힌 그룹의 카드도 센다). 카드 한 번 판정용. */
+export function rowCardPaths(rows: readonly SidebarRow[]): string[] {
+  return rows.flatMap((row) => {
+    switch (row.kind) {
+      case 'section':
+        return row.section.items.map((item) => item.worktree.path)
+      case 'repo-group':
+        return row.sections.flatMap((section) => section.items.map((item) => item.worktree.path))
+    }
+  })
+}
+
+/** 그룹 헤더의 끌기 측정 키 — 레포 root(절대 경로)·`*pinned`·`*all` 과 겹치지 않는다. */
+export const REPO_GROUP_KEY_PREFIX = '*repo-group:'
+
+export function repoGroupKey(id: string): string {
+  return `${REPO_GROUP_KEY_PREFIX}${id}`
+}
+
+/**
+ * 레포 헤더 끌기의 놓일 자리 제한 — 드래그는 소속을 바꾸지 않는다. `keys` = 화면의 측정 키(그룹 헤더 키 포함, 끄는 레포 포함), `slot` = 그 경계 번호,
+ * `groupOf(key)` = 그 키(레포 root 또는 그룹 헤더 키)의 그룹 id. 묶인 레포는 자기 그룹 헤더 뒤 ~ 마지막 멤버 뒤 사이로 자르고, 묶이지 않은 레포는
+ * 그룹 덩어리(헤더 + 멤버) 안 경계면 더 가까운 덩어리 끝으로 민다(같으면 앞).
+ */
+export function limitRepoGroupDrop(input: { keys: readonly string[]; root: string; slot: number; groupOf: (key: string) => string | null }): number {
+  const { keys, root, slot, groupOf } = input
+  const own = groupOf(root)
+  const runOf = (groupId: string): { start: number; end: number } => {
+    const indexes = keys.flatMap((key, index) => (groupOf(key) === groupId ? [index] : []))
+    return { start: indexes[0] ?? 0, end: (indexes.at(-1) ?? -1) + 1 }
+  }
+  if (own !== null) {
+    const run = runOf(own)
+    // 헤더 키가 덩어리 맨 앞이면 그 뒤부터 — 헤더 위로 나가지 않는다.
+    const low = keys[run.start] === root ? run.start : run.start + 1
+    return Math.min(Math.max(slot, low), run.end)
+  }
+  const before = keys.slice(0, slot).filter((key) => key !== root).at(-1)
+  const after = keys.slice(slot).find((key) => key !== root)
+  const beforeGroup = before === undefined ? null : groupOf(before)
+  if (beforeGroup === null || after === undefined || groupOf(after) !== beforeGroup) return slot
+  const run = runOf(beforeGroup)
+  return slot - run.start <= run.end - slot ? run.start : run.end
+}
+
+/**
+ * 레포 드롭 키를 저장용 레포 root 목록으로 편다 — 그룹 헤더 키는 접힌 그룹이면 그 멤버(화면에 행이 없다)로, 펼친 그룹이면 없음(멤버 행이 이미 있다).
+ * `slot` 은 같은 경계를 새 목록 기준으로 옮긴다.
+ */
+export function expandRepoGroupDrop(input: { keys: readonly string[]; slot: number; hiddenMembersOf: (key: string) => readonly string[] | null }): { keys: string[]; slot: number } {
+  const out: string[] = []
+  let slot = 0
+  input.keys.forEach((key, index) => {
+    if (index === input.slot) slot = out.length
+    const hidden = input.hiddenMembersOf(key)
+    if (hidden === null) out.push(key)
+    else out.push(...hidden)
+  })
+  if (input.slot >= input.keys.length) slot = out.length
+  return { keys: out, slot }
+}

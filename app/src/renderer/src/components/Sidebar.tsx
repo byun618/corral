@@ -1,7 +1,7 @@
 // design-handoff.md §1 — 사이드바 4단 전개(repo 헤더 → worktree 2줄 블록 → 세션 행). 이 파일은
 // C6 이 나열한 개별 컴포넌트(SidebarSearch 등 — 머리는 LIFE-527 부터 App 의 SidebarHead)를 엮는 조립부다 — 자체는 판정표에 없는 이름이라
 // 자유롭게 구조화했다.
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { AgentKind, AppState, RepoRow as RepoRowData, WorktreeMetaUpdate, WorktreeRow } from '../../../shared/types.js'
 import { showsInlineAgents, type SidebarView } from '../../../shared/sidebar-view.js'
 import type { LifecycleActions } from '../lifecycle-types.js'
@@ -35,6 +35,21 @@ import { flashPaneRim } from '../pane-rim-flash.js'
 import { livePaneIdsOf, retainedByWorktree } from '../sidebar-agents.js'
 import { hiddenWaitingCounts, waitingWorktrees } from '../card-waiting.js'
 import { RepoRow } from './RepoRow.js'
+import type { RepoGroupMenuEntries } from './RepoRowMenu.js'
+import { RepoGroupNameInput, RepoGroupRow } from './RepoGroupRow.js'
+import {
+  arrangeRepoGroups,
+  defaultRepoGroupName,
+  expandRepoGroupDrop,
+  limitRepoGroupDrop,
+  removeFromRepoGroup,
+  REPO_GROUP_KEY_PREFIX,
+  repoGroupKey,
+  type RepoGroup,
+  type RepoGroupChange,
+  type RepoGroupStore,
+  type RepoSection,
+} from '../../../shared/repo-groups.js'
 import { RevealConfirmDialog } from './RevealConfirmDialog.js'
 import { ReposSectionHeader } from './ReposSectionHeader.js'
 import { SidebarFooterToolbar } from './SidebarFooterToolbar.js'
@@ -65,6 +80,21 @@ export type SidebarCardProps = {
   /** 밖(⌘⌥R 등)에서 오는 드러내기 요청 — `seq` 가 바뀔 때마다 한 번. */
   revealRequest: { path: string; rename: boolean; seq: number } | null
   deleteShortcut: string | null
+}
+
+/**
+ * 레포 그룹 (CORR-58) — 활성 프로필(`profileId`)의 그룹만 그린다. 조작은 App 의 `useRepoGroups` 로 간다(동기 상태 변경 + ui-prefs 저장 — IPC 는 그것뿐).
+ * 없으면(그룹 칸·프로필 저장을 아직 못 읽음) 화면은 base 그대로다.
+ */
+export type SidebarRepoGroups = {
+  store: RepoGroupStore
+  profileId: string
+  create: (input: { root: string; repoName: string; name: string }) => RepoGroupChange
+  moveTo: (input: { root: string; groupId: string }) => void
+  removeFrom: (root: string) => void
+  rename: (input: { id: string; name: string }) => RepoGroupChange
+  remove: (id: string) => void
+  setCollapsed: (input: { id: string; collapsed: boolean }) => void
 }
 
 /** 「N 하위」 접기 (LIFE-576 D6) — 접은 부모 경로 집합(ui-prefs `collapsedLineage`). */
@@ -111,7 +141,9 @@ export function Sidebar({
   leaveAgentChat,
   personalAgentOpen = false,
   userProfile,
+  repoGrouping,
 }: {
+  repoGrouping?: SidebarRepoGroups
   /**
    * 사용자 프로필 (CORR-57) — 보기만 거른다: 구획·Projects 필터 메뉴·빈 문구는 보이는 레포로, 계보 그래프·행 찾기는 전체 그대로(00-analysis 3.1).
    * 프로필 거르기는 「필터」 가 아니다(E7) — `filtersOn`·「필터 지우기」·Reveal 확인 대화에 들어가지 않는다. 없으면 base 그대로.
@@ -218,8 +250,11 @@ export function Sidebar({
       const path = commit.source.kind === 'repo' ? null : commit.source.path
       const unnest = path !== null && lineage.parentOf.has(path)
       if (unnest) removeParent(path)
-      onReorder({ commit: unnest ? { ...commit, unnest: true } : commit, layout: sectionLayout(sections) })
+      // CORR-58 — 그룹 헤더 측정 키를 저장용 레포 목록으로 편다(접힌 그룹은 그 멤버, 펼친 그룹은 없음 — 멤버 행이 이미 있다).
+      const flat = commit.source.kind === 'repo' && repoGrouping !== undefined ? { ...commit, ...expandRepoGroupDrop({ keys: commit.keys, slot: commit.slot, hiddenMembersOf: hiddenRepoGroupMembersOf }) } : commit
+      onReorder({ commit: unnest ? { ...flat, unnest: true } : flat, layout: sectionLayout(sections) })
     },
+    limitRepoSlot: repoGrouping === undefined ? undefined : (input) => limitRepoGroupDrop({ ...input, groupOf: repoGroupOfKey }),
     // 아래에서 정의하는 후보 — 드래그 시작 때 한 번 부른다(R2-E). 그때는 이 렌더가 끝난 뒤다.
     nestCandidates: (path) => nestCandidatesOf(path),
     onNest: (nest: NestCommit) => {
@@ -236,6 +271,35 @@ export function Sidebar({
   // CORR-57 — 활성 프로필의 레포만 보기에 넣는다(고정 카드도 — 숨은 레포 핀은 안 보인다, C4②).
   const shownRepos = userProfile === undefined ? state.repos : state.repos.filter((repo) => userProfile.isVisible(repo.root))
   const sections = useSettledSections({ sections: buildSidebarSections({ repos: shownRepos, view, order: manualOrder, now, pinned: cards.pinned }), view, order: manualOrder })
+  // CORR-58 — 다 지은 구획을 화면 줄로 묶기만 한다(구획 빌드·지연·폰은 그대로). 그룹이 없으면 구획마다 한 줄 = base.
+  const rows = repoGrouping === undefined ? sections.map((section) => ({ kind: 'section' as const, section })) : arrangeRepoGroups({ sections, store: repoGrouping.store, profileId: repoGrouping.profileId })
+  /** 그린 그룹 id → 그 줄. 끌기 키·드러내기가 본다. */
+  const shownRepoGroups = new Map(rows.flatMap((row) => (row.kind === 'repo-group' ? [[row.group.id, row] as const] : [])))
+  const repoGroupIdOf = (root: string): string | null => {
+    const id = repoGrouping?.store.members[root]
+    return id !== undefined && shownRepoGroups.has(id) ? id : null
+  }
+  const repoGroupOfKey = (key: string): string | null => (key.startsWith(REPO_GROUP_KEY_PREFIX) ? key.slice(REPO_GROUP_KEY_PREFIX.length) : repoGroupIdOf(key))
+  const hiddenRepoGroupMembersOf = (key: string): readonly string[] | null => {
+    if (!key.startsWith(REPO_GROUP_KEY_PREFIX)) return null
+    const row = shownRepoGroups.get(key.slice(REPO_GROUP_KEY_PREFIX.length))
+    return row === undefined || !row.collapsed ? [] : row.sections.map((section) => section.repo.root)
+  }
+  /** 「새 그룹으로」 이름 입력 중인 레포 — 그 레포 행 앞에 입력 줄을 그린다(Esc = 만들지 않음). */
+  const [repoGroupDraft, setRepoGroupDraft] = useState<{ root: string; repoName: string; name: string } | null>(null)
+  // 초안의 대상 레포 행이 이번 그리기에 없으면(보기 바뀜·레포 사라짐·그룹 접힘) 초안을 버린다 — 입력 노드가 blur 없이 사라지므로, 행이 돌아와도 초안이 되살아나지 않게(R2-claude-4).
+  const drawnRepoRoots = rows.flatMap((row): string[] => {
+    switch (row.kind) {
+      case 'section':
+        return row.section.kind === 'repo' ? [row.section.repo.root] : []
+      case 'repo-group':
+        return row.collapsed ? [] : row.sections.map((section) => section.repo.root)
+    }
+  })
+  const draftShown = repoGroupDraft === null || drawnRepoRoots.includes(repoGroupDraft.root)
+  useEffect(() => {
+    if (!draftShown) setRepoGroupDraft(null)
+  }, [draftShown])
   // 계보 덩어리 (LIFE-576) — 구획은 평면 그대로 두고 그리기 직전에만 묶는다(`nestSectionItems`).
   // 유효 간선·순환은 표시 구획이 아니라 전체 그래프에서 한 번(수정 r3 R2-D) — 중첩·순서 줄 부모 해제·조상 펼침이 공유한다.
   const lineage = lineageGraph(state.repos)
@@ -314,12 +378,15 @@ export function Sidebar({
       }
       if (section.kind === 'pinned' && isRepoCollapsed(PINNED_SECTION_KEY)) toggleRepoCollapsed(PINNED_SECTION_KEY)
       if (section.kind === 'repo' && isRepoCollapsed(section.repo.root)) toggleRepoCollapsed(section.repo.root)
+      // CORR-58 — 접힌 그룹 안 카드면 그룹 접힘도 푼다(레포 접힘을 푸는 자리와 같은 자리).
+      const groupId = section.kind === 'repo' ? repoGroupIdOf(section.repo.root) : null
+      if (groupId !== null && repoGrouping?.store.collapsed.includes(groupId) === true) repoGrouping.setCollapsed({ id: groupId, collapsed: false })
       expandAncestors(input.path)
       pendingReveal.current = { ...input, tries: 0 }
       setRevealTick((value) => value + 1)
     },
     // rowsByPath·sectionOf 는 렌더마다 새로 서지만 state.repos·sections 가 바뀔 때만 다시 만든다.
-    [sections, filtersOn, isRepoCollapsed, toggleRepoCollapsed, state.repos, lineageCollapse.values, lineageCollapse.remove],
+    [sections, filtersOn, isRepoCollapsed, toggleRepoCollapsed, state.repos, lineageCollapse.values, lineageCollapse.remove, repoGrouping],
   )
 
   useEffect(() => {
@@ -560,6 +627,143 @@ export function Sidebar({
     return cardOf(unit.root, unit.descendants.length === 0 ? null : unit.descendants.map((row) => cardOf(row, null)))
   }
 
+  const renderSection = ({ section, member }: { section: SidebarSection; member: boolean }): React.JSX.Element => {
+    switch (section.kind) {
+      case 'pinned': {
+        // 198 Pinned 구획(`pinned-group-rows.ts`) — 맨 위, 접을 수 있다. 카드는 끌기 대상이 아니고(K5ⓕ) 레포 이름을 **글자로**
+        // 보인다(Orca #24304 — 198 은 아이콘+툴팁뿐이라 여러 레포의 `main` 이 구분되지 않는다).
+        const collapsed = isRepoCollapsed(PINNED_SECTION_KEY)
+        return (
+          <div key={PINNED_SECTION_KEY} className="repo-row-group pinned-group" data-pinned-section="">
+            <div className="all-group-head pinned-group-head" data-pinned-head="" role="button" aria-expanded={!collapsed} onClick={() => toggleRepoCollapsed(PINNED_SECTION_KEY)}>
+              <PinIcon className="all-group-icon" />
+              <span className="all-group-label">고정됨</span>
+              <span className="all-group-count" data-pinned-count="">
+                {section.items.length}
+              </span>
+            </div>
+            {collapsed
+              ? null
+              : (unitsOf.get(PINNED_SECTION_KEY) ?? []).map((unit) =>
+                  renderUnit({ unit, section: PINNED_SECTION_KEY, repoLabel: (item) => item.repoName, reorderable: false, isDragging: () => false, onCardMouseDown: () => {} }),
+                )}
+          </div>
+        )
+      }
+      case 'all':
+        return (
+          <div key="*all" className="repo-row-group all-group" data-reorder-all="">
+            <div className="all-group-head" data-all-group-head="">
+              <ListIcon className="all-group-icon" />
+              <span className="all-group-label">전체</span>
+              <span className="all-group-count" data-all-group-count="">
+                {section.items.length}
+              </span>
+            </div>
+            {(unitsOf.get(sectionKey(section)) ?? []).map((unit) =>
+              renderUnit({
+                section: sectionKey(section),
+                unit,
+                repoLabel: (item) => item.repoName,
+                reorderable: true,
+                isDragging: (path) => dragSource?.kind === 'all-card' && dragBlock.has(path),
+                onCardMouseDown: ({ event, path }) => reorder.onAllCardMouseDown({ event, path }),
+              }),
+            )}
+          </div>
+        )
+      case 'repo': {
+        const repo = section.repo
+        const draft = repoGroupDraft?.root === repo.root ? repoGroupDraft : null
+        return (
+          <Fragment key={repo.root}>
+            {draft === null ? null : (
+              <div className="repo-group-row is-draft" data-repo-group-draft={repo.root}>
+                <div className="repo-group-head">
+                  <RepoGroupNameInput
+                    initial={draft.name}
+                    label="새 그룹 이름"
+                    onSubmit={(name) => {
+                      const result = repoGrouping?.create({ root: repo.root, repoName: repo.name, name }) ?? { kind: 'rejected', reason: '그룹을 아직 읽지 못했습니다' }
+                      if (result.kind === 'ok') setRepoGroupDraft(null)
+                      return result
+                    }}
+                    onCancel={() => setRepoGroupDraft(null)}
+                  />
+                </div>
+              </div>
+            )}
+            <RepoRow
+              repo={repo}
+              reordering={reorder.state !== null}
+              dragging={dragSource?.kind === 'repo' && dragSource.root === repo.root}
+              onHeadMouseDown={(event) => {
+                if (repoDragEnabled) reorder.onRepoMouseDown({ event, root: repo.root })
+              }}
+              collapsed={isRepoCollapsed(repo.root)}
+              onToggleCollapse={() => toggleRepoCollapsed(repo.root)}
+              onCreateWorktree={() => actions.openCreateWorktree(repo.root)}
+              onRemove={() => onRemoveRepo(repo.root)}
+              moveTargets={userProfile?.moveTargets}
+              onMoveToProfile={userProfile === undefined ? undefined : (to) => userProfile.onMoveRepo({ root: repo.root, to })}
+              repoGroupMenu={repoGroupMenuOf(repo)}
+              repoGroupMember={member}
+              onRevealInFinder={() => {
+                void window.corral.revealInFinder({ path: repo.root, kind: 'repo' }).then((result) => {
+                  if (!result.ok) cards.notify(`Finder 에서 열지 못했습니다: ${result.error}`)
+                })
+              }}
+            >
+              {(unitsOf.get(sectionKey(section)) ?? []).map((unit) =>
+                renderUnit({
+                  section: sectionKey(section),
+                  unit,
+                  repoLabel: () => null,
+                  reorderable: true,
+                  isDragging: (path) => dragSource?.kind === 'card' && dragSource.repoRoot === repo.root && dragBlock.has(path),
+                  onCardMouseDown: ({ event, path }) => reorder.onCardMouseDown({ event, repoRoot: repo.root, path }),
+                }),
+              )}
+            </RepoRow>
+          </Fragment>
+        )
+      }
+    }
+  }
+
+  /** 레포 ⋯ 의 그룹 항목(CORR-58) — 같은 프로필(활성)의 그룹만. 그룹 칸을 못 읽었으면 없음. */
+  const repoGroupMenuOf = (repo: RepoRowData): RepoGroupMenuEntries | undefined => {
+    if (repoGrouping === undefined) return undefined
+    const currentId = repoGrouping.store.members[repo.root]
+    const own = repoGrouping.store.groups.filter((group) => group.profileId === repoGrouping.profileId)
+    const current = own.find((group) => group.id === currentId) ?? null
+    return {
+      current: current === null ? null : { id: current.id, name: current.name },
+      targets: own.filter((group) => group.id !== current?.id).map((group) => ({ id: group.id, name: group.name })),
+      onCreate: () => setRepoGroupDraft({ root: repo.root, repoName: repo.name, name: defaultRepoGroupName({ groups: removeFromRepoGroup({ store: repoGrouping.store, root: repo.root }).groups, profileId: repoGrouping.profileId, repoName: repo.name }) }),
+      onMoveTo: (groupId) => repoGrouping.moveTo({ root: repo.root, groupId }),
+      onRemoveFrom: () => repoGrouping.removeFrom(repo.root),
+    }
+  }
+
+  /** 그룹 줄 — 헤더 + (펼쳤으면) 멤버 레포 구획. 헤더·멤버 행 모두 레포 목록의 직계 자식이다(끌기 측정). */
+  const renderRepoGroup = (row: { group: RepoGroup; sections: RepoSection[]; collapsed: boolean }): React.JSX.Element => (
+    <Fragment key={repoGroupKey(row.group.id)}>
+      <RepoGroupRow
+        id={row.group.id}
+        measureKey={repoGroupKey(row.group.id)}
+        name={row.group.name}
+        count={row.sections.length}
+        collapsed={row.collapsed}
+        reordering={reorder.state !== null}
+        onToggleCollapse={() => repoGrouping?.setCollapsed({ id: row.group.id, collapsed: !row.collapsed })}
+        onRename={(name) => repoGrouping?.rename({ id: row.group.id, name }) ?? { kind: 'rejected', reason: '그룹을 아직 읽지 못했습니다' }}
+        onDelete={() => repoGrouping?.remove(row.group.id)}
+      />
+      {row.collapsed ? null : row.sections.map((section) => renderSection({ section, member: true }))}
+    </Fragment>
+  )
+
   return (
     <div className={`sidebar ${reorder.state !== null ? 'is-reordering' : ''}`} data-sidebar ref={sidebarRef} style={{ width }}>
       <SidebarSearch shortcut={searchShortcut} onOpen={onOpenSearch} tasks={tasks} />
@@ -593,87 +797,12 @@ export function Sidebar({
             </button>
           </div>
         ) : (
-          sections.map((section) => {
-            switch (section.kind) {
-              case 'pinned': {
-                // 198 Pinned 구획(`pinned-group-rows.ts`) — 맨 위, 접을 수 있다. 카드는 끌기 대상이 아니고(K5ⓕ) 레포 이름을 **글자로**
-                // 보인다(Orca #24304 — 198 은 아이콘+툴팁뿐이라 여러 레포의 `main` 이 구분되지 않는다).
-                const collapsed = isRepoCollapsed(PINNED_SECTION_KEY)
-                return (
-                  <div key={PINNED_SECTION_KEY} className="repo-row-group pinned-group" data-pinned-section="">
-                    <div className="all-group-head pinned-group-head" data-pinned-head="" role="button" aria-expanded={!collapsed} onClick={() => toggleRepoCollapsed(PINNED_SECTION_KEY)}>
-                      <PinIcon className="all-group-icon" />
-                      <span className="all-group-label">고정됨</span>
-                      <span className="all-group-count" data-pinned-count="">
-                        {section.items.length}
-                      </span>
-                    </div>
-                    {collapsed
-                      ? null
-                      : (unitsOf.get(PINNED_SECTION_KEY) ?? []).map((unit) =>
-                          renderUnit({ unit, section: PINNED_SECTION_KEY, repoLabel: (item) => item.repoName, reorderable: false, isDragging: () => false, onCardMouseDown: () => {} }),
-                        )}
-                  </div>
-                )
-              }
-              case 'all':
-                return (
-                  <div key="*all" className="repo-row-group all-group" data-reorder-all="">
-                    <div className="all-group-head" data-all-group-head="">
-                      <ListIcon className="all-group-icon" />
-                      <span className="all-group-label">전체</span>
-                      <span className="all-group-count" data-all-group-count="">
-                        {section.items.length}
-                      </span>
-                    </div>
-                    {(unitsOf.get(sectionKey(section)) ?? []).map((unit) =>
-                      renderUnit({
-                        section: sectionKey(section),
-                        unit,
-                        repoLabel: (item) => item.repoName,
-                        reorderable: true,
-                        isDragging: (path) => dragSource?.kind === 'all-card' && dragBlock.has(path),
-                        onCardMouseDown: ({ event, path }) => reorder.onAllCardMouseDown({ event, path }),
-                      }),
-                    )}
-                  </div>
-                )
-              case 'repo': {
-                const repo = section.repo
-                return (
-                  <RepoRow
-                    key={repo.root}
-                    repo={repo}
-                    reordering={reorder.state !== null}
-                    dragging={dragSource?.kind === 'repo' && dragSource.root === repo.root}
-                    onHeadMouseDown={(event) => {
-                      if (repoDragEnabled) reorder.onRepoMouseDown({ event, root: repo.root })
-                    }}
-                    collapsed={isRepoCollapsed(repo.root)}
-                    onToggleCollapse={() => toggleRepoCollapsed(repo.root)}
-                    onCreateWorktree={() => actions.openCreateWorktree(repo.root)}
-                    onRemove={() => onRemoveRepo(repo.root)}
-                    moveTargets={userProfile?.moveTargets}
-                    onMoveToProfile={userProfile === undefined ? undefined : (to) => userProfile.onMoveRepo({ root: repo.root, to })}
-                    onRevealInFinder={() => {
-                      void window.corral.revealInFinder({ path: repo.root, kind: 'repo' }).then((result) => {
-                        if (!result.ok) cards.notify(`Finder 에서 열지 못했습니다: ${result.error}`)
-                      })
-                    }}
-                  >
-                    {(unitsOf.get(sectionKey(section)) ?? []).map((unit) =>
-                      renderUnit({
-                        section: sectionKey(section),
-                        unit,
-                        repoLabel: () => null,
-                        reorderable: true,
-                        isDragging: (path) => dragSource?.kind === 'card' && dragSource.repoRoot === repo.root && dragBlock.has(path),
-                        onCardMouseDown: ({ event, path }) => reorder.onCardMouseDown({ event, repoRoot: repo.root, path }),
-                      }),
-                    )}
-                  </RepoRow>
-                )
-              }
+          rows.map((row) => {
+            switch (row.kind) {
+              case 'section':
+                return renderSection({ section: row.section, member: false })
+              case 'repo-group':
+                return renderRepoGroup(row)
             }
           })
         )}

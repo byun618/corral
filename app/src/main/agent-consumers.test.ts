@@ -45,7 +45,7 @@ function world(input: { w1Cwd?: string; binding?: string; skeletonSocket?: strin
       gitStatus: { branch: 'main', upstream: null, ahead: null, behind: null, staged: 0, unstaged: 0, untracked: 0, conflicted: 0, dirty: false, error: null } }],
   }]
   const rows = [workspace({ id: 'w1', cwd: input.w1Cwd ?? REPO }), workspace({ id: 'w7', cwd: HOME }), workspace({ id: 'w9', cwd: '/elsewhere' })]
-  const view = agentViewOf({ agentId: 'default', home: HOME, tool: { kind: 'ok', tool: 'claude' }, workspaces: rows, skeleton,
+  const view = agentViewOf({ agents: [{ agentId: 'default', name: null, home: HOME, tool: { kind: 'ok', tool: 'claude' } }], workspaces: rows, skeleton,
     skeletonSocket: input.skeletonSocket === undefined ? '/s' : input.skeletonSocket, socketPath: '/s' })
   return { skeleton, rows, agentHomes: view.agentHomes, agentIds: view.agentWorkspaceIds }
 }

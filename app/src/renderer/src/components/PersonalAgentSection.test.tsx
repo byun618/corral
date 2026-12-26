@@ -16,7 +16,7 @@ const pane = (paneId: string, tabId: string, status: AgentStatus) => ({
 })
 const tab = (tabId: string, order: number, status: AgentStatus) => ({ tabId, workspaceId: 'wa', label: '', number: order + 1, order, agentStatus: status, focused: false, panes: [pane(`p-${tabId}`, tabId, status)], digest: EMPTY_SESSION_DIGEST })
 const agentWith = (tabs: ReturnType<typeof tab>[] | null, tool: AgentHomeRow['tool'] = { kind: 'ok', tool: 'claude' }): AgentHomeRow => ({
-  agentId: 'default', home: HOME, tool, workspace: tabs === null ? null : { workspaceId: 'wa', label: 'default', number: 9, agentStatus: 'idle', focused: false, tabs },
+  agentId: 'default', name: null, home: HOME, tool, workspace: tabs === null ? null : { workspaceId: 'wa', label: 'default', number: 9, agentStatus: 'idle', focused: false, tabs },
 })
 const retainedRow: RetainedAgentRow = { paneId: 'p-gone', tabId: 't-gone', workspaceId: 'wa', title: '', agent: 'claude', agentStatus: 'done', agentState: emptyAgentState(1), cwd: HOME, retainedAt: 1 }
 
@@ -38,14 +38,16 @@ function render(input: { agent: AgentHomeRow | null; retained?: RetainedAgentRow
   act(() =>
     root.render(
       <PersonalAgentSection
-        agent={input.agent}
+        agents={input.agent === null ? [] : [input.agent]}
         retained={input.retained ?? []}
         activeTabId={input.activeTabId ?? null}
-        opening={input.opening ?? false}
+        openingAgentId={input.opening === true ? 'default' : null}
         onEnter={(tabId) => calls.push(`enter:${tabId}`)}
         onClose={(tabId) => calls.push(`close:${tabId}`)}
         onNewChat={() => calls.push('new')}
         onDismissRetained={(paneId) => calls.push(`dismiss:${paneId}`)}
+        onCreate={async () => ({ kind: 'rejected', reason: 'not_allowed', message: '' })}
+        onArchive={async () => ({ kind: 'rejected', reason: 'not_allowed', message: '' })}
         now={input.now}
       />,
     ),

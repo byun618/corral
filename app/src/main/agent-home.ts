@@ -11,17 +11,24 @@
 // 실행 도구 값이 채우지 않은 값이거나 `agent.json` 이 깨졌으면 **아무것도 쓰지 않고** 거절한다 — 원본을 바꾸지 않는다(A3).
 // 상태 계산(`readAgentTool`)은 읽기만 한다 — 앱 기동·상태 내보내기로는 집 루트가 생기지 않는다(A4). 만드는 것은 `prepareAgentHome` 뿐이다.
 // Claude Code 의 전역 trust 기록 파일은 읽지도 쓰지도 않는다 — trust 창은 사람이 가운데 신뢰 카드(키를 그 터미널로 — CORR-51 `agent-talk.ts`)나 터미널에서 한 번 치운다.
+//
+// # 여러 에이전트 (CORR-56)
+// 목록의 원천은 집 루트 폴더다(D1) — 바로 아래 **실제 디렉터리**이고 이름이 id 규칙(`shared/agent-name.ts`)에 맞는 항목마다 에이전트 하나.
+// `.` 으로 시작하는 항목(보관 폴더 `.archive` 포함)·파일·심링크는 아니다. `default` 는 폴더가 없어도 맨 앞(지금 동작). 목록 읽기는 아무것도 만들지 않는다.
+// 만들기(`createAgentHome`)는 이름에서 id 를 파생해 빈 이름을 `mkdir` 로 차지하고(경합에도 둘이 한 폴더를 갖지 않는다) 집을 채운다 —
+// `agent.json` 에 `name` 을 넣는 것은 그때뿐이다(원본 — 이후 읽기만). 보관(`archiveAgentHome`)은 집 폴더를 `.archive/` 로 옮긴다(지우지 않는다).
 
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { isRecord } from '../shared/json.js'
+import { agentDisplayName, checkAgentName, DEFAULT_AGENT_ID, AGENT_ID_MAX, isAgentId } from '../shared/agent-name.js'
 import type { AgentTool, AgentToolRead } from '../shared/types.js'
 import { platformUserData } from '../runtime/storage.js'
 import { canonicalPath } from './canonical-path.js'
 
-/** 에이전트는 하나다 — id 는 재기동 사이 안정해야 한다(집 폴더 이름). */
-export const AGENT_ID = 'default'
+/** 기본 에이전트 id — id 는 재기동 사이 안정해야 한다(집 폴더 이름). 여러 에이전트(CORR-56)에서도 이 자리는 예약이다. */
+export const AGENT_ID = DEFAULT_AGENT_ID
 
 /** 집 루트 덮어쓰기 환경변수 — dev 실행·시험·통합 하네스가 격리 집 루트를 준다. */
 export const AGENTS_ROOT_ENV = 'CORRAL_AGENTS_ROOT'
@@ -85,25 +92,174 @@ function entryExists(target: string): boolean {
 
 /** `agent.json` 을 읽는다 — 읽기만 한다. 항목이 없으면 `missing`. 항목은 있는데 못 읽으면(끊긴 심링크 포함 — 리뷰 r1 R1-D) `broken`. */
 export function readAgentTool(home: string): AgentToolRead {
+  return readAgentJson(home).tool
+}
+
+/**
+ * `agent.json` 의 실행 도구와 이름(CORR-56 D3)을 한 번에 읽는다 — 읽기만 한다. 이름은 `name` 칸이 이름 규칙(`checkAgentName`)에 맞을 때만,
+ * 아니면 null(화면은 기본 이름·id 로 — M1⑤). 파일이 깨졌으면 이름도 null.
+ */
+export function readAgentJson(home: string): { tool: AgentToolRead; name: string | null } {
   const file = path.join(home, AGENT_JSON)
   let text: string
   try {
     text = fs.readFileSync(file, 'utf8')
   } catch (error) {
-    if ((codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') && !entryExists(file)) return { kind: 'missing' }
-    return { kind: 'broken', reason: `agent.json 을 읽지 못했다 (${String(codeOf(error) ?? error)})` }
+    if ((codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') && !entryExists(file)) return { tool: { kind: 'missing' }, name: null }
+    return { tool: { kind: 'broken', reason: `agent.json 을 읽지 못했다 (${String(codeOf(error) ?? error)})` }, name: null }
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    return { kind: 'broken', reason: 'agent.json 이 JSON 이 아니다' }
+    return { tool: { kind: 'broken', reason: 'agent.json 이 JSON 이 아니다' }, name: null }
   }
-  if (!isRecord(parsed)) return { kind: 'broken', reason: 'agent.json 이 객체가 아니다' }
+  if (!isRecord(parsed)) return { tool: { kind: 'broken', reason: 'agent.json 이 객체가 아니다' }, name: null }
+  const checked = checkAgentName(parsed['name'])
+  const name = checked.ok ? checked.name : null
   const value = parsed['tool']
-  if (typeof value !== 'string') return { kind: 'broken', reason: 'agent.json 의 tool 칸이 문자열이 아니다' }
+  if (typeof value !== 'string') return { tool: { kind: 'broken', reason: 'agent.json 의 tool 칸이 문자열이 아니다' }, name }
   const tool = toAgentTool(value)
-  return tool === null ? { kind: 'unsupported', value } : { kind: 'ok', tool }
+  return { tool: tool === null ? { kind: 'unsupported', value } : { kind: 'ok', tool }, name }
+}
+
+/** 목록의 한 에이전트 — 상태 조각 한 행의 재료. */
+export type AgentEntry = { agentId: string; name: string | null; home: string; tool: AgentToolRead }
+
+/** 이름 비교 — 대소문자는 같게 본다(중복 판정과 같은 결 — `createAgentHome`). 같으면 id 순. */
+const nameCollator = new Intl.Collator('ko', { sensitivity: 'accent' })
+
+/**
+ * 에이전트 목록 (CORR-56 D1·M1) — 집 루트 바로 아래 실제 디렉터리 중 id 규칙에 맞는 것. 읽기만 한다(집 루트가 없으면 `default` 한 행뿐).
+ * 순서 = `default` 먼저, 나머지는 화면 이름순(같으면 id 순). 집 루트를 못 읽으면(권한 등) `default` 만 — 모르는 폴더를 지어내지 않는다.
+ */
+export function listAgents(input: { root: string }): AgentEntry[] {
+  let entries: fs.Dirent[] = []
+  try {
+    entries = fs.readdirSync(input.root, { withFileTypes: true })
+  } catch {
+    entries = []
+  }
+  const ids = entries.filter((entry) => entry.isDirectory() && !entry.name.startsWith('.') && isAgentId(entry.name)).map((entry) => entry.name)
+  const others = ids
+    .filter((agentId) => agentId !== DEFAULT_AGENT_ID)
+    .map((agentId) => entryOf({ root: input.root, agentId }))
+    .sort((a, b) => nameCollator.compare(agentDisplayName(a), agentDisplayName(b)) || (a.agentId < b.agentId ? -1 : a.agentId > b.agentId ? 1 : 0))
+  return [entryOf({ root: input.root, agentId: DEFAULT_AGENT_ID }), ...others]
+}
+
+function entryOf(input: { root: string; agentId: string }): AgentEntry {
+  const home = agentHomePath(input)
+  const read = readAgentJson(home)
+  return { agentId: input.agentId, name: read.name, home, tool: read.tool }
+}
+
+/** 이름 → id 슬러그(D2) — 소문자 ASCII 영숫자 밖은 `-`, 앞뒤·연속 `-` 정리, 32자 자름. 비면 `agent`. */
+export function agentIdSlug(name: string): string {
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, AGENT_ID_MAX)
+    .replace(/-+$/, '')
+  return slug.length === 0 ? 'agent' : slug
+}
+
+/** 슬러그에 `-N` 을 붙인 후보 — 32자를 넘지 않게 앞을 자른다. */
+function candidateId(input: { base: string; n: number }): string {
+  if (input.n === 1) return input.base
+  const suffix = `-${input.n}`
+  return `${input.base.slice(0, AGENT_ID_MAX - suffix.length).replace(/-+$/, '')}${suffix}`
+}
+
+export type CreateAgentHomeResult =
+  | { kind: 'created'; agentId: string; name: string; home: string }
+  | { kind: 'rejected'; reason: 'invalid_name' | 'duplicate_name' | 'home_failed'; message: string }
+
+/** 후보 이름을 몇 개까지 볼까 — 같은 슬러그가 이만큼 차 있으면 거절한다(무한 루프 막기). */
+const CREATE_CANDIDATES = 1_000
+
+/**
+ * 에이전트를 만든다 (CORR-56 D2·D3·M2) — 이름 검증 → 지금 목록 화면 이름과 중복(대소문자 무시) 거절 → id 파생 → 빈 폴더를 `mkdir` 로 차지
+ * (`default`·같은 이름 항목(파일·심링크 포함)이 있으면 `-2`·`-3`…) → CORR-46 A1 과 같은 구성으로 채우고 `agent.json` 에 이름을 넣는다.
+ * 거절(`invalid_name`·`duplicate_name`)이면 집 루트에 아무것도 쓰지 않는다. 부르는 쪽이 한 줄로 세운다(같은 이름 둘 — M2⑤).
+ */
+export function createAgentHome(input: { root: string; name: unknown }): CreateAgentHomeResult {
+  const checked = checkAgentName(input.name)
+  if (!checked.ok) return { kind: 'rejected', reason: 'invalid_name', message: checked.message }
+  const name = checked.name
+  const lowered = name.toLowerCase()
+  const clash = listAgents({ root: input.root }).find((agent) => agentDisplayName(agent).toLowerCase() === lowered)
+  if (clash !== undefined) return { kind: 'rejected', reason: 'duplicate_name', message: `같은 이름의 에이전트가 있다 (${agentDisplayName(clash)})` }
+  const base = agentIdSlug(name)
+  let agentId: string | null = null
+  try {
+    ensurePrivateDir(input.root)
+    for (let n = 1; n <= CREATE_CANDIDATES && agentId === null; n += 1) {
+      const candidate = candidateId({ base, n })
+      if (candidate === DEFAULT_AGENT_ID) continue
+      try {
+        fs.mkdirSync(agentHomePath({ root: input.root, agentId: candidate }), { mode: 0o700 })
+      } catch (error) {
+        if (codeOf(error) === 'EEXIST') continue
+        throw error
+      }
+      fs.chmodSync(agentHomePath({ root: input.root, agentId: candidate }), 0o700)
+      agentId = candidate
+    }
+  } catch (error) {
+    return { kind: 'rejected', reason: 'home_failed', message: `집을 만들지 못했다: ${String(error)}` }
+  }
+  if (agentId === null) return { kind: 'rejected', reason: 'home_failed', message: `빈 id 를 찾지 못했다 (${base})` }
+  const prepared = prepareAgentHome({ root: input.root, agentId, name })
+  if (prepared.kind === 'rejected') return { kind: 'rejected', reason: 'home_failed', message: prepared.message }
+  return { kind: 'created', agentId, name, home: prepared.home }
+}
+
+/** 보관 폴더 이름 — 집 루트 아래 `.archive`(`.` 으로 시작해 목록에 안 나온다). */
+export const ARCHIVE_DIR = '.archive'
+
+/** `YYYYMMDDHHmmss`(지역 시각). */
+function archiveStamp(date: Date): string {
+  const two = (value: number): string => String(value).padStart(2, '0')
+  return `${date.getFullYear()}${two(date.getMonth() + 1)}${two(date.getDate())}${two(date.getHours())}${two(date.getMinutes())}${two(date.getSeconds())}`
+}
+
+export type ArchiveAgentHomeResult = { kind: 'archived'; archivedTo: string } | { kind: 'failed'; message: string }
+
+/**
+ * 집 폴더를 `<집 루트>/.archive/<id>-<YYYYMMDDHHmmss>/` 로 옮긴다(D4) — 같은 파일시스템 안 rename(원자적, 내용 그대로).
+ * 자리는 빈 폴더를 `mkdir` 로 먼저 차지하고(있으면 `-2`·`-3`…) 그 위로 rename 한다 — 남의 폴더를 덮지 않는다.
+ * 검증(목록 소속·기본 아님·pane 없음)은 부르는 쪽 몫이다. 집이 심링크·디렉터리 아님이면 옮기지 않는다.
+ */
+export function archiveAgentHome(input: { root: string; agentId: string; now: Date }): ArchiveAgentHomeResult {
+  const home = agentHomePath(input)
+  try {
+    const stat = fs.lstatSync(home)
+    if (!stat.isDirectory()) return { kind: 'failed', message: '집이 폴더가 아니다' }
+    const archive = path.join(input.root, ARCHIVE_DIR)
+    ensurePrivateDir(archive)
+    const stamp = `${input.agentId}-${archiveStamp(input.now)}`
+    for (let n = 1; n <= CREATE_CANDIDATES; n += 1) {
+      const target = path.join(archive, n === 1 ? stamp : `${stamp}-${n}`)
+      try {
+        fs.mkdirSync(target, { mode: 0o700 })
+      } catch (error) {
+        if (codeOf(error) === 'EEXIST') continue
+        throw error
+      }
+      try {
+        fs.renameSync(home, target)
+      } catch (error) {
+        fs.rmdirSync(target)
+        throw error
+      }
+      return { kind: 'archived', archivedTo: target }
+    }
+    return { kind: 'failed', message: '보관 자리를 찾지 못했다' }
+  } catch (error) {
+    return { kind: 'failed', message: `보관하지 못했다: ${String(error)}` }
+  }
 }
 
 /** corral 이 매번 덮는 공통 지침. SOUL·MEMORY 는 import 로만 싣는다 — 내용은 사용자·에이전트 것이다. */
@@ -132,7 +288,8 @@ export const CLAUDE_SETTINGS_JSON = `${JSON.stringify({ autoMemoryEnabled: false
 
 const SOUL_MD = '# SOUL\n\n에이전트의 성격·말투·일하는 방식을 여기에 적는다.\n'
 const MEMORY_MD = '# MEMORY\n\n기억할 것을 여기에 적는다.\n'
-const AGENT_JSON_DEFAULT = `${JSON.stringify({ tool: 'claude' }, null, 2)}\n`
+/** 새 `agent.json` — 만들기(CORR-56)는 이름 칸을 같이 쓴다. 기본 에이전트의 첫 대화 준비는 지금처럼 `tool` 만. */
+const agentJsonOf = (name: string | undefined): string => `${JSON.stringify(name === undefined ? { tool: 'claude' } : { tool: 'claude', name }, null, 2)}\n`
 
 /** 없는 폴더를 위에서부터 하나씩 0700 으로 만든다. 이미 있는 폴더의 모드는 건드리지 않는다(사용자 것). */
 function ensurePrivateDir(dir: string): void {
@@ -248,6 +405,8 @@ function rejectionOf(read: Exclude<AgentToolRead, { kind: 'ok' } | { kind: 'miss
 export function prepareAgentHome(input: {
   root: string
   agentId: string
+  /** 새 `agent.json` 에 넣을 이름 — 만들기(CORR-56)만 준다. `agent.json` 이 이미 있으면 쓰지 않는다(원본). */
+  name?: string
   /** 시험 전용 틈 — 원본을 만든 뒤·`agent.json` 을 다시 읽기 전에 부른다(그 사이 다른 쪽이 집을 바꾸는 경합을 재현). */
   afterOriginals?: () => void
 }): PrepareAgentHomeResult {
@@ -261,7 +420,7 @@ export function prepareAgentHome(input: {
     createDirIfMissing(path.join(home, 'inbox'))
     createIfMissing({ file: path.join(home, 'SOUL.md'), content: SOUL_MD })
     createIfMissing({ file: path.join(home, 'MEMORY.md'), content: MEMORY_MD })
-    createIfMissing({ file: path.join(home, AGENT_JSON), content: AGENT_JSON_DEFAULT })
+    createIfMissing({ file: path.join(home, AGENT_JSON), content: agentJsonOf(input.name) })
   } catch (error) {
     return { kind: 'rejected', reason: 'home_failed', message: `집을 만들지 못했다: ${String(error)}` }
   }

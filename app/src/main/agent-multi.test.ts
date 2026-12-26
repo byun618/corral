@@ -1,0 +1,462 @@
+// CORR-56 — 개인 에이전트 여러 개: 목록(M1)·만들기(M2)·id 를 받는 IPC 검증(M3)·에이전트마다 대화(M4 + 축 표)·보관(M7)·요청 순서(M9).
+// 집 루트는 시험 임시 폴더다. 이름·내용은 지어낸 표지 문자열이다.
+
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { emptyAgentState } from '../shared/agent-state.js'
+import { agentDisplayName } from '../shared/agent-name.js'
+import { EMPTY_SESSION_DIGEST, type PaneRow, type RetainedAgentRow, type WorkspaceRow } from '../shared/types.js'
+import { ARCHIVE_AGENT_CHANNEL, CREATE_AGENT_CHANNEL, OPEN_AGENT_CHAT_CHANNEL, createAgentChatOpener, panesInsideHome, registerAgentChatIpc, retainedInsideHome, type AgentChatDeps, type Bindings } from './agent-chat.js'
+import { AGENT_JSON, ARCHIVE_DIR, agentIdSlug, archiveAgentHome, createAgentHome, listAgents, prepareAgentHome, readAgentJson } from './agent-home.js'
+import { agentHomeSpellings, agentViewOf } from './agent-view.js'
+
+let scratch = ''
+let root = ''
+beforeEach(() => {
+  scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'c56-'))
+  root = path.join(scratch, 'agents')
+})
+afterEach(() => {
+  fs.rmSync(scratch, { recursive: true, force: true })
+})
+
+/** 폴더 아래 전부 — 종류·상대경로·(파일이면) 내용 해시. 빈 폴더도 센다(M7①). */
+function snapshot(dir: string): string[] {
+  if (!fs.existsSync(dir)) return []
+  const out: string[] = []
+  const walk = (current: string): void => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name)
+      const rel = path.relative(dir, full)
+      if (entry.isSymbolicLink()) out.push(`link ${rel} -> ${fs.readlinkSync(full)}`)
+      else if (entry.isDirectory()) {
+        out.push(`dir ${rel}`)
+        walk(full)
+      } else out.push(`file ${rel} ${crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')}`)
+    }
+  }
+  walk(dir)
+  return out.sort()
+}
+
+const writeAgentJson = (agentId: string, body: unknown): void => {
+  fs.mkdirSync(path.join(root, agentId), { recursive: true })
+  fs.writeFileSync(path.join(root, agentId, AGENT_JSON), typeof body === 'string' ? body : JSON.stringify(body))
+}
+const ids = (): string[] => listAgents({ root }).map((agent) => agent.agentId)
+
+// --- 가짜 herdr (agent-chat.test.ts 와 같은 모양 — 에이전트 여럿) ---
+type PaneSpec = { stable: string | null; foreground?: string | null }
+function pane(input: { id: string; workspaceId: string; tabId: string; spec: PaneSpec }): PaneRow {
+  return { paneId: input.id, tabId: input.tabId, workspaceId: input.workspaceId, title: input.id, agent: 'claude', agentStatus: 'idle', agentState: emptyAgentState(0),
+    cwd: input.spec.foreground ?? input.spec.stable, stableCwd: input.spec.stable, focused: false, digest: EMPTY_SESSION_DIGEST, agentSession: null }
+}
+function workspace(input: { id: string; panes: PaneSpec[] }): WorkspaceRow {
+  return { workspaceId: input.id, label: input.id, number: 1, focused: false, agentStatus: 'idle',
+    tabs: input.panes.map((spec, index) => {
+      const tabId = `${input.id}:t${index + 1}`
+      return { tabId, workspaceId: input.id, label: String(index + 1), number: index + 1, order: index, focused: false, agentStatus: 'idle', digest: EMPTY_SESSION_DIGEST,
+        panes: [pane({ id: `${input.id}:p${index + 1}`, workspaceId: input.id, tabId, spec })] }
+    }) }
+}
+const at = (stable: string | null, foreground?: string | null): PaneSpec => ({ stable, foreground })
+
+type Fake = { truth: WorkspaceRow[]; calls: string[]; state: { visible: boolean; live: boolean; bindings: Bindings; clock: number }; forgotten: string[][] }
+function fake(): Fake {
+  return { truth: [], calls: [], state: { visible: true, live: true, bindings: { known: true, ids: new Set() }, clock: 0 }, forgotten: [] }
+}
+function requests(herdr: Fake, overrides: Partial<AgentChatDeps> = {}): ReturnType<typeof createAgentChatOpener> {
+  let next = 7
+  return createAgentChatOpener({
+    root,
+    agents: () => listAgents({ root }),
+    homesOf: agentHomeSpellings,
+    prepare: prepareAgentHome,
+    create: createAgentHome,
+    archive: archiveAgentHome,
+    forgetRetained: (homes) => herdr.forgotten.push([...homes]),
+    socketPath: () => '/fake.sock',
+    linkLive: () => herdr.state.live,
+    now: () => herdr.state.clock,
+    workspaces: () => (herdr.state.visible ? herdr.truth : []),
+    bindings: () => herdr.state.bindings,
+    openWorkspace: async ({ cwd, kind }) => {
+      await new Promise((resolve) => setTimeout(resolve, 2))
+      const id = `w${next++}`
+      herdr.calls.push(`workspace.create ${path.basename(cwd)} ${kind}`)
+      herdr.truth.push(workspace({ id, panes: [at(cwd)] }))
+      return { ok: true, workspaceId: id, tabId: `${id}:t1`, paneId: `${id}:p1` }
+    },
+    createTab: async ({ workspaceId, cwd, kind }) => {
+      herdr.calls.push(`tab.create ${workspaceId} ${path.basename(cwd)} ${kind}`)
+      const target = herdr.truth.find((row) => row.workspaceId === workspaceId)
+      if (target === undefined) return { ok: false, error: 'workspace_not_found', tabId: null, workspaceId: null }
+      const index = target.tabs.length + 1
+      const tabId = `${workspaceId}:t${index}`
+      target.tabs.push({ tabId, workspaceId, label: String(index), number: index, order: index - 1, focused: false, agentStatus: 'idle', digest: EMPTY_SESSION_DIGEST,
+        panes: [pane({ id: `${workspaceId}:p${index}`, workspaceId, tabId, spec: at(cwd) })] })
+      return { ok: true, workspaceId, tabId, paneId: `${workspaceId}:p${index}` }
+    },
+    closeTab: async ({ tabId }) => {
+      herdr.calls.push(`tab.close ${tabId}`)
+    },
+    log: () => undefined,
+    ...overrides,
+  })
+}
+const create = (name: unknown) => createAgentHome({ root, name })
+
+describe('M1 목록', () => {
+  it('① 집 루트 바로 아래 실제 디렉터리이고 id 규칙에 맞는 항목마다 한 행', () => {
+    for (const id of ['work', 'a1', 'x-y-2']) fs.mkdirSync(path.join(root, id), { recursive: true })
+    expect(ids()).toEqual(['default', 'a1', 'work', 'x-y-2'])
+  })
+  it('② 점 항목(.archive)·파일·심링크(디렉터리를 가리켜도)·규칙 밖 이름(대문자·공백·한글·33자)은 행이 아니다', () => {
+    fs.mkdirSync(path.join(root, 'real'), { recursive: true })
+    fs.mkdirSync(path.join(root, ARCHIVE_DIR, 'old-1'), { recursive: true })
+    fs.mkdirSync(path.join(root, '.hidden'))
+    fs.writeFileSync(path.join(root, 'plainfile'), 'x')
+    fs.symlinkSync(path.join(root, 'real'), path.join(root, 'linked'))
+    for (const bad of ['Upper', 'has space', '한글', 'a'.repeat(33), 'a--b', '-lead', 'trail-']) fs.mkdirSync(path.join(root, bad))
+    fs.mkdirSync(path.join(root, 'a'.repeat(32)))
+    expect(ids()).toEqual(['default', 'a'.repeat(32), 'real'])
+  })
+  it('③⑦ 집 루트가 없으면 default 한 행뿐이고 집 루트가 생기지 않는다 · 있어도 default 폴더가 없으면 맨 앞', () => {
+    expect(listAgents({ root })).toEqual([{ agentId: 'default', name: null, home: path.join(root, 'default'), tool: { kind: 'missing' } }])
+    expect(fs.existsSync(root)).toBe(false)
+    fs.mkdirSync(path.join(root, 'aaa'), { recursive: true })
+    const before = snapshot(root)
+    expect(ids()).toEqual(['default', 'aaa'])
+    expect(snapshot(root)).toEqual(before)
+  })
+  it('④ 순서 — default 먼저, 나머지는 화면 이름순(같으면 id 순)', () => {
+    writeAgentJson('zeta', { tool: 'claude', name: 'Alpha' })
+    writeAgentJson('beta', { tool: 'claude', name: 'Charlie' })
+    writeAgentJson('alpha2', { tool: 'claude', name: 'Bravo' })
+    fs.mkdirSync(path.join(root, 'bravo'))
+    writeAgentJson('default', { tool: 'claude', name: 'Zulu' })
+    expect(ids()).toEqual(['default', 'zeta', 'alpha2', 'bravo', 'beta'])
+  })
+  it('⑤ 화면 이름 — name(공백 뗀 1..40자) → 없거나 못 쓰면 default 는 「기본 개인 에이전트」, 그 밖은 id', () => {
+    writeAgentJson('good', { tool: 'claude', name: '  회사 비서  ' })
+    writeAgentJson('num', { tool: 'claude', name: 42 })
+    writeAgentJson('blank', { tool: 'claude', name: '   ' })
+    writeAgentJson('long', { tool: 'claude', name: 'x'.repeat(41) })
+    writeAgentJson('nameless', { tool: 'claude' })
+    const names = Object.fromEntries(listAgents({ root }).map((agent) => [agent.agentId, [agent.name, agentDisplayName(agent)]]))
+    expect(names).toEqual({
+      default: [null, '기본 개인 에이전트'],
+      good: ['회사 비서', '회사 비서'],
+      num: [null, 'num'],
+      blank: [null, 'blank'],
+      long: [null, 'long'],
+      nameless: [null, 'nameless'],
+    })
+  })
+  it('⑥ agent.json 이 깨진 폴더도 행이 있고 실행 도구 칸이 broken', () => {
+    writeAgentJson('broke', 'not json')
+    const row = listAgents({ root }).find((agent) => agent.agentId === 'broke')
+    expect(row?.tool.kind).toBe('broken')
+    expect(row?.name).toBeNull()
+  })
+  it('⑧ 캐시 없음 — 만들기·보관·밖에서 넣고 뺀 폴더가 다음 읽기에 그대로', () => {
+    create('Outer')
+    expect(ids()).toEqual(['default', 'outer'])
+    fs.mkdirSync(path.join(root, 'manual'))
+    expect(ids()).toEqual(['default', 'manual', 'outer'])
+    fs.rmdirSync(path.join(root, 'manual'))
+    archiveAgentHome({ root, agentId: 'outer', now: new Date(2026, 11, 26, 9, 0, 0) })
+    expect(ids()).toEqual(['default'])
+  })
+})
+
+describe('M2 만들기', () => {
+  it('① 이름 거절 — 이유를 담고 아무것도 쓰지 않는다', () => {
+    const cases: Array<[unknown, string]> = [[123, 'invalid_name'], [undefined, 'invalid_name'], ['   ', 'invalid_name'], ['x'.repeat(41), 'invalid_name'], ['bell\u0007', 'invalid_name'], ['tab\there', 'invalid_name']]
+    for (const [name, reason] of cases) {
+      expect(create(name), String(name)).toMatchObject({ kind: 'rejected', reason })
+      expect(fs.existsSync(root)).toBe(false)
+    }
+    create('Work Notes')
+    const before = snapshot(root)
+    for (const name of ['work notes', 'WORK NOTES', ' Work Notes ', '기본 개인 에이전트']) {
+      const result = create(name)
+      expect(result, name).toMatchObject({ kind: 'rejected', reason: 'duplicate_name' })
+      if (result.kind === 'rejected') expect(result.message.length).toBeGreaterThan(0)
+      expect(snapshot(root)).toEqual(before)
+    }
+    expect(create('x'.repeat(40))).toMatchObject({ kind: 'created' })
+  })
+  it('② id 슬러그 표 — 한글·영문·섞임·충돌(파일·심링크 포함)·예약·32자', () => {
+    expect(agentIdSlug('Work Notes')).toBe('work-notes')
+    expect(agentIdSlug('회사')).toBe('agent')
+    expect(agentIdSlug('회사 Work  2!')).toBe('work-2')
+    expect(agentIdSlug('--A__b--')).toBe('a-b')
+    expect(agentIdSlug('y'.repeat(40))).toBe('y'.repeat(32))
+    expect(agentIdSlug(`${'z'.repeat(31)} q`)).toBe('z'.repeat(31))
+    fs.mkdirSync(root, { recursive: true })
+    fs.writeFileSync(path.join(root, 'work-notes'), 'a file')
+    fs.symlinkSync(scratch, path.join(root, 'agent'))
+    const made = ['Work Notes', '회사', '개인', 'default', 'DEFAULT!', 'y'.repeat(40), `${'y'.repeat(32)}!`].map((name) => {
+      const result = create(name)
+      return result.kind === 'created' ? result.agentId : result.reason
+    })
+    expect(made).toEqual(['work-notes-2', 'agent-2', 'agent-3', 'default-2', 'default-3', 'y'.repeat(32), `${'y'.repeat(30)}-2`])
+  })
+  it('③④ 집 구성 — CORR-46 A1 과 같은 파일 + agent.json {tool, name}, 새 폴더 0700, 결과에 id', () => {
+    const result = create('  Side Project  ')
+    expect(result).toEqual({ kind: 'created', agentId: 'side-project', name: 'Side Project', home: path.join(root, 'side-project') })
+    const home = path.join(root, 'side-project')
+    expect(snapshot(home).map((line) => line.split(' ').slice(0, 2).join(' '))).toEqual([
+      'dir .claude', 'dir inbox', 'dir memory', 'file .claude/settings.json', 'file AGENTS.md', 'file CLAUDE.md', 'file MEMORY.md', 'file SOUL.md', `file ${AGENT_JSON}`,
+    ].sort())
+    expect(JSON.parse(fs.readFileSync(path.join(home, AGENT_JSON), 'utf8'))).toEqual({ tool: 'claude', name: 'Side Project' })
+    for (const dir of [root, home, path.join(home, 'memory'), path.join(home, 'inbox'), path.join(home, '.claude')]) expect(fs.statSync(dir).mode & 0o777, dir).toBe(0o700)
+  })
+  it('⑤ 같은 이름을 응답 전에 두 번 — 에이전트 하나, 둘째는 중복 거절 (한 직렬 줄)', async () => {
+    const line = requests(fake())
+    const [first, second] = await Promise.all([line.create({ name: 'Twin' }), line.create({ name: 'Twin' })])
+    expect(first).toEqual({ kind: 'created', agentId: 'twin', name: 'Twin' })
+    expect(second).toMatchObject({ kind: 'rejected', reason: 'duplicate_name' })
+    expect(ids()).toEqual(['default', 'twin'])
+  })
+  it('⑥ 만든 뒤 agent.json 은 다시 쓰지 않는다 — 손으로 더한 칸이 대화를 열어도 남는다', async () => {
+    create('Keeper')
+    const file = path.join(root, 'keeper', AGENT_JSON)
+    const edited = `${JSON.stringify({ tool: 'claude', name: 'Keeper', profile: 'marker-c56-profile' })}\n`
+    fs.writeFileSync(file, edited)
+    const opened = await requests(fake()).open({ agentId: 'keeper' })
+    expect(opened).toMatchObject({ kind: 'opened', agentId: 'keeper' })
+    expect(fs.readFileSync(file, 'utf8')).toBe(edited)
+    expect(readAgentJson(path.join(root, 'keeper')).name).toBe('Keeper')
+  })
+  it('우리 창 가드 — 다른 발신자는 집을 건드리기 전 거절', async () => {
+    const handlers = new Map<string, (event: { ours: boolean }, value: unknown) => unknown>()
+    registerAgentChatIpc<{ ours: boolean }>({ handle: (channel, listener) => handlers.set(channel, listener), allowed: (event) => event.ours, requests: requests(fake()) })
+    expect([...handlers.keys()]).toEqual([OPEN_AGENT_CHAT_CHANNEL, CREATE_AGENT_CHANNEL, ARCHIVE_AGENT_CHANNEL])
+    expect(await handlers.get(CREATE_AGENT_CHANNEL)?.({ ours: false }, { name: 'Nope' })).toMatchObject({ kind: 'rejected', reason: 'not_allowed' })
+    expect(await handlers.get(ARCHIVE_AGENT_CHANNEL)?.({ ours: false }, { agentId: 'nope' })).toMatchObject({ kind: 'rejected', reason: 'not_allowed' })
+    expect(fs.existsSync(root)).toBe(false)
+    expect(await handlers.get(CREATE_AGENT_CHANNEL)?.({ ours: true }, { name: 'Yes' })).toMatchObject({ kind: 'created', agentId: 'yes' })
+  })
+})
+
+describe('M3 id 를 받는 IPC 의 검증', () => {
+  const bad: unknown[] = [undefined, null, 123, {}, { agentId: 5 }, { agentId: '' }, { agentId: '..' }, { agentId: 'a/b' }, { agentId: '/abs' }, { agentId: 'A' }, { agentId: 'a'.repeat(33) }, { agentId: 'ghost' }, { agentId: '.archive' }]
+  it('열기 — 형식 밖·목록에 없는 id 는 집·herdr 를 건드리기 전에 거절, 집 루트 안팎 새 항목 0', async () => {
+    create('Present')
+    const herdr = fake()
+    const line = requests(herdr)
+    const before = snapshot(scratch)
+    for (const value of bad) expect(await line.open(value), JSON.stringify(value)).toMatchObject({ kind: 'rejected', reason: 'unknown_agent' })
+    expect(snapshot(scratch)).toEqual(before)
+    expect(herdr.calls).toEqual([])
+  })
+  it('보관 — 같은 값들은 거절, 아무것도 옮기지 않는다', async () => {
+    create('Present')
+    const line = requests(fake())
+    const before = snapshot(scratch)
+    for (const value of bad) expect(await line.archive(value), JSON.stringify(value)).toMatchObject({ kind: 'rejected', reason: 'unknown_agent' })
+    expect(snapshot(scratch)).toEqual(before)
+  })
+  it('예외 — default 는 폴더가 없어도 열기 대상(지금 동작)', async () => {
+    const herdr = fake()
+    expect(await requests(herdr).open({ agentId: 'default' })).toMatchObject({ kind: 'opened', agentId: 'default', createdWorkspace: true })
+    expect(herdr.calls).toEqual(['workspace.create default claude'])
+  })
+})
+
+describe('M4 에이전트마다 대화', () => {
+  it('①②③ B 열기 = B 집 workspace, A 그대로 · B 다시 열기 = B workspace 탭 2 · 조각의 행이 각자의 workspace', async () => {
+    create('Bee')
+    const herdr = fake()
+    const line = requests(herdr)
+    await line.open({ agentId: 'default' })
+    const aBefore = structuredClone(herdr.truth[0])
+    expect(await line.open({ agentId: 'bee' })).toMatchObject({ kind: 'opened', agentId: 'bee', workspaceId: 'w8', createdWorkspace: true })
+    expect(herdr.truth[0]).toEqual(aBefore)
+    expect(await line.open({ agentId: 'bee' })).toMatchObject({ kind: 'opened', agentId: 'bee', workspaceId: 'w8', tabId: 'w8:t2', createdWorkspace: false })
+    expect(herdr.truth.map((row) => [row.workspaceId, row.tabs.length])).toEqual([['w7', 1], ['w8', 2]])
+    expect(herdr.calls).toEqual(['workspace.create default claude', 'workspace.create bee claude', 'tab.create w8 bee claude'])
+    const view = agentViewOf({ agents: listAgents({ root }), workspaces: herdr.truth, skeleton: [], skeletonSocket: '/fake.sock', socketPath: '/fake.sock' })
+    expect(view.agentHomes.map((row) => [row.agentId, row.name, row.workspace?.workspaceId])).toEqual([['default', null, 'w7'], ['bee', 'Bee', 'w8']])
+  })
+  it('④ 방금 만든 workspace 기억은 에이전트마다 — B 를 만든 직후(store 가 모름) A 를 열면 B workspace 에 탭을 더하지 않는다', async () => {
+    create('Bee')
+    const herdr = fake()
+    herdr.state.visible = false
+    const line = requests(herdr)
+    await line.open({ agentId: 'bee' })
+    const opened = await line.open({ agentId: 'default' })
+    expect(opened).toMatchObject({ kind: 'opened', agentId: 'default', workspaceId: 'w8', createdWorkspace: true })
+    expect(herdr.calls).toEqual(['workspace.create bee claude', 'workspace.create default claude'])
+    // B 를 다시 열면 B 의 기억대로 B workspace 에 탭
+    expect(await line.open({ agentId: 'bee' })).toMatchObject({ workspaceId: 'w7', createdWorkspace: false })
+  })
+  it('⑥ herdr 가 산 채 새 프로세스(새 줄·새 조각)로 다시 만들면 A·B 가 각자에 다시 붙는다', async () => {
+    create('Bee')
+    const herdr = fake()
+    const first = requests(herdr)
+    await first.open({ agentId: 'default' })
+    await first.open({ agentId: 'bee' })
+    const view = () => agentViewOf({ agents: listAgents({ root }), workspaces: structuredClone(herdr.truth), skeleton: [], skeletonSocket: '/fake.sock', socketPath: '/fake.sock' })
+    const before = view().agentHomes.map((row) => [row.agentId, row.workspace?.workspaceId])
+    const again = requests(herdr) // 기억 없는 새 줄
+    expect(await again.open({ agentId: 'bee' })).toMatchObject({ workspaceId: 'w8', createdWorkspace: false })
+    expect(await again.open({ agentId: 'default' })).toMatchObject({ workspaceId: 'w7', createdWorkspace: false })
+    expect(before).toEqual([['default', 'w7'], ['bee', 'w8']])
+    expect(view().agentHomes.map((row) => [row.agentId, row.workspace?.workspaceId])).toEqual(before)
+  })
+})
+
+describe('M4⑤ 축 표 (learnings herdr.md — 칸마다 한 줄)', () => {
+  const A = () => path.join(root, 'default')
+  const B = () => path.join(root, 'bee')
+  const KNOWN = '/s'
+  const view = (input: { rows: WorkspaceRow[]; known: boolean }) =>
+    agentViewOf({ agents: listAgents({ root }), workspaces: input.rows, skeleton: [], skeletonSocket: input.known ? KNOWN : '/old.sock', socketPath: KNOWN }).agentHomes.map((row) => row.workspace?.workspaceId ?? null)
+  beforeEach(() => {
+    create('Bee')
+  })
+  it('a live·앎·A 강(wA)·B 강(wB) → A→wA, B→wB', () => {
+    expect(view({ rows: [workspace({ id: 'wA', panes: [at(A())] }), workspace({ id: 'wB', panes: [at(B())] })], known: true })).toEqual(['wA', 'wB'])
+  })
+  it('b live·모름·A 강·B 강 → A→wA, B→wB (서로의 강한 증거를 세지 않는다)', () => {
+    expect(view({ rows: [workspace({ id: 'wA', panes: [at(A())] }), workspace({ id: 'wB', panes: [at(B())] })], known: false })).toEqual(['wA', 'wB'])
+  })
+  it('c live·모름·A 강 둘·B 강 → A→null, B→wB', () => {
+    expect(view({ rows: [workspace({ id: 'wA1', panes: [at(A())] }), workspace({ id: 'wA2', panes: [at(`${A()}/memory`)] }), workspace({ id: 'wB', panes: [at(B())] })], known: false })).toEqual([null, 'wB'])
+  })
+  it('d live·앎·A 없음·B 강 → A→null, B→wB', () => {
+    expect(view({ rows: [workspace({ id: 'wB', panes: [at(B())] }), workspace({ id: 'wZ', panes: [at('/elsewhere')] })], known: true })).toEqual([null, 'wB'])
+  })
+  it('e live·앎·A 약(wX — 집 밖 셸 탭 섞임)·B 강 → A→wX, B→wB', () => {
+    expect(view({ rows: [workspace({ id: 'wX', panes: [at(A()), at('/elsewhere')] }), workspace({ id: 'wB', panes: [at(B())] })], known: true })).toEqual(['wX', 'wB'])
+  })
+  it('e′ 한 workspace 에 A 집 pane·B 집 pane(둘 다 약) — 앞 에이전트 하나에만 실린다', () => {
+    expect(view({ rows: [workspace({ id: 'wM', panes: [at(A()), at(B())] })], known: true })).toEqual(['wM', null])
+  })
+  it('f live·앎·wB 가 닫히고 herdr 가 그 id 를 A 집 cwd workspace 에 다시 줌 → A→그 id, B→null', () => {
+    expect(view({ rows: [workspace({ id: 'wB', panes: [at(A())] })], known: true })).toEqual(['wB', null])
+  })
+  it('g 준비 전 — 열기·보관 둘 다 not_ready, 만들기는 store 와 무관(허용)', async () => {
+    const herdr = fake()
+    herdr.state.live = false
+    const line = requests(herdr)
+    expect(await line.open({ agentId: 'bee' })).toMatchObject({ kind: 'rejected', reason: 'not_ready' })
+    expect(await line.archive({ agentId: 'bee' })).toMatchObject({ kind: 'rejected', reason: 'not_ready' })
+    expect(await line.create({ name: 'Later' })).toMatchObject({ kind: 'created', agentId: 'later' })
+    expect(herdr.calls).toEqual([])
+    expect(ids()).toEqual(['default', 'bee', 'later'])
+  })
+})
+
+describe('M7 보관', () => {
+  const stamp = new Date(2026, 11, 26, 9, 8, 7)
+  it('①② pane 이 없으면 .archive/<id>-<YYYYMMDDHHmmss>/ 로 옮긴다 — 해시·항목 수(빈 폴더 포함) 같음, 다음 목록에 없음', async () => {
+    create('Bee')
+    const home = path.join(root, 'bee')
+    fs.writeFileSync(path.join(home, 'MEMORY.md'), 'MEMORY-MARKER-c56-bee\n')
+    fs.mkdirSync(path.join(home, 'memory', 'empty-sub'))
+    const before = snapshot(home)
+    const herdr = fake()
+    herdr.state.clock = stamp.getTime()
+    const result = await requests(herdr).archive({ agentId: 'bee' })
+    const target = path.join(root, ARCHIVE_DIR, 'bee-20261226090807')
+    expect(result).toEqual({ kind: 'archived', agentId: 'bee', archivedTo: target })
+    expect(fs.existsSync(home)).toBe(false)
+    expect(snapshot(target)).toEqual(before)
+    expect(snapshot(target).length).toBe(before.length)
+    expect(ids()).toEqual(['default'])
+  })
+  it('① 같은 이름이 이미 있으면 겹치지 않는 이름 — 남의 폴더를 덮지 않는다', () => {
+    create('Bee')
+    fs.mkdirSync(path.join(root, ARCHIVE_DIR, 'bee-20261226090807'), { recursive: true })
+    fs.writeFileSync(path.join(root, ARCHIVE_DIR, 'bee-20261226090807', 'other'), 'keep')
+    expect(archiveAgentHome({ root, agentId: 'bee', now: stamp })).toEqual({ kind: 'archived', archivedTo: path.join(root, ARCHIVE_DIR, 'bee-20261226090807-2') })
+    expect(fs.readFileSync(path.join(root, ARCHIVE_DIR, 'bee-20261226090807', 'other'), 'utf8')).toBe('keep')
+  })
+  it('③ 그 에이전트의 「끝난 대화」 보존 행을 걷는다 — 집 안 cwd 행만', async () => {
+    create('Bee')
+    const spellings = agentHomeSpellings(path.join(root, 'bee'))
+    const herdr = fake()
+    await requests(herdr).archive({ agentId: 'bee' })
+    expect(herdr.forgotten).toEqual([spellings])
+    const row = (paneId: string, cwd: string | null): RetainedAgentRow => ({ paneId, tabId: `t-${paneId}`, workspaceId: 'w1', title: '', agent: 'claude', agentStatus: 'done', agentState: emptyAgentState(0), cwd, retainedAt: 1 })
+    const homes = ['/r/bee']
+    expect(retainedInsideHome({ retained: [row('in', '/r/bee'), row('sub', '/r/bee/memory'), row('twin', '/r/bee-2'), row('none', null), row('other', '/r/default')], homes })).toEqual(['in', 'sub'])
+  })
+  it('④ 그 집 안에 pane 이 하나라도 있으면 거절 — 에이전트 workspace 의 pane 이든, 다른 workspace 에서 cd 한 셸 pane 이든', async () => {
+    create('Bee')
+    const home = path.join(root, 'bee')
+    const before = snapshot(root)
+    for (const rows of [
+      [workspace({ id: 'w8', panes: [at(home)] })],
+      [workspace({ id: 'w1', panes: [at('/repos/app'), at(null, `${home}/inbox`)] })],
+      [workspace({ id: 'w1', panes: [at(`${home}/memory`, '/tmp')] })],
+    ]) {
+      const herdr = fake()
+      herdr.truth.push(...rows)
+      expect(await requests(herdr).archive({ agentId: 'bee' })).toMatchObject({ kind: 'rejected', reason: 'has_panes' })
+      expect(snapshot(root)).toEqual(before)
+      expect(herdr.forgotten).toEqual([])
+    }
+    expect(panesInsideHome({ workspaces: [workspace({ id: 'w2', panes: [at(`${home}-2`)] })], homes: [home] })).toEqual([])
+  })
+  it('⑤ default·목록에 없는 id 는 거절', async () => {
+    fs.mkdirSync(path.join(root, 'default'), { recursive: true })
+    const line = requests(fake())
+    expect(await line.archive({ agentId: 'default' })).toMatchObject({ kind: 'rejected', reason: 'default_agent' })
+    expect(await line.archive({ agentId: 'ghost' })).toMatchObject({ kind: 'rejected', reason: 'unknown_agent' })
+    expect(fs.existsSync(path.join(root, 'default'))).toBe(true)
+    expect(fs.existsSync(path.join(root, ARCHIVE_DIR))).toBe(false)
+  })
+  it('⑥ store 가 준비 전(링크 live 아님)이면 거절', async () => {
+    create('Bee')
+    const herdr = fake()
+    herdr.state.live = false
+    expect(await requests(herdr).archive({ agentId: 'bee' })).toMatchObject({ kind: 'rejected', reason: 'not_ready' })
+    expect(ids()).toEqual(['default', 'bee'])
+  })
+  it('⑦ 옮긴 폴더를 손으로 집 루트로 되돌리면 다음 목록에 다시 나온다', () => {
+    create('Bee')
+    const moved = archiveAgentHome({ root, agentId: 'bee', now: stamp })
+    if (moved.kind !== 'archived') throw new Error('보관 실패')
+    fs.renameSync(moved.archivedTo, path.join(root, 'bee'))
+    expect(listAgents({ root }).map((agent) => [agent.agentId, agent.name])).toEqual([['default', null], ['bee', 'Bee']])
+  })
+})
+
+describe('M9 요청 순서 (한 직렬 줄)', () => {
+  it('① 열기가 먼저 — 보관은 pane 있음으로 거절, 옮긴 폴더 안에 pane 이 생기지 않는다', async () => {
+    create('Bee')
+    const herdr = fake()
+    const line = requests(herdr)
+    const [opened, archived] = await Promise.all([line.open({ agentId: 'bee' }), line.archive({ agentId: 'bee' })])
+    expect(opened).toMatchObject({ kind: 'opened', agentId: 'bee' })
+    expect(archived).toMatchObject({ kind: 'rejected', reason: 'has_panes' })
+    expect(fs.existsSync(path.join(root, ARCHIVE_DIR))).toBe(false)
+  })
+  it('① 열기가 먼저인데 store 가 아직 그 pane 을 못 봤어도(push 지연) 보관은 거절 — 방금 만든 workspace 기억', async () => {
+    create('Bee')
+    const herdr = fake()
+    herdr.state.visible = false
+    const line = requests(herdr)
+    const [, archived] = await Promise.all([line.open({ agentId: 'bee' }), line.archive({ agentId: 'bee' })])
+    expect(archived).toMatchObject({ kind: 'rejected', reason: 'has_panes' })
+    expect(ids()).toEqual(['default', 'bee'])
+  })
+  it('① 보관이 먼저 — 열기는 목록에 없음으로 거절, 같은 id 폴더가 다시 생기지 않는다', async () => {
+    create('Bee')
+    const herdr = fake()
+    const line = requests(herdr)
+    const [archived, opened] = await Promise.all([line.archive({ agentId: 'bee' }), line.open({ agentId: 'bee' })])
+    expect(archived).toMatchObject({ kind: 'archived' })
+    expect(opened).toMatchObject({ kind: 'rejected', reason: 'unknown_agent' })
+    expect(fs.existsSync(path.join(root, 'bee'))).toBe(false)
+    expect(herdr.calls).toEqual([])
+  })
+})

@@ -35,6 +35,18 @@
 .personal-agent-new:hover:not(:disabled) { color: var(--fg); background: color-mix(in srgb, var(--bg-accent) 18%, transparent); }
 .personal-agent-new:disabled { cursor: progress; opacity: 0.7; }
 .personal-agent-new-icon { width: 12px; height: 12px; flex: 0 0 auto; }
+/* CORR-56 — 머리 만들기 단추·만들기 입력 줄·에이전트 행 보관 단추. 에이전트마다 블록이 되풀이된다. */
+.personal-agent-create-open { margin-left: auto; }
+.personal-agent-create { display: flex; flex-direction: column; gap: 4px; padding: 2px 12px 6px 18px; }
+.personal-agent-create-input {
+  width: 100%; height: var(--h-agent-row); padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 4px;
+  background: var(--bg-input); color: var(--fg); font-family: var(--font-ui); font-size: var(--fs-agent-row);
+}
+.personal-agent-create .personal-agent-notice { margin: 0; }
+.personal-agent-block + .personal-agent-block { margin-top: 6px; }
+.personal-agent-archive { margin-left: auto; align-self: center; opacity: 0; }
+.personal-agent-row:hover .personal-agent-archive,
+.personal-agent-row:focus-within .personal-agent-archive { opacity: 1; }
 
 /* 가운데 대화 — 「작업」 페이지처럼 메인 영역 위에 선다(레포 화면은 그 아래 visibility:hidden + inert). */
 .agent-chat-page {

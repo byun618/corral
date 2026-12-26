@@ -1012,7 +1012,7 @@ export type AppState = {
    */
   herdrTabIds: string[] | null
   /**
-   * 개인 에이전트 조각 (CORR-46) — 에이전트마다 한 행(지금은 하나). `repos` 와 섞지 않는다: 에이전트 집은 git 레포가 아니라
+   * 개인 에이전트 조각 (CORR-46·CORR-56) — 에이전트마다 한 행. 순서 = 기본(`default`) 먼저, 나머지는 화면 이름순(같으면 id 순). `repos` 와 섞지 않는다: 에이전트 집은 git 레포가 아니라
    * 카드·폰 목록·작업 링크 같은 `repos` 소비자에 실리면 안 된다. 그 workspace·pane 은 여기에만 있다.
    */
   agentHomes: AgentHomeRow[]
@@ -1034,6 +1034,11 @@ export type AgentToolRead =
 /** 상태 조각 한 행 (CORR-46). `workspace` 는 그 에이전트 집에서 열린 herdr workspace(탭·pane·상태 포함) — 없으면 null. */
 export type AgentHomeRow = {
   agentId: string
+  /**
+   * `agent.json` 의 `name` 칸(CORR-56 D3 — 문자열·공백 뗀 1..40자·제어 문자 없음일 때만). 없거나 못 쓰면 null —
+   * 화면 이름은 `shared/agent-name.ts agentDisplayName`(이름 → 기본이면 「기본 개인 에이전트」 → id).
+   */
+  name: string | null
   /** 집 폴더 절대경로(집 루트 아래 `<agentId>`). 상태 계산은 이 폴더를 만들지 않는다. */
   home: string
   tool: AgentToolRead
@@ -1054,7 +1059,24 @@ export type OpenAgentChatResult =
  * `launch_failed` = herdr 가 workspace·탭·에이전트 기동을 거절했다 · `not_ready` = 링크가 live 전이거나 레포 카드 바인딩을 아직 모른다
  * (집·herdr 무접촉 — 재시도로 풀린다).
  */
-export type OpenAgentChatRejection = 'not_allowed' | 'unsupported_tool' | 'broken_agent_json' | 'no_session' | 'not_ready' | 'home_failed' | 'launch_failed'
+export type OpenAgentChatRejection = 'not_allowed' | 'unknown_agent' | 'unsupported_tool' | 'broken_agent_json' | 'no_session' | 'not_ready' | 'home_failed' | 'launch_failed'
+
+/**
+ * 에이전트 만들기 결과 (CORR-56 `corral:createAgent`). 성공이면 main 이 이름에서 파생한 id(집 폴더 이름)와 공백 뗀 이름.
+ * 거절: `not_allowed` = 우리 창이 아닌 발신자 · `invalid_name` = 문자열 아님·빈 것·41자 이상·제어 문자 · `duplicate_name` = 지금 목록의
+ * 다른 에이전트 화면 이름과 같다(대소문자 무시) · `home_failed` = 집을 만들지 못했다. 거절이면 집 루트에 아무것도 쓰지 않는다(`home_failed` 는 만들다 멈춘 것).
+ */
+export type CreateAgentResult = { kind: 'created'; agentId: string; name: string } | { kind: 'rejected'; reason: CreateAgentRejection; message: string }
+export type CreateAgentRejection = 'not_allowed' | 'invalid_name' | 'duplicate_name' | 'home_failed'
+
+/**
+ * 에이전트 보관 결과 (CORR-56 `corral:archiveAgent`). 보관 = 집 폴더를 `<집 루트>/.archive/<id>-<YYYYMMDDHHmmss>/` 로 옮긴다(지우지 않는다).
+ * 거절: `not_allowed` · `unknown_agent` = id 형식 밖이거나 지금 목록에 없다 · `default_agent` = 기본 에이전트는 보관하지 않는다 ·
+ * `not_ready` = herdr 상태를 아직 다 받지 못했다(pane 을 모르면 옮기지 않는다) · `has_panes` = 그 집 안에 pane 이 있다(열린 대화를 먼저 닫는다) ·
+ * `archive_failed` = 옮기기 실패. 거절이면 아무것도 옮기지 않는다.
+ */
+export type ArchiveAgentResult = { kind: 'archived'; agentId: string; archivedTo: string } | { kind: 'rejected'; reason: ArchiveAgentRejection; message: string }
+export type ArchiveAgentRejection = 'not_allowed' | 'unknown_agent' | 'default_agent' | 'not_ready' | 'has_panes' | 'archive_failed'
 
 /**
  * 워커 pane 하나의 계보 (LIFE-459). `paneId`·`parentPaneId` 는 `PaneRow.paneId` 와 같은 이름공간이다 —
@@ -1148,9 +1170,13 @@ export type CorralApi = {
   createRow: (input: { workspaceId: string; kind: AgentKind; cwd?: string; label?: string }) => Promise<CreateRowResult>
   /**
    * 개인 에이전트와 대화를 연다 (CORR-46). 집을 준비하고, 에이전트 workspace 가 없으면 집에서 새로 열어 실행 도구 pane 을 띄우고,
-   * 있으면 그 workspace 에 새 탭(새 대화)을 더한다. 인자 없음 — 에이전트는 하나다.
+   * 있으면 그 workspace 에 새 탭(새 대화)을 더한다. `agentId` 는 main 이 형식·목록 소속을 다시 본다(CORR-56 M3).
    */
-  openAgentChat: () => Promise<OpenAgentChatResult>
+  openAgentChat: (input: { agentId: string }) => Promise<OpenAgentChatResult>
+  /** 개인 에이전트를 만든다 (CORR-56) — 이름을 받아 main 이 id 를 파생하고 집을 만든다. */
+  createAgent: (input: { name: string }) => Promise<CreateAgentResult>
+  /** 개인 에이전트를 보관한다 (CORR-56) — 집 폴더를 `.archive/` 로 옮긴다. 기본 에이전트·pane 이 있는 집은 거절. */
+  archiveAgent: (input: { agentId: string }) => Promise<ArchiveAgentResult>
   /** 행(탭)을 닫는다. 판별자는 herdr process_info. `confirmed` 면 확인 걸음을 건너뛴다. */
   closeRow: (input: { tabId: string; confirmed?: boolean }) => Promise<CloseRowResult>
   /**

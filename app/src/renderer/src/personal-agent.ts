@@ -5,14 +5,25 @@
 
 import { agentDot, type AgentDot } from '../../shared/agent-dot.js'
 import { blockedGraceEnd } from './agent-talk.js'
-import type { AgentHomeRow, OpenAgentChatRejection, PaneRow, RetainedAgentRow, TabRow, WorkspaceRow } from '../../shared/types.js'
+import type { AgentHomeRow, ArchiveAgentRejection, CreateAgentRejection, OpenAgentChatRejection, PaneRow, RetainedAgentRow, TabRow, WorkspaceRow } from '../../shared/types.js'
 
 /** 가운데 에이전트 화면의 영역 선언 id — 레포 영역 id(배치 노드 id)와 겹치지 않는 고정 이름. 대화를 바꾸면 같은 연결이 탭만 옮긴다. */
 export const AGENT_GROUP_ID = 'personal-agent'
 
-/** 지금 화면에 쓰는 에이전트 행 — 에이전트는 하나(`agentHomes[0]`). 빈 배열이면 null. */
+/** 목록 맨 앞 에이전트 행(기본 에이전트 — CORR-56 M1③). 빈 배열이면 null. */
 export function primaryAgent(agentHomes: readonly AgentHomeRow[] | undefined): AgentHomeRow | null {
   return agentHomes?.[0] ?? null
+}
+
+/** id 로 에이전트 행을 찾는다(CORR-56). */
+export function agentById(input: { agentHomes: readonly AgentHomeRow[] | undefined; agentId: string }): AgentHomeRow | null {
+  return input.agentHomes?.find((agent) => agent.agentId === input.agentId) ?? null
+}
+
+/** 그 탭(대화)을 품은 에이전트 행 — 탭 id 는 herdr 세션 안에서 하나뿐이라 어느 에이전트 workspace 에 있는지로 가른다(CORR-56). */
+export function agentOfTab(input: { agentHomes: readonly AgentHomeRow[] | undefined; tabId: string | null }): AgentHomeRow | null {
+  if (input.tabId === null) return null
+  return input.agentHomes?.find((agent) => findChat({ workspace: agent.workspace, tabId: input.tabId }) !== null) ?? null
 }
 
 /** 대화(탭)의 보일 pane — `focused` 인 pane, 없으면 첫 pane. pane 이 없으면 null. */
@@ -153,8 +164,45 @@ export function openRejectionNotice(input: { reason: OpenAgentChatRejection; mes
       return `새 대화를 시작하지 못했습니다 — ${input.message}`
     case 'not_allowed':
       return '이 창에서는 새 대화를 열 수 없습니다'
+    case 'unknown_agent':
+      return '목록에 없는 에이전트라 새 대화를 열지 못했습니다'
   }
 }
+
+/** 만들기 거절 안내 (CORR-56 M5⑦) — 입력 줄 아래에 보이고 입력은 남긴다. */
+export function createRejectionNotice(input: { reason: CreateAgentRejection; message: string }): string {
+  switch (input.reason) {
+    case 'invalid_name':
+      return `이름을 쓸 수 없습니다 — ${input.message}`
+    case 'duplicate_name':
+      return '같은 이름의 에이전트가 이미 있습니다'
+    case 'home_failed':
+      return `에이전트 폴더를 만들지 못했습니다 — ${input.message}`
+    case 'not_allowed':
+      return '이 창에서는 에이전트를 만들 수 없습니다'
+  }
+}
+
+/** 보관 거절 안내 (CORR-56 D5). */
+export function archiveRejectionNotice(input: { reason: ArchiveAgentRejection; message: string }): string {
+  switch (input.reason) {
+    case 'has_panes':
+      return '열린 대화를 먼저 닫으세요 — 이 에이전트 폴더에서 열린 터미널이 있어 보관하지 않았습니다'
+    case 'not_ready':
+      return '아직 세션을 준비하는 중입니다 — 잠시 뒤 다시 보관하세요'
+    case 'default_agent':
+      return '기본 개인 에이전트는 보관하지 않습니다'
+    case 'unknown_agent':
+      return '목록에 없는 에이전트입니다'
+    case 'archive_failed':
+      return `보관하지 못했습니다 — ${input.message}`
+    case 'not_allowed':
+      return '이 창에서는 보관할 수 없습니다'
+  }
+}
+
+/** 만들기·보관 IPC 예외 안내. */
+export const MANAGE_FAILED_NOTICE = '요청을 끝내지 못했습니다 — 잠시 뒤 다시 하세요'
 
 /** IPC 예외(타임아웃·연결 닫힘 — CORR-46 인계 ② R4-A) 안내. */
 export const OPEN_FAILED_NOTICE = '새 대화를 열지 못했습니다 — 잠시 뒤 다시 누르세요'

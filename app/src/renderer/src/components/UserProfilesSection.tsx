@@ -11,13 +11,15 @@ export type UserProfilesSectionProps = {
   repoCountOf: (id: string) => number
   /** 그 프로필에 지정된 스페이스 수 — 삭제 확인에 한 줄 더 보인다(CORR-59 R6, 0 이면 줄 없음). 없으면 줄 없음. */
   spaceCountOf?: (id: string) => number
+  /** 그 프로필에 지정된 개인 에이전트 수 — 삭제 확인에 한 줄 더(CORR-60 D8, 0 이면 줄 없음). 없으면 줄 없음. */
+  agentCountOf?: (id: string) => number
   onRename: (input: { id: string; name: string }) => ProfileChange
   onDelete: (id: string) => ProfileChange
 }
 
 type Editing = { id: string; name: string; error: string | null }
 
-export function UserProfilesSection({ profiles, activeId, repoCountOf, spaceCountOf, onRename, onDelete }: UserProfilesSectionProps): React.JSX.Element {
+export function UserProfilesSection({ profiles, activeId, repoCountOf, spaceCountOf, agentCountOf, onRename, onDelete }: UserProfilesSectionProps): React.JSX.Element {
   const [editing, setEditing] = useState<Editing | null>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -56,6 +58,7 @@ export function UserProfilesSection({ profiles, activeId, repoCountOf, spaceCoun
           const destination = destinationOf(profile.id)
           const count = repoCountOf(profile.id)
           const spaceCount = spaceCountOf?.(profile.id) ?? 0
+          const agentCount = agentCountOf?.(profile.id) ?? 0
           return (
             <div key={profile.id} className="settings-row" data-user-profile-row={profile.id} aria-current={profile.id === activeId ? 'true' : undefined}>
               <div className="settings-row-text">
@@ -100,6 +103,11 @@ export function UserProfilesSection({ profiles, activeId, repoCountOf, spaceCoun
                 {confirming === profile.id && destination !== null && spaceCount > 0 ? (
                   <p className="settings-row-description" data-user-profile-delete-spaces={profile.id}>
                     이 프로필에 지정한 스페이스 {spaceCount}개도 「{destination.name}」 로 옮깁니다.
+                  </p>
+                ) : null}
+                {confirming === profile.id && destination !== null && agentCount > 0 ? (
+                  <p className="settings-row-description" data-user-profile-delete-agents={profile.id}>
+                    에이전트 {agentCount}개도 「{destination.name}」 로 옮깁니다.
                   </p>
                 ) : null}
               </div>

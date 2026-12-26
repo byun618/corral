@@ -390,3 +390,32 @@ describe('r1 보강 — F9·R1-11 (렌더러)', () => {
     expect(q('[data-personal-agent-notice="unsafe_home"]')?.textContent).toContain('심링크')
   })
 })
+
+describe('r3 보강 — F15 (렌더러)', () => {
+  it('F15·R3-03 만들기 거절 뒤 입력 줄에 포커스가 돌아온다 — 곧바로 Esc 로 닫을 수 있다', async () => {
+    let settle: (result: CreateAgentResult) => void = () => undefined
+    Reflect.set(window.corral, 'createAgent', (input: unknown) => {
+      calls.push(['createAgent', input])
+      return new Promise<CreateAgentResult>((resolve) => { settle = resolve })
+    })
+    render(homes())
+    press('[data-agent-create-open]')
+    type('Bee')
+    const input = q('[data-agent-create-input]')
+    if (!(input instanceof HTMLInputElement)) throw new Error('입력 줄 없음')
+    input.focus()
+    await key('Enter')
+    expect(input.disabled).toBe(true)
+    // Chromium 은 disabled 가 된 입력의 포커스를 잃게 한다 — jsdom 은 안 하고 disabled 입력의 blur 도 무시하니, 다른 곳으로 옮겨 같은 상태를 만든다.
+    const elsewhere = document.createElement('button')
+    document.body.append(elsewhere)
+    act(() => elsewhere.focus())
+    expect(document.activeElement).toBe(elsewhere)
+    await act(async () => settle({ kind: 'rejected', reason: 'duplicate_name', message: '같은 이름' }))
+    expect(q('[data-agent-create-notice]')).not.toBeNull()
+    expect(document.activeElement).toBe(q('[data-agent-create-input]'))
+    await key('Escape')
+    expect(q('[data-agent-create-input]')).toBeNull()
+    elsewhere.remove()
+  })
+})

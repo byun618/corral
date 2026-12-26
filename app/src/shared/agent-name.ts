@@ -21,11 +21,14 @@ export function isAgentId(value: unknown): value is string {
 }
 
 // 제어 문자(C0·DEL·C1) — 정규식 리터럴 대신 코드 포인트로 본다(lint no-control-regex).
-const isControl = (code: number): boolean => code < 0x20 || (code >= 0x7f && code <= 0x9f)
+// 줄·문단 구분자(U+2028·U+2029)도 같이 막는다 — 행에서 줄바꿈으로 그려진다(F15).
+const isControl = (code: number): boolean => code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029
 /** 방향 제어 문자(CORR-56 F11) — 글자 순서를 뒤집어 다른 이름처럼 보이게 한다. ZWJ·ZWNJ·이형 선택자는 이모지·문자 시퀀스에 쓰여 허용한다. */
 const BIDI_CONTROL = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u
 /** 보이는 글자 — 공백·서식(Cf)·결합 표지·채움 문자(한글 채움·점자 빈칸) 밖의 글자. 이름에 하나 이상 있어야 한다(F11). */
 const VISIBLE_CHAR = /[^\s\p{Z}\p{Cf}\p{Mn}\p{Me}\u115F\u1160\u3164\uFFA0\u2800]/u
+/** 중복 비교에서 지우는 글자 — 서식(Cf)·채움 문자. 저장 이름에는 남는다(이모지 ZWJ 허용과 양립 — F15). */
+const INVISIBLE_FOR_KEY = /[\p{Cf}\u115F\u1160\u3164\uFFA0\u2800]/gu
 
 export type AgentNameCheck = { ok: true; name: string } | { ok: false; message: string }
 
@@ -42,6 +45,11 @@ export function checkAgentName(value: unknown): AgentNameCheck {
   if (BIDI_CONTROL.test(name)) return { ok: false, message: '이름에 글자 방향을 바꾸는 문자가 있다' }
   if (!VISIBLE_CHAR.test(name)) return { ok: false, message: '이름에 보이는 글자가 없다' }
   return { ok: true, name }
+}
+
+/** 이름 중복 비교 키(F15) — NFC + 대소문자 접기 + 서식·채움 문자 제거. `Bee` 와 ZWSP·WJ 를 끼운 `Bee` 는 같은 키다. */
+export function agentNameKey(name: string): string {
+  return name.normalize('NFC').toLowerCase().replace(INVISIBLE_FOR_KEY, '')
 }
 
 /** 화면 이름 — `agent.json` 이름(검증을 통과한 것) → 기본이면 「기본 개인 에이전트」 → id. */

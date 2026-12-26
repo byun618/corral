@@ -687,3 +687,104 @@ describe('r2 보강 (01-criteria F10~F12 · R2-01·R2-03·R2-04)', () => {
     expect(await line.open({ agentId: 'default' })).toMatchObject({ kind: 'opened', agentId: 'default' })
   })
 })
+
+describe('r3 보강 (01-criteria F14·F15 · R3-04·R3-05)', () => {
+  const entries = (dir: string): string[] => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [])
+  /** 집 루트 읽기(`readdirSync(root)`)만 실패시킨다 — 권한과 무관(R3-05②, root 로 돌려도 잠근다). */
+  const failRootReads = (target: string): { mockRestore: () => void } => {
+    const real = fs.readdirSync
+    const spy = vi.spyOn(fs, 'readdirSync')
+    spy.mockImplementation((...args) => {
+      if (String(args[0]) === target) throw Object.assign(new Error('주입 EIO'), { code: 'EIO' })
+      return Reflect.apply(real, fs, args)
+    })
+    return spy
+  }
+  it('F14 기본 집이 집 루트의 상위를 가리키는 심링크면 unsafe_home — 열기 거절·상위에 새 항목 0·다른 에이전트 workspace 유지', async () => {
+    create('Bee')
+    const parent = path.dirname(root)
+    fs.symlinkSync(parent, path.join(root, 'default'))
+    const before = entries(parent)
+    const herdr = fake()
+    expect(listAgents({ root })[0]?.tool.kind).toBe('unsafe_home')
+    expect(await requests(herdr).open({ agentId: 'default' })).toMatchObject({ kind: 'rejected', reason: 'home_failed' })
+    expect(entries(parent)).toEqual(before)
+    expect(herdr.calls).toEqual([])
+    const realBee = fs.realpathSync.native(path.join(root, 'bee'))
+    const view = agentViewOf({ agents: listAgents({ root }), workspaces: [workspace({ id: 'wB', panes: [at(realBee)] })], skeleton: [], skeletonSocket: '/s', socketPath: '/s' })
+    expect(view.agentHomes.map((row) => [row.agentId, row.workspace?.workspaceId ?? null])).toEqual([['default', null], ['bee', 'wB']])
+  })
+  it('F14·R3-05① 집 루트 자신이 심링크이고 기본 집이 그 실제 루트 안을 가리키면 unsafe_home(실경로 비교)', async () => {
+    const realRoot = path.join(scratch, 'real-agents')
+    fs.mkdirSync(realRoot)
+    fs.symlinkSync(realRoot, root)
+    create('Bee')
+    fs.symlinkSync(path.join(realRoot, 'bee'), path.join(realRoot, 'default'))
+    const bee = snapshot(path.join(realRoot, 'bee'))
+    expect(listAgents({ root })[0]?.tool.kind).toBe('unsafe_home')
+    expect(await requests(fake()).open({ agentId: 'default' })).toMatchObject({ kind: 'rejected', reason: 'home_failed' })
+    expect(snapshot(path.join(realRoot, 'bee'))).toEqual(bee)
+  })
+  it('F14 포함 관계가 없는 밖 폴더를 가리키는 심링크는 그대로 열린다(F10 셋째 칸 유지)', async () => {
+    const outside = path.join(scratch, 'elsewhere', 'home')
+    fs.mkdirSync(outside, { recursive: true })
+    fs.mkdirSync(root)
+    fs.symlinkSync(outside, path.join(root, 'default'))
+    expect(await requests(fake()).open({ agentId: 'default' })).toMatchObject({ kind: 'opened', agentId: 'default' })
+  })
+  it('F15 중복 키 — NFC·대소문자·서식(Cf)·채움 문자를 지운 값이 같으면 duplicate_name, 저장 이름은 그대로', () => {
+    expect(create('Bee')).toMatchObject({ kind: 'created', agentId: 'bee' })
+    for (const name of ['B\u200Bee', 'Bee\u2060', '\u200BBee', 'bEE', 'B\u3164ee']) expect(create(name), JSON.stringify(name)).toMatchObject({ kind: 'rejected', reason: 'duplicate_name' })
+    expect(create('👩‍💻 코드')).toMatchObject({ kind: 'created', name: '👩‍💻 코드' })
+    expect(readAgentJson(path.join(root, 'agent')).name).toBe('👩‍💻 코드')
+    expect(ids().sort()).toEqual(['agent', 'bee', 'default'])
+  })
+  it('F15 U+2028·U+2029 가 든 이름은 invalid_name', () => {
+    for (const name of ['Bee\u2028x', 'a\u2029b']) expect(create(name), JSON.stringify(name)).toMatchObject({ kind: 'rejected', reason: 'invalid_name' })
+    expect(fs.existsSync(root)).toBe(false)
+  })
+  it('R3-04 되돌리기(rmSync)도 실패하면 예외 없이 home_failed — 사유에 남은 폴더', () => {
+    const rm = vi.spyOn(fs, 'rmSync').mockImplementationOnce(() => {
+      throw new Error('rm 주입')
+    })
+    try {
+      const result = createAgentHome({ root, name: 'Ghost', afterClaim: () => { throw new Error('채우기 주입') } })
+      expect(result).toMatchObject({ kind: 'rejected', reason: 'home_failed' })
+      expect(result.kind === 'rejected' ? result.message : '').toContain('남아 있다')
+    } finally {
+      rm.mockRestore()
+    }
+  })
+  it('R3-05② F8 — 읽기 실패 주입(권한 무관): 직전 목록, 처음부터 못 읽으면 기본 한 행', () => {
+    create('Bee')
+    expect(ids()).toEqual(['default', 'bee'])
+    const spy = failRootReads(root)
+    try {
+      expect(ids()).toEqual(['default', 'bee'])
+      const fresh = path.join(scratch, 'fresh-root')
+      fs.mkdirSync(path.join(fresh, 'cee'), { recursive: true })
+      spy.mockRestore()
+      const freshSpy = failRootReads(fresh)
+      try {
+        expect(listAgents({ root: fresh }).map((agent) => agent.agentId)).toEqual(['default'])
+      } finally {
+        freshSpy.mockRestore()
+      }
+    } finally {
+      spy.mockRestore()
+    }
+  })
+  it('R3-05② F12 — 읽기 실패 주입: 보관한 id 는 없고 만든 id 는 있으며 같은 이름 둘째는 duplicate_name', () => {
+    create('Bee')
+    create('Cee')
+    archiveAgentHome({ root, agentId: 'bee', now: new Date(2026, 11, 26, 9, 0, 0) })
+    expect(create('Twin')).toMatchObject({ kind: 'created', agentId: 'twin' })
+    const spy = failRootReads(root)
+    try {
+      expect(ids()).toEqual(['default', 'cee', 'twin'])
+      expect(create('Twin')).toMatchObject({ kind: 'rejected', reason: 'duplicate_name' })
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})

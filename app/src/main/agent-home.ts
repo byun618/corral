@@ -22,7 +22,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { isRecord } from '../shared/json.js'
-import { agentDisplayName, checkAgentName, DEFAULT_AGENT_ID, AGENT_ID_MAX, isAgentId } from '../shared/agent-name.js'
+import { agentDisplayName, agentNameKey, checkAgentName, DEFAULT_AGENT_ID, AGENT_ID_MAX, isAgentId } from '../shared/agent-name.js'
 import type { AgentTool, AgentToolRead } from '../shared/types.js'
 import { platformUserData } from '../runtime/storage.js'
 import { canonicalPath } from './canonical-path.js'
@@ -157,6 +157,12 @@ export function listAgents(input: { root: string }): AgentEntry[] {
   return listed
 }
 
+/** `inner` 가 `outer` 자신이거나 그 아래인가(실경로끼리). `outer` 가 `/` 여도 맞게 — 문자열 접두가 아니라 상대 경로로 본다. */
+function containsPath(input: { outer: string; inner: string }): boolean {
+  const relative = path.relative(input.outer, input.inner)
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+}
+
 /** 실경로 — 못 풀면(끊긴 링크 등) null. */
 function realOrNull(target: string): string | null {
   try {
@@ -168,9 +174,10 @@ function realOrNull(target: string): string | null {
 
 /**
  * 열면 안 되는 집인가(G2 — F10 으로 좁힘). 그런 집은 열지 않고(링크 너머에 쓰지 않는다) 매칭·보존 표기에 실경로를 넣지 않는다.
- *   · 집 자신이 심링크이고 그 실경로가 **집 루트 실경로 자신이거나 그 안**(다른 에이전트 집 포함) — 남의 집에 쓰고 남의 workspace 를 가져간다
+ *   · 집 자신이 심링크이고 그 실경로와 집 루트 실경로가 **포함 관계**(같음·집 루트 안 — 다른 에이전트 집 포함·집 루트의 상위, F14)
+ *     — 남의 집(또는 그 위)에 쓰고 남의 workspace 를 가져간다
  *   · 집 자리에 폴더 아닌 것(파일 등)
- * 집 루트 **밖**을 가리키는 심링크(사용자가 기본 집을 다른 곳에 둔 구성)는 base 그대로 연다 — 표기에 실경로가 들어가 떠 있는 대화가 다시 붙는다.
+ * 포함 관계가 없는 곳을 가리키는 심링크(사용자가 기본 집을 다른 곳에 둔 구성)는 base 그대로 연다 — 표기에 실경로가 들어가 떠 있는 대화가 다시 붙는다.
  * 없으면(아직 안 만든 기본 집) 안전. 집 **루트**가 심링크인 것(CORR-46 F6)은 여기서 보지 않는다 — 마지막 항목만 본다.
  */
 export function unsafeHomeReason(input: { root: string; home: string }): string | null {
@@ -184,8 +191,8 @@ export function unsafeHomeReason(input: { root: string; home: string }): string 
   if (stat.isSymbolicLink()) {
     const target = realOrNull(input.home)
     const root = realOrNull(input.root)
-    if (target !== null && root !== null && (target === root || target.startsWith(root + path.sep))) {
-      return '집 폴더가 에이전트 폴더(집 루트) 안을 가리키는 심링크라 열지 않는다 — 링크를 치우고 실제 폴더를 두면 연다'
+    if (target !== null && root !== null && (containsPath({ outer: root, inner: target }) || containsPath({ outer: target, inner: root }))) {
+      return '집 폴더가 에이전트 폴더(집 루트)와 겹치는 곳(그 안·그 위)을 가리키는 심링크라 열지 않는다 — 링크를 치우고 실제 폴더를 두면 연다'
     }
     return null
   }
@@ -254,11 +261,6 @@ export type CreateAgentHomeResult =
 /** 후보 이름을 몇 개까지 볼까 — 같은 슬러그가 이만큼 차 있으면 거절한다(무한 루프 막기). */
 const CREATE_CANDIDATES = 1_000
 
-/**
- * 에이전트를 만든다 (CORR-56 D2·D3·M2) — 이름 검증 → 지금 목록 화면 이름과 중복(대소문자 무시) 거절 → id 파생 → 빈 폴더를 `mkdir` 로 차지
- * (`default`·같은 이름 항목(파일·심링크 포함)이 있으면 `-2`·`-3`…) → CORR-46 A1 과 같은 구성으로 채우고 `agent.json` 에 이름을 넣는다.
- * 거절(`invalid_name`·`duplicate_name`)이면 집 루트에 아무것도 쓰지 않는다. 부르는 쪽이 한 줄로 세운다(같은 이름 둘 — M2⑤).
- */
 /** 보관 폴더에 그 id 로 보관된 것이 있나 — `.archive/<id>-<YYYYMMDDHHmmss>(-N)?`(F5). 못 읽으면 없는 것으로 본다(보관 폴더가 없음). */
 function archivedIds(root: string): Set<string> {
   try {
@@ -273,6 +275,11 @@ function archivedIds(root: string): Set<string> {
   }
 }
 
+/**
+ * 에이전트를 만든다 (CORR-56 D2·D3·M2) — 이름 검증 → 지금 목록 화면 이름과 중복(비교 키 `agentNameKey` — F15) 거절 → id 파생 → 빈 폴더를 `mkdir` 로 차지
+ * (`default`·같은 이름 항목(파일·심링크 포함)이 있으면 `-2`·`-3`…) → CORR-46 A1 과 같은 구성으로 채우고 `agent.json` 에 이름을 넣는다.
+ * 거절(`invalid_name`·`duplicate_name`)이면 집 루트에 아무것도 쓰지 않는다. 부르는 쪽이 한 줄로 세운다(같은 이름 둘 — M2⑤).
+ */
 export function createAgentHome(input: {
   root: string
   name: unknown
@@ -282,8 +289,8 @@ export function createAgentHome(input: {
   const checked = checkAgentName(input.name)
   if (!checked.ok) return { kind: 'rejected', reason: 'invalid_name', message: checked.message }
   const name = checked.name
-  const lowered = name.toLowerCase()
-  const clash = listAgents({ root: input.root }).find((agent) => agentDisplayName(agent).toLowerCase() === lowered)
+  const key = agentNameKey(name)
+  const clash = listAgents({ root: input.root }).find((agent) => agentNameKey(agentDisplayName(agent)) === key)
   if (clash !== undefined) return { kind: 'rejected', reason: 'duplicate_name', message: `같은 이름의 에이전트가 있다 (${agentDisplayName(clash)})` }
   const base = agentIdSlug(name)
   // 보관한 에이전트의 id 는 새 에이전트에 다시 주지 않는다(F5) — 같은 경로면 Claude 세션 기록 키(시작 폴더)를 잇는다.
@@ -319,7 +326,12 @@ export function createAgentHome(input: {
   if (prepared.kind === 'rejected') {
     // 이 호출이 `mkdir` 로 차지한 폴더만 되돌린다 — 남기면 빈 에이전트 행이 생기고 같은 이름 재시도가 중복으로 막힌다.
     // `rmSync` 는 안의 심링크를 따라가지 않고 링크만 지운다.
-    fs.rmSync(home, { recursive: true, force: true })
+    try {
+      fs.rmSync(home, { recursive: true, force: true })
+    } catch (error) {
+      // 되돌리기도 실패하면(R3-04) 남은 폴더가 있다고 사유에 붙인다 — 예외로 끝내지 않는다.
+      return { kind: 'rejected', reason: 'home_failed', message: `${prepared.message} — 만들던 폴더(${agentId})를 지우지 못해 남아 있다: ${String(error)}` }
+    }
     return { kind: 'rejected', reason: 'home_failed', message: prepared.message }
   }
   noteListed({ root: input.root, added: agentId })

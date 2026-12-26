@@ -82,6 +82,13 @@ export function PersonalAgentSection({
   const [creating, setCreating] = useState<{ name: string; notice: string | null; busy: boolean } | null>(null)
   const [archiving, setArchiving] = useState<{ agent: AgentHomeRow; notice: string | null; busy: boolean } | null>(null)
   const createInput = useRef<HTMLInputElement | null>(null)
+  // 요청 중엔 입력 줄이 disabled 라 포커스를 잃는다 — 거절로 풀리면(입력 줄이 남아 있으면) 포커스를 돌린다(F15 · R3-03).
+  const createBusy = creating?.busy ?? null
+  const wasCreateBusy = useRef(false)
+  useEffect(() => {
+    if (wasCreateBusy.current && createBusy === false) createInput.current?.focus()
+    wasCreateBusy.current = createBusy === true
+  }, [createBusy])
   if (agents.length === 0) return null
   const at = now()
   const shown = new Set<string>()

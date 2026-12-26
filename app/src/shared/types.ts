@@ -6,6 +6,7 @@ import type { Keybindings, ShortcutMatch } from './keybindings.js'
 import type { TerminalRevealRequest, TerminalRevealResult, TerminalSearchRequest, TerminalSearchResult } from './terminal-search.js'
 import type { SidebarViewPrefs } from './sidebar-view.js'
 import type { UserProfilePrefs } from './user-profiles.js'
+import type { RepoGroupPrefs } from './repo-groups.js'
 import type { WindowChrome } from './window-chrome.js'
 import type { MobilePairingResult, MobileStatus } from './mobile.js'
 import type { UsageSnapshot } from './usage.js'
@@ -840,6 +841,11 @@ export type UiPrefs = {
    * 옛 파일은 칸이 없다(없으면 main 이 파일에도 쓰지 않는다 — 다른 칸 바이트 그대로).
    */
   Partial<UserProfilePrefs>
+  /**
+   * 레포 그룹 (CORR-58) — 그룹 목록(만든 순서, 그룹마다 프로필 id)·레포 root → 그룹 id·접은 그룹 id. 보기 상태라 이 파일에 둔다(`shared/repo-groups.ts` 머리 주석).
+   * 모양은 main 이 읽을 때 지키고 불변식 Q 는 렌더러가 세운다. 옛 파일은 칸이 없다(없으면 main 이 파일에도 쓰지 않는다 — 다른 칸 바이트 그대로).
+   */
+  & Partial<RepoGroupPrefs>
 
 /** 오른쪽 패널 보기 (LIFE-682) — 목록·아이콘·제목은 렌더러 `right-panel-views.ts` 한 곳. */
 export type RightPanelView = 'explorer' | 'scm' | 'search' | 'pr' | 'sessions' | 'detail'

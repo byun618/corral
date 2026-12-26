@@ -838,7 +838,7 @@ describe('C10 레포 ⋯ 「프로필로 옮기기」', () => {
     const menu = app.q('[data-repo-menu="/repo/a"]')
     expect([...menu.querySelectorAll('[data-repo-menu-move]')].map((element) => element.getAttribute('data-repo-menu-move'))).toEqual(['work'])
     const order = [...menu.querySelectorAll('.repo-row-menu-item')].map((element) => [...element.attributes].map((attr) => attr.name).find((name) => name.startsWith('data-repo-menu-')))
-    expect(order).toEqual(['data-repo-menu-create-worktree', 'data-repo-menu-reveal', 'data-repo-menu-move', 'data-repo-menu-remove'])
+    expect(order).toEqual(['data-repo-menu-create-worktree', 'data-repo-menu-reveal', 'data-repo-menu-group-new', 'data-repo-menu-move', 'data-repo-menu-remove'])
   })
   it('C10① 프로필 하나면 항목 없음', async () => {
     const app = await mount({ profiles: { userProfiles: [{ id: 'home', name: '기본' }], activeUserProfileId: 'home', userProfileRepos: {} } })

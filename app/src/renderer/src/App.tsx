@@ -136,6 +136,7 @@ import { AgentChatView } from './components/AgentChatView.js'
 import { AGENT_GROUP_ID, agentRetainedRows, chatRows, findChat, primaryAgent, quietChatPanes, visiblePane } from './personal-agent.js'
 import { AGENT_CHAT_CLOSE_NONE, AGENT_CHAT_KEYS, AGENT_CHAT_PALETTE_DISABLED } from './agent-chat-keys.js'
 import { useUserProfiles } from './hooks/useUserProfiles.js'
+import { useRepoGroups } from './hooks/useRepoGroups.js'
 import { UserProfileButton } from './components/UserProfileButton.js'
 import { hiddenOwnerNames, ownerOf, reposOf, type ProfileChange } from '../../shared/user-profiles.js'
 import { registeredRootsOf, rememberedCard, repoOfPane, repoOfWorkspace } from './user-profile-view.js'
@@ -400,6 +401,11 @@ export function App(): React.JSX.Element {
   const userProfilesRef = useRef(userProfiles)
   userProfilesRef.current = userProfiles
   const viewRepos = useMemo(() => (state?.repos ?? NO_REPOS).filter((repo) => userProfiles.isVisible(repo.root)), [state?.repos, userProfiles.isVisible])
+  /**
+   * CORR-58 레포 그룹 — 표시 배치뿐이다(보이는 레포 집합·`viewRepos`·rescope 는 그대로). 저장은 아래 첫 getUiPrefs 에서 싣는다.
+   * 프로필 조작(옮기기·삭제·prune)으로 어긋난 소속은 훅이 프로필 저장과 맞춰 지운다(`reconcileRepoGroups`).
+   */
+  const repoGroups = useRepoGroups({ profiles: userProfiles.store })
   const [profilePopoverOpen, setProfilePopoverOpen] = useState(false)
   // E4 — 자동 승격은 활성 프로필 workspace 안에서만. 저장을 읽기 전에는 범위 없음(base).
   lifecycle.promoteScopeRef.current =
@@ -564,11 +570,13 @@ export function App(): React.JSX.Element {
         recentFilesRef.current = readRecentFiles(prefs.recentFiles)
         setRecentFiles(recentFilesRef.current)
         userProfiles.hydrate(prefs)
+        repoGroups.hydrate(prefs)
       })
       .catch(() => {
         // 읽기 실패 — 빈 배정표로 간다.
         manualOrder.hydrate(null)
         userProfiles.hydrate(null)
+        repoGroups.hydrate(null)
       })
       .finally(() => {
         if (cancelled) return
@@ -2778,6 +2786,8 @@ export function App(): React.JSX.Element {
     manualOrder.forget({ root: repo.root, registryGeneration: result.registryGeneration ?? null })
     // CORR-57 C2④ — GUI 제거는 귀속도 지운다(재추가는 그때의 활성 프로필).
     userProfiles.forgetRepo(repo.root)
+    // CORR-58 — 그룹 소속도 지운다(같은 root 재추가는 묶이지 않은 레포).
+    repoGroups.forgetRepo(repo.root)
   }
 
   /**
@@ -3394,6 +3404,20 @@ export function App(): React.JSX.Element {
                   ),
                   moveTargets: userProfiles.store.profiles.filter((profile) => profile.id !== userProfiles.store?.activeId),
                   onMoveRepo: userProfiles.moveRepo,
+                }
+          }
+          repoGroups={
+            repoGroups.store === null || userProfiles.store === null
+              ? undefined
+              : {
+                  store: repoGroups.store,
+                  profileId: userProfiles.store.activeId,
+                  create: repoGroups.create,
+                  moveTo: repoGroups.moveTo,
+                  removeFrom: repoGroups.removeFrom,
+                  rename: repoGroups.rename,
+                  remove: repoGroups.remove,
+                  setCollapsed: repoGroups.setCollapsed,
                 }
           }
           groupGlyphOf={(worktreePath) => {

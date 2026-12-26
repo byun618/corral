@@ -252,7 +252,10 @@ type DropMeasure = Measured<ItemRect> & {
   blockElements: HTMLElement[]
 }
 
-function measureDrop(input: { list: HTMLElement; source: ReorderSource; point: Point; candidates: ReadonlySet<string> | null }): DropMeasure {
+/** 레포 헤더 끌기의 놓일 자리 제한(CORR-58 — 레포 그룹). 없으면 잰 자리 그대로. */
+type RepoSlotLimit = (input: { keys: readonly string[]; root: string; slot: number }) => number
+
+function measureDrop(input: { list: HTMLElement; source: ReorderSource; point: Point; candidates: ReadonlySet<string> | null; limitRepoSlot?: RepoSlotLimit }): DropMeasure {
   const { list, source, point } = input
   const listRect = list.getBoundingClientRect()
   const outside = point.x < listRect.left || point.x > listRect.right || point.y < listRect.top || point.y > listRect.bottom
@@ -260,9 +263,10 @@ function measureDrop(input: { list: HTMLElement; source: ReorderSource; point: P
   switch (source.kind) {
     case 'repo': {
       const repos = measureRepos(list)
+      const slot = outside ? null : resolveRepoDropSlot({ rects: repos.rects, y })
       return {
         ...repos,
-        slot: outside ? null : resolveRepoDropSlot({ rects: repos.rects, y }),
+        slot: slot === null || input.limitRepoSlot === undefined ? slot : input.limitRepoSlot({ keys: repos.keys, root: source.root, slot }),
         all: repos.keys,
         block: [source.root],
         sizes: repos.keys.map(() => 1),
@@ -386,6 +390,8 @@ export function useSidebarReorder(input: {
    */
   nestCandidates?: (path: string) => ReadonlySet<string>
   onNest?: (nest: NestCommit) => void
+  /** 레포 그룹 (CORR-58) — 레포 헤더를 놓을 수 있는 경계를 자른다(드래그는 소속을 바꾸지 않는다). 표시 줄·밀림·놓기가 같은 값을 쓴다. */
+  limitRepoSlot?: RepoSlotLimit
 }): {
   state: ReorderState | null
   /** 레포 헤더(`.repo-row`)의 `onMouseDown`. 레포가 1개면 시작하지 않는다(198 — 헤더 2개 이상일 때만, K1ⓒ). */
@@ -460,7 +466,7 @@ export function useSidebarReorder(input: {
 
     /** 지금 DOM 으로 다시 잰다 — 끄는 행이 사라졌으면(목록 갱신) 드래그를 취소한다(R1-03). */
     const update = (): void => {
-      const measured = measureDrop({ list, source, point, candidates })
+      const measured = measureDrop({ list, source, point, candidates, limitRepoSlot: inputRef.current.limitRepoSlot })
       if (!measured.all.includes(key)) {
         finish({ commit: false })
         return
@@ -545,7 +551,7 @@ export function useSidebarReorder(input: {
       point = { x: moveEvent.clientX, y: moveEvent.clientY }
       if (!dragging) {
         if (!hasCrossedReorderThreshold({ start, current: point })) return
-        const measured = measureDrop({ list, source, point, candidates: null })
+        const measured = measureDrop({ list, source, point, candidates: null, limitRepoSlot: inputRef.current.limitRepoSlot })
         const sourceElement = measured.sourceElement
         if (sourceElement === undefined) {
           finish({ commit: false })

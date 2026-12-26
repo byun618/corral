@@ -12,12 +12,14 @@ import {
   DEFAULT_USER_PROFILE_NAME,
   deleteProfile,
   forgetRepo,
+  hiddenOwnerNames,
   invariantHolds,
   isRepoVisible,
   LAST_PROFILE_REASON,
   moveRepo,
   normalizeUserProfiles,
   ownerOf,
+  pruneRepos,
   renameProfile,
   reposOf,
   storeToPrefs,
@@ -254,6 +256,37 @@ describe('C2 레포가 사라지지 않는다 — 불변식 P', () => {
   it('P 점검기 양성 대조 — 기록 안 된 귀속이 둘 이상 프로필에 보이면 거짓', () => {
     const store: UserProfileStore = { profiles: [{ id: 'home', name: '개인' }, { id: 'work', name: '회사' }], activeId: 'home', repoOwners: {} }
     expect(invariantHolds({ store, roots: ['/repo/a'] })).toBe(false)
+  })
+  it('P 점검기 양성 대조 — 없는 프로필을 가리키는 귀속(활성을 따라가 모든 프로필에 보임)은 거짓', () => {
+    const store: UserProfileStore = { profiles: [{ id: 'home', name: '개인' }, { id: 'work', name: '회사' }], activeId: 'home', repoOwners: { '/repo/a': 'gone' } }
+    expect(invariantHolds({ store, roots: ['/repo/a'] })).toBe(false)
+    // 대조 — 있는 프로필로 기록하면 참.
+    expect(invariantHolds({ store: { ...store, repoOwners: { '/repo/a': 'work' } }, roots: ['/repo/a'] })).toBe(true)
+  })
+  it('P 점검기 양성 대조 — 중복 귀속(같은 id 의 프로필 둘 — 한 레포가 두 프로필에 보임)은 거짓', () => {
+    const store: UserProfileStore = { profiles: [{ id: 'home', name: '개인' }, { id: 'home', name: '개인 사본' }, { id: 'work', name: '회사' }], activeId: 'home', repoOwners: { '/repo/a': 'home', '/repo/c': 'work' } }
+    expect(invariantHolds({ store, roots: ['/repo/a', '/repo/c'] })).toBe(false)
+    // 대조 — 사본을 빼면 참.
+    expect(invariantHolds({ store: { ...store, profiles: [store.profiles[0], store.profiles[2]] }, roots: ['/repo/a', '/repo/c'] })).toBe(true)
+  })
+  it('P 점검기 양성 대조 — 등록 레포가 어느 프로필에도 안 보이면(활성 id 가 없는 프로필) 거짓', () => {
+    const store: UserProfileStore = { profiles: [{ id: 'home', name: '개인' }], activeId: 'gone', repoOwners: { '/repo/a': 'home' } }
+    expect(invariantHolds({ store, roots: ['/repo/a'] })).toBe(false)
+  })
+})
+
+describe('귀속 찌꺼기 정리 · 숨은 프로필 이름 (R1-claude-2 · R1-9)', () => {
+  it('pruneRepos — 등록 목록에 없는 root 의 귀속만 지우고, 같은 root 가 다시 나타나면 그때의 활성', () => {
+    const store: UserProfileStore = { profiles: [{ id: 'home', name: '개인' }, { id: 'work', name: '회사' }], activeId: 'home', repoOwners: { '/repo/a': 'home', '/repo/gone': 'work' } }
+    const pruned = pruneRepos({ store, registered: ['/repo/a'] })
+    expect(pruned.repoOwners).toEqual({ '/repo/a': 'home' })
+    expect(pruneRepos({ store: pruned, registered: ['/repo/a'] })).toBe(pruned)
+    expect(claimRepos({ store: pruned, roots: ['/repo/a', '/repo/gone'] }).repoOwners['/repo/gone']).toBe('home')
+  })
+  it('hiddenOwnerNames — 숨은 프로필 이름만(만든 순서, 겹침 없이)', () => {
+    const store: UserProfileStore = { profiles: [{ id: 'home', name: '개인' }, { id: 'work', name: '회사' }, { id: 'etc', name: '기타' }], activeId: 'home', repoOwners: { '/repo/a': 'home', '/repo/c': 'work', '/repo/d': 'work', '/repo/e': 'etc' } }
+    expect(hiddenOwnerNames({ store, roots: ['/repo/e', '/repo/c', '/repo/d', '/repo/a'] })).toEqual(['회사', '기타'])
+    expect(hiddenOwnerNames({ store, roots: ['/repo/a'] })).toEqual([])
   })
 })
 

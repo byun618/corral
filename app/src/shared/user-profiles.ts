@@ -108,6 +108,19 @@ export function forgetRepo(input: { store: UserProfileStore; root: string }): Us
   return { ...input.store, repoOwners }
 }
 
+/**
+ * 등록에서 사라진 root 의 귀속을 지운다(R1-claude-2 — 앱 밖에서 `repos.json` 을 고친 경우 등). `registered` 는 **읽기가 성공한** 레지스트리 목록만 넘긴다 —
+ * 읽기 실패의 빈 목록으로 지우면 모든 귀속을 잃는다. 바뀐 것이 없으면 같은 객체.
+ */
+export function pruneRepos(input: { store: UserProfileStore; registered: readonly string[] }): UserProfileStore {
+  const registered = new Set(input.registered)
+  const gone = Object.keys(input.store.repoOwners).filter((root) => !registered.has(root))
+  if (gone.length === 0) return input.store
+  const repoOwners = { ...input.store.repoOwners }
+  for (const root of gone) delete repoOwners[root]
+  return { ...input.store, repoOwners }
+}
+
 export type ProfileNameCheck = { kind: 'ok'; name: string } | { kind: 'rejected'; reason: string }
 
 /** 이름 검증 (E10) — 앞뒤 공백 뗀 뒤 1..40자 · 제어 문자 없음 · 다른 프로필과 같은 이름(대소문자 무시) 없음. */
@@ -160,6 +173,12 @@ export function deleteProfile(input: { store: UserProfileStore; id: string }): P
 /** 삭제 확인에 보일 옮길 레포 수 — 지금 등록 레포 중 그 프로필 것. */
 export function reposOf(input: { store: UserProfileStore; id: string; roots: readonly string[] }): string[] {
   return input.roots.filter((root) => ownerOf({ store: input.store, root }) === input.id)
+}
+
+/** 이미 등록된 레포 중 숨은 프로필 것의 프로필 이름(만든 순서, 겹침 없이) — 폴더 고르기 안내에 쓴다(R1-9). */
+export function hiddenOwnerNames(input: { store: UserProfileStore; roots: readonly string[] }): string[] {
+  const owners = new Set(input.roots.map((root) => ownerOf({ store: input.store, root })).filter((owner) => owner !== input.store.activeId))
+  return input.store.profiles.filter((profile) => owners.has(profile.id)).map((profile) => profile.name)
 }
 
 /** 레포 옮기기 (E14). */

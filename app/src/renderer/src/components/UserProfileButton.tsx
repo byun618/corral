@@ -162,7 +162,19 @@ export function UserProfileButton({ profiles, activeId, otherInboxCount, onSwitc
         {otherInboxCount > 0 ? <span className="user-profile-badge" data-user-profile-badge="">{otherInboxCount > 99 ? '99+' : otherInboxCount}</span> : null}
       </button>
       {open ? (
-        <div ref={popoverRef} className="user-profile-popover" data-user-profile-popover="" role="dialog" aria-label="프로필" onKeyDown={onKeyDown}>
+        <div
+          ref={popoverRef}
+          className="user-profile-popover"
+          data-user-profile-popover=""
+          role="dialog"
+          aria-label="프로필"
+          // R1-7 — 뿌리도 포커스를 받을 수 있게 하고, 빈 곳(구분선·여백) mousedown 은 포커스를 옮기지 않는다 — 키가 늘 이 뿌리의 onKeyDown 을 지난다.
+          tabIndex={-1}
+          onMouseDown={(event) => {
+            if (event.target instanceof Element && event.target.closest('button, input') === null) event.preventDefault()
+          }}
+          onKeyDown={onKeyDown}
+        >
           <div className="user-profile-list" role="list">
             {profiles.map((profile) => (
               <button

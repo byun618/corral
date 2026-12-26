@@ -13,6 +13,7 @@ import {
   isRepoVisible,
   moveRepo as moveRepoIn,
   normalizeUserProfiles,
+  pruneRepos,
   renameProfile,
   storeToPrefs,
   switchProfile,
@@ -38,11 +39,19 @@ export type UserProfiles = {
   claim: (roots: readonly string[]) => void
   /** GUI 제거 — 귀속을 지운다(C2④). */
   forgetRepo: (root: string) => void
+  /**
+   * 상태가 **도착한 그때** 기록한다(R1-4 — E3 「처음 본 그때」 를 렌더·효과 시점이 아니라 도착 시점으로 고정). 같은 틱의 뒤이은 전환이 기록을 끌고 가지 않는다.
+   * 읽기 전이면 아무것도 안 한다(아래 효과가 읽은 뒤 잇는다).
+   */
+  observe: (input: RepoSighting) => void
 }
+
+/** 상태 한 장의 레포 목록 — `registered` 는 레지스트리 읽기가 성공했을 때의 등록 root(실패면 null — 귀속을 지우지 않는다). */
+export type RepoSighting = { roots: readonly string[]; registered: readonly string[] | null }
 
 const newProfileId = (): string => crypto.randomUUID()
 
-export function useUserProfiles(input: { roots: readonly string[] }): UserProfiles {
+export function useUserProfiles(input: RepoSighting): UserProfiles {
   const [store, setStore] = useState<UserProfileStore | null>(null)
   const storeRef = useRef<UserProfileStore | null>(null)
   const writable = useRef(false)
@@ -67,13 +76,20 @@ export function useUserProfiles(input: { roots: readonly string[] }): UserProfil
       window.corral.setUiPrefs(storeToPrefs(next))
   }, [])
 
-  // 귀속 없는 레포를 처음 본 그때의 활성 프로필에 기록한다(E3 · C2②③). 읽기 전에는 돌지 않는다.
-  const rootsKey = input.roots.join('\n')
-  useEffect(() => {
+  const observe = useCallback((sighting: RepoSighting) => {
     const current = storeRef.current
     if (current === null) return
-    commit(claimRepos({ store: current, roots: input.roots }))
-  }, [store === null, rootsKey, commit])
+    // 지우는 것은 등록 목록에도 상태의 레포에도 없는 root 만 — 두 목록이 한 틱 어긋나도(추가 직후·제거 직후) 산 귀속을 지우지 않는다.
+    const pruned = sighting.registered === null ? current : pruneRepos({ store: current, registered: [...sighting.registered, ...sighting.roots] })
+    commit(claimRepos({ store: pruned, roots: sighting.roots }))
+  }, [commit])
+
+  // 귀속 없는 레포를 처음 본 그때의 활성 프로필에 기록한다(E3 · C2②③). 도착 때는 `observe` 가 먼저 하고, 이 효과는 저장을 읽은 뒤(읽기 전에 온 상태)를 잇는다.
+  const rootsKey = input.roots.join('\n')
+  const registeredKey = input.registered === null ? null : input.registered.join('\n')
+  useEffect(() => {
+    observe(input)
+  }, [store === null, rootsKey, registeredKey, observe])
 
   const apply = useCallback(
     (change: (current: UserProfileStore) => ProfileChange): ProfileChange => {
@@ -106,7 +122,7 @@ export function useUserProfiles(input: { roots: readonly string[] }): UserProfil
   const switchSeq = useCallback(() => seq.current, [])
 
   return useMemo(
-    () => ({ loaded: store !== null, store, isVisible, switchSeq, hydrate, switchTo, create, rename, remove, moveRepo, claim, forgetRepo }),
-    [store, isVisible, switchSeq, hydrate, switchTo, create, rename, remove, moveRepo, claim, forgetRepo],
+    () => ({ loaded: store !== null, store, isVisible, switchSeq, hydrate, switchTo, create, rename, remove, moveRepo, claim, forgetRepo, observe }),
+    [store, isVisible, switchSeq, hydrate, switchTo, create, rename, remove, moveRepo, claim, forgetRepo, observe],
   )
 }

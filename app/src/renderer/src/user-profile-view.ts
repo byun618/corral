@@ -1,6 +1,6 @@
 // 프로필 보기의 화면 쪽 조회 (CORR-57) — 전체 트리에서 workspace·pane 이 어느 레포 것인지 찾는다. 순수 함수.
 // 프로필 판정(`shared/user-profiles.ts`)은 레포 root 만 안다 — 카드·pane 을 레포로 잇는 것이 여기다.
-import type { RepoRow } from '../../shared/types.js'
+import type { AppState, RepoRow } from '../../shared/types.js'
 
 export function repoOfWorkspace(input: { repos: readonly RepoRow[]; workspaceId: string }): string | null {
   for (const repo of input.repos) if (repo.worktrees.some((worktree) => worktree.workspace?.workspaceId === input.workspaceId)) return repo.root
@@ -22,4 +22,10 @@ export function rememberedCard(input: { repos: readonly RepoRow[]; workspaceId: 
     if (worktree !== undefined) return { repoRoot: repo.root, worktree }
   }
   return null
+}
+
+/** 귀속 정리에 쓸 등록 root — 레지스트리 읽기가 성공했을 때만(실패면 `roots` 가 빈 목록이라 null — 귀속을 지우지 않는다, R1-claude-2). */
+export function registeredRootsOf(state: AppState | null): readonly string[] | null {
+  if (state === null || state.registry.lastError !== null) return null
+  return state.registry.roots
 }

@@ -63,3 +63,11 @@ Last reviewed: 2026-12-25
 - **Evidence:** CORR-52 — 카드를 유예로 미뤘더니, 카드가 질 때 입력창 포커스를 돌려주던 몫이 유예 안에 풀리는 장면에서 사라졌다(리뷰가 잡음).
 - **Disposition:** 다시 겪으면 `.agents/rules/coding.md` 둘째 줄에 「미룬 표시의 부수 효과」 한 구절.
 - **Observed:** 2026-12-25 · 코디네이터 · claude-opus-5-5
+
+## 요청 중 disabled 로 잠근 입력은 브라우저에서 포커스를 잃는다 — 잠금이 풀릴 때 되돌리고, 시험은 포커스를 직접 옮겨 재현한다
+
+- **Scope:** `app/src/renderer/**` 의 입력 줄·확인 창
+- **Learning:** 포커스가 있던 입력을 `disabled` 로 바꾸면 Chromium 은 포커스를 body 로 옮긴다. jsdom 은 옮기지 않아서 시험이 그냥 통과한다. 거절로 잠금이 풀리면 포커스를 돌려주고, 시험에서는 잠그는 동안 포커스를 다른 곳으로 옮겨 브라우저 상태를 만든다.
+- **Evidence:** CORR-56 리뷰 r3. 처음 쓴 시험은 변이를 잡지 못했다(jsdom 차이).
+- **Disposition:** 두 번째로 나면 rules.
+- **Observed:** 2026-12-26 · 구현 워커 · claude-opus-5-5

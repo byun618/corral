@@ -17,6 +17,8 @@ import type {
   CorralApi,
   CreateRowResult,
   OpenAgentChatResult,
+  CreateAgentResult,
+  ArchiveAgentResult,
   PaneActionResult,
   PaneNeighborResult,
   PaneSplitResult,
@@ -94,6 +96,8 @@ const EXPOSED = [
   'previewGhosttyImport',
   'createRow',
   'openAgentChat',
+  'createAgent',
+  'archiveAgent',
   'closeRow',
   'closeTabs',
   'renameRow',
@@ -451,7 +455,9 @@ const api: CorralApi = {
   createRow: (input: { workspaceId: string; kind: AgentKind; cwd?: string; label?: string }): Promise<CreateRowResult> =>
     ipcRenderer.invoke('corral:createRow', input),
   // 개인 에이전트 대화 열기 (CORR-46) — 인자 없음. 채널 이름은 main `agent-chat.ts` OPEN_AGENT_CHAT_CHANNEL 과 같다.
-  openAgentChat: (): Promise<OpenAgentChatResult> => ipcRenderer.invoke('corral:openAgentChat'),
+  openAgentChat: (input: { agentId: string }): Promise<OpenAgentChatResult> => ipcRenderer.invoke('corral:openAgentChat', input),
+  createAgent: (input: { name: string }): Promise<CreateAgentResult> => ipcRenderer.invoke('corral:createAgent', input),
+  archiveAgent: (input: { agentId: string }): Promise<ArchiveAgentResult> => ipcRenderer.invoke('corral:archiveAgent', input),
   closeTabs: (input: { tabIds: string[]; confirmed?: boolean; alwaysConfirm?: boolean; confirmedPaneIds?: string[]; quietPaneIds?: string[] }): Promise<CloseTabsResult> =>
     ipcRenderer.invoke('corral:closeTabs', input),
   closeRow: (input: { tabId: string; confirmed?: boolean }): Promise<CloseRowResult> =>

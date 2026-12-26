@@ -27,7 +27,7 @@
 
 import { DEFAULT_AGENT_ID, isAgentId } from '../shared/agent-name.js'
 import type { AgentHomeRow, AgentKind, AgentTool, AgentToolRead, ArchiveAgentResult, CreateAgentResult, OpenAgentChatResult, RetainedAgentRow, WorkspaceRow } from '../shared/types.js'
-import { isInsideHome, type AgentEntry, type ArchiveAgentHomeResult, type CreateAgentHomeResult, type PrepareAgentHomeResult } from './agent-home.js'
+import { homeIsDirectory, isInsideHome, type AgentEntry, type ArchiveAgentHomeResult, type CreateAgentHomeResult, type PrepareAgentHomeResult } from './agent-home.js'
 
 export const OPEN_AGENT_CHAT_CHANNEL = 'corral:openAgentChat'
 export const CREATE_AGENT_CHANNEL = 'corral:createAgent'
@@ -218,7 +218,9 @@ function claimedByOthers(input: { deps: AgentChatDeps; agentId: string; rows: re
 
 async function openRequest(input: { deps: AgentChatDeps; input: unknown; memoryOf: (agentId: string) => Memory }): Promise<OpenAgentChatResult> {
   const agent = agentOf({ deps: input.deps, value: input.input })
-  if (agent === null) {
+  // 기본이 아닌 에이전트는 집이 실제 폴더로 있을 때만 연다(F12) — 목록이 낡았어도(F8 직전 목록) 보관한·사라진 집을 준비가 다시 만들지 않는다.
+  // 기본만 「없으면 첫 대화 때 준비」(CORR-46).
+  if (agent === null || (agent.agentId !== DEFAULT_AGENT_ID && !homeIsDirectory(agent.home))) {
     input.deps.log('agent_chat.rejected', { reason: 'unknown_agent' })
     return { kind: 'rejected', reason: 'unknown_agent', message: '모르는 에이전트다 — 목록을 다시 받은 뒤 연다' }
   }

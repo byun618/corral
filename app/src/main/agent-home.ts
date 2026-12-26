@@ -151,32 +151,79 @@ export function listAgents(input: { root: string }): AgentEntry[] {
   const others = ids
     .filter((agentId) => agentId !== DEFAULT_AGENT_ID)
     .map((agentId) => entryOf({ root: input.root, agentId }))
-    .sort((a, b) => nameCollator.compare(agentDisplayName(a), agentDisplayName(b)) || (a.agentId < b.agentId ? -1 : a.agentId > b.agentId ? 1 : 0))
+    .sort(compareAgents)
   const listed = [entryOf({ root: input.root, agentId: DEFAULT_AGENT_ID }), ...others]
   lastListed.set(input.root, listed)
   return listed
 }
 
+/** 실경로 — 못 풀면(끊긴 링크 등) null. */
+function realOrNull(target: string): string | null {
+  try {
+    return fs.realpathSync.native(target)
+  } catch {
+    return null
+  }
+}
+
 /**
- * 집 폴더 자신이 심링크이거나 폴더가 아닌가(G2) — 그런 집은 열지 않고(링크 너머에 쓰지 않는다) 매칭·보존 표기에 실경로를 넣지 않는다.
+ * 열면 안 되는 집인가(G2 — F10 으로 좁힘). 그런 집은 열지 않고(링크 너머에 쓰지 않는다) 매칭·보존 표기에 실경로를 넣지 않는다.
+ *   · 집 자신이 심링크이고 그 실경로가 **집 루트 실경로 자신이거나 그 안**(다른 에이전트 집 포함) — 남의 집에 쓰고 남의 workspace 를 가져간다
+ *   · 집 자리에 폴더 아닌 것(파일 등)
+ * 집 루트 **밖**을 가리키는 심링크(사용자가 기본 집을 다른 곳에 둔 구성)는 base 그대로 연다 — 표기에 실경로가 들어가 떠 있는 대화가 다시 붙는다.
  * 없으면(아직 안 만든 기본 집) 안전. 집 **루트**가 심링크인 것(CORR-46 F6)은 여기서 보지 않는다 — 마지막 항목만 본다.
  */
-export function unsafeHomeReason(home: string): string | null {
+export function unsafeHomeReason(input: { root: string; home: string }): string | null {
   let stat: fs.Stats
   try {
-    stat = fs.lstatSync(home)
+    stat = fs.lstatSync(input.home)
   } catch (error) {
     if (codeOf(error) === 'ENOENT' || codeOf(error) === 'ENOTDIR') return null
     return `집 폴더를 확인하지 못했다 (${String(codeOf(error) ?? error)})`
   }
-  if (stat.isSymbolicLink()) return '집 폴더가 심링크라 열지 않는다 — 링크를 치우고 실제 폴더를 두면 연다'
+  if (stat.isSymbolicLink()) {
+    const target = realOrNull(input.home)
+    const root = realOrNull(input.root)
+    if (target !== null && root !== null && (target === root || target.startsWith(root + path.sep))) {
+      return '집 폴더가 에이전트 폴더(집 루트) 안을 가리키는 심링크라 열지 않는다 — 링크를 치우고 실제 폴더를 두면 연다'
+    }
+    return null
+  }
   if (!stat.isDirectory()) return '집 자리에 폴더가 아닌 것이 있어 열지 않는다'
   return null
 }
 
+/** 집이 지금 실제 폴더로 있는가(심링크 아님) — 기본이 아닌 에이전트 열기는 이것이 참일 때만 준비로 간다(F12 — 사라진 집을 다시 만들지 않는다). */
+export function homeIsDirectory(home: string): boolean {
+  try {
+    const stat = fs.lstatSync(home)
+    return stat.isDirectory() && !stat.isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 직전 목록을 디스크 변화에 맞춘다(F12) — 만들기·보관이 성공하면 부른다. 그 뒤 집 루트 읽기가 실패해도(F8 경로) 보관한 id 가 남거나
+ * 만든 id 가 빠지지 않게. 직전 목록이 없으면 할 일이 없다(다음 읽기가 디스크를 본다).
+ */
+function noteListed(input: { root: string; removed?: string; added?: string }): void {
+  const previous = lastListed.get(input.root)
+  if (previous === undefined) return
+  const kept = previous.filter((agent) => agent.agentId !== input.removed && agent.agentId !== input.added)
+  const added = input.added === undefined ? [] : [entryOf({ root: input.root, agentId: input.added })]
+  const [first, ...rest] = kept
+  const others = [...rest, ...added].sort(compareAgents)
+  lastListed.set(input.root, first === undefined ? others : [first, ...others])
+}
+
+function compareAgents(a: AgentEntry, b: AgentEntry): number {
+  return nameCollator.compare(agentDisplayName(a), agentDisplayName(b)) || (a.agentId < b.agentId ? -1 : a.agentId > b.agentId ? 1 : 0)
+}
+
 function entryOf(input: { root: string; agentId: string }): AgentEntry {
   const home = agentHomePath(input)
-  const unsafe = unsafeHomeReason(home)
+  const unsafe = unsafeHomeReason({ root: input.root, home })
   if (unsafe !== null) return { agentId: input.agentId, name: null, home, tool: { kind: 'unsafe_home', reason: unsafe } }
   const read = readAgentJson(home)
   return { agentId: input.agentId, name: read.name, home, tool: read.tool }
@@ -253,7 +300,6 @@ export function createAgentHome(input: {
         if (codeOf(error) === 'EEXIST') continue
         throw error
       }
-      fs.chmodSync(agentHomePath({ root: input.root, agentId: candidate }), 0o700)
       agentId = candidate
     }
   } catch (error) {
@@ -261,19 +307,22 @@ export function createAgentHome(input: {
   }
   if (agentId === null) return { kind: 'rejected', reason: 'home_failed', message: `빈 id 를 찾지 못했다 (${base})` }
   const home = agentHomePath({ root: input.root, agentId })
+  // 자리를 차지한 뒤의 모든 단계(chmod·채우기·예외)는 이 한 곳에서 실패를 받아 되돌린다(F1·F12).
   let prepared: PrepareAgentHomeResult
   try {
+    fs.chmodSync(home, 0o700) // umask 와 무관하게 사용자만
     input.afterClaim?.(home)
     prepared = prepareAgentHome({ root: input.root, agentId, name })
   } catch (error) {
     prepared = { kind: 'rejected', reason: 'home_failed', message: `집을 채우지 못했다: ${String(error)}` }
   }
   if (prepared.kind === 'rejected') {
-    // 이 호출이 `mkdir` 로 차지한 폴더만 되돌린다(F1) — 남기면 빈 에이전트 행이 생기고 같은 이름 재시도가 중복으로 막힌다.
+    // 이 호출이 `mkdir` 로 차지한 폴더만 되돌린다 — 남기면 빈 에이전트 행이 생기고 같은 이름 재시도가 중복으로 막힌다.
     // `rmSync` 는 안의 심링크를 따라가지 않고 링크만 지운다.
     fs.rmSync(home, { recursive: true, force: true })
     return { kind: 'rejected', reason: 'home_failed', message: prepared.message }
   }
+  noteListed({ root: input.root, added: agentId })
   return { kind: 'created', agentId, name, home: prepared.home }
 }
 
@@ -299,9 +348,8 @@ export function archiveAgentHome(input: { root: string; agentId: string; now: Da
     const stat = fs.lstatSync(home)
     if (!stat.isDirectory()) return { kind: 'failed', message: '집이 폴더가 아니다' }
     const archive = path.join(input.root, ARCHIVE_DIR)
-    // 보관 폴더가 심링크·폴더 아님이면 옮기지 않는다(R1-01·G3) — 따라가면 집이 집 루트 밖으로 나간다.
-    const archiveUnsafe = unsafeHomeReason(archive)
-    if (archiveUnsafe !== null) return { kind: 'failed', message: `보관 폴더(${ARCHIVE_DIR})가 심링크이거나 폴더가 아니라 옮기지 않는다` }
+    // 보관 폴더가 심링크(어디를 가리키든)·폴더 아님이면 옮기지 않는다(R1-01·G3) — 따라가면 집이 집 루트 밖으로 나갈 수 있다.
+    if (entryExists(archive) && !homeIsDirectory(archive)) return { kind: 'failed', message: `보관 폴더(${ARCHIVE_DIR})가 심링크이거나 폴더가 아니라 옮기지 않는다` }
     ensurePrivateDir(archive)
     const stamp = `${input.agentId}-${archiveStamp(input.now)}`
     for (let n = 1; n <= CREATE_CANDIDATES; n += 1) {
@@ -319,6 +367,7 @@ export function archiveAgentHome(input: { root: string; agentId: string; now: Da
         if (codeOf(error) === 'EXDEV') return { kind: 'failed', message: '보관 폴더가 다른 디스크에 있어 옮기지 못했다' }
         throw error
       }
+      noteListed({ root: input.root, removed: input.agentId })
       return { kind: 'archived', archivedTo: target }
     }
     return { kind: 'failed', message: '보관 자리를 찾지 못했다' }
@@ -479,7 +528,7 @@ export function prepareAgentHome(input: {
 }): PrepareAgentHomeResult {
   const home = agentHomePath(input)
   // 집 폴더 자신이 심링크면 링크 너머에 쓰지 않는다(G2) — 아무것도 쓰기 전에 거절.
-  const unsafe = unsafeHomeReason(home)
+  const unsafe = unsafeHomeReason({ root: input.root, home })
   if (unsafe !== null) return rejectionOf({ kind: 'unsafe_home', reason: unsafe })
   const before = readAgentTool(home)
   if (before.kind === 'unsupported' || before.kind === 'broken') return rejectionOf(before)

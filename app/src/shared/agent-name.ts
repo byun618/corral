@@ -22,19 +22,25 @@ export function isAgentId(value: unknown): value is string {
 
 // 제어 문자(C0·DEL·C1) — 정규식 리터럴 대신 코드 포인트로 본다(lint no-control-regex).
 const isControl = (code: number): boolean => code < 0x20 || (code >= 0x7f && code <= 0x9f)
-/** 서식 문자(유니코드 Cf — 제로폭·방향 덮어쓰기 등, CORR-56 F6) — 보이지 않거나 글자 순서를 뒤집어 같은 이름처럼 보이게 한다. */
-const FORMAT_CHAR = /\p{Cf}/u
+/** 방향 제어 문자(CORR-56 F11) — 글자 순서를 뒤집어 다른 이름처럼 보이게 한다. ZWJ·ZWNJ·이형 선택자는 이모지·문자 시퀀스에 쓰여 허용한다. */
+const BIDI_CONTROL = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/u
+/** 보이는 글자 — 공백·서식(Cf)·결합 표지·채움 문자(한글 채움·점자 빈칸) 밖의 글자. 이름에 하나 이상 있어야 한다(F11). */
+const VISIBLE_CHAR = /[^\s\p{Z}\p{Cf}\p{Mn}\p{Me}\u115F\u1160\u3164\uFFA0\u2800]/u
 
 export type AgentNameCheck = { ok: true; name: string } | { ok: false; message: string }
 
-/** 이름 검증 — NFC 정규화 뒤 앞뒤 공백을 떼고 1..40자, 제어 문자·서식 문자 없음(F6). 중복 검사는 목록을 아는 쪽(main)이 한다. */
+/**
+ * 이름 검증 — NFC 정규화 뒤 앞뒤 공백을 떼고 1..40자, 제어 문자·방향 제어 문자 없음, 보이는 글자 하나 이상(F11 — F6 대체).
+ * 중복 검사는 목록을 아는 쪽(main)이 한다.
+ */
 export function checkAgentName(value: unknown): AgentNameCheck {
   if (typeof value !== 'string') return { ok: false, message: '이름이 문자열이 아니다' }
   const name = value.normalize('NFC').trim()
   if (name.length === 0) return { ok: false, message: '이름이 비었다' }
   if ([...name].length > AGENT_NAME_MAX) return { ok: false, message: `이름은 ${AGENT_NAME_MAX}자까지다` }
   if ([...name].some((char) => isControl(char.codePointAt(0) ?? 0))) return { ok: false, message: '이름에 제어 문자가 있다' }
-  if (FORMAT_CHAR.test(name)) return { ok: false, message: '이름에 보이지 않는 서식 문자가 있다' }
+  if (BIDI_CONTROL.test(name)) return { ok: false, message: '이름에 글자 방향을 바꾸는 문자가 있다' }
+  if (!VISIBLE_CHAR.test(name)) return { ok: false, message: '이름에 보이는 글자가 없다' }
   return { ok: true, name }
 }
 

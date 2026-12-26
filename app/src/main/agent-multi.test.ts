@@ -5,7 +5,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { emptyAgentState } from '../shared/agent-state.js'
 import { agentDisplayName } from '../shared/agent-name.js'
 import { EMPTY_SESSION_DIGEST, type PaneRow, type RetainedAgentRow, type WorkspaceRow } from '../shared/types.js'
@@ -492,14 +492,14 @@ describe('r1 보강 (01-criteria F1~F8 · R1-06 · R1-09)', () => {
     expect(entries(outside)).toEqual([])
     expect(ids()).toEqual(['default', 'bee'])
   })
-  it('F2② 목록의 집(기본) 자신이 심링크면 열기 거절 — 링크 대상에 새 항목 0, herdr 무접촉, 행은 unsafe_home', async () => {
-    const outside = path.join(scratch, 'outside-home')
-    fs.mkdirSync(outside)
-    fs.mkdirSync(root)
-    fs.symlinkSync(outside, path.join(root, 'default'))
+  it('F2②·F10 목록의 집(기본) 자신이 집 루트 안을 가리키는 심링크면 열기 거절 — 링크 대상에 새 항목 0, herdr 무접촉, 행은 unsafe_home', async () => {
+    // r2 에서 F10 으로 좁혔다 — 처음 판은 집 루트 밖 링크도 거절했다(리뷰 r2 R2-01 claude). 집 루트 안(다른 에이전트 집이 아닌 빈 폴더)으로 바꿈.
+    fs.mkdirSync(path.join(root, ARCHIVE_DIR, 'inside-target'), { recursive: true })
+    const inside = path.join(root, ARCHIVE_DIR, 'inside-target')
+    fs.symlinkSync(inside, path.join(root, 'default'))
     const herdr = fake()
     expect(await requests(herdr).open({ agentId: 'default' })).toMatchObject({ kind: 'rejected', reason: 'home_failed' })
-    expect(entries(outside)).toEqual([])
+    expect(entries(inside)).toEqual([])
     expect(herdr.calls).toEqual([])
     expect(listAgents({ root })[0]?.tool.kind).toBe('unsafe_home')
   })
@@ -531,7 +531,8 @@ describe('r1 보강 (01-criteria F1~F8 · R1-06 · R1-09)', () => {
     expect(create('Cee')).toMatchObject({ kind: 'created', agentId: 'cee' })
   })
   it('F6 서식 문자(Cf) 이름은 invalid_name · NFC 정규화(NFD 로 친 같은 이름은 duplicate_name)', () => {
-    for (const name of ['\u200B', 'a\u202Eb', 'zero\u200Dwidth', 'bo\uFEFFm']) expect(create(name), JSON.stringify(name)).toMatchObject({ kind: 'rejected', reason: 'invalid_name' })
+    // r2 에서 F11 이 F6 을 대체 — 서식 문자 전부가 아니라 방향 제어 문자·보이는 글자 없음만 거절(ZWJ·BOM 가운데는 허용 — 아래 F11 시험).
+    for (const name of ['\u200B', 'a\u202Eb']) expect(create(name), JSON.stringify(name)).toMatchObject({ kind: 'rejected', reason: 'invalid_name' })
     expect(fs.existsSync(root)).toBe(false)
     const nfc = '회사'.normalize('NFC')
     const nfd = '회사'.normalize('NFD')
@@ -592,5 +593,97 @@ describe('r1 보강 (01-criteria F1~F8 · R1-06 · R1-09)', () => {
     ] }
     expect(agentPaneOf({ state, paneId: 'pb1' })).toMatchObject({ pane: { paneId: 'pb1' }, home: homeB })
     expect(agentTalkChannel({ state, channelId: 'pb1' })).toMatchObject({ ok: true, kind: 'claude' })
+  })
+})
+
+describe('r2 보강 (01-criteria F10~F12 · R2-01·R2-03·R2-04)', () => {
+  const entries = (dir: string): string[] => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [])
+  it('F10 집 루트 밖을 가리키는 기본 집 심링크는 base 그대로 — 열리고(링크 너머에 집 구성), 실경로 표기로 떠 있는 대화가 다시 붙는다', async () => {
+    const outside = path.join(scratch, 'outside-home')
+    fs.mkdirSync(outside)
+    fs.mkdirSync(root)
+    fs.symlinkSync(outside, path.join(root, 'default'))
+    expect(listAgents({ root })[0]?.tool.kind).not.toBe('unsafe_home')
+    const herdr = fake()
+    expect(await requests(herdr).open({ agentId: 'default' })).toMatchObject({ kind: 'opened', agentId: 'default', createdWorkspace: true })
+    expect(entries(outside)).toContain('MEMORY.md')
+    const realOutside = fs.realpathSync.native(outside)
+    const view = agentViewOf({ agents: listAgents({ root }), workspaces: [workspace({ id: 'wD', panes: [at(realOutside)] })], skeleton: [], skeletonSocket: '/s', socketPath: '/s' })
+    expect(view.agentHomes[0]?.workspace?.workspaceId).toBe('wD')
+    expect(allAgentHomeSpellings(listAgents({ root }))).toContain(realOutside)
+  })
+  it('F10 집 루트 자신을 가리키는 심링크도 unsafe_home — 열기 거절', async () => {
+    fs.mkdirSync(root)
+    fs.symlinkSync(root, path.join(root, 'default'))
+    expect(listAgents({ root })[0]?.tool.kind).toBe('unsafe_home')
+    expect(await requests(fake()).open({ agentId: 'default' })).toMatchObject({ kind: 'rejected', reason: 'home_failed' })
+    expect(entries(root)).toEqual(['default'])
+  })
+  it('F10 집 자리에 파일이 있으면 그대로 거절(unsafe_home)', async () => {
+    fs.mkdirSync(root)
+    fs.writeFileSync(path.join(root, 'default'), 'not a folder')
+    expect(listAgents({ root })[0]?.tool.kind).toBe('unsafe_home')
+    expect(await requests(fake()).open({ agentId: 'default' })).toMatchObject({ kind: 'rejected', reason: 'home_failed' })
+  })
+  it('F11 이름 규칙 — 방향 제어 문자·보이는 글자 없음은 거절, ZWJ·ZWNJ·이형 선택자 시퀀스는 허용', () => {
+    const rejected = ['ㅤ', '\u3164\u3164', '\u2800', '\u115F', '\uFFA0', '\u200B', '\u200D', '\uFE0F', ' \u200C ', 'a\u202Eb', 'x\u061Cy', 'x\u200Ey', 'x\u200Fy', 'x\u2066y', 'x\u2069y', 'x\u202Ay']
+    for (const name of rejected) expect(create(name), JSON.stringify(name)).toMatchObject({ kind: 'rejected', reason: 'invalid_name' })
+    expect(fs.existsSync(root)).toBe(false)
+    expect(create('👩‍💻 코드')).toMatchObject({ kind: 'created', name: '👩‍💻 코드' })
+    expect(create('하\u200C나')).toMatchObject({ kind: 'created' })
+    expect(create('❤\uFE0F 하트')).toMatchObject({ kind: 'created' })
+    expect(create('zero\u200Dwidth')).toMatchObject({ kind: 'created' })
+  })
+  it('F12·R2-03 자리를 차지한 뒤 chmod 가 실패해도 그 폴더를 되돌린다 — 집 루트 목록 같음, 재시도 created', () => {
+    create('Keep')
+    const before = entries(root)
+    const spy = vi.spyOn(fs, 'chmodSync').mockImplementationOnce(() => {
+      throw new Error('chmod 주입')
+    })
+    try {
+      expect(create('Ghost')).toMatchObject({ kind: 'rejected', reason: 'home_failed' })
+    } finally {
+      spy.mockRestore()
+    }
+    expect(entries(root)).toEqual(before)
+    expect(create('Ghost')).toMatchObject({ kind: 'created', agentId: 'ghost' })
+  })
+  it('F12·R2-01 보관 뒤 집 루트 읽기가 실패해도(직전 목록) 보관한 id 는 목록에 없다', () => {
+    create('Bee')
+    create('Cee')
+    expect(ids()).toEqual(['default', 'bee', 'cee'])
+    expect(archiveAgentHome({ root, agentId: 'bee', now: new Date(2026, 11, 26, 9, 0, 0) })).toMatchObject({ kind: 'archived' })
+    fs.chmodSync(root, 0o000)
+    try {
+      expect(ids()).toEqual(['default', 'cee'])
+    } finally {
+      fs.chmodSync(root, 0o700)
+    }
+  })
+  it('F12·R2-04 만들기 뒤 집 루트 읽기가 실패해도 만든 id 가 목록에 있고 같은 이름 둘째는 duplicate_name', () => {
+    create('Bee')
+    expect(ids()).toEqual(['default', 'bee'])
+    expect(create('Twin')).toMatchObject({ kind: 'created', agentId: 'twin' })
+    fs.chmodSync(root, 0o000)
+    try {
+      expect(ids()).toEqual(['default', 'bee', 'twin'])
+      expect(create('Twin')).toMatchObject({ kind: 'rejected', reason: 'duplicate_name' })
+    } finally {
+      fs.chmodSync(root, 0o700)
+    }
+  })
+  it('F12 열기는 기본이 아닌 id 의 집이 실제 폴더로 없으면 unknown_agent — 낡은 목록이어도 아무것도 만들지 않는다', async () => {
+    create('Bee')
+    const stale = listAgents({ root })
+    archiveAgentHome({ root, agentId: 'bee', now: new Date(2026, 11, 26, 9, 0, 0) })
+    const before = snapshot(root)
+    const herdr = fake()
+    const line = requests(herdr, { agents: () => stale })
+    expect(await line.open({ agentId: 'bee' })).toMatchObject({ kind: 'rejected', reason: 'unknown_agent' })
+    expect(snapshot(root)).toEqual(before)
+    expect(fs.existsSync(path.join(root, 'bee'))).toBe(false)
+    expect(herdr.calls).toEqual([])
+    // 기본은 폴더가 없어도 연다(CORR-46 그대로)
+    expect(await line.open({ agentId: 'default' })).toMatchObject({ kind: 'opened', agentId: 'default' })
   })
 })

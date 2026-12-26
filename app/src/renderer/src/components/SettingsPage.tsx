@@ -17,7 +17,7 @@ import { AgentsSection } from './AgentsSection.js'
 import { GeneralSection } from './GeneralSection.js'
 import { MobileSection } from './MobileSection.js'
 import { NotificationsSection } from './NotificationsSection.js'
-import { ConnectionsSection, type ConnectionsRepo } from './ConnectionsSection.js'
+import { ConnectionsSection, type ConnectionsRepo, type SpaceProfileAssign } from './ConnectionsSection.js'
 import { SettingsSection } from './SettingsControls.js'
 import { ShortcutsSection } from './ShortcutsSection.js'
 import { TerminalAppearanceSection } from './TerminalAppearanceSection.js'
@@ -55,7 +55,7 @@ export function SettingsNavItem({ section, active, onSelect }: { section: Settin
 
 const NO_REPOS: readonly ConnectionsRepo[] = []
 
-export function SettingsPage({ section, onSelectSection, onClose, overrides, onChangeOverrides, sidebarView, onChangeSidebarView, repos = NO_REPOS, userProfiles }: {
+export function SettingsPage({ section, onSelectSection, onClose, overrides, onChangeOverrides, sidebarView, onChangeSidebarView, repos = NO_REPOS, userProfiles, spaceProfiles }: {
   section: SettingsSectionId
   onSelectSection: (section: SettingsSectionId) => void
   onClose: () => void
@@ -68,6 +68,8 @@ export function SettingsPage({ section, onSelectSection, onClose, overrides, onC
   repos?: readonly ConnectionsRepo[]
   /** 설정 › 프로필 (CORR-57) — App 의 프로필 모델. 없으면(시험 등) 섹션 본문이 비어 있다. */
   userProfiles?: UserProfilesSectionProps
+  /** 설정 › 연결 스페이스 행의 프로필 지정 (CORR-59) — 없으면(시험 등) 선택지가 없다. */
+  spaceProfiles?: SpaceProfileAssign
 }): React.JSX.Element {
   const [query, setQuery] = useState('')
   const [escapeArmed, setEscapeArmed] = useState(false)
@@ -163,7 +165,7 @@ export function SettingsPage({ section, onSelectSection, onClose, overrides, onC
               {shown.id === 'agents' ? <AgentsSection /> : null}
               {shown.id === 'mobile' ? <MobileSection /> : null}
               {shown.id === 'notifications' ? <NotificationsSection /> : null}
-              {shown.id === 'connections' ? <ConnectionsSection repos={repos} /> : null}
+              {shown.id === 'connections' ? <ConnectionsSection repos={repos} profileAssign={spaceProfiles} /> : null}
               {shown.id === 'profiles' && userProfiles !== undefined ? <UserProfilesSection {...userProfiles} /> : null}
             </SettingsSection>
           )}

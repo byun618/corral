@@ -27,8 +27,6 @@ export type UserProfiles = {
   store: UserProfileStore | null
   /** 지금 보기에 보이는 레포인가 — 읽기 전에는 늘 참. */
   isVisible: (root: string) => boolean
-  /** 렌더를 기다리지 않는 지금 값의 `isVisible` — 같은 동작 안 뒤이은 열기가 방금 바뀐 프로필로 목적지를 본다(수정 r3). */
-  isVisibleNow: (root: string) => boolean
   /** 사용자가 활성 프로필을 바꾼 횟수 — 늦게 적용되는 요청이 「목적지가 아직 현재인가」 를 본다(C6 정의). */
   switchSeq: () => number
   hydrate: (prefs: UiPrefs | null) => void
@@ -121,11 +119,10 @@ export function useUserProfiles(input: RepoSighting): UserProfiles {
     if (current !== null) commit(forgetRepoIn({ store: current, root }))
   }, [commit])
   const isVisible = useCallback((root: string) => store === null || isRepoVisible({ store, root }), [store])
-  const isVisibleNow = useCallback((root: string) => storeRef.current === null || isRepoVisible({ store: storeRef.current, root }), [])
   const switchSeq = useCallback(() => seq.current, [])
 
   return useMemo(
-    () => ({ loaded: store !== null, store, isVisible, isVisibleNow, switchSeq, hydrate, switchTo, create, rename, remove, moveRepo, claim, forgetRepo, observe }),
-    [store, isVisible, isVisibleNow, switchSeq, hydrate, switchTo, create, rename, remove, moveRepo, claim, forgetRepo, observe],
+    () => ({ loaded: store !== null, store, isVisible, switchSeq, hydrate, switchTo, create, rename, remove, moveRepo, claim, forgetRepo, observe }),
+    [store, isVisible, switchSeq, hydrate, switchTo, create, rename, remove, moveRepo, claim, forgetRepo, observe],
   )
 }

@@ -109,7 +109,7 @@ function recorder() {
   return { calls, of }
 }
 
-async function mount({ repos = REPOS(), profiles = PROFILES, prefsExtra = {}, agentHomes = [], prefsDelay = null, focus = false, registry = null, browse = ['/repo/d'], alreadyRegistered = [], openResponse = null } = {}) {
+async function mount({ repos = REPOS(), profiles = PROFILES, prefsExtra = {}, agentHomes = [], prefsDelay = null, focus = false, registry = null, browse = ['/repo/d'], alreadyRegistered = [], openResponse = null, createResponse = null } = {}) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'c57-app-'))
   const store = new KeybindingStore(folder)
   store.load()
@@ -140,6 +140,8 @@ async function mount({ repos = REPOS(), profiles = PROFILES, prefsExtra = {}, ag
     // `openResponse` — 열기 응답을 시험이 정한다(수정 r2 관찰 1 — 지연 응답). 없으면 거절.
     openWorktree: async (input) => { rec.calls.push(['openWorktree', input]); return openResponse === null ? { ok: false, error: 'fake open refused', rejection: null, deduped: false } : openResponse(input) },
     createRow: async (input) => { rec.calls.push(['createRow', input]); return { ok: false, error: 'fake create refused' } },
+    // `createResponse` — 워크트리 만들기 응답을 시험이 정한다(R4-claude-3). 없으면 거절.
+    createWorktree: async (input) => (createResponse === null ? { ok: false, workspaceId: null, error: 'fake create refused', rejection: null } : createResponse(input)),
     browseForRepos: async () => { rec.calls.push(['browseForRepos', null]); return { canceled: false, added: browse, alreadyRegistered, message: alreadyRegistered.length > 0 ? `${alreadyRegistered.length}개는 이미 있었다` : null } },
     removeRepo: async (root) => { rec.calls.push(['removeRepo', root]); return { ok: true, registryGeneration: 1 } },
     readFile: async () => ({ ok: true, kind: 'binary', size: 1, bytesRead: 1, stamp: 's0' }),
@@ -1279,6 +1281,40 @@ describe('보강 2 — 프로필 전환은 개인 에이전트 화면을 닫지 
     expect(agentOpen(app)).toBe(true)
     expect(app.profileName()).toBe('회사')
   })
+  const createFromMenu = async (app, root) => {
+    const toggle = app.q(`[data-repo-row-actions="${root}"] [data-repo-menu-toggle]`) ?? app.q(`[data-repo-menu-toggle="${root}"]`) ?? app.q(`[data-repo-toggle="${root}"] [data-repo-actions-menu]`)
+    await app.click(toggle)
+    await app.click('[data-repo-menu-create-worktree]')
+    const input = document.querySelector('[data-worktree-branch-input]')
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set
+    await act(async () => { setter.call(input, 'x'); input.dispatchEvent(new Event('input', { bubbles: true })) })
+    await act(async () => { document.querySelector('[data-worktree-create-submit]').click() })
+    await app.settle()
+  }
+  const CREATED = { ok: true, workspaceId: 'wax', error: null, rejection: null }
+  it('R4-claude-3 만들기 응답 전에 활성 프로필이 바뀌어 응답이 버려지면 에이전트 화면 그대로(leaveAgent 는 채택됐을 때만)', async () => {
+    const responders = []
+    const app = await mount({ agentHomes: [agentHome], createResponse: () => new Promise((resolve) => { responders.push(resolve) }) })
+    await app.click('[data-agent-chat-row="tag"]')
+    await createFromMenu(app, '/repo/a')
+    expect(responders).toHaveLength(1)
+    await app.switchTo('work')
+    expect(agentOpen(app)).toBe(true)
+    await act(async () => { responders[0](CREATED) })
+    await app.settle()
+    expect(agentOpen(app)).toBe(true)
+    expect(app.profileName()).toBe('회사')
+  })
+  it('R4-claude-3 대조 — 프로필이 그대로면 만들기 응답이 채택되고 에이전트 화면을 나간다', async () => {
+    const responders = []
+    const app = await mount({ agentHomes: [agentHome], createResponse: () => new Promise((resolve) => { responders.push(resolve) }) })
+    await app.click('[data-agent-chat-row="tag"]')
+    await createFromMenu(app, '/repo/a')
+    expect(agentOpen(app)).toBe(true)
+    await act(async () => { responders[0](CREATED) })
+    await app.settle()
+    expect(agentOpen(app)).toBe(false)
+  })
   it('대조 — s9 명시 이동은 기존대로 에이전트 화면을 나간다', async () => {
     const app = await mount({ agentHomes: [agentHome] })
     await app.click('[data-agent-chat-row="tag"]')
@@ -1548,6 +1584,75 @@ describe('수정 r3 — 기다리는 열기의 목적지가 더는 현재가 아
     await respond(0, OPENED)
     await arriveC(app)
     expect(app.selected()).toBe('pc')
+  })
+  // R4-grok-1 코디 프로브(raw/coord/r4-probe) — 프로필 변경과 응답이 한 배치·같은 태스크에 와도 숨은 pane 에 selectPane 이 나가지 않는다.
+  const selectPanesSince = (app, before) => app.rec.calls.slice(before).filter(([name]) => name === 'selectPane').map(([, arg]) => arg?.paneId)
+  it('final 양성 대조 — 프로필 변경 없이 응답만(wc 이미 도착)이면 selectPane pc 가 나간다(아래 두 시험의 기록기 대조)', async () => {
+    const { app, responders } = await held()
+    await arriveC(app)
+    const before = app.rec.calls.length
+    await act(async () => { responders[0](OPENED) })
+    await app.settle()
+    expect(selectPanesSince(app, before)).toContain('pc')
+  })
+  it('final 새 프로필 만들기(Enter)와 열기 응답이 한 act 배치 — 숨은 pane selectPane 0 · 「기타」 · 선택 없음(R4-grok-1)', async () => {
+    const { app, responders } = await held()
+    await arriveC(app)
+    await app.openPopover()
+    await app.click('[data-user-profile-new]')
+    await app.typeName('기타')
+    const before = app.rec.calls.length
+    const input = app.q('[data-user-profile-new-input]')
+    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); responders[0](OPENED) })
+    await app.settle()
+    expect(app.profileName()).toBe('기타')
+    expect(app.selected()).toBe(null)
+    expect(selectPanesSince(app, before)).not.toContain('pc')
+  })
+  it('final 새 프로필 만들기 — act 없이 실제 Enter keydown 직후 같은 태스크에서 응답 · 숨은 pane selectPane 0(R4-grok-1)', async () => {
+    const { app, responders } = await held()
+    await arriveC(app)
+    await app.openPopover()
+    await app.click('[data-user-profile-new]')
+    await app.typeName('기타')
+    const before = app.rec.calls.length
+    const input = app.q('[data-user-profile-new-input]')
+    Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', false)
+    try {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      responders[0](OPENED)
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    } finally {
+      Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
+    }
+    await app.settle()
+    expect(app.profileName()).toBe('기타')
+    expect(app.selected()).toBe(null)
+    expect(selectPanesSince(app, before)).not.toContain('pc')
+  })
+  it('final 채택 뒤 도착 전(보류) 새 프로필 만들기 — 도착해도 숨은 카드가 활성으로 남지 않는다(R4-claude-2 P1)', async () => {
+    const { app, respond } = await held()
+    await respond(0, OPENED)
+    expect(app.selected()).toBe(null)
+    await app.openPopover()
+    await app.click('[data-user-profile-new]')
+    await app.typeName('기타')
+    await app.key({ key: 'Enter' })
+    expect(app.profileName()).toBe('기타')
+    expect(app.selected()).toBe(null)
+    await arriveC(app)
+    await app.push({ revision: app.state.revision + 10 })
+    expect(app.selected()).toBe(null)
+  })
+  it('final 채택 뒤 도착 전 프로필 A→B→A — 요청 뒤 사용자가 활성 프로필을 바꿨으므로 버림, 그 프로필 안 승격(R4-claude-2 P2)', async () => {
+    const { app, respond } = await held()
+    await respond(0, OPENED)
+    await app.switchTo('home')
+    await app.switchTo('work')
+    expect(app.profileName()).toBe('회사')
+    await arriveC(app)
+    await app.push({ revision: app.state.revision + 10 })
+    expect(app.selected()).toBe('pe')
   })
   it('r3 m7 미룸 없는 열기도 같은 규칙 — 보이는 닫힌 카드를 여는 중 새 프로필을 만들면 늦은 응답이 활성을 가져가지 않는다', async () => {
     const responders = []

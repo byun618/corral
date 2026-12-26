@@ -89,8 +89,8 @@ export function useLifecycleActions(state: AppState | null): {
   cancelPendingClose: () => void
   worktreeModal: { repoRoot: string } | null
   closeWorktreeModal: () => void
-  /** 생성 모달의 제출(LIFE-490 D3) — 성공하면 새 워크트리를 활성으로 세운다(열기와 같은 보류 장치). */
-  createWorktree: (input: { repoRoot: string; branch: string; path: string }) => Promise<WorktreeActionResult>
+  /** 생성 모달의 제출(LIFE-490 D3) — 성공하면 새 워크트리를 활성으로 세운다(열기와 같은 보류 장치). `adopted` = 응답이 활성으로 채택됐나(CORR-57 R4-claude-3). */
+  createWorktree: (input: { repoRoot: string; branch: string; path: string }) => Promise<WorktreeActionResult & { adopted: boolean }>
   actions: LifecycleActions
 } {
   const [selectedPane, setSelectedPane] = useState<string | null>(null)
@@ -257,8 +257,8 @@ export function useLifecycleActions(state: AppState | null): {
    * 열기·생성 응답의 workspace 를 활성으로 받는다. `seq` 는 요청할 때 올린 의도 순번 — 그 뒤 다른 의도가 있었으면 버린다.
    * 이미 state 에 있으면 그대로, 아직 없으면 보류를 걸고 기한에 동기화를 다시 돌린다.
    */
-  const adoptOpened = useCallback((input: { workspaceId: string; seq: number }) => {
-    if (input.seq !== intentSeq.current) return
+  const adoptOpened = useCallback((input: { workspaceId: string; seq: number }): boolean => {
+    if (input.seq !== intentSeq.current) return false
     // 채택한 workspace 를 기다리는 열기에 적어 둔다 — 도착 전에 목적지가 바뀌면 `rescope` 가 이 보류도 버린다.
     const target = openTargetRef.current
     if (target !== null && target.seq === input.seq) target.workspaceId = input.workspaceId
@@ -267,13 +267,14 @@ export function useLifecycleActions(state: AppState | null): {
     const pending: PendingActive | null = known ? null : { workspaceId: input.workspaceId }
     pendingActiveRef.current = pending
     assignActive(input.workspaceId)
-    if (pending === null) return
+    if (pending === null) return true
     if (pendingTimer.current !== null) clearTimeout(pendingTimer.current)
     pendingTimer.current = setTimeout(() => {
       pendingTimer.current = null
       if (pendingActiveRef.current === pending) pendingActiveRef.current = null
       setPendingExpiry((count) => count + 1)
     }, pendingActiveMs({ repoCount: repos.length }))
+    return true
   }, [assignActive])
   useEffect(() => () => {
     if (pendingTimer.current !== null) clearTimeout(pendingTimer.current)
@@ -683,13 +684,13 @@ export function useLifecycleActions(state: AppState | null): {
    * 같은 보류로 받는다. 실패·거절이면 활성은 그대로다 — 알림은 모달이 띄운다.
    */
   const createWorktree = useCallback(
-    async (input: { repoRoot: string; branch: string; path: string }): Promise<WorktreeActionResult> => {
+    async (input: { repoRoot: string; branch: string; path: string }): Promise<WorktreeActionResult & { adopted: boolean }> => {
       intentSeq.current += 1
       const seq = intentSeq.current
       openTargetRef.current = { seq, root: input.repoRoot, stamp: destinationRef.current?.stamp() ?? null, workspaceId: null }
       const result = await window.corral.createWorktree(input)
-      if (result.ok && result.workspaceId !== null) adoptOpened({ workspaceId: result.workspaceId, seq })
-      return result
+      const adopted = result.ok && result.workspaceId !== null && adoptOpened({ workspaceId: result.workspaceId, seq })
+      return { ...result, adopted }
     },
     [adoptOpened],
   )

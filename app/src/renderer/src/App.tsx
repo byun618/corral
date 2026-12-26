@@ -410,7 +410,7 @@ export function App(): React.JSX.Element {
           return root === null || userProfiles.isVisible(root)
         }
   // 수정 r3 — 기다리는 열기의 목적지 판정 재료(활성 프로필 바뀜 순번·지금 보이는 레포). 저장을 읽기 전에는 없음(늘 현재).
-  lifecycle.destinationRef.current = userProfiles.store === null ? null : { stamp: userProfiles.switchSeq, visible: userProfiles.isVisibleNow }
+  lifecycle.destinationRef.current = userProfiles.store === null ? null : { stamp: userProfiles.switchSeq, visible: userProfiles.isVisible }
   const visibleRootsKey = viewRepos.map((repo) => repo.root).join('\n')
   // 보이는 레포가 바뀌었다(전환·만들기·삭제·옮기기·저장 읽기) — 활성 카드가 숨은 레포에 남지 않게 동기화를 다시 돈다(s1 「아니면」·s5·s11·s12).
   // 기다리는 열기의 목적지도 여기서 다시 본다(수정 r3 — 활성 프로필이 바뀐 길이 무엇이든 이 한 곳).
@@ -3645,7 +3645,8 @@ export function App(): React.JSX.Element {
           create={async (input) => {
             const result = await lifecycle.createWorktree(input)
             // R2-claude-1 — 새 worktree 가 열려 활성이 되면 레포 화면으로 가는 길이다(만들기 실패·취소면 머문다).
-            if (result.ok && result.workspaceId !== null) leaveAgent()
+            // CORR-57 R4-claude-3 — 응답이 활성으로 채택됐을 때만(그 사이 활성 프로필이 바뀌어 버려졌으면 머문다).
+            if (result.adopted) leaveAgent()
             return result
           }}
           onClose={lifecycle.closeWorktreeModal}

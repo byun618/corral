@@ -66,10 +66,15 @@ export function moveSpaces(input: { spaces: UserProfileSpaces; from: string; to:
 /**
  * 삭제 확인에 보일 옮길 스페이스 수 — `known` 은 지금 있는 스페이스(연결 id → 스페이스 키 목록, 목록을 아직 모르는 연결은 null).
  * 없어진 연결·스페이스에 남은 지정은 세지 않는다(R7). 목록을 모르는 연결의 지정은 센다.
+ * 작업 설정을 아직 한 번도 못 받았으면(`known` null — 받는 중·받기 실패) 무엇이 없어졌는지 모르므로 지정을 전부 센다(r2 R2-grok-3).
  */
-export function spaceCountOf(input: { spaces: UserProfileSpaces; id: string; known: ReadonlyMap<string, readonly string[] | null> }): number {
+export function spaceCountOf(input: { spaces: UserProfileSpaces; id: string; known: ReadonlyMap<string, readonly string[] | null> | null }): number {
   let count = 0
   for (const [connectionId, row] of Object.entries(input.spaces)) {
+    if (input.known === null) {
+      for (const owner of Object.values(row)) if (owner === input.id) count += 1
+      continue
+    }
     if (!input.known.has(connectionId)) continue
     const keys = input.known.get(connectionId) ?? null
     for (const [spaceKey, owner] of Object.entries(row)) if (owner === input.id && (keys === null || keys.includes(spaceKey))) count += 1

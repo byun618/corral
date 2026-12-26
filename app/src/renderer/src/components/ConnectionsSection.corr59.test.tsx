@@ -218,6 +218,8 @@ describe('C5 설정 › 연결에서 지정', () => {
     expect(document.activeElement).toBe(target)
     key({ key: 'Escape' }, target)
     const fromSelect = onClose.mock.calls.length
+    // base 규칙 — 설정 › 연결에서 Esc 는 설정 닫기를 한 번 부른다(r2 R2-claude-3).
+    expect(fromSelect).toBe(1)
     const search = q('[data-settings-search]')
     if (search === null) throw new Error('검색 칸 없음')
     key({ key: 'Escape' }, search)

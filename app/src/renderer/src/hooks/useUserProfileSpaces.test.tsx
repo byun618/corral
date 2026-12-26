@@ -58,3 +58,19 @@ it('대조 — 활성 프로필이 바뀌면 새 함수이고 판정이 따른�
   expect(last().shown).not.toBe(before)
   expect(last().shown({ connectionId: 'c1', spaceKey: 'B' })).toBe(true)
 })
+
+it('삭제 확인 수 — 작업 설정 받기가 실패해 아직 모르면 지정을 전부 센다 · 그 뒤 push 가 오면 지금 있는 스페이스만(r2 R2-grok-3)', async () => {
+  let push: ((value: unknown) => void) | null = null
+  Reflect.set(window, 'corral', {
+    getWorkSettings: async () => { throw new Error('받기 실패') },
+    onWorkSettings: (listener: (value: unknown) => void) => { push = listener; return () => { push = null } },
+    setUiPrefs: () => {},
+  })
+  draw({ profiles: PROFILES, activeId: 'home', repoOwners: {} })
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+  act(() => last().hydrate({ userProfileSpaces: { c1: { B: 'work', Z: 'work' }, gone: { Q: 'work' } } }))
+  expect(last().countOf('work')).toBe(3)
+  const connection = { id: 'c1', spaces: [{ key: 'A' }, { key: 'B' }] }
+  act(() => { push?.({ sources: [], connections: [connection], repoDefaults: [] }) })
+  expect(last().countOf('work')).toBe(1)
+})

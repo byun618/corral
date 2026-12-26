@@ -48,7 +48,8 @@ export function useUserProfileSpaces({ store }: { store: UserProfileStore | null
   const moveFrom = useCallback(({ from, to }: { from: string; to: string }) => commit(moveSpaces({ spaces: spacesRef.current, from, to })), [commit])
 
   // 삭제 확인 수에만 쓴다 — 지금 있는 스페이스(연결 id → 키 목록, 목록을 모르면 null). 작업 화면·설정 › 연결과 같은 push 를 받는다.
-  const [known, setKnown] = useState<ReadonlyMap<string, readonly string[] | null>>(() => new Map())
+  // 작업 설정을 아직 못 받았으면(초기·받기 실패·push 없음) null — 지정을 전부 센다.
+  const [known, setKnown] = useState<ReadonlyMap<string, readonly string[] | null> | null>(null)
   useEffect(() => {
     let alive = true
     const take = (value: WorkSettingsState): void => setKnown(new Map(value.connections.map((connection) => [connection.id, connection.spaces?.map((space) => space.key) ?? null])))

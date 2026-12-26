@@ -153,4 +153,9 @@ describe('C6 프로필 삭제·남은 지정 (R6·R7)', () => {
     expect(spaceCountOf({ spaces, id: 'home', known })).toBe(1)
     expect(spaceCountOf({ spaces, id: 'side', known })).toBe(0)
   })
+  it('C6② 작업 설정을 아직 못 받았으면(known null) 그 프로필 지정을 전부 센다(r2 R2-grok-3)', () => {
+    const spaces: UserProfileSpaces = { c1: { B: 'work', C: 'home', X: 'work' }, c2: { E: 'work' }, gone: { Z: 'work' } }
+    expect(spaceCountOf({ spaces, id: 'work', known: null })).toBe(4)
+    expect(spaceCountOf({ spaces, id: 'home', known: null })).toBe(1)
+  })
 })

@@ -418,6 +418,16 @@ describe('C4 선택 다시 보기 (상태 표 · 사용자 동작 부류)', () =
     await release()
     expect(document.querySelector('[data-issue-detail]')).toBeNull()
   })
+  it('C4⑤ 모르는 동안 사용자가 같은 항목을 다시 명시로 열었으면 앞 판정을 버린다 — 다시 연 상세는 남는다(r2 R2-claude-2)', async () => {
+    await render({ active: 'work', seq: 0 })
+    await chooseSpace('A')
+    const release = holdB()
+    await render({ ...scene, focus: { seq: 3, connectionId: 'c1', itemId: 'b1', key: 'K-2' } })
+    await switchTo('home')
+    await render({ ...scene, focus: { seq: 4, connectionId: 'c1', itemId: 'b1', key: 'K-2' } })
+    await release()
+    expect(detailKey()).toBe('K-2')
+  })
   it('C4⑤ 모르는 동안 다시 전환해 보이게 됐으면 닫지 않는다', async () => {
     await render({ active: 'work', seq: 0 })
     await chooseSpace('A')
@@ -458,6 +468,19 @@ describe('C4 선택 다시 보기 (상태 표 · 사용자 동작 부류)', () =
     await openCard('K-2')
     await render({ ...scene, profiles: [{ id: 'home', name: '개인' }], active: 'home', seq: scene.seq + 1, spaces: { c1: { B: 'home', C: 'home', D: 'home' } } })
     expect(menuRows()).toEqual(['A', 'B', 'C', 'E'])
+    expect(detailKey()).toBe('K-2')
+  })
+  it('C4 U4 비활성 프로필 「회사」 삭제(사용자 전환 아님 — 순번 그대로) — 지정이 「개인」 으로 옮겨져 B 가 보이고 상세는 그대로(r2 R2-grok-4)', async () => {
+    await render({ active: 'home', seq: 0 })
+    await chooseSpace('all')
+    expect(menuRows()).toEqual(['A', 'C', 'E'])
+    // 가린 B 항목 상세 — 명시 이동으로 연다(C3).
+    await render({ ...scene, focus: { seq: 5, connectionId: 'c1', itemId: 'b1', key: 'K-2' } })
+    expect(detailKey()).toBe('K-2')
+    await render({ ...scene, profiles: [{ id: 'home', name: '개인' }], spaces: { c1: { B: 'home', C: 'home', D: 'home' } } })
+    expect(scene.seq).toBe(0)
+    expect(menuRows()).toEqual(['A', 'B', 'C', 'E'])
+    expect(pageSpace()).toBe('all')
     expect(detailKey()).toBe('K-2')
   })
   it('C4 U2 새 프로필 만들기(즉시 전환 — 사용자 전환) — 가린 스페이스 상세는 닫힌다', async () => {

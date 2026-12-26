@@ -513,7 +513,9 @@ export function useSidebarReorder(input: {
         applyShifts({ elements: measured.elements, offsets: built.offsets })
         indicatorY = built.indicatorY
       } else {
-        const built = buildReorderPreview({ rects: measured.rects, from, slot: measured.slot, view })
+        const sourceElement = measured.elements[from]
+        const sourceTrailStays = sourceElement !== undefined && followersOf(sourceElement).length > 0
+        const built = buildReorderPreview({ rects: measured.rects, from, slot: measured.slot, view, sourceTrailStays })
         applyShifts({ elements: measured.elements, offsets: built.offsets })
         indicatorY = built.indicatorY
       }

@@ -475,7 +475,33 @@ describe('A6 에이전트 메뉴', () => {
     }
     // hover·focus 조건은 규칙 문구로 본다(happy-dom 은 :hover 를 계산하지 않는다).
     expect(css).toMatch(/\.personal-agent-row:hover \.personal-agent-menu-toggle,\n\.personal-agent-row:focus-within \.personal-agent-menu-toggle,\n\.personal-agent-row\.is-menu-open \.personal-agent-menu-toggle \{ max-width: 16px; margin-left: 0; opacity: 1; \}/)
-    expect(css).toMatch(/^\.personal-agent-menu-toggle \{ align-self: center; max-width: 0; margin-left: -6px; overflow: hidden; opacity: 0; \}/m)
+    expect(css).toMatch(/^\.personal-agent-menu-toggle \{ align-self: center; max-width: 0; margin-top: -8px; margin-bottom: -8px; margin-left: -6px; overflow: hidden; opacity: 0; \}/m)
+  })
+  it('CORR-61 — 메뉴 단추는 행 높이를 키우지 않는다: 위아래 여백 −8px(높이 16 의 절반)로 바깥 높이 0, 쉴 때·메뉴 열림 때 같고 보이는 조건 규칙이 덮지 않는다', async () => {
+    const css = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'personal-agent.css'), 'utf8')
+    const style = document.createElement('style')
+    style.textContent = css
+    document.head.append(style)
+    try {
+      await show(<Harness />)
+      const toggle = q('[data-agent-menu-toggle="wf"]')
+      if (toggle === null) throw new Error('없음')
+      const outer = (): number => Number.parseFloat(getComputedStyle(toggle).height) + Number.parseFloat(getComputedStyle(toggle).marginTop) + Number.parseFloat(getComputedStyle(toggle).marginBottom)
+      expect(getComputedStyle(toggle).height).toBe('16px')
+      expect(outer()).toBe(0)
+      await click('[data-agent-menu-toggle="wf"]')
+      expect(q('[data-personal-agent-row="wf"]')?.className).toBe('personal-agent-row is-menu-open')
+      expect(outer()).toBe(0)
+    } finally {
+      style.remove()
+    }
+    // hover·focus 는 happy-dom 이 계산하지 않는다 — 메뉴 단추를 고르는 규칙 가운데 기본 규칙 말고는 높이·위아래 여백을 건드리지 않는다.
+    const rules = [...css.matchAll(/([^{}]*\.personal-agent-menu-toggle[^{}]*)\{([^}]*)\}/g)]
+    expect(rules.length).toBeGreaterThan(1)
+    for (const [, selector, body] of rules) {
+      if (selector?.replace(/\/\*[\s\S]*?\*\//g, '').trim() === '.personal-agent-menu-toggle') continue
+      expect(body).not.toMatch(/(^|;)\s*(height|min-height|margin|margin-block|margin-top|margin-bottom)\s*:/)
+    }
   })
 })
 
@@ -572,6 +598,35 @@ describe('R1-claude-7 — 레포 끌기 행 밀림에 그룹 안 에이전트 �
     await act(async () => void document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 40, clientY: 300 })))
     await act(async () => {})
     expect(q('[data-repo-group-agents="g1"]')?.style.transform ?? '').toBe('')
+  })
+
+  it('CORR-61 — 덩어리 주인(마지막 멤버 b)을 a 앞으로 끄는 동안: a 는 b 높이(100)만큼만 밀리고 덩어리·c 는 제자리(밀림 없음)', async () => {
+    // 실제 화면처럼 사각형에 밀림(transform)을 더한다 — 훅은 잰 사각형에서 밀림을 빼고 밀리기 전 자리를 쓴다. 안 더하면 다음 프레임에 자리가 뒤집힌다.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const box = boxOf(this)
+      let shift = 0
+      for (let node: HTMLElement | null = this; node !== null && !node.hasAttribute('data-repo-list'); node = node.parentElement) shift += Number(/translateY\((-?[\d.]+)px\)/.exec(node.style.transform)?.[1] ?? 0)
+      return { x: 0, y: box.top + shift, left: 0, right: 200, top: box.top + shift, bottom: box.bottom + shift, width: 200, height: box.bottom - box.top, toJSON: () => ({}) }
+    })
+    await show(<Harness groups={{ ...GROUPS, members: { '/repo/a': 'g1', '/repo/b': 'g1' } }} />)
+    expect(listRows()).toEqual(['group:g1:3', 'repo:/repo/a', 'repo:/repo/b', 'agents(g1):gx', 'repo:/repo/c', 'group:g2:1', 'agents(g2):gy'])
+    const head = q('[data-repo-toggle="/repo/b"]')
+    if (head === null) throw new Error('머리 없음')
+    const fromY = topOf('/repo/b') + 10
+    await act(async () => void head.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, clientX: 40, clientY: fromY })))
+    // 목적지 y = a 윗부분(a 앞 경계).
+    for (const y of [fromY - 40, topOf('/repo/a') + 10]) {
+      await act(async () => void document.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 40, clientY: y, buttons: 1 })))
+      await frames()
+    }
+    expect(document.body.classList.contains('is-sidebar-reorder')).toBe(true)
+    // b45bcdab 는 b 뒤 틈(덩어리 40)까지 끌고 가 a 가 140 밀려 덩어리와 겹쳤다.
+    expect(q('[data-repo-list] > [data-repo="/repo/a"]')?.style.transform).toBe('translateY(100px)')
+    expect(q('[data-repo-group-agents="g1"]')?.style.transform ?? '').toBe('')
+    expect(q('[data-repo-list] > [data-repo="/repo/c"]')?.style.transform ?? '').toBe('')
+    await act(async () => void document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 40, clientY: topOf('/repo/a') + 10 })))
+    await act(async () => {})
+    expect(q('[data-repo-list] > [data-repo="/repo/a"]')?.style.transform ?? '').toBe('')
   })
 })
 

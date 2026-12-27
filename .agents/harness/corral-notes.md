@@ -14,7 +14,7 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
 
 ## 『세션 기동』
 
-- **`terminal create` 의 `outcome_unknown` 은 미생성이 아니다** — 기본 대기 예산 안에 답이 없어도 pane 이 늦게 생길 수 있고, 그 pane 은 에이전트 없이 셸만 남는다. 다시 만들기 전에 `terminal list` 로 늦게 생긴 pane 을 찾는다 — 에이전트가 살아 있으면 그 handle 을 재사용하고(매핑 `session-start.md` 「타임아웃·빈 결과」), 셸만이면 `terminal close` 로 닫은 뒤 새로 만든다. 처음부터 `--timeout-ms 120000` 을 준다. `terminal create` 를 쓰는 기동 전부가 대상이다 — 『세션 기동』(task-start 4단계의 코디 기동·외부 서치 도구 기동)과 codex 2단 기동(`supervised-worker.md`) (LIFE-593).
+- **`terminal create` 의 `outcome_unknown` 은 미생성이 아니다** — 기본 대기 예산 안에 답이 없어도 pane 이 늦게 생길 수 있고, 그 pane 에는 에이전트 없이 셸만 남아 있을 수 있다. 다시 만들기 전에 `terminal list` 로 늦게 생긴 pane 을 찾는다 — 에이전트가 살아 있으면 그 handle 을 재사용하고(매핑 `session-start.md` 「타임아웃·빈 결과」), 셸만이면 `terminal close` 로 닫은 뒤 새로 만든다. 처음부터 `--timeout-ms 120000` 을 준다. `terminal create` 를 쓰는 기동 전부가 대상이다 — 『세션 기동』(task-start 4단계의 코디 기동·외부 서치 도구 기동)과 codex 2단 기동(`supervised-worker.md`) (LIFE-593).
 - **격리 시험 pane 의 셸**: 시험용 셸 pane 은 `/bin/sh` 로 띄운다 — 사용자 zsh 의 oh-my-zsh 업데이트 질문이 명령 첫 글자를 먹는다. 코디·워커 기동은 해당 없음 (LIFE-769·771·772·787).
 
 ## 『본문 주입』

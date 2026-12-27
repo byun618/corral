@@ -1,0 +1,35 @@
+# env learnings
+
+Last reviewed: 2026-12-28
+
+## app 시험은 짧은 TMPDIR·node v24·mobile 의존성을 먼저 갖춘다
+
+- **Scope:** worktree `app/` 의 vitest 전량, 새 worktree 의 빠른 확인
+- **Learning:** 소켓 시험이 `TMPDIR` 아래에 소켓을 만들어 긴 경로(scratchpad·리뷰 폴더)면 `listen EINVAL` 로 실패한다 — 짧은 TMPDIR 을 먼저 만든다. 셸 기본 node 가 v20 이면 무관한 시험이 `Promise.withResolvers` 부재로 실패한다 — nvm 의 v24 bin 을 PATH 앞에 둔다. 새 worktree 는 `mobile/` 에도 `npm ci` 해야 mobile tsconfig 를 읽는 app 시험이 적재된다. 셋 다 제품 회귀처럼 보이니 실패 로그에서 먼저 찾는다.
+- **Evidence:** LIFE-394(세 세션이 같은 함정), LIFE-470, LIFE-638.
+- **Disposition:** task-coordinate 빠른 확인 줄 — 다시 나면.
+- **Observed:** 2026-10-18 · 워커 · 확인 못 함(자동 메모리에서 이관 — 모델 기록 없음)
+
+## 공유 레포에서 `git fetch --prune-tags` 를 쓰지 않는다
+
+- **Scope:** worktree 정리·원격 반영 명령
+- **Learning:** worktree 들이 태그를 공유하고 태그 ref 에는 reflog 가 없다 — `--prune-tags` 는 원격에 없는 로컬 전용 태그(판정 태그 등)를 한꺼번에 지운다. 브랜치 정리는 `--prune` 만, 태그는 이름을 하나씩 `git tag -d` 한다.
+- **Evidence:** LIFE-574 — 로컬 판정 태그 약 55개가 사라졌다.
+- **Disposition:** 다시 나면 `.agents/rules/corral.md` 「브랜치·출고」.
+- **Observed:** 2026-10-08 · 코디 · 확인 못 함(자동 메모리에서 이관 — 모델 기록 없음)
+
+## macOS 의 ps·lsof 빈 결과는 맹점일 수 있다
+
+- **Scope:** ps·lsof 로 프로세스·연결을 세는 관문
+- **Learning:** `lsof` 는 unix 소켓 경로를 서버 쪽에만 보이고 클라이언트 쪽은 상대 주소만 보인다 — 클라이언트 lsof 의 경로 grep 0줄은 근거가 아니니 서버 소켓 주소와 맞추거나 제품 로그를 쓴다. 셸의 xcrun 경유 git 은 `ps` 에 인자 없이 `(git)` 로 보여 인자 정규식이 0 이 된다 — `(git)` 도 같이 센다. `--no-optional-locks` 는 index 를 갱신하지 않아 stat-dirty 파일을 매번 다시 해시한다(1000개에 약 2.5배).
+- **Evidence:** LIFE-561 C5 보류, LIFE-672.
+- **Disposition:** validation.md 양성 대조 줄의 예시 — 다시 나면.
+- **Observed:** 2026-10-22 · 코디 · 확인 못 함(자동 메모리에서 이관 — 모델 기록 없음)
+
+## XDG 격리는 사용자 zsh rc 를 끊는다
+
+- **Scope:** `XDG_CONFIG_HOME` 을 바꿔 herdr·corral 을 띄우는 격리 관문·사용자 확인 인스턴스
+- **Learning:** 사용자 zsh 설정 위치(ZDOTDIR)가 XDG 아래로 정해져 있으면 격리 루트의 pane 셸이 rc 없이 기본 프롬프트로 떠, 「실제 로그인 셸」 주장이 조용히 무너진다. 격리 XDG 의 zsh 폴더를 사용자 것으로 심링크하고(정리 때 링크만 지운다) 판정표에 rc 적용 여부를 적는다.
+- **Evidence:** LIFE-565 — 최종 관문이 사용자 rc 없이 돌았다.
+- **Disposition:** corral-notes 『세션 기동』 격리 셸 줄 — 다시 나면.
+- **Observed:** 2026-10-09 · 코디 · 확인 못 함(자동 메모리에서 이관 — 모델 기록 없음)

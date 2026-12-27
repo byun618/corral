@@ -121,5 +121,7 @@ herdr = 바닥 레이어(PTY·영속·에이전트 상태·worktree), 그 위 El
   고칠 것은 paddock 레포에 되돌려 보낸다. `paddock:seed` 파일과 `paddock:design` 구간 안은 이 프로젝트 소유다
 - **이 파일은 매 세션·매 호출에 실린다** — 매 세션 필요한 사실만 두고, 다단계 절차·한 역할만 쓰는 규칙은 스킬로 뺀다.
   200줄을 넘으면 이미 너무 길다
+  - 길이 검사: `wc -l <AGENTS.md; LC_ALL=en_US.UTF-8 wc -m <AGENTS.md; wc -c <AGENTS.md` — 줄 200 이하 · 글자 40000 미만(Claude Code 가 파일당 이 글자 수부터 경고) ·
+    바이트 32768 미만(Codex `project_doc_max_bytes` 기본값 — 경로 위 AGENTS.md 를 합산해 넘는 부분을 싣지 않는다). Grok 은 지침 파일을 상한 없이 다 싣는다(1.0.116 문서)
 - 역할 기본값의 원본은 .agents/defaults.md 한 곳(프로젝트 소유), 그 규칙은 .agents/defaults.rules.md(paddock 고정). 도구가 자동으로 읽는 파일이 아니라 스킬·역할 파일이 경로로 가리켜야 읽힌다
 - 시크릿 점검은 산출물 레포(`<본체>/../corral-specs/`)도 같은 gitleaks pre-commit 훅(`.githooks/`)으로 한다. 클론마다 한 번 `git config core.hooksPath .githooks`

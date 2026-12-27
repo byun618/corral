@@ -14,7 +14,7 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
 
 ## 『세션 기동』
 
-- **`terminal create` 의 `outcome_unknown` 은 미생성이 아니다** — 기본 대기 예산 안에 답이 없어도 pane 이 늦게 생길 수 있고, 그 pane 은 에이전트 없이 셸만 남는다. 다시 만들기 전에 `terminal list` 로 늦게 생긴 pane 을 찾고, 셸만이면 `terminal close` 로 닫은 뒤 새로 만든다. 처음부터 `--timeout-ms 120000` 을 준다. 지금 이 경로를 쓰는 것은 2단 기동(`supervised-worker.md` 의 codex 2단)뿐이다 (LIFE-593).
+- **`terminal create` 의 `outcome_unknown` 은 미생성이 아니다** — 기본 대기 예산 안에 답이 없어도 pane 이 늦게 생길 수 있고, 그 pane 은 에이전트 없이 셸만 남는다. 다시 만들기 전에 `terminal list` 로 늦게 생긴 pane 을 찾는다 — 에이전트가 살아 있으면 그 handle 을 재사용하고(매핑 `session-start.md` 「타임아웃·빈 결과」), 셸만이면 `terminal close` 로 닫은 뒤 새로 만든다. 처음부터 `--timeout-ms 120000` 을 준다. `terminal create` 를 쓰는 기동 전부가 대상이다 — 『세션 기동』(task-start 4단계의 코디 기동·외부 서치 도구 기동)과 codex 2단 기동(`supervised-worker.md`) (LIFE-593).
 - **격리 시험 pane 의 셸**: 시험용 셸 pane 은 `/bin/sh` 로 띄운다 — 사용자 zsh 의 oh-my-zsh 업데이트 질문이 명령 첫 글자를 먹는다. 코디·워커 기동은 해당 없음 (LIFE-769·771·772·787).
 
 ## 『본문 주입』
@@ -326,7 +326,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   claude 는 다시 띄우자마자 참조가 새것으로 바뀐다 (LIFE-502).
 - **codex 업데이트 안내는 첫 화면 뒤 비동기로 뜬다** — 첫 관측이 입력 프롬프트여도 그 뒤 안내가 떠서 주입의 Enter 가 기본 선택 「Update now」 를 고르면 사용자 provider 환경에 설치가 써진다(LIFE-462).
   corral 이 만드는 감독 기동 argv 에는 `-c check_for_update_on_startup=false` 가 없다(learnings harness 「120초」 항목 — 별도 일감 후보). 대처는 사용자 설정에 `check_for_update_on_startup = false` 를 두도록 제안하거나(`.agents/agent-tools.md` — 코디가 직접 쓰지 않는다), 2단 기동(`terminal create` → 화면 읽기 → 주입, `supervised-worker.md`)을 쓰는 것이다.
-  어느 쪽이든 본문을 넣기 바로 전에 화면을 한 번 더 읽는다. `-c` 를 직접 붙이는 것은 codex 를 손으로 띄우는 재현 명령(아래 반짝임 재현)에서만 맞다.
+  본문을 넣기 바로 전에 화면을 한 번 더 읽는 것은 2단 기동에서만 할 수 있다 — 한 호출 `worker-start` 는 준비와 주입 사이에 화면을 볼 자리가 없으니 사용자 설정 쪽에 기댄다. `-c` 를 직접 붙이는 것은 codex 를 손으로 띄우는 재현 명령(위 「codex 기동 반짝임 재현」)에서만 맞다.
 - **Claude Code 토큰 사용량은 세션 기록에서 센다** — `assistant` 레코드의 `message.usage` 를 `message.id` 로 중복 제거해 합산하고(한 응답이 여러 레코드로 나뉜다), 컴팩션은 `system` 레코드 `subtype: compact_boundary` 로 센다. `/cost` 는 Max 구독에서 금액을 보이지 않는다. 파일 하나의 비용은 크기 × 그 뒤 남은 호출 수다 — 줄이는 길은 다이제스트·부분 읽기·재독 안 함 (LIFE-394).
 - **Claude Code 는 `/exit` 로 끝낸 다음 「Resume this session」 안내를 화면에 남기지 않는다** — 종료 감지는 입력줄(`❯`)이 사라지는 것으로 본다 (LIFE-690).
 - **Claude Code 서브에이전트가 띄운 하위 팀원은 세션 목록에 남는다** — 프로세스를 끝내거나 팀 명단 파일을 지워도 목록에서 빠지지 않는다. 남아 있는 팀원은 `ListAgents` 로 찾아

@@ -2,10 +2,10 @@
 
 Last reviewed: 2026-12-28
 
-## app 시험은 짧은 TMPDIR·node v24·mobile 의존성을 먼저 갖춘다
+## app 시험은 짧은 TMPDIR·node v24 를 먼저 갖춘다
 
-- **Scope:** worktree `app/` 의 vitest 전량, 새 worktree 의 빠른 확인
-- **Learning:** 소켓 시험이 `TMPDIR` 아래에 소켓을 만들어 경로가 약 104바이트를 넘으면(scratchpad·리뷰 폴더) `listen EINVAL` 로 실패한다 — 짧은 TMPDIR 을 먼저 만든다. 셸 기본 node 가 v20 이면 무관한 시험이 `Promise.withResolvers` 부재로 실패한다 — nvm 의 v24 bin 을 PATH 앞에 둔다. 새 worktree 는 `mobile/` 에도 `npm ci` 해야 mobile tsconfig 를 읽는 app 시험이 적재된다. 셋 다 제품 회귀처럼 보이니 실패 로그에서 먼저 찾는다. 전량 실행에서 `receipts.test.ts` 의 5초 시간 초과는 부하 흔들림일 수 있으니 단독 재실행으로 가린다.
+- **Scope:** worktree `app/` 의 vitest 전량(빠른 확인)
+- **Learning:** 소켓 시험이 `TMPDIR` 아래에 소켓을 만들어 경로가 약 104바이트를 넘으면(scratchpad·리뷰 폴더) `listen EINVAL` 로 실패한다 — 짧은 TMPDIR 을 먼저 만든다. 셸 기본 node 가 v20 이면 무관한 시험이 `Promise.withResolvers` 부재로 실패한다 — nvm 의 v24 bin 을 PATH 앞에 둔다. 둘 다 제품 회귀처럼 보이니 실패 로그에서 먼저 찾는다. 전량 실행에서 `receipts.test.ts` 의 5초 시간 초과는 부하 흔들림일 수 있으니 단독 재실행으로 가린다.
 - **Evidence:** LIFE-394(세 세션이 같은 함정), LIFE-470, LIFE-638.
 - **Disposition:** task-coordinate 빠른 확인 줄 — 다시 나면.
 - **Observed:** 2026-10-18 · 확인 못 함 · 확인 못 함 (자동 메모리에서 이관 — 역할·모델 기록 없음, 날짜는 메모리 기록일)

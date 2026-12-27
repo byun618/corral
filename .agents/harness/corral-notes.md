@@ -14,6 +14,7 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
 
 ## 『세션 기동』
 
+- **`terminal create` 의 `outcome_unknown` 은 미생성이 아니다** — 기본 대기 예산 안에 답이 없어도 pane 이 늦게 생길 수 있고, 그 pane 은 에이전트 없이 셸만 남는다. 다시 만들기 전에 `terminal list` 로 늦게 생긴 pane 을 찾고, 셸만이면 `terminal close` 로 닫은 뒤 새로 만든다. 처음부터 `--timeout-ms 120000` 을 준다. 지금 이 경로를 쓰는 것은 2단 기동(`supervised-worker.md` 의 codex 2단)뿐이다 (LIFE-593).
 - **격리 시험 pane 의 셸**: 시험용 셸 pane 은 `/bin/sh` 로 띄운다 — 사용자 zsh 의 oh-my-zsh 업데이트 질문이 명령 첫 글자를 먹는다. 코디·워커 기동은 해당 없음 (LIFE-769·771·772·787).
 
 ## 『본문 주입』
@@ -305,13 +306,15 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   transcript 가 없어 폰 목록의 안 읽음(완료 점)은 생기지 않는다 — 폰 완료 표시를 보려면 실제 에이전트가 일해야 한다. 지시 재료 없이 접두어가 붙은 행만 있으면 되는 관문은 상태를 `unknown`(확인 불가)이나 `blocked` 로 보고한다 (LIFE-467·587).
 - **재기동과 id** — 서버 재기동 뒤 살아남은 탭 id 는 그대로고, 닫았던 워크스페이스의 id 는 재기동하고 나면 새로 연 워크스페이스가 다시 가져간다(서버 수명 안에서는 재사용 없음).
   workspace 메타데이터 토큰은 재기동에 사라지고 pane terminal id 는 매번 새로 생긴다. herdr id 를 저장 키로 쓰는 설계나 리뷰는 「유실」 보다 「잘못 붙음」 을 먼저 본다 (LIFE-507).
-- **linked worktree 를 열면 부모(main) workspace 가 함께 열린다** — `cwd` 로 열어도 서버가 부모를 자동으로 열고 응답에 알리지 않는다(상류는 고치지 않기로 닫았다).
+- **linked worktree 는 부모(main) workspace 와 함께만 열린다** — `cwd` 로 열어도 서버가 부모를 자동으로 열고 응답에 알리지 않는다(상류는 고치지 않기로 닫았다).
   corral 은 부모를 명시적으로 열고 「herdr 제약」 안내를 띄운다 — 딸림 기본 탭은 숨기지 않는다(상태 왜곡 금지). 회피는 헛수고이고 표시 계층에서만 다룬다 (LIFE-356).
 - **본체·코디 세션도 herdr pane 안이다** — 그 pane 에서 herdr 서버를 멈추면(`herdr server stop`) 명령을 친 세션이 끝나기 전에 같이 죽는다. herdr 서버 재기동이 필요하면 사용자에게
   ① 이유(앱을 꺼도 예전 herdr 서버는 남는다) ② corral 밖에서 터미널을 여는 방법 ③ 줄별 기대 출력을 처음부터 함께 준다. 재기동했으면 herdr 프로세스 번호와 시작 시각이 달라졌는지부터 확인한다.
   재기동 앞서 있던 pane 은 `terminal prompt`(corral) 가 `agent_not_found` 로 거절하니 `herdr agent prompt` 를 쓴다 (LIFE-772).
 
 ## provider CLI 가 스스로 하는 일 (관문 설계 때 알 것)
+
+줄 안에 적힌 버전·날짜에서 관측한 것이다. 그 도구 버전이 바뀌면 관문에 쓰기 전에 다시 잰다.
 
 - **Claude Code 는 홈의 `.claude.json` 을 수시로 다시 쓴다** — 실행 중인 코디·워커·리뷰어 세션 자신이 쓰므로, provider 설정 무변경을 보는 전후 해시 목록에 넣으면
   판정이 흐려진다. 목록에서 빼거나, 넣으면 관문 전 바이트 사본을 두고 차이 줄을 대조한다 (LIFE-561).
@@ -321,7 +324,9 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   `codex -c check_for_update_on_startup=false -c 'mcp_servers.slow.command="sleep"' -c 'mcp_servers.slow.args=["8"]' -c mcp_servers.slow.startup_timeout_sec=6` — 설정 파일 무변경·토큰 0.
   claude 는 같은 덮어쓰기로 반짝이지 않았다. herdr 의 codex 세션 참조는 첫 프롬프트 때에야 오고 에이전트가 끝나도 pane 에 남는다(같은 pane 재기동은 옛 참조를 들고 뜬다) —
   claude 는 다시 띄우자마자 참조가 새것으로 바뀐다 (LIFE-502).
-- **codex 업데이트 안내는 첫 화면 뒤 비동기로 뜬다** — 첫 관측이 입력 프롬프트여도 그 뒤 안내가 떠서 주입의 Enter 가 기본 선택 「Update now」 를 고르면 사용자 provider 환경에 설치가 써진다(LIFE-462). 그래서 띄우는 argv 에 `-c check_for_update_on_startup=false` 를 넣고(그 세션에만 적용, 설정 파일은 그대로) 본문을 넣기 바로 전에 화면을 한 번 더 읽는다.
+- **codex 업데이트 안내는 첫 화면 뒤 비동기로 뜬다** — 첫 관측이 입력 프롬프트여도 그 뒤 안내가 떠서 주입의 Enter 가 기본 선택 「Update now」 를 고르면 사용자 provider 환경에 설치가 써진다(LIFE-462).
+  corral 이 만드는 감독 기동 argv 에는 `-c check_for_update_on_startup=false` 가 없다(learnings harness 「120초」 항목 — 별도 일감 후보). 대처는 사용자 설정에 `check_for_update_on_startup = false` 를 두도록 제안하거나(`.agents/agent-tools.md` — 코디가 직접 쓰지 않는다), 2단 기동(`terminal create` → 화면 읽기 → 주입, `supervised-worker.md`)을 쓰는 것이다.
+  어느 쪽이든 본문을 넣기 바로 전에 화면을 한 번 더 읽는다. `-c` 를 직접 붙이는 것은 codex 를 손으로 띄우는 재현 명령(아래 반짝임 재현)에서만 맞다.
 - **Claude Code 토큰 사용량은 세션 기록에서 센다** — `assistant` 레코드의 `message.usage` 를 `message.id` 로 중복 제거해 합산하고(한 응답이 여러 레코드로 나뉜다), 컴팩션은 `system` 레코드 `subtype: compact_boundary` 로 센다. `/cost` 는 Max 구독에서 금액을 보이지 않는다. 파일 하나의 비용은 크기 × 그 뒤 남은 호출 수다 — 줄이는 길은 다이제스트·부분 읽기·재독 안 함 (LIFE-394).
 - **Claude Code 는 `/exit` 로 끝낸 다음 「Resume this session」 안내를 화면에 남기지 않는다** — 종료 감지는 입력줄(`❯`)이 사라지는 것으로 본다 (LIFE-690).
 - **Claude Code 서브에이전트가 띄운 하위 팀원은 세션 목록에 남는다** — 프로세스를 끝내거나 팀 명단 파일을 지워도 목록에서 빠지지 않는다. 남아 있는 팀원은 `ListAgents` 로 찾아

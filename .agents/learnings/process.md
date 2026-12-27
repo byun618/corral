@@ -45,10 +45,10 @@ Last reviewed: 2026-12-28
 ## paddock 되돌려 보낼 후보는 PADD 스페이스에 일감으로 만든다
 
 - **Scope:** paddock sync·회고(task-close §5)에서 나온 paddock 쪽 개선 후보
-- **Learning:** 보고에만 남기면 사라진다 — corral 트래커의 paddock 스페이스(키 접두 `PADD`)에 task 로 만들고, 제목 끝 형식은 `— corral CORR-N 되돌려 보내기` 이고, 본문에는 내용·근거 일감과 파일·관련 항목을 쓴다. 이 레포 learnings 와 겹치는 항목이면 둘의 관계도 쓴다.
+- **Learning:** 보고에만 남기면 사라진다 — 이 트래커에서 paddock 일을 모으는 스페이스(키 접두 `PADD`)에 task 로 만들고, 제목 끝 형식은 `— corral CORR-N 되돌려 보내기` 이고, 본문에는 내용·근거 일감과 파일·관련 항목을 쓴다. 이 레포 learnings 와 겹치는 항목이면 둘의 관계도 쓴다.
 - **Evidence:** PADD-4 — 사용자 지시로 만든 첫 일감.
 - **Disposition:** task-close §5 에 paddock 되돌려 보내기 단계가 생기면 그리로.
-- **Observed:** 2026-12-18 · 해당 없음 · 해당 없음
+- **Observed:** 2026-12-18 · 확인 못 함 · 확인 못 함 (자동 메모리에서 이관 — 역할·모델 기록 없음, 날짜는 메모리 기록일)
 
 ## 눈 관측 회차는 지금 상태만 묻고, 정리는 자연 종료 뒤에
 

@@ -257,9 +257,10 @@ async function startSessionServer(handlers: {
     send: (frame: FrameData, panes: TestPane[]) => void,
   ) => void;
 }) {
+  // Short name: macOS default TMPDIR (49 bytes) + name must stay <= 104 bytes.
   const socketPath = path.join(
     tmpdir(),
-    `herdr-gui-eps-${process.pid}-${crypto.randomUUID()}.sock`,
+    `hgeps-${crypto.randomUUID()}.sock`,
   );
   const frame: FrameData = {
     // Tab surface 10x5; pane w1:p1 inner rect is 1,1 8x3 => "abcdefgh" rows.

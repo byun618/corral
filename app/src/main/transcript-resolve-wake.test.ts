@@ -297,11 +297,12 @@ describe('r2 장면 표 — 계기·재연결·비용 상한', () => {
     expect(wakesOf(PANE).some((entry) => entry.data['woke'] === false)).toBe(true)
   })
 
-  it('S8 기동 중 잦은 전이(처음 30초 안) 뒤 105초 첫 발화 — 다음 주기에 1건(상한이 막지 않는다)', () => {
+  it('S8 기동 중 잦은 전이(처음 30초 안) 뒤 108초 첫 발화 — 다음 주기에 1건(상한이 막지 않는다)', () => {
     publish({ at: 0, mine: 'unknown', other: 'idle' })
     let at = 0
     const flips: [number, AgentStatus][] = [[2000, 'idle'], [5000, 'unknown'], [8000, 'idle'], [20_000, 'working'], [26_000, 'idle']]
-    for (; at <= 105_000; at += POLL) {
+    // 첫 발화를 108초로 — 다음 주기(109.5초)가 15초 격자의 훑기 주기(106.5·121.5초)와 겹치지 않아, 상한이 깨우기를 막으면 질문 단언이 실패한다(C2 변이 f).
+    for (; at <= 108_000; at += POLL) {
       for (const [time, status] of flips) if (time > at - POLL && time <= at) publish({ at: time, mine: status, other: 'idle' })
       cycle(at)
     }

@@ -113,15 +113,28 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
     OS 알림 검사도 꼴로만 본다 — 두 파일 밖으로 옮긴 처리 본문·위 꼴이 없는 줄(예: `click` 처리를 다른 이름의 함수로 빼낸 뒤 그 본문)·렌더러의 웹 `Notification` API·지금 코드에 없는 꼴(`n.on('reply'`·`n.on('action'`·큰따옴표 `n.on("click"`·`addListener`·`prependListener`·이벤트 이름 상수·`Notification.handleActivation(`, 별칭 import 의 `new ElectronNotification(`·`new electron.Notification(`)은 못 잡는다. 거꾸로 `control.ts` 의 실측 손잡이(LIFE-555)는 `new Notification(` 과 기본 본문 문구가 한 줄이라 문구만 바꿔도 걸리고, 알림이 아닌 emitter 의 `.on('click'`·`.on('failed'`(예 `tray.on('click'`)도 걸린다 — 그때는 예외 해제 사유로 적는다. 코디가 분석의 예상 분류에서 OS 알림 표면을 바꾸는지 직접 본다.
 
   ```bash
-  # dev-run:exception — 작업 worktree 에서 친다(구현 커밋 고정 뒤 확정 판정). 출력 줄이 있으면 예외(작업별 설치본 관문), 0줄이면 dev 실행 관문. 입력: BASE(기본 main — 묶음 자식 일감은 BASE=feature/CORR-MMM-<슬러그>, 형제 자식 변경을 세지 않게)
-  cd "$(git rev-parse --show-toplevel)" || exit 2
+  # dev-run:exception — 작업 worktree 에서 친다(구현 커밋 고정 뒤 확정 판정). 종료코드 0 일 때만 판정한다 — stdout 줄이 있으면 예외(작업별 설치본 관문), 0줄이면 dev 실행 관문. 0 이 아니면 판정 불가다 — stderr 의 「멈춤:」 줄을 보고 입력(BASE·cwd)을 고쳐 다시 친다(그때 stdout 은 판정에 쓰지 않는다). 종료코드 2 = 입력·환경 문제(git 없음 · 작업 트리 밖 cwd · BASE 가 옵션·부정(^) 꼴 · BASE 가 커밋이 아님 · merge-base 없음 · bash 가 아닌 셸), 3 = diff 파이프라인의 한 단계(git diff · grep 오류 — 일치 0건 말고 · sed · awk) 실패. 로케일은 C 로 고정한다(비-UTF-8 바이트에서 sed·awk 가 죽지 않게). 입력: BASE(기본 main — 묶음 자식 일감은 BASE=feature/CORR-MMM-<슬러그>, 형제 자식 변경을 세지 않게)
+  stop() { echo "멈춤: $2" >&2; exit "$1"; }
+  ok() { local name="$1" mask="$2" i=0 s; shift 2; [ "$#" = "${#mask}" ] || stop 2 "PIPESTATUS 가 없다 — bash 가 아닌 셸로 쳤다. bash <파일> 로 친다"
+    for s in "$@"; do case "${mask:$i:1}$s" in ?0|g1) ;; x*) [ "$i" = 0 ] && stop 3 "git diff 실패(exit $s) — $name 검사"; stop 3 "후처리 $((i + 1))번째 단계 실패(exit $s) — $name 검사" ;; *) stop 3 "후처리 $((i + 1))번째 단계 grep 오류(exit $s) — $name 검사" ;; esac; i=$((i + 1)); done; }   # mask: 단계마다 x(0 만 성공) 또는 g(grep — 0·1 성공)
+  export LC_ALL=C
+  command -v git > /dev/null || stop 2 "git 을 PATH 에서 못 찾는다"
+  TOP="$(git rev-parse --show-toplevel)" && [ -n "$TOP" ] && cd "$TOP" || stop 2 "git rev-parse --show-toplevel 실패(cwd=$PWD) — 작업 트리 밖이면 작업 worktree 안에서 친다. 그 밖은 위 git 오류를 본다"
   BASE="${BASE:-main}"
+  case "$BASE" in -*|^*) stop 2 "BASE=$BASE 가 옵션·부정(^) 꼴이다 — 커밋 이름 하나를 준다" ;; esac
+  git rev-parse --verify --quiet "$BASE^{commit}" > /dev/null || stop 2 "BASE=$BASE 가 커밋이 아니다(없는 이름·해시, tree·blob)"
+  git merge-base "$BASE" HEAD > /dev/null || stop 2 "BASE=$BASE 와 HEAD 의 merge-base 가 없다"
   git diff --name-only --no-renames "$BASE"...HEAD | grep -E '^(app/electron-builder\.yml|app/build/.*|app/helper/.*|app/backend/herdr-bundle\.patch|app/scripts/(bundle-herdr|build-dictation|build-footprint|build-notices|verify-notices|notices-lib)\.mjs|app/src/main/install-cli(-menu)?\.ts|scripts/release-dmg\.sh)$' | sed 's/^/경로 /'
+  ok "경로" xgx "${PIPESTATUS[@]}"
   pairs() { awk '{ k = substr($0, 2); o[NR] = $0; if (substr($0, 1, 1) == "-") m[k]++; else p[k]++ } END { for (i = 1; i <= NR; i++) { k = substr(o[i], 2); if (!(m[k] && p[k])) print o[i] } }'; }   # 같은 내용의 -/+ 쌍을 지운다
   git diff -U0 --no-renames "$BASE"...HEAD -- app/scripts/build-terminal-backend.sh | grep -vE '^(\+\+\+|---) ' | grep -E '^[-+]' | grep -vE '^[-+][[:space:]]*(#|$)' | sed -E 's#[[:space:]]*&&[[:space:]]*patch -p1 < "\$repo_root/app/backend/herdr-[a-z0-9-]+\.patch"##g; s#[[:space:]]*"\$repo_root/app/backend/herdr-[a-z0-9-]+\.patch"##g' | pairs | sed 's/^/빌드 스크립트 /'
+  ok "빌드 스크립트" xgggxxx "${PIPESTATUS[@]}"
   git diff -U0 --no-renames "$BASE"...HEAD -- app/backend/source.json | grep -vE '^(\+\+\+|---) ' | grep -E '^[-+]' | sed 's/,[[:space:]]*$//' | pairs | grep -E '"(upstream|tag|commit|archiveSHA256|platform|arch)":|"herdr-bundle\.patch"' | sed 's/^/source.json /'
+  ok "source.json" xggxxgx "${PIPESTATUS[@]}"
   git diff -U0 --no-renames "$BASE"...HEAD -- . ':(exclude)*.md' ':(exclude)*.test.ts' ':(exclude)*.test.tsx' ':(exclude)app/backend/*.patch' ':(exclude)app/backend/source.json' ':(exclude)app/scripts/build-terminal-backend.sh' | grep -vE '^(\+\+\+|---) ' | grep -E '^([-+]|@@)' | sed -E 's/^@@ [^@]* @@ ?/@@ /' | grep -E 'isPackaged|resourcesPath|(bundledHerdrPath|bundledServerEnv|dictationHelperPath|footprintHelperPath|addInstallCliMenu)\(|BUNDLED_HERDR_APP_DIR|"package:mac"|UsageDescription|systemPreferences|codesign|entitlements' | sed 's/^/문자열 /'
+  ok "문자열" xggxgx "${PIPESTATUS[@]}"
   git diff -U0 --no-renames "$BASE"...HEAD -- app/src/main ':(exclude)*.md' ':(exclude)*.test.ts' ':(exclude)*.test.tsx' | awk -v q="'" '/^diff --git / { f = substr($3, 3); next } /^(\+\+\+|---) / { next } /^[-+]/ && (/new Notification\(|Notification\.(isSupported|getHistory|remove|removeAll|removeGroup)\(|notification\.(on|once|show|close)\(|NOTIFICATION_SETTINGS_URL|RETAIN_LIMIT/ || $0 ~ ("\\.(on|once)\\(" q "(click|failed)" q) || (f ~ /(^|\/)desktop-notify(-ipc)?\.ts$/ && ($0 ~ /silent|release\(|reveal|retained\.(set|delete)\(|deps\.isSupported\(|app\.focus\(|target\.(restore|show|focus)\(/ || index($0, "event: " q)))) { print "OS 알림 " f ": " $0 }'
+  ok "OS 알림" xx "${PIPESTATUS[@]}"
   true
   ```
 - **띄우기 전에 알 것**

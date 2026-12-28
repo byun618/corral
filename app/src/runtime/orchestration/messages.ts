@@ -152,7 +152,7 @@ export interface DeliveryPlan {
   delivery: DeliveryRecord | null
   replayed: boolean
 }
-/** What a `check` would hand over, in FIFO order, without creating anything (`--peek` uses this). */
+/** The undelivered messages a new batch would take, in FIFO order, without creating anything. */
 export function pendingBatch(state: MailboxState, runId: string, types: readonly MessageType[]): MessageRecord[] {
   return runMessages(state, runId)
     .filter(entry => entry.deliveredIn === null && types.includes(entry.type))
@@ -160,22 +160,59 @@ export function pendingBatch(state: MailboxState, runId: string, types: readonly
     .slice(0, DELIVERY_BATCH)
 }
 /**
+ * CORR-21. Does the outstanding batch hold anything this caller asked for? A batch made only of
+ * types outside `types` is not this caller's to replay: waking a `--types worker_done` wait on a
+ * batch of heartbeats is the bug, and keeping that batch outstanding would block every new batch.
+ */
+const holdsAny = (state: MailboxState, delivery: DeliveryRecord, types: readonly MessageType[]): boolean =>
+  delivery.messageIds.some(id => { const found = findMessage(state, id); return found !== undefined && types.includes(found.type) })
+const batchOf = (state: MailboxState, delivery: DeliveryRecord): MessageRecord[] =>
+  delivery.messageIds.flatMap(id => { const found = findMessage(state, id); return found ? [found] : [] })
+/**
+ * What the next non-peek `check` with these `types` would hand over, without creating anything
+ * (`--peek` uses this): the outstanding batch whole when it holds a match, else the pending FIFO.
+ * An outstanding batch with no match is left out — `openDelivery` retracts it only when a pending
+ * match takes its place, and its messages are outside `types` so `pendingBatch` never lists them.
+ */
+export function nextBatch(state: MailboxState, runId: string, types: readonly MessageType[]): MessageRecord[] {
+  const outstanding = outstandingDelivery(state, runId)
+  return outstanding && holdsAny(state, outstanding, types) ? batchOf(state, outstanding) : pendingBatch(state, runId, types)
+}
+/**
+ * CORR-21. Take an unacknowledged batch back: its record is removed and its messages return to
+ * undelivered, so the next `check` whose `types` include them hands them out again — nothing is
+ * acknowledged on the caller's behalf. The old id is then unknown, and `--ack` with it is
+ * `delivery_stale` like any other id that is not the outstanding one.
+ */
+function retractDelivery<S extends MailboxState>(state: S, delivery: DeliveryRecord): S {
+  const ids = new Set(delivery.messageIds)
+  return {
+    ...state,
+    messages: state.messages.map(entry => ids.has(entry.id) ? { ...entry, deliveredIn: null } : entry),
+    deliveries: state.deliveries.filter(entry => entry.id !== delivery.id),
+  }
+}
+/**
  * §4.4. With a Delivery still outstanding the caller gets *that* batch again — never a wider one.
  * Mixing a newly arrived message into an unacknowledged batch would make the same Delivery id mean
  * two different sets, which is exactly what the "latest ack id only" rule exists to prevent.
+ *
+ * CORR-21. Only when the batch holds at least one message of `types` — and then the whole batch,
+ * never the matching part, since an ACK of the id acknowledges all of it. A batch with no match is
+ * retracted when a pending match exists (that match opens a new batch), and is otherwise left as it
+ * is: with nothing to deliver nothing is written, so a `--block` poll stays a read.
  */
 export function openDelivery<S extends MailboxState>(state: S, runId: string, types: readonly MessageType[], at: string): { state: S; plan: DeliveryPlan } {
   const outstanding = outstandingDelivery(state, runId)
-  if (outstanding) {
-    const messages = outstanding.messageIds.flatMap(id => { const found = findMessage(state, id); return found ? [found] : [] })
-    return { state, plan: { messages, delivery: outstanding, replayed: true } }
-  }
+  if (outstanding && holdsAny(state, outstanding, types))
+    return { state, plan: { messages: batchOf(state, outstanding), delivery: outstanding, replayed: true } }
   const batch = pendingBatch(state, runId, types)
   if (!batch.length) return { state, plan: { messages: [], delivery: null, replayed: false } }
+  const base = outstanding ? retractDelivery(state, outstanding) : state
   const delivery: DeliveryRecord = { id: mint('delivery', new Set(state.deliveries.map(entry => entry.id))), runId, messageIds: batch.map(entry => entry.id), createdAt: at, acknowledgedAt: null }
   const ids = new Set(delivery.messageIds)
-  const messages = state.messages.map(entry => ids.has(entry.id) ? { ...entry, deliveredIn: delivery.id } : entry)
-  return { state: { ...state, messages, deliveries: [...state.deliveries, delivery] }, plan: { messages: batch.map(entry => ({ ...entry, deliveredIn: delivery.id })), delivery, replayed: false } }
+  const messages = base.messages.map(entry => ids.has(entry.id) ? { ...entry, deliveredIn: delivery.id } : entry)
+  return { state: { ...base, messages, deliveries: [...base.deliveries, delivery] }, plan: { messages: batch.map(entry => ({ ...entry, deliveredIn: delivery.id })), delivery, replayed: false } }
 }
 
 /**

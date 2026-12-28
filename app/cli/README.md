@@ -384,9 +384,18 @@ corral never deletes a stored message to make room.
 A Run has **at most one outstanding Delivery**. `check` hands over the oldest undelivered messages matching
 `--types`, at most 50, and keeps handing back that same batch with `deliveryReplayed: true` until it is
 acknowledged — a message that arrives meanwhile is never mixed in, because one Delivery id must never mean two
-different sets. `--ack` accepts only the batch that is currently outstanding; an id already acknowledged, one from
-an earlier batch, or one that never existed is `delivery_stale` and changes nothing. `--peek` reports what the
-next batch would hold without creating one, and `inbox` lists the mailbox without consuming anything.
+different sets. The batch is handed back whole to a `check` whose `--types` matches **at least one** of its
+messages. A batch that holds **none** of the caller's `--types` does not wake it (CORR-21): when a matching
+undelivered message exists, the batch is **retracted** — its record removed and its messages returned to
+undelivered and unacknowledged, so the next `check` whose `--types` include them hands them out again — and the
+matching messages open a new batch; otherwise `check` reports `count: 0` and `deliveryId: null`, writes nothing,
+and `--block` keeps waiting. `--ack` accepts only the batch that is currently outstanding; an id already
+acknowledged, one from an earlier batch, a retracted one, or one that never existed is `delivery_stale` and
+changes nothing. `--peek` reports what the next `check` with the same `--types` would hand over without creating
+or retracting a batch — it never reports a `deliveryId`, even when what it shows is the outstanding batch — and
+`inbox` lists the mailbox without consuming anything. While a batch is being handled, do not run `check` on the
+same Run with different `--types`: if the batch matches none of them and a matching undelivered message exists,
+the batch is retracted, an `--ack` of its old id is `delivery_stale`, and its messages come again in a new batch.
 `deliveryReplayed` describes the batch; the `replayed` field beside it describes the `--request-id`. With
 `--block`, the acknowledgement is applied **once, before the wait begins** — an ACK is an effect, and re-applying
 it on every poll made the second poll refuse the batch the first had just closed, turning a wait into an error.

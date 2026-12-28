@@ -38,7 +38,7 @@ import {
 } from './model.js'
 import {
   DELIVERABLE_TYPES, DELIVERY_ID, MAX_SUBJECT, MESSAGE_ID, MESSAGE_TYPES, acknowledgeDelivery, answerOf, answerQuestion,
-  appendMessage, findMessage, isMessageType, isWorkerMessageType, openDelivery, outstandingDelivery, parseTypes, pendingBatch, runMessages,
+  appendMessage, findMessage, isMessageType, isWorkerMessageType, nextBatch, openDelivery, outstandingDelivery, parseTypes, runMessages,
   type MessageOrigin, type MessageRecord, type MessageType,
 } from './messages.js'
 import {
@@ -1526,7 +1526,7 @@ export function orchestrationModule(userData: string, options: { terminalDesktop
           }
           if (peeking) {
             if (acknowledged !== null) { ctx.onEffect?.(); records.write(working) }
-            return { runId, deliveryId: null, messages: pendingBatch(working, runId, types), deliveryReplayed: false, acknowledged, peeked: true, timedOut: false }
+            return { runId, deliveryId: null, messages: nextBatch(working, runId, types), deliveryReplayed: false, acknowledged, peeked: true, timedOut: false }
           }
           const opened = openDelivery(working, runId, types, now())
           if (acknowledged !== null || (opened.plan.delivery !== null && !opened.plan.replayed)) { ctx.onEffect?.(); records.write(opened.state) }

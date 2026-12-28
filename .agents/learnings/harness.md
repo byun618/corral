@@ -26,7 +26,7 @@ Last reviewed: 2026-12-07
 ## 공유 프로필의 대기는 소켓 주인 재기동을 견디게 돈다
 
 - **Scope:** corral 매핑 『완료 감지』 — `orchestration check --block`
-- **Learning:** 같은 프로필의 다른 일감이 설치본을 재기동하면 소켓 주인이 바뀌어 긴 `check --block` 이 `outcome_unknown` 으로 끝난다. ack 없는 대기는 다시 불러도 안전하니 짧은 재연결 루프로 감싸고, 끊김을 손실·워커 이상으로 읽지 않는다. ack 만 하는 대기에도 `--types` 를 붙인다. ack 안 한 지난 배달은 필터와 무관하게 다시 온다(`deliveryReplayed`) — heartbeat 뿐이면 `--ack <id> --peek` 로 넘기고 계속 기다린다. `rpc.sock` 만 사라져 `runtime_unavailable` 이 오래 가면 워커는 보고를 재시도 스크립트로 남기고 코디가 복구 뒤 한 번 돌린다 — 재기동으로 고치지 않는다.
+- **Learning:** 같은 프로필의 다른 일감이 설치본을 재기동하면 소켓 주인이 바뀌어 긴 `check --block` 이 `outcome_unknown` 으로 끝난다. ack 없는 대기는 다시 불러도 안전하니 짧은 재연결 루프로 감싸고, 끊김을 손실·워커 이상으로 읽지 않는다. ack 만 하는 대기에도 `--types` 를 붙인다. ack 안 한 지난 배달은 `--types` 에 맞는 메시지가 하나라도 있을 때만 다시 온다(`deliveryReplayed`). heartbeat 뿐인 지난 배달은 `--types worker_done,escalation,question` 대기를 깨우지 않으므로 `--ack <id> --peek` 로 넘길 필요가 없다 — 맞는 메시지가 오면 그 배달은 거둬져(메시지는 미배달로 되돌아감) 새 배달이 열리고, 거둔 배달 id 의 `--ack` 는 `delivery_stale` 이다(CORR-21). 그래서 미확인 묶음을 처리하는 동안 같은 Run 에 다른 `--types` 로 check 하지 않는다 — 그 묶음에 맞는 것이 없고 맞는 미배달이 있으면 그 묶음이 거둬져 옛 id 의 `--ack` 는 `delivery_stale`, 메시지는 새 묶음으로 다시 온다. `rpc.sock` 만 사라져 `runtime_unavailable` 이 오래 가면 워커는 보고를 재시도 스크립트로 남기고 코디가 복구 뒤 한 번 돌린다 — 재기동으로 고치지 않는다.
 - **Evidence:** LIFE-626 — 병렬 재기동마다 대기가 끊겼고 `--types` 없는 ack 가 heartbeat 배치를 열었다. LIFE-754 — 재시도 110회 소켓 없음, 복구 뒤 전송. LIFE-861 — 재설치 뒤 heartbeat 재배달에 대기가 바로 끝났다.
 - **Disposition:** `.agents/harness/corral/` 『완료 감지』 복구 절.
 

@@ -10,11 +10,11 @@ Last reviewed: 2026-12-29
 - **Disposition:** validation.md 재현 가능한 원자료 줄 — 다시 나면.
 - **Observed:** 2026-09-18 · 확인 못 함 · 확인 못 함
 
-## 정리 대상은 정리 전에 만든 목록으로만 정한다
+## 정리 대상은 정리 전에 내가 만든 목록으로만 정한다
 
 - **Scope:** `/tmp`·임시 폴더 정리, 프로세스 그룹·자손을 끝내는 블록·손 절차
 - **Learning:** 같은 일감 세션들은 같은 접두사를 쓰니 접두사·내용·mtime 으로 주인을 추정해 지우지 않는다 — 시작 때 쓸 경로를 적고 그 목록만 지우며 밖은 남기고 보고한다. 그룹 밖으로 떨어진 자손은 조상 사슬로만 찾는데 부모가 끝나면 끊긴다 — 자손 PID 는 TERM 전에 뽑고 TERM 뒤엔 그 PID 가 내려갔는지만 본다. 블록을 문장 절차로 옮기면 수집 시점이 같은지 대조한다.
-- **Evidence:** LIFE-556 — 코디 TMPDIR 을 지워 코디 시험이 실패했다. CORR-17 — 손 절차가 TERM 뒤 수집으로 쓰여 리허설에서야 잡혔다.
+- **Evidence:** LIFE-556(코디 TMPDIR 을 지워 코디 시험 실패)·CORR-17(TERM 뒤 수집으로 쓴 손 절차를 리허설에서야 잡음).
 - **Disposition:** 다시 나면 `.agents/rules/corral.md` 「검증」 프로세스 줄 옆.
 - **Observed:** 2026-10-08 · 확인 못 함 · 확인 못 함 / CORR-17 부분: 2026-12-28 · 코디·구현 워커 · claude-opus-5-5
 
@@ -77,7 +77,7 @@ Last reviewed: 2026-12-29
 ## 일감 본문의 범위 주장은 분석에서 원천으로 다시 잰다
 
 - **Scope:** 회고 보류분·paddock sync 일감의 task-coordinate §1 분석
-- **Learning:** 본문이 적은 범위(「보류 N건」·「문서 몇 줄」)는 원천으로 다시 재 차이를 게이트 ⓪ 에 올린다 — 회고가 넘긴 항목은 회고 문서를 일감 키로 훑어 전수를 트래커와 대조하고, paddock sync 는 base 에서 설치 paddock 의 `paddock-check`·새 버전 sync `--dry-run` 으로 기존 고정부 수정(drift)과 새 버전 변경을 가른다. drift 가 있으면 sync 가 충돌로 멈추니, 되돌려 보내기가 paddock 에 들기 전까지는 새 것으로 쓴 뒤 프로젝트 수정을 그대로 다시 얹고 남는 ✗ 집합이 base 와 같음을 보인다.
+- **Learning:** 본문이 적은 범위(「보류 N건」·「문서 몇 줄」)는 원천으로 다시 재고 차이를 게이트 ⓪ 에 올린다 — 회고가 넘긴 항목은 회고 문서를 일감 키로 훑어 전수를 트래커와 대조하고, paddock sync 는 base 에서 설치 paddock 의 `paddock-check`·새 버전 sync `--dry-run` 을 먼저 돌려 기존 고정부 수정(drift)과 새 버전 변경을 가른다. drift 가 있으면 sync 가 충돌로 멈추니, 되돌려 보내기가 paddock 에 들기 전까지는 새 것으로 쓴 뒤 프로젝트 수정을 그대로 다시 얹고 남는 ✗ 집합이 base 와 같음을 보인다.
 - **Evidence:** CORR-44(본문 7건, 실제 25건)·CORR-22(본문 「문서 몇 줄」, base drift 3건).
 - **Disposition:** 다시 나면 corral-coordinate.md 「선행 문서의 사실 주장을 대조표로」 줄 옆. 「다시 얹기」 는 PADD 후보.
 - **Observed:** 2026-12-28 · 코디 · claude-opus-5-5

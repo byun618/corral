@@ -70,7 +70,7 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
 
 ## 『회수·정리』
 
-- **`terminal close` 가 `outcome_unknown` 이면 다시 닫지 말고 `terminal show` 로 본다** — `stale_terminal`(PTY 가 사라졌거나 바뀜, 효과 없음)이면 닫힌 것이고, show 가 그 pane 을 그대로 답하면(PTY 가 아직 보이면) 닫힌 것이 아니다 (CORR-44).
+- **`terminal close` 가 `outcome_unknown` 이면 다시 닫지 말고 `terminal show` 로 본다** — `stale_terminal`(PTY 가 사라졌거나 바뀜, 효과 없음)이면 닫힌 것이고, show 가 그 pane 을 그대로 답하면(PTY 가 아직 보이면) 닫힌 것이 아니니 같은 handle 로 다시 닫는다 — 다시 닫기도 먼저 PTY 를 대조해 사라졌거나 바뀌었으면 효과 없이 `stale_terminal` 로 끝나고, 남아 있으면 그 PTY 에만 간다 (CORR-44).
 - **Claude bg 세션을 만드는 실측은 정리를 기준에 둔다** — pane 을 격리해도 Claude Code 데몬은 계정 하나라 재현이 만든 bg 세션이 사용자 목록에 남는다. 기준에 `claude agents --json` 전후 목록 대조와, 자기가 만든 id(cwd·이름 확인)만 지우는 정리 항목을 처음부터 둔다 (LIFE-797).
 - **시험 bg 세션 정리**: `claude stop`·`claude rm` 은 id 앞 8자로 준다(전체 uuid 는 「No job matching」). rc≠0 은 실패로 적고, 정리 뒤 `claude agents --json --all` 로 다시 본다. bg 안 `/clear` 뒤에는 처음 job id 만 받는다 (LIFE-771·772·795).
 - 격리 herdr 세션(`life<NNN>*`)은 `scripts/task-finish.sh` 가 더는 멈추지 않는다(paddock 판은 corral pane 후보만 알린다) — 띄운 세션은 띄운 쪽이 `herdr session list` 로 찾아 `herdr session stop <이름>` 으로 멈추고 stopped 를 확인한다. pane 이 많으면 stop 이 15초 안에 안 끝날 수 있어(실측 233 pane 에 4회) 다시 친다. 사용자 default 세션은 건드리지 않는다.

@@ -5,10 +5,18 @@ Last reviewed: 2026-12-29
 ## app 시험은 짧은 TMPDIR·node v24 를 먼저 갖춘다
 
 - **Scope:** worktree `app/` 의 vitest 전량(빠른 확인)
-- **Learning:** 소켓 시험이 `TMPDIR` 아래에 소켓을 만들어 경로가 약 104바이트를 넘으면(scratchpad·리뷰 폴더) `listen EINVAL` 로 실패한다 — 짧은 TMPDIR 을 먼저 만든다. 셸 기본 node 가 v20 이면 무관한 시험이 `Promise.withResolvers` 부재로 실패한다 — nvm 의 v24 bin 을 PATH 앞에 둔다. 둘 다 제품 회귀처럼 보이니 실패 로그에서 먼저 찾는다. 전량 실행에서 `receipts.test.ts` 의 5초 시간 초과는 부하 흔들림일 수 있으니 단독 재실행으로 가린다.
-- **Evidence:** LIFE-394(세 세션이 같은 함정), LIFE-470, LIFE-638.
+- **Learning:** 소켓 시험은 `TMPDIR` 아래에 소켓을 만든다 — 기본 macOS TMPDIR 에서는 통과하지만 scratchpad·리뷰 폴더처럼 더 긴 TMPDIR 에서는 경로가 104바이트를 넘어 `listen EINVAL` 로 실패하니, 그런 셸에서는 짧은 TMPDIR 을 먼저 만든다. 셸 기본 node 가 v20 이면 무관한 시험이 `Promise.withResolvers` 부재로 실패한다 — nvm 의 v24 bin 을 PATH 앞에 둔다. 둘 다 제품 회귀처럼 보이니 실패 로그에서 먼저 찾는다. 새 worktree 에는 `node_modules` 가 없다 — 시험 전에 `npm ci`. 없이 `npx vitest` 를 치면 프로젝트와 다른 메이저 버전이 받아져 돈다. 전량 실행에서 `receipts.test.ts` 의 5초 시간 초과는 부하 흔들림일 수 있으니 단독 재실행으로 가린다.
+- **Evidence:** LIFE-394(세 세션이 같은 함정), LIFE-470, LIFE-638, CORR-65.
 - **Disposition:** task-coordinate 빠른 확인 줄 — 다시 나면.
-- **Observed:** 2026-10-18 · 확인 못 함 · 확인 못 함 (자동 메모리에서 이관 — 역할·모델 기록 없음, 날짜는 메모리 기록일)
+- **Observed:** 2026-12-29 · 코디네이터 · claude-opus-5-5
+
+## 텍스트 파이프라인의 판정은 로케일과 모든 단계의 종료코드에 걸린다
+
+- **Scope:** 셸 판정 블록·검사 스크립트의 `git diff … | grep | sed | awk` 파이프라인
+- **Learning:** macOS 의 sed·awk 는 UTF-8 로케일에서 비-UTF-8 바이트를 만나면 오류로 죽고, 파이프라인 종료코드는 끝 명령 것이라 「일치 0줄」 과 구별되지 않는다. 판별 문자열이 ASCII 면 `LC_ALL=C` 로 고정하고, `PIPESTATUS` 의 모든 단계를 본다(grep 만 1 을 허용).
+- **Evidence:** CORR-67 — 예외 판정 블록이 비-UTF-8 diff 에서 exit 0 · 0줄(= 예외 아님)로 오판했고, git 실패만 확인한 1차 수정이 이것을 놓쳤다.
+- **Disposition:** 다시 나면 `.agents/rules/coding.md` 한 줄.
+- **Observed:** 2026-12-29 · 코드 리뷰 ① · claude-sonnet-5-5
 
 ## 공유 레포 정리에 `--prune-tags` 를 쓰지 않는다
 

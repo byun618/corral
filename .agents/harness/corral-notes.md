@@ -49,6 +49,7 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
   그 답이 오면 `dispatch-show` 와 pane 을 먼저 보고 다시 넣지 않는다.
 - **런타임 인스턴스가 바뀌었을 때**: 공유 설치본이 재기동돼 보존한 워커 pane 재사용이 `agent_not_found`, `worker-stop` 이 `identity_unproven` 이면
   `worker-abandon` → pane 정체(paneId·화면) 확인 후 `terminal close` → 새 세션에 이전 worklog·DONE·runs 를 읽게 하는 인계 문단으로 넘긴다(LIFE-754).
+- **grok 감독 기동의 120초 `outcome_unknown` 은 미배달이 아닐 수 있다** — CLI 로컬 마감으로 `outcome_unknown` 이 나와도 본문은 들어갔을 수 있다. 다시 넣지 말고 `dispatch-show --task` 의 heartbeat 와 화면으로 확인한 뒤 완료 보고를 기다린다 — 9회 모두 본문이 도착했다(원인은 가르지 못했다). codex 의 같은 모양은 아래 「provider CLI」 절 codex 업데이트 안내 줄 (LIFE-797·813·852·CORR-46).
 
 ## 『질의응답』
 
@@ -59,9 +60,13 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
 ## 『완료 감지』
 
 - **대기 루프**: 위 명령 그대로(`--block`·`--types`·`--timeout-ms` 상한 600000 안) 돌리고, 빈 결과가 너무 빨리 오거나 `ok:false` 면 루프를 멈추고 원인을 본다. 셸 `&` 가 아니라 도구의 백그라운드 실행으로 띄운다 (LIFE-769·787·795).
+- **공유 프로필의 대기는 소켓 주인 재기동을 견디게 돈다** — 같은 프로필의 다른 일감이 설치본을 재기동하면 소켓 주인이 바뀌어 긴 `check --block` 이 `outcome_unknown` 으로 끝나고, 주인이 그대로여도 긴 대기(540000ms 이상)가 `request_cancelled` 로 끝날 수 있다. ack 없는 대기는 다시 불러도 안전하니 짧은 재연결 루프로 감싸고(`--peek` 로 대기 메시지 0 을 본 뒤 같은 루프로), 끊김을 손실·워커 이상으로 읽지 않는다.
+  ack 만 하는 대기에도 `--types` 를 붙인다. ack 안 한 지난 배달은 `--types` 에 맞는 메시지가 하나라도 있을 때만 다시 온다(`deliveryReplayed`) — heartbeat 뿐인 지난 배달은 `--types worker_done,escalation,question` 대기를 깨우지 않으므로 `--ack <id> --peek` 로 넘길 필요가 없다. 맞는 메시지가 오면 그 배달은 거둬져(메시지는 미배달로 되돌아감) 새 배달이 열리고, 거둔 배달 id 의 `--ack` 는 `delivery_stale` 이다(CORR-21 — 다른 `--types` 로 check 하지 않는 규칙은 매핑 『완료 감지』).
+  `rpc.sock` 만 사라져 `runtime_unavailable` 이 오래 가면 워커는 보고를 재시도 스크립트로 남기고 코디가 복구 뒤 한 번 돌린다 — 재기동으로 고치지 않는다 (LIFE-626·754·861·CORR-46).
 
 ## 『회수·정리』
 
+- **Claude bg 세션을 만드는 실측은 정리를 기준에 둔다** — pane 을 격리해도 Claude Code 데몬은 계정 하나라 재현이 만든 bg 세션이 사용자 목록에 남는다. 기준에 `claude agents --json` 전후 목록 대조와, 자기가 만든 id(cwd·이름 확인)만 지우는 정리 항목을 처음부터 둔다 (LIFE-797).
 - **시험 bg 세션 정리**: `claude stop`·`claude rm` 은 id 앞 8자로 준다(전체 uuid 는 「No job matching」). rc≠0 은 실패로 적고, 정리 뒤 `claude agents --json --all` 로 다시 본다. bg 안 `/clear` 뒤에는 처음 job id 만 받는다 (LIFE-771·772·795).
 - 격리 herdr 세션(`life<NNN>*`)은 `scripts/task-finish.sh` 가 더는 멈추지 않는다(paddock 판은 corral pane 후보만 알린다) — 띄운 세션은 띄운 쪽이 `herdr session list` 로 찾아 `herdr session stop <이름>` 으로 멈추고 stopped 를 확인한다. pane 이 많으면 stop 이 15초 안에 안 끝날 수 있어(실측 233 pane 에 4회) 다시 친다. 사용자 default 세션은 건드리지 않는다.
 - **격리 인스턴스·격리 herdr 를 띄우는 셸은 먼저 `HERDR_*` 를 unset 한다** — pane 안 셸의 `HERDR_*`(소켓·pane id)가 `XDG_CONFIG_HOME` 보다 앞서서, 그냥 치면 사용자 herdr 를 읽거나 누른다. `env | grep ^HERDR` 0줄을 원자료로 남기고, 키를 보내기 전 그 서버의 pane 목록을 확인한다. `herdr server stop` 은 치지 않는다 — 격리 서버는 명령줄을 확인한 PID 로 TERM 만 하고, 사용자 herdr 서버 PID 를 전후 대조한다. 위 이름 지정 `session stop` 도 env 를 지운 셸에서만 친다. 사용자가 일부러 자기 서버를 다루는 손 넘김은 대상 밖 (LIFE-797·729).
@@ -127,11 +132,14 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
     dev 런타임을 칠 때는 어디서든 `--socket "$CORRAL_USER_DATA/runtime/rpc.sock"` 로 소켓을 박는다 — `open` 만은 `CORRAL_USER_DATA` 도 함께 준다(런타임 userData 와 대조해 다르면 `profile_mismatch`, 코드 읽기). 이미 떠 있던 herdr 서버에 붙으면 pane env 는 그 서버를 띄운 앱의 것이다(서버를 새로 띄울 때만 env 가 정해진다).
   - **직렬 자원** — dev herdr 서버(`herdr-dev`)는 모든 worktree 의 dev 실행이 같이 본다. 실측(LIFE-870 F-C2r4): 블록으로 띄운 dev 실행 위에 다른 userData 로 블록 밖 `npm run dev` 를 띄우면 **둘 다 뜨고**(각 런타임 ready) guard herdr 서버는 먼저 뜬 것 **하나를 같이 쓴다** — 블록의 guard 검사는 블록 밖 `npm run dev` 를 못 막는다. 그래도 한 번에 하나로 둔다(task-coordinate §3 D6): 한쪽의 `dev-run:stop` 은 자기가 띄운 공유 guard 서버를 끝내므로 다른 쪽 dev 앱의 pane 이 같이 끊긴다(코드 읽기 — 미실측). 블록은 **이 레포의** guard herdr 서버(`<git-common-dir>/corral-herdr-dev/` 아래)가 이미 떠 있으면 띄우지 않고 멈춘다 — 다른 clone 의 guard 가 같은 소켓에 떠 있으면 못 본다. BIND 에선 새 서버가 곧 죽어 기동 판정이 알아챌 수도 있으나 보장하지 않는다(판정이 기존 서버의 default 세션을 먼저 읽을 수 있다 — 미실측) — 다른 clone 의 guard 가 떠 있으면 먼저 끝낸다.
   - **CDP 로 dev 창 보기·조작(선택)** — `dev-run:start` 앞에 `REMOTE_DEBUGGING_PORT=<포트>` 를 주면 electron-vite 가 dev Electron 에 `--remote-debugging-port` 를 붙인다(블록은 이 변수를 지우지 않는다). 코디 pane 에서 화면 캡처가 막혀도 CDP `Page.captureScreenshot`·`Input.dispatchMouseEvent` 로 dev 창을 조작·캡처할 수 있다 — 관측·입력 채널만 더하고 셸·PATH·provider 는 그대로라 격리 실행이 아니다. 끝나면 그 포트 LISTEN 0 을 확인한다(CORR-40 C12). Electron 의 CDP 에는 `Browser.getWindowForTarget` 가 없다 — 최소 폭 캡처는 창 크기 대신 `Emulation.setDeviceMetricsOverride` 로 뷰포트를 좁힌다(오른쪽 패널 최소 폭 220 px = 뷰포트 760, CORR-43).
+    CDP 로 닿지 않는 것 — 네이티브 폴더 선택 창(「레포 추가…」 → CLI `repo add` 로 대체)·`<select>` 팝업(값 바꾸기는 DOM 세터, 키 동작 관측은 사람 손)·OS 알림(dev Electron 은 표시 실패)·zsh pane 키 입력(글자 순서가 뒤틀림 → guard herdr `pane run`). 절차를 쓸 때 이 칸을 처음부터 사람 손·대체 경로로 적는다 (CORR-55).
   - **dev 창의 Claude 는 사용자 기본(권한 우회) 모드로 뜬다** — 승인 없이 글을 보낼 수 있으니 외부로 글이 나갈 수 있는 보내기·입력 회차는 그 pane 을 먼저 plan 모드(Shift+Tab)로 바꾸고, 계획 승인 질문은 Esc 로 닫는다 (CORR-40).
+  - **폰 통로를 dev 앱으로 볼 때는 노출 층을 먼저 본다** — 설치본이 tailnet 노출 포트를 쥐고 있으면 dev 앱의 모바일 서버는 노출이 남의 것이라 loopback 클라이언트 인증도 거절한다. 시험 기기 회차는 기준 동결 전에 연결 한 번을 실제로 쳐 보고, 필요하면 노출 층만 가짜로 바꾼 블록 사본(셸·PATH·provider 그대로)을 기준에 적는다 (LIFE-855).
 - **띄우기·정리** — `dev-run:start` 는 띄운 npm 의 PID(세션·그룹 리더)와, 런타임이 뜬 뒤(guard 서버가 뜰 때까지 `CORRAL_DEV_GUARD_WAIT_S` 초 더 기다려) **이 실행이 띄운 guard herdr 서버 PID**(조상이 그 그룹인 것)와 guard 폴더(`guarddir=`)를 `$CORRAL_USER_DATA/dev-run.pid` 에 남긴다.
   npm 리더의 시작 시각(`ps -o lstart`)도 같이 적는다. `dev-run:stop` 은 그 PID 의 시작 시각이 기록과 같을 때만(PID 재사용이면 exit 7) 그 파일의 그룹과, 그 그룹의 자손(그룹 밖으로 떨어져 나간 것 포함)·기록한 guard 서버 PID 만 끝낸다(`pgrep -f`·`pkill` 을 쓰지 않는다 — corral.md).
   끝에 dev 소켓이 응답하지 않고·그 자손이 없고·dev userData 를 연 프로세스가 없고·**`corral-herdr-dev/` 아래 guard 서버가 하나도 없을 때만** 「정리 끝」이다. 기록 밖 guard 서버(dev 창을 먼저 닫아 자손 사슬이 끊긴 것·블록 없이 띄운 `npm run dev` 의 것·남의 것)는 끝내지 않고 PID·시작 시각을 찍고 exit 1 — 사람이 자기 것인지 확인해 그 PID 에 `kill -TERM` 한다(`herdr server stop` 금지 — 『회수·정리』 729).
   stop 때 Electron 주 프로세스가 그룹 TERM 에 늦게 내려가 15초 뒤 KILL 로 끝날 수 있다 — 정리 결과는 같다(LIFE-870 F-C2r1·F-C4r2·F-C2r4).
+  stop 이 guard herdr 서버도 끝내므로 에이전트 「끝남」 같은 런타임 상태는 재기동에서 살아남지 않는다 — base·feature 화면 대조는 다시 띄운 뒤 상태를 다시 만들고 찍는다 (CORR-55).
   런타임이 `CORRAL_DEV_WAIT_S`(기본 180)초 안에 `ready` 가 아니거나 그 전에 npm 이 끝나면(빌드 오류 등 — 기다리지 않고 바로) start 는 exit 6 — 그때도 `dev-run:stop` 으로 정리한다.
   `dev-run:stop` 은 dev 앱 안 pane 에서 치지 않는다 — 그 pane 의 셸도 앱의 자손이라 같이 끝난다. 설치본 앱 pane 이나 다른 터미널에서 친다.
   손 떼기 전에 `CORRAL_DEV_CHECK_ONLY=1` 로 같은 블록의 점검 부분을 실제 값으로 먼저 친다(learnings harness.md 「손 넘김 명령 블록」). 설치본 무영향 대조용으로 띄우기 전·정리 뒤 설치본 런타임 소켓 inode·`owner.json` pid 를 찍는다.
@@ -277,6 +285,8 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   실입력 칸(사용자가 창에 손을 대야 하는 회차)만 예외로 적는다. 닫힘·선택 변경을 감지하면 다투지 말고 멈춘다.
 - **「X 가 뜰 때까지」 대기는 대상 정체(선택된 worktree·보기)를 같이 단언한다** — 「못 봤다」와 「다른 대상을 봤다」를 가른다.
   사이드바 worktree 카드는 페이지 안 `element.click()` 으로는 골라지지 않는다 — 계측 소켓 `click` 명령으로 카드의 이름 요소(`.worktree-name`)를 누른다. 카드 한가운데를 누르면 작업 제목 줄이 눌려 작업 화면으로 넘어간다. 창에 포커스가 없으면 첫 클릭은 버려질 수 있다. 질문에 사람이 답하는 순간에도 고른 worktree 가 바뀌니, 답을 받으면 대상을 다시 고르고 잠깐 안정되는지 본 다음 잰다 (LIFE-683).
+- **「쓰기 0」 은 main 쪽 trace 와 양성 대조로 본다** — contextBridge 로 노출된 렌더러 API 는 얼어 있어 렌더러 쪽 쓰기 가드를 걸 수 없다. main 쪽 IPC trace 로 사후 검출하고 양성 대조(읽기 응답 ≥ 1, 보낸 요청 id 전부가 trace 에 있음)를 붙인다. trace 를 거치지 않는 IPC 는 판정표에 공백으로 둔다.
+  파일·ref 해시로 보는 쓰기 0 관문은 관문 안의 모든 git 호출(오라클 포함)에 `--no-optional-locks` 를 붙인다 — 오라클 `git status` 가 index 를 고쳐 써서 제품 탓으로 깨진다 (LIFE-711·830).
 - **코디 pane 은 화면 캡처(`screencapture`)·System Events 가 막힌다** — 캡처·DOM·IPC 는 CDP 로, 창 표시는 CGWindowList(권한 불필요)로 보고, 앱 종료는 osascript `quit` 으로 한다(허용됨). 사용자 로그 `corral.ndjson` 은 기가바이트 크기라 마지막 몇 줄 대신 바이트 위치로 잘라 읽는다 (LIFE-600·624).
 - **교체·재기동은 최소 환경으로 띄우고 종료→교체→기동·해시를 한 절차로 묶는다.** 셸의 `open -a` 는 호출 셸 환경(PATH 포함)을 앱에 넘기므로 PATH 가 판정 조건이면
   `env -i HOME USER LOGNAME TMPDIR PATH=/usr/bin:/bin:/usr/sbin:/sbin open -a …` 로 띄우고 `ps eww` 로 앱 PATH 를 찍는다(로케일·셸 환경이 판정 조건인 관문은 Finder 기동 env 를 따로 찍는다).
@@ -325,9 +335,11 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   claude 는 같은 덮어쓰기로 반짝이지 않았다. herdr 의 codex 세션 참조는 첫 프롬프트 때에야 오고 에이전트가 끝나도 pane 에 남는다(같은 pane 재기동은 옛 참조를 들고 뜬다) —
   claude 는 다시 띄우자마자 참조가 새것으로 바뀐다 (LIFE-502).
 - **codex 업데이트 안내는 첫 화면 뒤 비동기로 뜬다** — 첫 관측이 입력 프롬프트여도 그 뒤 안내가 떠서 주입의 Enter 가 기본 선택 「Update now」 를 고르면 사용자 provider 환경에 설치가 써진다(LIFE-462).
-  corral 이 만드는 감독 기동 argv 에는 `-c check_for_update_on_startup=false` 가 없다(learnings harness 「120초」 항목 — 별도 일감 후보). 대처는 사용자 설정에 `check_for_update_on_startup = false` 를 두도록 제안하거나(`.agents/agent-tools.md` — 코디가 직접 쓰지 않는다), 2단 기동(`terminal create` → 화면 읽기 → 주입, `supervised-worker.md`)을 쓰는 것이다.
+  corral 이 만드는 감독 기동 argv 에는 `-c check_for_update_on_startup=false` 가 없다 — 업데이트 안내가 뜨는 버전 간격에서는 모델과 무관하게 감독 기동이 주입 미확정으로 멈춘다(LIFE-713 — 3회). argv 보강은 별도 일감 후보. 대처는 사용자 설정에 `check_for_update_on_startup = false` 를 두도록 제안하거나(`.agents/agent-tools.md` — 코디가 직접 쓰지 않는다), 2단 기동(`terminal create` → 화면 읽기 → 주입, `supervised-worker.md`)을 쓰는 것이다.
   본문을 넣기 바로 전에 화면을 한 번 더 읽는 것은 2단 기동에서만 할 수 있다 — 한 호출 `worker-start` 는 준비와 주입 사이에 화면을 볼 자리가 없으니 사용자 설정 쪽에 기댄다. `-c` 를 직접 붙이는 것은 codex 를 손으로 띄우는 재현 명령(위 「codex 기동 반짝임 재현」)에서만 맞다.
 - **Claude Code 토큰 사용량은 세션 기록에서 센다** — `assistant` 레코드의 `message.usage` 를 `message.id` 로 중복 제거해 합산하고(한 응답이 여러 레코드로 나뉜다), 컴팩션은 `system` 레코드 `subtype: compact_boundary` 로 센다. `/cost` 는 Max 구독에서 금액을 보이지 않는다. 파일 하나의 비용은 크기 × 그 뒤 남은 호출 수다 — 줄이는 길은 다이제스트·부분 읽기·재독 안 함 (LIFE-394).
 - **Claude Code 는 `/exit` 로 끝낸 다음 「Resume this session」 안내를 화면에 남기지 않는다** — 종료 감지는 입력줄(`❯`)이 사라지는 것으로 본다 (LIFE-690).
 - **Claude Code 서브에이전트가 띄운 하위 팀원은 세션 목록에 남는다** — 프로세스를 끝내거나 팀 명단 파일을 지워도 목록에서 빠지지 않는다. 남아 있는 팀원은 `ListAgents` 로 찾아
   `TaskStop`(`<이름>@<팀>`)으로 끝낸다. 조사 위임 지시에는 「하위 위임 금지, 결과 파일을 먼저 쓴다」 를 넣는다 — 재촉 메시지는 그 팀을 다시 살린다 (LIFE-564).
+- **Claude Code 의 질문 상자(AskUserQuestion) Esc 는 턴을 끝낸다** — 2.1.296 은 Esc 를 도구 거절(`is_error`) + `[Request interrupted by user for tool use]` 로 기록하고 다음 지시를 기다린다. 「질문만 건너뛰고 이어 가기」 가 아니다 — 건너뛰기를 설계할 때 이 뜻을 기준에 적고, 판이 바뀌면 기록 모양을 다시 잰다 (CORR-51).
+- **Claude Code 는 이미 신뢰한 폴더의 하위를 신뢰한 것으로 보아 trust 창을 띄우지 않는다** — `/tmp`(=`/private/tmp`)·홈 아래가 그랬다(버전 미기록). 「창 없음」 으로 판정하기 전에 새 집에서 창이 뜨는지 양성 대조를 먼저 보고, 시험 집은 홈·`/tmp` 밖의 사용자 공용 폴더 아래 짧은 경로에 둔다. 수락하면 Claude 가 홈의 `.claude.json` 에 항목을 스스로 쓰므로 그 목록을 남긴다 (CORR-51).

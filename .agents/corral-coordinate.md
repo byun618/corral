@@ -36,6 +36,13 @@ paddock 의 task-coordinate 에 없는 이 프로젝트 규칙. 옛 task-coordin
   - **진행 방식**: 단독 구현(또는 경쟁 발동 근거), 역할별 모델/effort·advisor, 디자인 브리프 삽입 여부와 사유
 - 코드 리뷰 (옛 §5):
   수정 diff 를 정독할 때 01-criteria 가 가리키는 정의 자리(문구·bullet)가 여전히 맞는지, 기준을 보강했으면 같은 항목의 기존 행과 문자 그대로 양립하는지도 대조한다. (LIFE-714·835)
+- **리뷰 명세에는 기본으로 넣는다 — 리뷰어(세션)마다 TMPDIR 을 따로 준다(짧은 `/tmp/…` 경로 — 소켓 경로가 약 104바이트를 넘으면 소켓 시험이 실패한다), 변이 사본·프로브 파일은 worktree 밖(그 TMPDIR 아래)에 둔다.**
+  worktree 안에 둘 수밖에 없으면 끝나기 전에 원복하고 `git status` 가 깨끗한 것을 보고서에 적게 한다 —
+  같은 worktree 에서 시험을 돌리는 세션끼리 TMPDIR·제자리 사본을 같이 쓰면 한쪽 정리가 다른 쪽 시험을 흔들 수 있다. (CORR-21·63)
+- **최종 관문 일감 명세에는 기본으로 넣는다 — 무거운 명령(전량 시험 `npm test`·`npm run lint`·변이·dev 실행)은 한 세션(그 워커) 안에서 겹쳐 돌리지 않고 한 번에 하나씩 돌린다.**
+  같은 worktree 의 다른 세션과 나눠 쓰는 것은 앞 줄(TMPDIR 따로)이, worktree 를 넘는 dev 실행은 `.agents/harness/corral-notes.md` 「직렬 자원」이 맡는다.
+  겹쳐 돈 회차는 오염으로 적되 지우지 않는다 — 원자료를 남기고 명시 실행 목록이 있으면 그 행으로 총 회차에 센다(validation.md 「실행 n/총 m」).
+  판정 근거(통과 회차)로는 단독으로 다시 돈 회차만 쓴다. (CORR-21·63)
 - 구현 하네스 (옛 implementation.md 「구현 worktree 의 하네스」):
   옛 일감 하네스(LIFE-717 이전 코드 레포의 일감 번호 폴더)는 `corral-specs/LIFE-<번호>-*/scripts/<원래 폴더명>/`(원래 폴더명은 `l` 뒤에 일감 번호)에 있고,
   폴더별 색인과 돌리는 커밋·worktree 만드는 법은 LIFE-717 작업 폴더(`…-script-cleanup`) 루트 `moved-index.md` 「재현」에 있다.

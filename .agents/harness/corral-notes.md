@@ -49,7 +49,7 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
   그 답이 오면 `dispatch-show` 와 pane 을 먼저 보고 다시 넣지 않는다.
 - **런타임 인스턴스가 바뀌었을 때**: 공유 설치본이 재기동돼 보존한 워커 pane 재사용이 `agent_not_found`, `worker-stop` 이 `identity_unproven` 이면
   `worker-abandon` → pane 정체(paneId·화면) 확인 후 `terminal close` → 새 세션에 이전 worklog·DONE·runs 를 읽게 하는 인계 문단으로 넘긴다(LIFE-754).
-- **grok 감독 기동의 120초 `outcome_unknown` 은 미배달이 아닐 수 있다** — CLI 로컬 마감으로 `outcome_unknown` 이 나와도 본문은 들어갔을 수 있다. 다시 넣지 말고 `dispatch-show --task` 의 heartbeat 와 화면으로 확인한 뒤 완료 보고를 기다린다 — 9회 모두 본문이 도착했다(원인은 가르지 못했다). codex 의 같은 모양은 아래 「provider CLI」 절 codex 업데이트 안내 줄 (LIFE-797·813·852·CORR-46).
+- **grok 감독 기동의 120초 `outcome_unknown` 은 미배달이 아닐 수 있다** — CLI 로컬 마감으로 `outcome_unknown` 이 나와도 본문은 들어갔을 수 있다. 다시 넣지 말고 `dispatch-show --task` 의 heartbeat 와 화면으로 확인한 뒤 완료 보고를 기다린다 — 16회 이상 겪었고 본 회차는 모두 본문이 도착했다(원인은 가르지 못했다). codex 의 같은 모양은 아래 「provider CLI」 절 codex 업데이트 안내 줄 (LIFE-797·813·852·CORR-46·17·22·53·64).
 
 ## 『질의응답』
 
@@ -64,8 +64,13 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
   ack 만 하는 대기에도 `--types` 를 붙인다. ack 안 한 지난 배달은 `--types` 에 맞는 메시지가 하나라도 있을 때만 다시 온다(`deliveryReplayed`) — heartbeat 뿐인 지난 배달은 `--types worker_done,escalation,question` 대기를 깨우지 않으므로 `--ack <id> --peek` 로 넘길 필요가 없다. 맞는 메시지가 오면 그 배달은 거둬져(메시지는 미배달로 되돌아감) 새 배달이 열리고, 거둔 배달 id 의 `--ack` 는 `delivery_stale` 이다(CORR-21 — 다른 `--types` 로 check 하지 않는 규칙은 매핑 『완료 감지』).
   `rpc.sock` 만 사라져 `runtime_unavailable` 이 오래 가면 워커는 보고를 재시도 스크립트로 남기고 코디가 복구 뒤 한 번 돌린다 — 재기동으로 고치지 않는다 (LIFE-626·754·861·CORR-46).
 
+## 『화면 관측』
+
+- **읽기의 `outcome_unknown` 은 예산을 늘려 다시 읽는다** — `terminal read`·`orchestration worker-read` 도 `--timeout-ms` 를 주지 않으면 요청 예산이 기본 10000ms 라, 런타임 응답이 느린 구간에는 그 안에 답이 없어 `outcome_unknown` 으로 끝난다. 읽기는 아무것도 바꾸지 않으므로 `--timeout-ms` 를 늘려(예 60000) 다시 읽으면 된다 (CORR-44).
+
 ## 『회수·정리』
 
+- **`terminal close` 가 `outcome_unknown` 이면 다시 닫지 말고 `terminal show` 로 본다** — `stale_terminal`(PTY 가 사라졌거나 바뀜, 효과 없음)이면 닫힌 것이고, show 가 그 pane 을 그대로 답하면(PTY 가 아직 보이면) 닫힌 것이 아니니 같은 handle 로 다시 닫는다 — 다시 닫기도 먼저 PTY 를 대조해 사라졌거나 바뀌었으면 효과 없이 `stale_terminal` 로 끝나고, 남아 있으면 그 PTY 에만 간다 (CORR-44).
 - **Claude bg 세션을 만드는 실측은 정리를 기준에 둔다** — pane 을 격리해도 Claude Code 데몬은 계정 하나라 재현이 만든 bg 세션이 사용자 목록에 남는다. 기준에 `claude agents --json` 전후 목록 대조와, 자기가 만든 id(cwd·이름 확인)만 지우는 정리 항목을 처음부터 둔다 (LIFE-797).
 - **시험 bg 세션 정리**: `claude stop`·`claude rm` 은 id 앞 8자로 준다(전체 uuid 는 「No job matching」). rc≠0 은 실패로 적고, 정리 뒤 `claude agents --json --all` 로 다시 본다. bg 안 `/clear` 뒤에는 처음 job id 만 받는다 (LIFE-771·772·795).
 - 격리 herdr 세션(`life<NNN>*`)은 `scripts/task-finish.sh` 가 더는 멈추지 않는다(paddock 판은 corral pane 후보만 알린다) — 띄운 세션은 띄운 쪽이 `herdr session list` 로 찾아 `herdr session stop <이름>` 으로 멈추고 stopped 를 확인한다. pane 이 많으면 stop 이 15초 안에 안 끝날 수 있어(실측 233 pane 에 4회) 다시 친다. 사용자 default 세션은 건드리지 않는다.
@@ -113,15 +118,28 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
     OS 알림 검사도 꼴로만 본다 — 두 파일 밖으로 옮긴 처리 본문·위 꼴이 없는 줄(예: `click` 처리를 다른 이름의 함수로 빼낸 뒤 그 본문)·렌더러의 웹 `Notification` API·지금 코드에 없는 꼴(`n.on('reply'`·`n.on('action'`·큰따옴표 `n.on("click"`·`addListener`·`prependListener`·이벤트 이름 상수·`Notification.handleActivation(`, 별칭 import 의 `new ElectronNotification(`·`new electron.Notification(`)은 못 잡는다. 거꾸로 `control.ts` 의 실측 손잡이(LIFE-555)는 `new Notification(` 과 기본 본문 문구가 한 줄이라 문구만 바꿔도 걸리고, 알림이 아닌 emitter 의 `.on('click'`·`.on('failed'`(예 `tray.on('click'`)도 걸린다 — 그때는 예외 해제 사유로 적는다. 코디가 분석의 예상 분류에서 OS 알림 표면을 바꾸는지 직접 본다.
 
   ```bash
-  # dev-run:exception — 작업 worktree 에서 친다(구현 커밋 고정 뒤 확정 판정). 출력 줄이 있으면 예외(작업별 설치본 관문), 0줄이면 dev 실행 관문. 입력: BASE(기본 main — 묶음 자식 일감은 BASE=feature/CORR-MMM-<슬러그>, 형제 자식 변경을 세지 않게)
-  cd "$(git rev-parse --show-toplevel)" || exit 2
+  # dev-run:exception — 작업 worktree 에서 친다(구현 커밋 고정 뒤 확정 판정). 종료코드 0 일 때만 판정한다 — stdout 줄이 있으면 예외(작업별 설치본 관문), 0줄이면 dev 실행 관문. 0 이 아니면 판정 불가다 — stderr 의 「멈춤:」 줄을 보고 입력(BASE·cwd)을 고쳐 다시 친다(그때 stdout 은 판정에 쓰지 않는다). 종료코드 2 = 입력·환경 문제(git 없음 · 작업 트리 밖 cwd · BASE 가 옵션·부정(^) 꼴 · BASE 가 커밋이 아님 · merge-base 없음 · bash 가 아닌 셸), 3 = diff 파이프라인의 한 단계(git diff · grep 오류 — 일치 0건 말고 · sed · awk) 실패. 로케일은 C 로 고정한다(비-UTF-8 바이트에서 sed·awk 가 죽지 않게). 입력: BASE(기본 main — 묶음 자식 일감은 BASE=feature/CORR-MMM-<슬러그>, 형제 자식 변경을 세지 않게)
+  stop() { echo "멈춤: $2" >&2; exit "$1"; }
+  ok() { local name="$1" mask="$2" i=0 s; shift 2; [ "$#" = "${#mask}" ] || stop 2 "PIPESTATUS 가 없다 — bash 가 아닌 셸로 쳤다. bash <파일> 로 친다"
+    for s in "$@"; do case "${mask:$i:1}$s" in ?0|g1) ;; x*) [ "$i" = 0 ] && stop 3 "git diff 실패(exit $s) — $name 검사"; stop 3 "후처리 $((i + 1))번째 단계 실패(exit $s) — $name 검사" ;; *) stop 3 "후처리 $((i + 1))번째 단계 grep 오류(exit $s) — $name 검사" ;; esac; i=$((i + 1)); done; }   # mask: 단계마다 x(0 만 성공) 또는 g(grep — 0·1 성공)
+  export LC_ALL=C
+  command -v git > /dev/null || stop 2 "git 을 PATH 에서 못 찾는다"
+  TOP="$(git rev-parse --show-toplevel)" && [ -n "$TOP" ] && cd "$TOP" || stop 2 "git rev-parse --show-toplevel 실패(cwd=$PWD) — 작업 트리 밖이면 작업 worktree 안에서 친다. 그 밖은 위 git 오류를 본다"
   BASE="${BASE:-main}"
+  case "$BASE" in -*|^*) stop 2 "BASE=$BASE 가 옵션·부정(^) 꼴이다 — 커밋 이름 하나를 준다" ;; esac
+  git rev-parse --verify --quiet "$BASE^{commit}" > /dev/null || stop 2 "BASE=$BASE 가 커밋이 아니다(없는 이름·해시, tree·blob)"
+  git merge-base "$BASE" HEAD > /dev/null || stop 2 "BASE=$BASE 와 HEAD 의 merge-base 가 없다"
   git diff --name-only --no-renames "$BASE"...HEAD | grep -E '^(app/electron-builder\.yml|app/build/.*|app/helper/.*|app/backend/herdr-bundle\.patch|app/scripts/(bundle-herdr|build-dictation|build-footprint|build-notices|verify-notices|notices-lib)\.mjs|app/src/main/install-cli(-menu)?\.ts|scripts/release-dmg\.sh)$' | sed 's/^/경로 /'
+  ok "경로" xgx "${PIPESTATUS[@]}"
   pairs() { awk '{ k = substr($0, 2); o[NR] = $0; if (substr($0, 1, 1) == "-") m[k]++; else p[k]++ } END { for (i = 1; i <= NR; i++) { k = substr(o[i], 2); if (!(m[k] && p[k])) print o[i] } }'; }   # 같은 내용의 -/+ 쌍을 지운다
   git diff -U0 --no-renames "$BASE"...HEAD -- app/scripts/build-terminal-backend.sh | grep -vE '^(\+\+\+|---) ' | grep -E '^[-+]' | grep -vE '^[-+][[:space:]]*(#|$)' | sed -E 's#[[:space:]]*&&[[:space:]]*patch -p1 < "\$repo_root/app/backend/herdr-[a-z0-9-]+\.patch"##g; s#[[:space:]]*"\$repo_root/app/backend/herdr-[a-z0-9-]+\.patch"##g' | pairs | sed 's/^/빌드 스크립트 /'
+  ok "빌드 스크립트" xgggxxx "${PIPESTATUS[@]}"
   git diff -U0 --no-renames "$BASE"...HEAD -- app/backend/source.json | grep -vE '^(\+\+\+|---) ' | grep -E '^[-+]' | sed 's/,[[:space:]]*$//' | pairs | grep -E '"(upstream|tag|commit|archiveSHA256|platform|arch)":|"herdr-bundle\.patch"' | sed 's/^/source.json /'
+  ok "source.json" xggxxgx "${PIPESTATUS[@]}"
   git diff -U0 --no-renames "$BASE"...HEAD -- . ':(exclude)*.md' ':(exclude)*.test.ts' ':(exclude)*.test.tsx' ':(exclude)app/backend/*.patch' ':(exclude)app/backend/source.json' ':(exclude)app/scripts/build-terminal-backend.sh' | grep -vE '^(\+\+\+|---) ' | grep -E '^([-+]|@@)' | sed -E 's/^@@ [^@]* @@ ?/@@ /' | grep -E 'isPackaged|resourcesPath|(bundledHerdrPath|bundledServerEnv|dictationHelperPath|footprintHelperPath|addInstallCliMenu)\(|BUNDLED_HERDR_APP_DIR|"package:mac"|UsageDescription|systemPreferences|codesign|entitlements' | sed 's/^/문자열 /'
+  ok "문자열" xggxgx "${PIPESTATUS[@]}"
   git diff -U0 --no-renames "$BASE"...HEAD -- app/src/main ':(exclude)*.md' ':(exclude)*.test.ts' ':(exclude)*.test.tsx' | awk -v q="'" '/^diff --git / { f = substr($3, 3); next } /^(\+\+\+|---) / { next } /^[-+]/ && (/new Notification\(|Notification\.(isSupported|getHistory|remove|removeAll|removeGroup)\(|notification\.(on|once|show|close)\(|NOTIFICATION_SETTINGS_URL|RETAIN_LIMIT/ || $0 ~ ("\\.(on|once)\\(" q "(click|failed)" q) || (f ~ /(^|\/)desktop-notify(-ipc)?\.ts$/ && ($0 ~ /silent|release\(|reveal|retained\.(set|delete)\(|deps\.isSupported\(|app\.focus\(|target\.(restore|show|focus)\(/ || index($0, "event: " q)))) { print "OS 알림 " f ": " $0 }'
+  ok "OS 알림" xx "${PIPESTATUS[@]}"
   true
   ```
 - **띄우기 전에 알 것**

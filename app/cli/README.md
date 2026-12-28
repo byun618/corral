@@ -392,7 +392,10 @@ matching messages open a new batch; otherwise `check` reports `count: 0` and `de
 and `--block` keeps waiting. `--ack` accepts only the batch that is currently outstanding; an id already
 acknowledged, one from an earlier batch, a retracted one, or one that never existed is `delivery_stale` and
 changes nothing. `--peek` reports what the next `check` with the same `--types` would hand over without creating
-or retracting a batch, and `inbox` lists the mailbox without consuming anything.
+or retracting a batch — it never reports a `deliveryId`, even when what it shows is the outstanding batch — and
+`inbox` lists the mailbox without consuming anything. While a batch is being handled, do not run `check` on the
+same Run with different `--types`: if the batch matches none of them and a matching undelivered message exists,
+the batch is retracted, an `--ack` of its old id is `delivery_stale`, and its messages come again in a new batch.
 `deliveryReplayed` describes the batch; the `replayed` field beside it describes the `--request-id`. With
 `--block`, the acknowledgement is applied **once, before the wait begins** — an ACK is an effect, and re-applying
 it on every poll made the second poll refuse the batch the first had just closed, turning a wait into an error.

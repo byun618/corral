@@ -47,15 +47,31 @@ function withOutstanding(p: ReturnType<typeof profile>, types: WorkerMessageType
   p.store.write(state)
   return opened.plan.delivery!.id
 }
-async function check(dir: string, flags: Record<string, string | boolean>, ms = 2000, signal = new AbortController().signal): Promise<Result> {
+function invoke(dir: string, flags: Record<string, string | boolean>, ms: number, signal: AbortSignal): Promise<unknown> {
   const mod = orchestrationModule(dir)
   const ctx = { runtimeId: 'runtime', instanceId: 'instance', userData: dir, signal, deadlineAt: Date.now() + ms, remote: false }
+  return mod.execute({ command: 'orchestration check', flags, args: [], cwd: dir, caller: { paneId: null, session: null } }, ctx)
+}
+/** A check expected to answer. A refusal fails the test with its code, message and resources rather than a missing field. */
+async function check(dir: string, flags: Record<string, string | boolean>, ms = 2000, signal = new AbortController().signal): Promise<Result> {
+  const started = Date.now()
   try {
-    const result = await mod.execute({ command: 'orchestration check', flags, args: [], cwd: dir, caller: { paneId: null, session: null } }, ctx)
-    if (!isRecord(result)) throw Error('not a record')
+    const result = await invoke(dir, flags, ms, signal)
+    if (!isRecord(result)) throw Error(`check answered a non-record: ${JSON.stringify(result)}`)
     return result
   } catch (error) {
-    if (error instanceof RuntimeError) return { error: error.code, resources: error.resources }
+    if (error instanceof RuntimeError)
+      throw Error(`check ${JSON.stringify(flags)} refused after ${Date.now() - started} ms of ${ms}: ${error.code} — ${error.message} ${JSON.stringify(error.resources)}`)
+    throw error
+  }
+}
+/** A check expected to be refused: its RuntimeError code and resources. An answer fails the test. */
+async function refused(dir: string, flags: Record<string, string | boolean>, ms = 2000, signal = new AbortController().signal): Promise<{ code: string; resources: unknown }> {
+  try {
+    const result = await invoke(dir, flags, ms, signal)
+    throw Error(`check ${JSON.stringify(flags)} answered instead of being refused: ${JSON.stringify(result)}`)
+  } catch (error) {
+    if (error instanceof RuntimeError) return { code: error.code, resources: error.resources }
     throw error
   }
 }
@@ -129,8 +145,8 @@ describe('CORR-21 check — the outstanding batch and --types (01-criteria S0~S7
     expect(outstandingDelivery(state, p.runId)?.id).toBe(result.deliveryId)
     // C5: the retracted id is stale, the refusal changes nothing and names the batch to acknowledge now.
     const snapshot = bytes(p)
-    const stale = await check(p.dir, { ack: old, types: WAIT })
-    expect(stale.error).toBe('delivery_stale')
+    const stale = await refused(p.dir, { ack: old, types: WAIT })
+    expect(stale.code).toBe('delivery_stale')
     expect(isRecord(stale.resources) && stale.resources.outstandingDeliveryId).toBe(result.deliveryId)
     expect(bytes(p).equals(snapshot)).toBe(true)
     // C4: after the new batch is acknowledged a check with no --types hands every retracted message out again.
@@ -233,6 +249,17 @@ describe('CORR-21 check — the outstanding batch and --types (01-criteria S0~S7
     expect(result.deliveryReplayed).toBe(true)
     expect(subjects(result)).toEqual(['out0', 'out1'])
   })
+
+  it('S7 × S6 — with no --types, --peek shows the outstanding heartbeat batch and writes nothing', async () => {
+    const p = profile()
+    withOutstanding(p, ['heartbeat', 'heartbeat'], ['worker_done'])
+    const snapshot = bytes(p)
+    const peeked = await check(p.dir, { peek: true })
+    expect(bytes(p).equals(snapshot)).toBe(true)
+    expect(subjects(peeked)).toEqual(['out0', 'out1'])
+    expect(peeked.deliveryId).toBe(null)
+    expect(ids(peeked)).toEqual(ids(await check(p.dir, {})))
+  })
 })
 
 describe('CORR-21 check — the harness wait loop and other Runs (C6, C7, C8)', () => {
@@ -261,7 +288,7 @@ describe('CORR-21 check — the harness wait loop and other Runs (C6, C7, C8)', 
     const abort = new AbortController()
     setTimeout(() => abort.abort(), 300)
     // The caller sees the cancelled wait as outcome_unknown; the ACK it carried was applied by the first poll.
-    expect((await check(p.dir, { ack: id, types: WAIT, block: true }, 3000, abort.signal)).error).toBe('outcome_unknown')
+    expect((await refused(p.dir, { ack: id, types: WAIT, block: true }, 3000, abort.signal)).code).toBe('outcome_unknown')
     expect(p.store.read().deliveries.find(entry => entry.id === id)?.acknowledgedAt).not.toBe(null)
     const resumed = await check(p.dir, { types: WAIT, block: true }, 800)
     expect(resumed.timedOut).toBe(true)
@@ -284,14 +311,40 @@ describe('CORR-21 check — the harness wait loop and other Runs (C6, C7, C8)', 
     consistent(p)
   })
 
-  it('C6 — a document stored before this change (LIFE-410 shape) with a heartbeat batch outstanding loads and is retracted cleanly', async () => {
+  it('C6 — a retraction adds no field: the stored document passes the unchanged store guard before and after it', async () => {
     const p = profile()
-    withOutstanding(p, ['heartbeat'], ['worker_done'])
-    // The stored shape is unchanged by CORR-21 (a retraction removes the record, it adds no field), so the document
-    // the previous build wrote is this one byte for byte; the guard accepts it before and after the retraction.
+    const old = withOutstanding(p, ['heartbeat'], ['worker_done'])
     consistent(p)
+    const keys = (state: OrchestrationState) => [...new Set(state.deliveries.flatMap(entry => Object.keys(entry)))].sort()
+    const before = keys(p.store.read())
     const result = await check(p.dir, { types: WAIT })
     expect(subjects(result)).toEqual(['new0'])
+    consistent(p)
+    const after = p.store.read()
+    // The retracted record is gone rather than marked, so every Delivery still carries exactly the keys it had.
+    expect(after.deliveries.some(entry => entry.id === old)).toBe(false)
+    expect(keys(after)).toEqual(before)
+  })
+
+  it('S3 / M1 — a check with other --types while a batch is being handled retracts it: old id stale, same message ids come again', async () => {
+    const p = profile()
+    p.store.write(add(p.store.read(), p.runId, 'worker_done', 'done'))
+    // A takes the worker_done batch and is still handling it (no ACK).
+    const taken = await check(p.dir, { types: WAIT })
+    const old = String(taken.deliveryId), heldIds = ids(taken)
+    p.store.write(add(p.store.read(), p.runId, 'heartbeat', 'h'))
+    // B checks the same Run with --types heartbeat: A's batch matches none of it and a heartbeat is pending.
+    const other = await check(p.dir, { types: 'heartbeat' })
+    expect(subjects(other)).toEqual(['h'])
+    expect(other.deliveryReplayed).toBe(false)
+    expect(outstandingDelivery(p.store.read(), p.runId)?.id).toBe(other.deliveryId)
+    // A's ACK of the id it holds is now stale.
+    expect((await refused(p.dir, { ack: old, types: WAIT })).code).toBe('delivery_stale')
+    // Once B's batch is acknowledged, A's wait gets the same messages again under a new id.
+    const again = await check(p.dir, { ack: String(other.deliveryId), types: WAIT })
+    expect(ids(again)).toEqual(heldIds)
+    expect(again.deliveryId).not.toBe(old)
+    expect(again.deliveryReplayed).toBe(false)
     consistent(p)
   })
 })

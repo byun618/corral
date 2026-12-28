@@ -151,10 +151,8 @@ export interface DeliveryPlan {
   messages: MessageRecord[]
   delivery: DeliveryRecord | null
   replayed: boolean
-  /** CORR-21: the outstanding batch this call took back to make room for `delivery`, if any. */
-  retracted: string | null
 }
-/** What a `check` would hand over, in FIFO order, without creating anything (`--peek` uses this). */
+/** The undelivered messages a new batch would take, in FIFO order, without creating anything. */
 export function pendingBatch(state: MailboxState, runId: string, types: readonly MessageType[]): MessageRecord[] {
   return runMessages(state, runId)
     .filter(entry => entry.deliveredIn === null && types.includes(entry.type))
@@ -207,14 +205,14 @@ function retractDelivery<S extends MailboxState>(state: S, delivery: DeliveryRec
 export function openDelivery<S extends MailboxState>(state: S, runId: string, types: readonly MessageType[], at: string): { state: S; plan: DeliveryPlan } {
   const outstanding = outstandingDelivery(state, runId)
   if (outstanding && holdsAny(state, outstanding, types))
-    return { state, plan: { messages: batchOf(state, outstanding), delivery: outstanding, replayed: true, retracted: null } }
+    return { state, plan: { messages: batchOf(state, outstanding), delivery: outstanding, replayed: true } }
   const batch = pendingBatch(state, runId, types)
-  if (!batch.length) return { state, plan: { messages: [], delivery: null, replayed: false, retracted: null } }
+  if (!batch.length) return { state, plan: { messages: [], delivery: null, replayed: false } }
   const base = outstanding ? retractDelivery(state, outstanding) : state
   const delivery: DeliveryRecord = { id: mint('delivery', new Set(state.deliveries.map(entry => entry.id))), runId, messageIds: batch.map(entry => entry.id), createdAt: at, acknowledgedAt: null }
   const ids = new Set(delivery.messageIds)
   const messages = base.messages.map(entry => ids.has(entry.id) ? { ...entry, deliveredIn: delivery.id } : entry)
-  return { state: { ...base, messages, deliveries: [...base.deliveries, delivery] }, plan: { messages: batch.map(entry => ({ ...entry, deliveredIn: delivery.id })), delivery, replayed: false, retracted: outstanding?.id ?? null } }
+  return { state: { ...base, messages, deliveries: [...base.deliveries, delivery] }, plan: { messages: batch.map(entry => ({ ...entry, deliveredIn: delivery.id })), delivery, replayed: false } }
 }
 
 /**

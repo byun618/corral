@@ -38,6 +38,8 @@ Run 은 미확인 Delivery 를 **하나만** 갖고, `--ack` 전까지 같은 �
   `request-show`·`worker-show`·`dispatch-show` 로 기존 요청·시도를 확인한다.
 - **부분 실패**: 배치의 **모든 메시지를 처리한 뒤** 각 종료 워커의 재사용/보존/회수를 결정하고 나서 `--ack` 로
   이어간다. `--ack` 는 대기 시작 **전에 한 번만** 적용된다. 같은 Run 의 check 를 중복 실행하지 않는다.
+  미확인 묶음을 처리하는 동안 같은 Run 에 다른 `--types` 로 check 하지 않는다 — 그 묶음에 맞는 것이 없고 맞는
+  미배달이 있으면 그 묶음이 거둬져 옛 id 의 `--ack` 는 `delivery_stale`, 메시지는 새 묶음으로 다시 온다.
   시도가 `unknown` 으로 정산됐다면 이유는 `pane_gone|pty_replaced|epoch_changed` 이고 Task 는 다시 기동
   가능한 상태로 남는다 — `unknown` 은 실패가 아니다.
 - **복구**: `--peek` 로 다음 배치를 만들지 않고 들여다볼 수 있다. **중간에 취소된(Ctrl-C·타임아웃으로 죽인)

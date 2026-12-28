@@ -25,7 +25,10 @@ corral orchestration request-show --id <request_id> --json     # 응답 유실 �
 완료는 그 Task·그 Dispatch 의 `worker_done` 이다. `succeeded`/`failed` 모두 종료 보고이고
 (`failed` 를 성공으로 처리하지 않는다), 메시지 저장과 시도 정산이 **한 번의 원자적 쓰기**라 둘이 어긋날 수 없다.
 Run 은 미확인 Delivery 를 **하나만** 갖고, `--ack` 전까지 같은 배치를 `deliveryReplayed: true` 로 계속 돌려준다
-(배치 최대 50건, 그 사이 도착한 메시지는 섞이지 않는다). 파일 존재·TUI idle·프로세스 종료는 완료가 아니다.
+(배치 최대 50건, 그 사이 도착한 메시지는 섞이지 않는다). 다시 주는 것은 `--types` 에 맞는 메시지가 **하나라도** 든
+배치뿐이고 그때는 배치 전체다. 맞는 것이 하나도 없는 배치(예: heartbeat 뿐)는 대기를 깨우지 않는다 — 맞는 미배달
+메시지가 있으면 그 배치를 거둬 메시지를 미배달로 되돌리고 맞는 메시지로 새 배치를 열며, 없으면 `count: 0` 으로
+계속 기다린다. 거둔 배치 id 의 `--ack` 는 `delivery_stale` 이다. 파일 존재·TUI idle·프로세스 종료는 완료가 아니다.
 
 ### 상황 → 행동
 - **차단 화면**: **provider 차단 화면은 `question` 이 아니다** — `question` 은 워커의 『질의응답』만 만든다.
@@ -35,6 +38,8 @@ Run 은 미확인 Delivery 를 **하나만** 갖고, `--ack` 전까지 같은 �
   `request-show`·`worker-show`·`dispatch-show` 로 기존 요청·시도를 확인한다.
 - **부분 실패**: 배치의 **모든 메시지를 처리한 뒤** 각 종료 워커의 재사용/보존/회수를 결정하고 나서 `--ack` 로
   이어간다. `--ack` 는 대기 시작 **전에 한 번만** 적용된다. 같은 Run 의 check 를 중복 실행하지 않는다.
+  미확인 묶음을 처리하는 동안 같은 Run 에 다른 `--types` 로 check 하지 않는다 — 그 묶음에 맞는 것이 없고 맞는
+  미배달이 있으면 그 묶음이 거둬져 옛 id 의 `--ack` 는 `delivery_stale`, 메시지는 새 묶음으로 다시 온다.
   시도가 `unknown` 으로 정산됐다면 이유는 `pane_gone|pty_replaced|epoch_changed` 이고 Task 는 다시 기동
   가능한 상태로 남는다 — `unknown` 은 실패가 아니다.
 - **복구**: `--peek` 로 다음 배치를 만들지 않고 들여다볼 수 있다. **중간에 취소된(Ctrl-C·타임아웃으로 죽인)

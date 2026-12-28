@@ -49,7 +49,7 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
   그 답이 오면 `dispatch-show` 와 pane 을 먼저 보고 다시 넣지 않는다.
 - **런타임 인스턴스가 바뀌었을 때**: 공유 설치본이 재기동돼 보존한 워커 pane 재사용이 `agent_not_found`, `worker-stop` 이 `identity_unproven` 이면
   `worker-abandon` → pane 정체(paneId·화면) 확인 후 `terminal close` → 새 세션에 이전 worklog·DONE·runs 를 읽게 하는 인계 문단으로 넘긴다(LIFE-754).
-- **grok 감독 기동의 120초 `outcome_unknown` 은 미배달이 아닐 수 있다** — CLI 로컬 마감으로 `outcome_unknown` 이 나와도 본문은 들어갔을 수 있다. 다시 넣지 말고 `dispatch-show --task` 의 heartbeat 와 화면으로 확인한 뒤 완료 보고를 기다린다 — 9회 모두 본문이 도착했다(원인은 가르지 못했다). codex 의 같은 모양은 아래 「provider CLI」 절 codex 업데이트 안내 줄 (LIFE-797·813·852·CORR-46).
+- **grok 감독 기동의 120초 `outcome_unknown` 은 미배달이 아닐 수 있다** — CLI 로컬 마감으로 `outcome_unknown` 이 나와도 본문은 들어갔을 수 있다. 다시 넣지 말고 `dispatch-show --task` 의 heartbeat 와 화면으로 확인한 뒤 완료 보고를 기다린다 — 11회 모두 본문이 도착했다(원인은 가르지 못했다). codex 의 같은 모양은 아래 「provider CLI」 절 codex 업데이트 안내 줄 (LIFE-797·813·852·CORR-46·17).
 
 ## 『질의응답』
 
@@ -64,8 +64,13 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
   ack 만 하는 대기에도 `--types` 를 붙인다. ack 안 한 지난 배달은 `--types` 에 맞는 메시지가 하나라도 있을 때만 다시 온다(`deliveryReplayed`) — heartbeat 뿐인 지난 배달은 `--types worker_done,escalation,question` 대기를 깨우지 않으므로 `--ack <id> --peek` 로 넘길 필요가 없다. 맞는 메시지가 오면 그 배달은 거둬져(메시지는 미배달로 되돌아감) 새 배달이 열리고, 거둔 배달 id 의 `--ack` 는 `delivery_stale` 이다(CORR-21 — 다른 `--types` 로 check 하지 않는 규칙은 매핑 『완료 감지』).
   `rpc.sock` 만 사라져 `runtime_unavailable` 이 오래 가면 워커는 보고를 재시도 스크립트로 남기고 코디가 복구 뒤 한 번 돌린다 — 재기동으로 고치지 않는다 (LIFE-626·754·861·CORR-46).
 
+## 『화면 관측』
+
+- **읽기의 `outcome_unknown` 은 예산을 늘려 다시 읽는다** — `terminal read`·`orchestration worker-read` 도 `--timeout-ms` 를 주지 않으면 요청 예산이 기본 10000ms 라, 런타임 응답이 느린 구간에는 그 안에 답이 없어 `outcome_unknown` 으로 끝난다. 읽기는 아무것도 바꾸지 않으므로 `--timeout-ms` 를 늘려(예 60000) 다시 읽으면 된다 (CORR-44).
+
 ## 『회수·정리』
 
+- **`terminal close` 가 `outcome_unknown` 이면 다시 닫지 말고 `terminal show` 로 본다** — `stale_terminal`(PTY 가 사라졌거나 바뀜, 효과 없음)이면 닫힌 것이다 (CORR-44).
 - **Claude bg 세션을 만드는 실측은 정리를 기준에 둔다** — pane 을 격리해도 Claude Code 데몬은 계정 하나라 재현이 만든 bg 세션이 사용자 목록에 남는다. 기준에 `claude agents --json` 전후 목록 대조와, 자기가 만든 id(cwd·이름 확인)만 지우는 정리 항목을 처음부터 둔다 (LIFE-797).
 - **시험 bg 세션 정리**: `claude stop`·`claude rm` 은 id 앞 8자로 준다(전체 uuid 는 「No job matching」). rc≠0 은 실패로 적고, 정리 뒤 `claude agents --json --all` 로 다시 본다. bg 안 `/clear` 뒤에는 처음 job id 만 받는다 (LIFE-771·772·795).
 - 격리 herdr 세션(`life<NNN>*`)은 `scripts/task-finish.sh` 가 더는 멈추지 않는다(paddock 판은 corral pane 후보만 알린다) — 띄운 세션은 띄운 쪽이 `herdr session list` 로 찾아 `herdr session stop <이름>` 으로 멈추고 stopped 를 확인한다. pane 이 많으면 stop 이 15초 안에 안 끝날 수 있어(실측 233 pane 에 4회) 다시 친다. 사용자 default 세션은 건드리지 않는다.

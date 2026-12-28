@@ -1,6 +1,6 @@
 # skills learnings
 
-Last reviewed: 2026-12-07
+Last reviewed: 2026-12-29
 
 ## 절차의 기록·훑기 줄은 「언제 커밋되나」·「무엇이 걸리나」를 먼저
 
@@ -8,13 +8,6 @@ Last reviewed: 2026-12-07
 - **Learning:** 기록 지시는 그 단계의 커밋 시점 뒤에 놓이면 실행되지 않는다(전달 뒤 수정 금지 같은 규칙과 부딪힌다). 「폴더를 glob 으로 훑으라」는 같은 모양의 README·예시까지 걸리므로, 대상을 이름으로 좁혀 쓴다.
 - **Evidence:** LIFE-704 리뷰 r3 — 경로 기록 줄이 전달 뒤 단계에 있어 실제 흐름에서 비었다. 최종 관문 리허설 — Last reviewed 훑기에 README 형식 예시가 걸렸다.
 - **Disposition:** 스킬 작성 체크리스트가 생기면 그곳.
-
-## 통과선에 경로·파일 속성을 박을 때는 그 자리에서 실물을 본다
-
-- **Scope:** task-coordinate §2 판정 기준(정정 포함)
-- **Learning:** 기준에 경로·심링크·realpath·권한을 적을 때는 쓰는 그 자리에서 `ls -l`·realpath 로 확인한다. 기억이나 다른 문서의 경로 문자열로 쓴 조건은 어떤 구현도 못 맞추는 통과선이 된다.
-- **Evidence:** LIFE-520 — 「realpath 가 설치 폴더 아래」를 박았는데 설치기가 그 자리에 다른 폴더로 가는 심링크를 두어 늘 미달, 워커가 통과선을 안 바꾸고 올려 정정했다.
-- **Disposition:** task-coordinate §2 기준 작성 줄 — 다시 나면.
 
 ## 짧은 사용자 원문은 일감에 박기 전에 해석을 되묻는다
 
@@ -71,3 +64,11 @@ Last reviewed: 2026-12-07
 - **Learning:** 선택지를 무효로 만드는 실측이 01-criteria·00-analysis 에 있는지 먼저 찾아 질문에 싣는다. 빠뜨리고 물으면 고른 답이 다시 뒤집힌다.
 - **Evidence:** LIFE-854 — dev 실행 전환을 물을 때 분석의 「dev 앱 알림 거절」 실측을 빼 다시 물었다.
 - **Disposition:** 다시 나면 task-coordinate 질문 줄.
+
+## 무료 외부 모델 서치는 빈 폴더 cwd 로, 로컬 파일·명령 금지를 지시에 넣어 띄운다
+
+- **Scope:** task-coordinate §1 외부 서치(opencode 무료 모델 등 입력을 밖으로 내보내는 도구)
+- **Learning:** 레포를 cwd 로 띄우면 서치 모델이 지침 파일을 읽고 로컬 명령을 돌려 그 출력이 밖으로 나간다 — 질문을 공개 사실로 좁히는 §1 줄과 별개의 경로다. 빈 폴더를 cwd 로 주고 지시문에 「로컬 파일 읽기·명령 실행 금지」 를 넣는다.
+- **Evidence:** CORR-17.
+- **Disposition:** task-coordinate §1 외부 서치 줄.
+- **Observed:** 2026-12-28 · 외부 서치(opencode 무료 모델) · 확인 못 함

@@ -1,6 +1,6 @@
 # env learnings
 
-Last reviewed: 2026-12-28
+Last reviewed: 2026-12-29
 
 ## app 시험은 짧은 TMPDIR·node v24 를 먼저 갖춘다
 
@@ -33,3 +33,11 @@ Last reviewed: 2026-12-28
 - **Evidence:** LIFE-565 — 최종 관문이 사용자 rc 없이 돌았다.
 - **Disposition:** corral-notes 『세션 기동』 격리 셸 줄 — 다시 나면.
 - **Observed:** 2026-10-09 · 확인 못 함 · 확인 못 함 (자동 메모리에서 이관 — 역할·모델 기록 없음, 날짜는 메모리 기록일)
+
+## 에이전트 셸은 zsh 다 — 관문 명령에 bash 습관을 그대로 쓰지 않는다
+
+- **Scope:** 워커·코디가 셸 도구로 치는 관문 명령과 원자료 기록, 작업 폴더 `scripts/`, 사용자에게 넘기는 명령 블록
+- **Learning:** zsh 는 변수에 담은 명령줄을 단어로 나누지 않고(명령 전체가 파일 이름이 되어 exit 127), `PIPESTATUS` 가 없어(파이프 앞 명령의 종료코드가 빈 값) 기록이 조용히 빈다. 명령은 직접 쓰거나 배열로 부르고, 판정 명령의 종료코드는 파이프 없이 받거나 `bash -c` 안에서 받는다. 변수 바로 뒤에 글자가 붙으면 `${v}` 로 감싼다 — zsh 는 큰따옴표 안 `"$v:s…"` 를 수식자로 읽고, bash `set -u` 는 비ASCII 글자(`"$w×"`)를 이름에 붙여 unbound 로 죽는다.
+- **Evidence:** CORR-22 — sync 시도 exit 127, 재모사 점검 종료코드 미기록, 판별력 점검 오보(세 번 다 같은 셸 차이). LIFE-575 — 손 넘김 블록의 수식자 오류.
+- **Disposition:** 다시 나면 `.agents/rules/coding.md` 한 줄(관문 스크립트·명령 기록).
+- **Observed:** 2026-12-28 · 구현 워커·코디 · claude-opus-5-5

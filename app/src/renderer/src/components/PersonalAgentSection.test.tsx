@@ -209,3 +209,54 @@ describe('CORR-52 T3 행 점 막힘 유예', () => {
     expect(label()).toBe('막힘')
   })
 })
+
+// CORR-53 C3 — 질문 지문(`digest.pendingQuestions`)이 막힘 유예 안에 붙으면 행 점은 「작업중」 → 「입력 대기」 로만 간다.
+// herdr 는 claude 질문을 사유 없는 blocked 로 낸다 — 「입력 대기」 의 재료는 main 판독층이 붙이는 질문 지문이다.
+describe('CORR-53 C3 행 점 — 유예 안에 질문 지문이 오면 「막힘」 을 그리지 않는다', () => {
+  const T0 = Date.parse('2026-12-28T01:00:00.000Z')
+  let clock = T0
+  const now = (): number => clock
+  const asking = { question: '점심 뭐 먹을까?', header: null, options: [{ label: '김밥', description: null }, { label: '라면', description: null }], multiSelect: null }
+  const blockedTab = (input: { questions: boolean }) => {
+    const base = tab('ta', 0, 'blocked')
+    const row = base.panes[0]!
+    const history: AgentTransition[] = [{ status: 'working', observedAt: T0 - 2000, observedVia: 'event' }]
+    const reason: BlockedReason = 'unknown'
+    const via: AgentTransition['observedVia'] = 'event'
+    const state = { ...row.agentState, blockedReason: reason, observedAt: T0, observedVia: via, history }
+    const digest = input.questions ? { ...EMPTY_SESSION_DIGEST, pendingQuestions: [asking], pendingQuestionsAt: T0 - 200 } : EMPTY_SESSION_DIGEST
+    return { ...base, panes: [{ ...row, agentState: state, digest }] }
+  }
+  const label = (): string | null => q('[data-agent-chat-row="ta"] [title]')?.getAttribute('title') ?? null
+  beforeEach(() => {
+    clock = T0
+  })
+  it('ⓐ blocked 발행 → 1.5초 뒤 질문 지문 → 「작업중」 → 「입력 대기」, 유예가 끝나도 「막힘」 0', async () => {
+    const seen: (string | null)[] = []
+    const steps: { at: number; questions: boolean }[] = [{ at: 0, questions: false }, { at: 750, questions: false }, { at: 1500, questions: true }, { at: 2250, questions: true }]
+    for (const { at, questions } of steps) {
+      clock = T0 + at
+      render({ agent: agentWith([blockedTab({ questions })]), now })
+      seen.push(label())
+    }
+    clock = T0 + BLOCKED_GRACE_MS + 1
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 80))
+    })
+    seen.push(label())
+    render({ agent: agentWith([blockedTab({ questions: true })]), now })
+    seen.push(label())
+    expect(seen).toEqual(['작업중', '작업중', '입력 대기', '입력 대기', '입력 대기', '입력 대기'])
+    expect(seen).not.toContain('막힘')
+  })
+  it('ⓑ 유예 안에 질문 지문이 안 오면 유예 끝에 「막힘」(CORR-52 그대로)', async () => {
+    clock = T0 + BLOCKED_GRACE_MS - 30
+    render({ agent: agentWith([blockedTab({ questions: false })]), now })
+    expect(label()).toBe('작업중')
+    clock = T0 + BLOCKED_GRACE_MS + 1
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 80))
+    })
+    expect(label()).toBe('막힘')
+  })
+})

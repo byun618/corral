@@ -51,7 +51,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { AgentSessionRef, SessionDigest, SessionLifecycle, SessionQuestion, TranscriptAgent, TurnOutcome } from '../shared/types.js'
+import type { AgentSessionRef, AgentStatus, SessionDigest, SessionLifecycle, SessionQuestion, TranscriptAgent, TurnOutcome } from '../shared/types.js'
 import { EMPTY_SESSION_DIGEST } from '../shared/types.js'
 import { log } from './log.js'
 import { clearContinuedMemo, continuedReadBytes, followContinued } from './transcript-continued.js'
@@ -238,15 +238,51 @@ let cycle = 0
 export const RESOLVE_EAGER_MS = 30_000
 export const RESOLVE_RETRY_MS = 15_000
 
-/** 참조 키 → { 처음 못 찾은 시각, 마지막으로 훑어본 시각 }. */
-const misses = new Map<string, { firstAt: number; lastTryAt: number }>()
+/**
+ * 참조 키 → { 처음 못 찾은 시각, 매 주기 훑기를 센 기점, 마지막으로 훑어본 시각 }.
+ * `eagerFrom` 은 처음엔 `firstAt` 이고, 그 pane 의 상태 발행이 다시 당긴다(`wakeUnresolvedOnPublish`, CORR-53).
+ */
+const misses = new Map<string, { firstAt: number; eagerFrom: number; lastTryAt: number }>()
 
 /** 지금 다시 훑어야 하나. */
 function shouldResolveNow(key: string, now: number): boolean {
   const miss = misses.get(key) ?? null
   if (miss === null) return true
-  if (now - miss.firstAt < RESOLVE_EAGER_MS) return true
+  if (now - miss.eagerFrom < RESOLVE_EAGER_MS) return true
   return now - miss.lastTryAt >= RESOLVE_RETRY_MS
+}
+
+/** pane id → 마지막으로 본 에이전트 상태 — 「그 pane 의 상태 발행」을 가르는 기준(CORR-53). */
+const lastStatus = new Map<string, AgentStatus>()
+
+/**
+ * **그 pane 자신의 상태 발행이 못 찾은 참조의 재탐색을 다시 이르게 한다** (CORR-53).
+ *
+ * 새 대화는 herdr 가 세션 id 를 곧 주지만 Claude Code 는 기록 파일을 첫 발화 때에야 만든다. 대화를 열고
+ * 30초 넘게 쉬면 참조가 15초 간격으로 내려가 있어, 첫 발화 뒤 질문 지문이 최대 15초 늦게 붙었다.
+ * 에이전트가 움직였다(상태가 바뀌었다)는 것은 「파일이 곧 생긴다」는 신호라, 그 pane 참조의 매 주기 훑기를
+ * 발행 시각부터 30초(`RESOLVE_EAGER_MS`) 다시 연다 — 발행이 없으면 15초 간격 그대로, 발행 한 번이 여는 창도 유한하다.
+ *
+ * 상태가 실제로 바뀐 pane 만 본다 — 처음 보는 pane·다른 pane 의 발행·같은 상태 재발행은 계기가 아니다.
+ * main 은 store 가 바뀔 때마다(push 마다) 지금 pane 전부를 넘긴다. 다시 이르게 한 참조마다 로그 한 줄.
+ */
+export function wakeUnresolvedOnPublish(panes: readonly { paneId: string; agentStatus: AgentStatus; agentSession: AgentSessionRef | null }[]): void {
+  const now = Date.now()
+  const seen = new Set<string>()
+  for (const pane of panes) {
+    seen.add(pane.paneId)
+    const before = lastStatus.get(pane.paneId) ?? null
+    lastStatus.set(pane.paneId, pane.agentStatus)
+    if (before === null || before === pane.agentStatus || pane.agentSession === null) continue
+    const key = cacheKey(pane.agentSession)
+    const miss = misses.get(key) ?? null
+    if (miss === null) continue
+    const throttled = now - miss.eagerFrom >= RESOLVE_EAGER_MS
+    misses.set(key, { ...miss, eagerFrom: now })
+    log('transcript.resolve_wake', { paneId: pane.paneId, agent: pane.agentSession.agent, from: before, to: pane.agentStatus, throttled, missAgeMs: now - miss.firstAt, sinceTryMs: now - miss.lastTryAt })
+  }
+  // 사라진 pane 의 기억은 버린다 — 같은 id 가 다시 보이면 처음 보는 pane 이다.
+  for (const paneId of lastStatus.keys()) if (!seen.has(paneId)) lastStatus.delete(paneId)
 }
 
 /**
@@ -291,6 +327,7 @@ export function clearTranscriptCache(): void {
   ledgers.clear()
   fileClaims.clear()
   misses.clear()
+  lastStatus.clear()
   clearClaudeRegistry()
   clearContinuedMemo()
 }
@@ -706,7 +743,7 @@ function readOne(ref: AgentSessionRef | null): DigestRead {
     origin = resolveTranscriptFile(ref)
     if (origin === null) {
       const miss = misses.get(key) ?? null
-      misses.set(key, { firstAt: miss?.firstAt ?? now, lastTryAt: now })
+      misses.set(key, { firstAt: miss?.firstAt ?? now, eagerFrom: miss?.eagerFrom ?? now, lastTryAt: now })
       return { ...unresolved, statOnly: false }
     }
     misses.delete(key)

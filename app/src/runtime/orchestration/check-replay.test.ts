@@ -77,7 +77,13 @@ async function refused(dir: string, flags: Record<string, string | boolean>, ms 
 }
 const ids = (result: Result): string[] => Array.isArray(result.messages) ? result.messages.map(entry => isRecord(entry) ? String(entry.id) : '') : []
 const subjects = (result: Result): string[] => Array.isArray(result.messages) ? result.messages.map(entry => isRecord(entry) ? String(entry.subject) : '') : []
-const bytes = (p: { store: OrchestrationStore }) => fs.readFileSync(p.store.file)
+/** What "nothing was written" is measured by: the bytes and the mtime. A rewrite of identical bytes still moves the mtime. */
+const snap = (p: { store: OrchestrationStore }) => ({ bytes: fs.readFileSync(p.store.file), mtimeMs: fs.statSync(p.store.file).mtimeMs })
+function unwritten(p: { store: OrchestrationStore }, before: ReturnType<typeof snap>, label = 'document') {
+  const now = snap(p)
+  expect(now.bytes.equals(before.bytes), `${label}: bytes changed`).toBe(true)
+  expect(now.mtimeMs, `${label}: rewritten (mtime moved)`).toBe(before.mtimeMs)
+}
 /** C6: the stored document passes the store guard and holds at most one outstanding batch per Run. */
 function consistent(p: { store: OrchestrationStore }) {
   const doc: unknown = JSON.parse(fs.readFileSync(p.store.file, 'utf8'))
@@ -144,11 +150,11 @@ describe('CORR-21 check — the outstanding batch and --types (01-criteria S0~S7
     expect(state.messages).toHaveLength(4)
     expect(outstandingDelivery(state, p.runId)?.id).toBe(result.deliveryId)
     // C5: the retracted id is stale, the refusal changes nothing and names the batch to acknowledge now.
-    const snapshot = bytes(p)
+    const snapshot = snap(p)
     const stale = await refused(p.dir, { ack: old, types: WAIT })
     expect(stale.code).toBe('delivery_stale')
     expect(isRecord(stale.resources) && stale.resources.outstandingDeliveryId).toBe(result.deliveryId)
-    expect(bytes(p).equals(snapshot)).toBe(true)
+    unwritten(p, snapshot)
     // C4: after the new batch is acknowledged a check with no --types hands every retracted message out again.
     const acked = await check(p.dir, { ack: String(result.deliveryId) })
     expect(acked.acknowledged).toBe(result.deliveryId)
@@ -160,20 +166,19 @@ describe('CORR-21 check — the outstanding batch and --types (01-criteria S0~S7
   it('S4 — nothing matches and nothing is pending: count 0, no delivery id, and no write', async () => {
     const p = profile()
     const old = withOutstanding(p, ['heartbeat', 'heartbeat'])
-    const snapshot = bytes(p), mtime = fs.statSync(p.store.file).mtimeMs
+    const snapshot = snap(p)
     const result = await check(p.dir, { types: WAIT })
     expect(result.count).toBe(0)
     expect(result.deliveryId).toBe(null)
     expect(result.deliveryReplayed).toBe(false)
-    expect(bytes(p).equals(snapshot)).toBe(true)
-    expect(fs.statSync(p.store.file).mtimeMs).toBe(mtime)
+    unwritten(p, snapshot)
     expect(outstandingDelivery(p.store.read(), p.runId)?.id).toBe(old)
   })
 
   it('S4 / C1 — a --block wait is not woken by the batch and ends at its deadline, without writing', async () => {
     const p = profile()
     const old = withOutstanding(p, ['heartbeat', 'heartbeat', 'heartbeat'])
-    const snapshot = bytes(p)
+    const snapshot = snap(p)
     const started = Date.now(), ms = 1500
     const result = await check(p.dir, { types: WAIT, block: true }, ms)
     const elapsed = Date.now() - started
@@ -182,7 +187,7 @@ describe('CORR-21 check — the outstanding batch and --types (01-criteria S0~S7
     expect(result.deliveryId).toBe(null)
     // waitDeadline is the request deadline less 250 ms of travel room.
     expect(elapsed).toBeGreaterThanOrEqual(ms - 300)
-    expect(bytes(p).equals(snapshot)).toBe(true)
+    unwritten(p, snapshot)
     expect(outstandingDelivery(p.store.read(), p.runId)?.id).toBe(old)
   })
 
@@ -230,10 +235,10 @@ describe('CORR-21 check — the outstanding batch and --types (01-criteria S0~S7
     for (const scene of scenes) {
       const p = profile()
       scene.build(p)
-      const snapshot = bytes(p)
+      const snapshot = snap(p)
       const peeked = await check(p.dir, { types: WAIT, peek: true })
       const blocked = await check(p.dir, { types: WAIT, peek: true, block: true }, 800)
-      expect(bytes(p).equals(snapshot), scene.name).toBe(true)
+      unwritten(p, snapshot, scene.name)
       expect(peeked.peeked, scene.name).toBe(true)
       expect(ids(blocked), scene.name).toEqual(ids(peeked))
       const delivered = await check(p.dir, { types: WAIT })
@@ -253,9 +258,9 @@ describe('CORR-21 check — the outstanding batch and --types (01-criteria S0~S7
   it('S7 × S6 — with no --types, --peek shows the outstanding heartbeat batch and writes nothing', async () => {
     const p = profile()
     withOutstanding(p, ['heartbeat', 'heartbeat'], ['worker_done'])
-    const snapshot = bytes(p)
+    const snapshot = snap(p)
     const peeked = await check(p.dir, { peek: true })
-    expect(bytes(p).equals(snapshot)).toBe(true)
+    unwritten(p, snapshot)
     expect(subjects(peeked)).toEqual(['out0', 'out1'])
     expect(peeked.deliveryId).toBe(null)
     expect(ids(peeked)).toEqual(ids(await check(p.dir, {})))

@@ -295,7 +295,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   앱만 재기동하는 블록은 코디가 세션을 떼어(setsid·nohup, 출력은 파일) 직접 돌릴 수 있다 — herdr 서버가 앱과 별개라 코디 pane 이 산다. 손 넘김은 GUI 조작·외부 쓰기·herdr 서버 재기동만.
 - **종료는 멈출 수 있다** — `--remote-debugging-port` 로 띄운 설치본은 osascript quit 에 끝나지 않고 CDP 도 빈 응답이 될 수 있다(원인 미확정). 교체 스크립트는 옛 PID 가
   정해진 시간 안에 내려가지 않으면 덮어쓰지 않고 멈춘다. 끝내는 것은 샘플(`sample <pid>`)을 남긴 뒤 그 PID 만 TERM→KILL. (LIFE-624·520·813·811·812)
-- **CDP 로 시간을 재거나 누르는 회차는 창이 보일 때만 센다** — 창이 가려지면(`document.visibilityState === 'hidden'`) 렌더러 타이머와 CDP 마우스 입력이 초 단위로 늦어져 지연·연타 회차가 무효다. 다른 창에 덮인 가림은 `visibilityState` 가 `visible` 로 남을 수 있어 그 값만으로 보임을 단언하지 못한다 — 가림은 창 z-order 로 본다(LIFE-854). 회차 전에 보임을 단언하고 연타·끼어들기는 페이지 안 DOM 이벤트로 한다.
+- **CDP 로 시간을 재거나 누르는 회차는 창이 보일 때만 센다** — 창이 숨겨지면(최소화·숨김 — `document.visibilityState === 'hidden'`) 렌더러 타이머와 CDP 마우스 입력이 초 단위로 늦어져 지연·연타 회차가 무효다. 다른 창에 덮인 가림은 `visibilityState` 가 `visible` 로 남을 수 있어 그 값만으로 보임을 단언하지 못한다 — 가림은 창 z-order 로 본다(LIFE-854). 회차 전에 보임을 단언하고 연타·끼어들기는 페이지 안 DOM 이벤트로 한다.
   클릭 좌표는 화면에 보이는 사각형 안에서 고르고(스크롤 컨테이너 안 요소는 사각형이 화면 밖까지 뻗는다) `elementFromPoint` 가 대상 안인지 단언한 뒤 누른다 — 결과는 상태 변화로 확인한다. (LIFE-803·808)
 - **입력 금지의 사유는 키 입력이 그 순간 포커스 pane 으로 새는 것이다** — 마우스 이벤트(⌘ 는 `modifiers`)만 쓰고 누르는 자리를 코디가 만든 셸 pane 출력으로 한정하면 사용자 pane·에이전트 TUI 에 입력이 들어가지 않는다. 화면 전환은 CLI(`terminal switch`)로.
   계측 소켓 `click` 은 창 배율이 1 이 아니면 다른 요소를 누른다 — CDP `Input.dispatchMouseEvent`(CSS px)와 수신 대상 단언을 쓴다. 안 통하는 자리: 마우스 리포팅이 켜진 pane, 키 입력·OS 입력 경로가 판정 대상인 회차. (LIFE-835·802)

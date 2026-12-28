@@ -117,7 +117,7 @@ import { agentsRoot, archiveAgentHome, createAgentHome, listAgents, prepareAgent
 import { createAgentChatOpener, registerAgentChatIpc, retainedInsideHome } from './agent-chat.js'
 import { agentHomeSpellings, agentViewOf, allAgentHomeSpellings, type AgentView } from './agent-view.js'
 import { createRebuildScheduler, skeletonHealth } from './rebuild-retry.js'
-import { clearTranscriptCache, digestsEqual, readSessionDigests } from './transcript.js'
+import { clearTranscriptCache, digestsEqual, readSessionDigests, wakeUnresolvedOnPublish } from './transcript.js'
 import { SessionHistory, defaultHistoryRoots, registerSessionRowIpc, resumeSession, revealSession } from './session-history.js'
 import { UiPrefsStore } from './ui-prefs.js'
 import { SettingsStore } from './settings.js'
@@ -360,7 +360,11 @@ let integrations: IntegrationRow[] = []
 let digestTimer: NodeJS.Timeout | null = null
 
 const link = new SessionLink({
-  onChange: () => scheduleEmit(),
+  onChange: () => {
+    // CORR-53 — 상태가 바뀐 pane 의 못 찾은 세션 참조를 다시 이르게 찾는다(발행 때마다 관측, 다음 주기 판독이 줍는다).
+    wakeUnresolvedOnPublish(link.store.rows().flatMap((workspace) => workspace.tabs.flatMap((tab) => tab.panes)))
+    scheduleEmit()
+  },
   // 목록 위상이 바뀌었으면 worktree 열림상태를 다시 읽는다 — 그게 N4ⓒ 의 진실 출처다.
   onTopologyChange: () => {
     scheduleTree()

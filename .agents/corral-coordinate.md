@@ -5,7 +5,7 @@ paddock 의 task-coordinate 에 없는 이 프로젝트 규칙. 옛 task-coordin
 
 ## 분석·판정 기준
 
-- **01-criteria 의 네이티브 관문 칸(dev 실행 / 설치본)은 `.agents/harness/corral-notes.md` 「dev 실행 관문」 「예외」 범위와 예상 변경 범위를 대조해 정하고, 근거 한 줄을 02-kickoff 에 적는다**(LIFE-870 — 확정은 구현 고정 뒤 예외 블록). pane 을 만들거나 관측하는 경로(`terminal`·`orchestration` 의 pane 생성·관측 — 예 `app/src/runtime/terminal/`·`app/src/runtime/orchestration/`·`app/src/runtime/workspace/` 의 terminal 단계)를 바꾼 일감은 dev 실행에 `CORRAL_DEV_BIND=1`(BIND 전용 userData — corral-notes 「dev 실행 관문」 backend 줄). 서버 기동·세션 해소·guard 해소(`main/adapter/internal/server.ts` `spawnServer`·`serverEnv`, `main/adapter/internal/sessions.ts` `listSessions`, `main/backend-start.ts`, `main/index.ts` `usesDevGuard`·`ensureHerdrResolved`)를 바꾼 일감은 BIND 가 그 코드를 우회하므로 비BIND dev(둘 다 바꿨으면 userData 를 나눠 둘 다 — `main/adapter/` 의 링크·스트림·pane 조작은 BIND 에서도 돈다).
+- **01-criteria 의 네이티브 관문 칸(dev 실행 / 설치본)은 `.agents/harness/corral-notes.md` 「dev 실행 관문」 「예외」 범위와 예상 변경 범위를 대조해 정하고, 근거 한 줄을 02-kickoff 에 적는다**(LIFE-870 — 확정은 구현 고정 뒤 예외 블록). pane 을 만들거나 관측하는 경로(`terminal`·`orchestration` 의 pane 생성·관측 — 예 `app/src/runtime/terminal/`·`app/src/runtime/orchestration/`·`app/src/runtime/workspace/` 의 terminal 단계)를 바꾼 일감과, 관문이 pane 에 입력을 넣는 경로(diff 메모·PR 코멘트 보내기·폰 입력 — 입력 쓰기도 guard 바인딩이 없으면 `not_ready`, CORR-40)를 지나는 일감은 dev 실행에 `CORRAL_DEV_BIND=1`(BIND 전용 userData — corral-notes 「dev 실행 관문」 backend 줄). 서버 기동·세션 해소·guard 해소(`main/adapter/internal/server.ts` `spawnServer`·`serverEnv`, `main/adapter/internal/sessions.ts` `listSessions`, `main/backend-start.ts`, `main/index.ts` `usesDevGuard`·`ensureHerdrResolved`)를 바꾼 일감은 BIND 가 그 코드를 우회하므로 비BIND dev(둘 다 바꿨으면 userData 를 나눠 둘 다 — `main/adapter/` 의 링크·스트림·pane 조작은 BIND 에서도 돈다).
 - **선행 문서의 사실 주장을 대조표로 검증한다** — 일감 본문·00-project.md 의 전제가 틀렸을 수 있다.
   산출물: `00-analysis.md` (+ 외부 서치 원문 `00-analysis-grok.md`)
 - **UI 비중이 큰 일감이면 `design-brief`/`design-intake` 삽입 여부를 검토한다** — 비주얼 디테일이 판정
@@ -74,5 +74,5 @@ paddock 의 task-coordinate 에 없는 이 프로젝트 규칙. 옛 task-coordin
      열린 PR 이 3~4건을 넘거나 같은 파일을 건드리면 출고를 권한다. 트래커 일감은 `진행 중` 그대로다.
 - 스크립트가 실패하면 멈추고 원문을 보고한다. 이미 연 PR 은 `task-pr.sh` 재실행이 재사용하고, 남은 정리는 같은 명령으로 이어 간다(멱등).
 - 코디네이터가 직접 실행하는 것은 PR 생성과 정리까지다. **출고**(release 브랜치에 PR 모으기·main 머지·태그·릴리즈 노트·dmg·APK·트래커 완료)는 본체 세션의 `release` 스킬 몫이다.
-  **묶음 자식의 사람 손·눈 회차와 dev 창 회차는 묶음 단계로 모은다** — 자식 코디는 혼자 돌 수 있는 관문(DOM 조작·trace·되돌림)까지만 하고 그 칸은 `보류 — 묶음 이관` 으로 적어, 절차·기대 결과·기록기 대조 방법을 인계 문서에 남긴다. 손 회차가 자식 설계를 뒤집을 수 있으면 자식 게이트 ① 전에 묶음 코디와 정한다. 독립 일감은 대상이 아니다(고정 문서 bundle.md 에 이 줄이 아직 없다 — paddock 되돌려 보낼 것). (LIFE-860·855)
+  **묶음 자식이 혼자 돌릴 수 없는 회차는 고정 문서 bundle.md 4 「묶음 이관」을 따른다.** 이 프로젝트에서 「사용자의 실행 환경을 차지하는 회차」는 dev 실행 회차다 — dev 창은 뜨는 순간 사용자 키 입력을 가져가고(`.agents/harness/corral-notes.md` 「dev 실행 관문」의 「띄우기 전에 알 것」), dev 실행은 모든 worktree 가 dev herdr 서버를 같이 쓰므로 한 번에 하나만 돌린다(같은 절의 「직렬 자원」). 혼자 돌 수 있는 관문의 예는 DOM 조작·trace·되돌림이다. 결과를 기록과 대조하는 방법은 `.agents/rules/corral.md` 「사람 손·눈 확인 회차」의 기록기를 쓴다. (LIFE-860·855)
   맥 작업 관문은 dev 실행이다 — 브랜치 dmg 는 예외 일감(`.agents/harness/corral-notes.md` 「dev 실행 관문」 「예외」)만 만들고, 그것도 머지 전 확인용이다. 정식본은 출고 태그에서 만들고, 폰의 브랜치 APK 도 출고 때 태그 APK 로 덮인다.

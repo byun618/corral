@@ -261,6 +261,7 @@ description: >-
 - 판정표는 `.agents/rules/validation.md` 의 7칸 형식이다 — **원장 칸과 실행 n/총 m 칸을 비워 두지 않는다.**
   경량 경로면 두 칸에 `해당 없음 — 경량 경로` 를 적는다(validation.md).
   선택한 매핑에서 공백인 능력에 기대는 항목은 결과 칸을 공백, 판정을 보류로 적는다.
+  묶음 자식이 혼자 돌릴 수 없는 회차(사람 손·눈 등)는 `보류 — 묶음 이관` 으로 적는다 — 대상·인계 문서에 남길 것·미루면 안 되는 경우는 [묶음 코디 절차](references/bundle.md) 4 「묶음 이관」이 원본이다.
 - **단일 리뷰어 지적을 다수결로 기각하지 않는다. 전원 침묵을 통과 근거로 쓰지 않는다** —
   리뷰어가 모두 놓친 높음 결함은 게이트 ① 사용자 확인이 잡을 수 있다. 단독 리뷰면 사용자 확인의 비중이 더 크다.
 - **리뷰어의 "구조를 버리고 다시 쓰라" 류 지적은 코디네이터가 독립 재현한 뒤 채택한다.**
@@ -308,6 +309,7 @@ git merge <기록된_구현_브랜치>                      # 채택 구현 → 
   (실행 방법을 한 줄로 같이 준다). 문제가 나오면 수정 라운드 → 재확인
   <!-- paddock:design D15 -->
   - `.agents/harness/corral-notes.md` 「dev 실행 관문」의 `dev-run:start` 블록을 파일로 저장해 `CORRAL_USER_DATA=~/.corral-dev/CORR-NNN bash <파일>`(작업 worktree 에서, 끝나면 `dev-run:stop`) — pane 을 만들거나 관측하는 경로(`terminal`·`orchestration` pane 생성·관측)를 바꾼 일감은 `CORRAL_DEV_BIND=1` 에 BIND 전용 userData(`~/.corral-dev/CORR-NNN-bind`). 설치본으로 볼 때(예외 일감)는 `npm run package:mac` 뒤 dmg 설치 — `app/INSTALL.md`. 모바일은 `mobile/` 의 `npm run apk:install`.
+    확인이 pane 에 입력을 넣는 경로(diff 메모·PR 코멘트 보내기·폰 입력 — 바인딩 없이는 `not_ready`)를 지나는 일감도 같은 BIND 로 띄운다(CORR-40).
     **그냥 `cd <작업 worktree>/app && npm run dev` 는 쓰지 않는다** — 설치본 userData 를 같이 쓴다(LIFE-870 F3).
   <!-- /paddock:design -->
 - **게이트 ① 사용자 수정 라운드**: 확인 중 나온 지시·결함은 범위를 `reviews.md` 의 `## 게이트 ① 수정 N` 절로 박고

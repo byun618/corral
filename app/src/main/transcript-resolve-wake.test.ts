@@ -237,14 +237,19 @@ describe('r2 장면 표 — 계기·재연결·비용 상한', () => {
     }
   })
 
-  it('S5 같은 재연결에서 idle 로 다시 보이면 깨우지 않는다 — 15초 격자 그대로', () => {
-    const last = idleOpen()
-    publishPanes({ at: last + 100, panes: [] })
-    publishPanes({ at: last + 750, panes: [mine('idle'), other('idle')] })
-    vi.setSystemTime(last + 900)
-    firstPrompt()
-    expect(cycle(last + POLL).questions).toBe(0)
-    expect(wakesOf(PANE)).toHaveLength(0)
+  it('S5 같은 재연결에서 idle·done·unknown 으로 다시 보이면 깨우지 않는다 — 15초 격자 그대로', () => {
+    for (const status of ['idle', 'done', 'unknown'] satisfies AgentStatus[]) {
+      clearTranscriptCache()
+      logged.length = 0
+      if (fs.existsSync(file)) fs.rmSync(file)
+      const last = idleOpen()
+      publishPanes({ at: last + 100, panes: [] })
+      publishPanes({ at: last + 750, panes: [mine(status), other('idle')] })
+      vi.setSystemTime(last + 900)
+      firstPrompt()
+      expect(cycle(last + POLL).questions, `재연결 ${status} — 기대 0건`).toBe(0)
+      expect(wakesOf(PANE), `재연결 ${status} — 깨우기 로그 기대 0`).toHaveLength(0)
+    }
   })
 
   it('S6 목록에서 사라졌다 같은 id 로 다시 보이면 처음 보는 pane — working 이던 pane 이 idle 로 돌아와도 전이로 세지 않는다', () => {

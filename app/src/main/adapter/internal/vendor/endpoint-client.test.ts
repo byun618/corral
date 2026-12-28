@@ -167,9 +167,10 @@ async function startEndpointServer(
   sendSnapshot = true,
   welcome: Record<string, unknown> = WELCOME,
 ) {
+  // Short name: macOS default TMPDIR (49 bytes) + name must stay <= 104 bytes.
   const socketPath = path.join(
     tmpdir(),
-    `herdr-gui-endpoint-${process.pid}-${crypto.randomUUID()}.sock`,
+    `hgep-${crypto.randomUUID()}.sock`,
   );
   const server = net.createServer((socket) => {
     sockets.add(socket);
@@ -599,7 +600,7 @@ describe("EndpointClient (endpoint generation 1)", () => {
   test("rejects when the welcome carries a handshake error", async () => {
     const socketPath = path.join(
       tmpdir(),
-      `herdr-gui-endpoint-err-${process.pid}-${crypto.randomUUID()}.sock`,
+      `hgepe-${crypto.randomUUID()}.sock`,
     );
     const server = net.createServer((socket) => {
       socket.once("data", () => {

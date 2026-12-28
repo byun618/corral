@@ -152,8 +152,8 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   stop 이 guard herdr 서버도 끝내므로 에이전트 「끝남」 같은 런타임 상태는 재기동에서 살아남지 않는다 — base·feature 화면 대조는 다시 띄운 뒤 상태를 다시 만들고 찍는다 (CORR-55).
   stop 뒤 dev userData 의 SQLite 옆에 `-wal` 이 남으면 다음 판이 열고 닫으며 체크포인트해, 쓴 내용이 0 이어도 본 파일 바이트가 바뀐다 — 판 사이 이행 대조는 논리 덤프 해시나 앞 사본을 `wal_checkpoint(truncate)` 한 뒤의 바이트로 한다 (CORR-55).
   - **dev 앱만 다시 띄우기**(guard herdr 서버·그 pane 은 살린 채 앱만 다시 — 예: main 프로세스 코드를 고친 뒤 pane 이 다시 붙는지 볼 때)는 아래 `dev-run:restart` 블록으로 한다 — 손으로 옮겨 치지 않는다(CORR-66). BIND 는 CORR-36 손 절차 2/2 실측, 비BIND 는 미실측(CORR-66 최종 관문에서 실측해 이 줄에 결과를 적는다).
-    블록이 하는 일: ① `dev-run.pid` 의 `pid=` 가 npm·perl 이고 시작 시각이 `lstart=` 와 같은지(stop 과 같은 확인 — 다르면 exit 7), `userdata=`(있으면)·`socket=`·`guarddir=` 가 이 userData 의 것인지 본다 — 설치본 userData 는 받지 않는다 ② TERM **전에** 그룹 밖으로 떨어져 나간 자손을 조상 사슬로 뽑고(TERM 뒤에는 못 뽑는다 — stop 의 `DET` 와 같다) `guards=` PID 를 뺀다 — 비BIND 의 guard 는 앱이 detached 로 띄운 자손이라 이 목록에 섞인다(`app/src/main/adapter/internal/server.ts`). guard 의 PID·시작 시각을 기준값으로 찍는다
-    ③ `kill -TERM -- -<pid>` 로 **그 npm 그룹만** 끝낸다 — guard 는 다른 그룹이라 닿지 않는다 ④ **15초** 안에 그룹이 안 내려가면 그룹 KILL 하고 계속한다(TERM·KILL 시각을 찍는다) ⑤ ② 의 자손에 TERM 하고 15초 안에 다 내려갔는지, guard 가 같은 PID·시작 시각으로 살아 있는지 본다 — 아니면 띄우지 않고 exit 8
+    블록이 하는 일: ① `dev-run.pid` 의 `pid=` 가 npm·perl 이고 시작 시각이 `lstart=` 와 같은지(stop 과 같은 확인 — 다르면 exit 7), `userdata=`(있으면 — 끝 슬래시 무관)·`socket=` 가 이 userData 의 것인지, `guarddir=` 가 `/…/corral-herdr-dev/` 꼴인지(형태만) 본다 — 설치본 userData 는 받지 않는다 ② TERM **전에** 그룹 밖으로 떨어져 나간 자손을 조상 사슬로 뽑되(TERM 뒤에는 못 뽑는다 — stop 의 `DET` 와 같다) `guards=` PID 에서 사슬을 막아 guard 와 그 아래(pane 셸·에이전트)를 넣지 않는다 — 비BIND 의 guard 는 앱이 detached 로 띄운 자손이라 막지 않으면 guard 의 pane 까지 이 목록에 섞인다(`app/src/main/adapter/internal/server.ts`, CORR-66 리뷰 r1). `guards=` 에 없는 guard 가 자손에 있으면 신호 전에 멈춘다. guard 의 PID·시작 시각을 기준값으로 찍는다
+    ③ `kill -TERM -- -<pid>` 로 **그 npm 그룹만** 끝낸다 — guard 는 다른 그룹이라 닿지 않는다 ④ **15초** 안에 그룹이 안 내려가면 그룹 KILL 하고 계속한다(TERM·KILL 시각을 찍는다 — KILL 뒤 5초에도 그룹이 남으면 띄우지 않고 exit 8) ⑤ ② 의 자손에 TERM 하고 15초 안에 다 내려갔는지, guard 가 같은 PID·시작 시각으로 살아 있는지 본다 — 아니면 띄우지 않고 exit 8
     ⑥ BIND 였으면(`<userData>/runtime/profile.json` 에 `backend` — start 점검과 같은 근거) start 와 같은 바인딩(`CORRAL_BACKEND_SOCKET`=guard 소켓 `HS`·`CORRAL_SESSION=default`)을 export 하고, start 처럼 `HERDR_*`·`CORRAL_*` 를 지운 셸에서 `<WT>/app` 으로 가 start 의 띄우는 줄 그대로 세션을 떼어 띄운다
     ⑦ 띄운 즉시 `dev-run.pid` 를 다시 쓴다 — `pid=`·`lstart=`·`command=` 는 새 npm 값, `userdata=` 는 이 `CORRAL_USER_DATA`(옛 기록에 없었어도 넣는다), `worktree=`·`guarddir=`·`socket=`·`cli=`·`guards=` 는 옛 값 그대로. 값마다 따옴표를 친 printf 다 — stop 은 `lstart=` 를 문자열 그대로 비교하므로 공백이 접히면 exit 7 이 난다. 그다음 `status` 가 `ready` 인지 `CORRAL_DEV_WAIT_S` 까지 기다린다(npm 이 먼저 끝나면 바로 exit 6 — 기록은 이미 새 그룹이라 `dev-run:stop` 으로 정리한다).
     「창이 응답하지 않습니다. …」 창(위 줄)이 떠도 누를 필요는 없다 — 15초 뒤 KILL 이 끝낸다(「저장하지 않고 종료」를 누르면 그 전에 끝난다). Enter·「취소」로 닫으면 앱은 산다. 그 뒤 다시 TERM 하면 앱이 종료를 다시 가로채 3초 뒤 같은 창을 **다시 묻는다**(창이 떠 있는 동안 온 TERM 은 창을 하나 더 띄우지 않는다 — `app/src/main/quit-gate.ts` `invalidate`·`app/src/main/index.ts` `unresponsivePrompt`, 코드 읽기·미실측). 다시 TERM 은 안전하지만 사람 없이는 끝나지 않는다 — 끝을 보장하는 것은 KILL 뿐이라 블록은 다시 TERM 하지 않고 15초 뒤 KILL 한다.
@@ -320,7 +320,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   PID="$(key pid)"; LST="$(key lstart)"; RUD="$(key userdata)"; WT="$(key worktree)"; GUARD_DIR="$(key guarddir)"; SOCK="$(key socket)"; RCLI="$(key cli)"; REC="$(key guards)"
   CLI="${CLI_IN:-${RCLI:-corral}}"
   case "$PID" in ''|*[!0-9]*) echo "멈춤: pid 기록의 pid= 가 숫자가 아니다($PID)"; exit 2 ;; esac
-  [ -z "$RUD" ] || [ "$RUD" = "$UD" ] || { echo "멈춤: pid 기록의 userdata=($RUD)가 이번 CORRAL_USER_DATA($UD)와 다르다 — 다른 실행의 기록이다"; exit 2; }
+  [ -z "$RUD" ] || [ "${RUD%/}" = "${UD%/}" ] || { echo "멈춤: pid 기록의 userdata=($RUD)가 이번 CORRAL_USER_DATA($UD)와 다르다 — 다른 실행의 기록이다"; exit 2; }
   [ "$SOCK" = "${UD%/}/runtime/rpc.sock" ] || { echo "멈춤: pid 기록의 socket=($SOCK)이 이 userData 의 소켓이 아니다"; exit 2; }
   case "$GUARD_DIR" in /*/corral-herdr-dev/) ;; *) echo "멈춤: pid 기록에 guarddir= 가 없거나 이상하다($GUARD_DIR) — guard 를 가려 살릴 수 없다"; exit 2 ;; esac
   [ -f "$WT/app/package.json" ] && [ -d "$WT/app/node_modules" ] || { echo "멈춤: pid 기록의 worktree=($WT)에 app/package.json·node_modules 가 없다 — 끝낸 뒤 다시 띄울 수 없다"; exit 2; }
@@ -334,8 +334,8 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   guards() { ps -axo pid=,command= | awk -v d="$GUARD_DIR" 'index($2, d) == 1 && $2 ~ /\/target\/debug\/herdr$/ { print $1 }'; }
   isguard() { ps -o command= -p "$1" 2>/dev/null | awk -v d="$GUARD_DIR" 'index($1, d) == 1 && $1 ~ /\/target\/debug\/herdr$/ { f = 1 } END { exit !f }'; }
   group() { ps -axo pid=,pgid= | awk -v g="$PID" '$2 == g { print $1 }'; }
-  desc() { ps -axo pid=,ppid=,pgid= | awk -v g="$PID" '{ p[NR] = $1; pp[NR] = $2; pg[NR] = $3; if ($3 == g) s[$1] = 1 }
-    END { do { c = 0; for (i = 1; i <= NR; i++) if (!(p[i] in s) && (pp[i] in s)) { s[p[i]] = 1; c = 1 } } while (c); for (i = 1; i <= NR; i++) if ((p[i] in s) && pg[i] != g) print p[i] }'; }
+  desc() { ps -axo pid=,ppid=,pgid= | awk -v g="$PID" -v x=" ${1:-} " '{ p[NR] = $1; pp[NR] = $2; pg[NR] = $3; if ($3 == g) s[$1] = 1 }
+    END { do { c = 0; for (i = 1; i <= NR; i++) if (!(p[i] in s) && (pp[i] in s) && !index(x, " " p[i] " ")) { s[p[i]] = 1; c = 1 } } while (c); for (i = 1; i <= NR; i++) if ((p[i] in s) && pg[i] != g) print p[i] }'; }   # 인자 = 확장을 막을 PID 목록 — 그 PID 와 그 아래는 넣지 않는다
   same() { case "$2|" in *"|$1=$(ps -o lstart= -p "$1" 2>/dev/null)|"*) return 0 ;; esac; return 1; }   # $1 의 지금 시작 시각이 기준값 목록 $2(|pid=lstart…)와 같다
   ms() { perl -MTime::HiRes=time -e 'printf "%d", time * 1000'; }
   tmo() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }   # CLI 한 번에 상한(초)
@@ -344,12 +344,13 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   [ -z "$LEAD" ] || [ "$(ps -o lstart= -p "$PID")" = "$LST" ] || { echo "멈춤: PID $PID 의 시작 시각($(ps -o lstart= -p "$PID"))이 기록($LST)과 다르다 — PID 재사용, 끝내지 않는다"; exit 7; }
   a=$$; while [ -n "$a" ] && [ "$a" -gt 1 ]; do [ "$(ps -o pgid= -p "$a" | tr -d ' ')" != "$PID" ] || { echo "멈춤: 이 셸(PID $$)이 그룹 $PID 의 자손이다 — dev 앱 안 pane 에서 쳤다. 설치본 앱 pane 이나 다른 터미널에서 친다"; exit 2; }; a="$(ps -o ppid= -p "$a" | tr -d ' ')"; done
   GRP="$(group | tr '\n' ' ')"; RAW="$(desc | tr '\n' ' ')"
-  DET=""; for d in $RAW; do case " $REC " in *" $d "*) ;; *) DET="$DET $d" ;; esac; done   # TERM 전 그룹 밖 자손에서 guards= 를 뺀다 — 비BIND 의 guard 는 앱이 띄운 자손이라 섞인다
+  DET=" $(desc "$REC" | tr '\n' ' ')"   # TERM 전 그룹 밖 자손 — guards= PID 와 그 아래(pane 셸·에이전트)는 확장에서 막아 넣지 않는다. 비BIND 의 guard 는 앱이 띄운 자손이라 막지 않으면 섞인다
+  KEEP=""; for d in $RAW; do case "$DET " in *" $d "*) ;; *) KEEP="$KEEP $d" ;; esac; done
   for d in $DET; do ! isguard "$d" || { echo "멈춤: 그룹 밖 자손 $d 가 guard herdr 서버인데 pid 기록 guards= 에 없다 — 끝내면 pane 을 잃는다. dev-run:stop 으로 정리하고 다시 띄운다"; exit 2; }; done
   DB=""; for d in $DET; do DB="$DB|$d=$(ps -o lstart= -p "$d" 2>/dev/null)"; done
   GB=""; for g in $REC; do isguard "$g" || { echo "멈춤: guard 가 내려갔다 — pane 을 잃었다(guards= 의 $g 가 살아 있는 guard herdr 서버가 아니다). 신호 보내지 않음 — dev-run:stop 뒤 dev-run:start 로"; exit 8; }; GB="$GB|$g=$(ps -o lstart= -p "$g")"; done
   NG0="$(guards | wc -l | tr -d ' ')"
-  echo "끝낼 그룹 $PID: ${GRP:-없음} · 뺄 guard(guards=):${REC:- 없음} · TERM 전 그룹 밖 자손(원목록): ${RAW:-없음} · guard 를 뺀 자손(끝낸다):${DET:- 없음}"
+  echo "끝낼 그룹 $PID: ${GRP:-없음} · 뺄 guard(guards=):${REC:- 없음} · TERM 전 그룹 밖 자손(원목록): ${RAW:-없음} · guard 와 그 아래를 뺀 자손(끝낸다):${DET% } · 살리는 guard·그 아래:${KEEP:- 없음}"
   for g in $REC; do echo "  guard 기준값: $(ps -o pid=,ppid=,lstart=,command= -p "$g" | cut -c1-200)"; done
   echo "바인딩: ${PB:-없음(비BIND)} · guard herdr 서버 수 $NG0 · 설치본 런타임(끝내기 전): 소켓 inode $(ls -i "$INST/runtime/rpc.sock" 2>/dev/null | awk '{print $1}') · owner.json $(tr -d '\n' < "$INST/runtime/owner.json" 2>/dev/null | head -c 200)"
   echo "점검 통과 — userData $UD · worktree $WT · CLI $CLI · pid 기록 userdata= ${RUD:-없음(옛 기록 — 다시 쓸 때 넣는다)}"

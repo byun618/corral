@@ -25,7 +25,10 @@ corral orchestration request-show --id <request_id> --json     # 응답 유실 �
 완료는 그 Task·그 Dispatch 의 `worker_done` 이다. `succeeded`/`failed` 모두 종료 보고이고
 (`failed` 를 성공으로 처리하지 않는다), 메시지 저장과 시도 정산이 **한 번의 원자적 쓰기**라 둘이 어긋날 수 없다.
 Run 은 미확인 Delivery 를 **하나만** 갖고, `--ack` 전까지 같은 배치를 `deliveryReplayed: true` 로 계속 돌려준다
-(배치 최대 50건, 그 사이 도착한 메시지는 섞이지 않는다). 파일 존재·TUI idle·프로세스 종료는 완료가 아니다.
+(배치 최대 50건, 그 사이 도착한 메시지는 섞이지 않는다). 다시 주는 것은 `--types` 에 맞는 메시지가 **하나라도** 든
+배치뿐이고 그때는 배치 전체다. 맞는 것이 하나도 없는 배치(예: heartbeat 뿐)는 대기를 깨우지 않는다 — 맞는 미배달
+메시지가 있으면 그 배치를 거둬 메시지를 미배달로 되돌리고 맞는 메시지로 새 배치를 열며, 없으면 `count: 0` 으로
+계속 기다린다. 거둔 배치 id 의 `--ack` 는 `delivery_stale` 이다. 파일 존재·TUI idle·프로세스 종료는 완료가 아니다.
 
 ### 상황 → 행동
 - **차단 화면**: **provider 차단 화면은 `question` 이 아니다** — `question` 은 워커의 『질의응답』만 만든다.

@@ -102,9 +102,9 @@ describe('CORR-21 check — the outstanding batch and --types (01-criteria S0~S7
   it('S1 — every message matches: the same batch, same id, replayed — twice without an ACK (C3, reconnect loop)', async () => {
     const p = profile()
     const old = withOutstanding(p, ['worker_done', 'escalation'], ['worker_done'])
-    for (const _ of [1, 2]) {
+    for (const round of ['first', 'second (reconnect)']) {
       const result = await check(p.dir, { types: WAIT })
-      expect(result.deliveryId).toBe(old)
+      expect(result.deliveryId, round).toBe(old)
       expect(result.deliveryReplayed).toBe(true)
       expect(subjects(result)).toEqual(['out0', 'out1'])
     }
@@ -114,9 +114,9 @@ describe('CORR-21 check — the outstanding batch and --types (01-criteria S0~S7
   it('S2 — a mixed batch is replayed whole under the same id, never the matching part (C3)', async () => {
     const p = profile()
     const old = withOutstanding(p, ['heartbeat', 'escalation', 'status'], ['worker_done'])
-    for (const _ of [1, 2]) {
+    for (const round of ['first', 'second (reconnect)']) {
       const result = await check(p.dir, { types: WAIT })
-      expect(result.deliveryId).toBe(old)
+      expect(result.deliveryId, round).toBe(old)
       expect(result.deliveryReplayed).toBe(true)
       expect(subjects(result)).toEqual(['out0', 'out1', 'out2'])
     }

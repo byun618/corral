@@ -11,7 +11,7 @@
 <!-- paddock:design D5 -->
   - 위 고정 문구의 「네이티브 설치 경로」·「사용자 설치 도구」는 이 프로젝트에서 아래 두 실행으로 읽는다 — 관문에 따라 둘이다(LIFE-870). 절차·예외 판정 블록·적용 시점은 `.agents/harness/corral-notes.md` 「dev 실행 관문」.
     - **작업 관문 = dev 실행**: 작업 worktree 의 dev 앱(`npm run dev` — 레포 guard herdr + 분리 userData `CORRAL_USER_DATA`)을 사용자 PATH·셸·provider 로그인 그대로 띄운 실행.
-      **예외** — 그 절 「예외」 범위에 드는 일감(패키징·서명·동봉 herdr 빌드·bundle 패치·CLI shim·PATH 설치·`app.isPackaged` 분기·번들 도우미·TCC 권한 — herdr 패치 내용 변경은 아니다)은 작업 관문도 설치본이다.
+      **예외** — 그 절 「예외」 범위에 드는 일감(패키징·서명·동봉 herdr 빌드·bundle 패치·CLI shim·PATH 설치·`app.isPackaged` 분기·번들 도우미·TCC 권한·OS 알림 표면 — herdr 패치 내용 변경·알림 문구는 아니고, Dock 배지·`afplay` 알림음은 미확인이라 넣지 않았다)은 작업 관문도 설치본이다.
     - **출고 관문 = 설치본**: `/Applications/corral.app` 과 PATH 의 `corral`(앱 shim `~/.local/bin/corral`) — release worktree 에서 만든 dmg 로 출고마다 1회(release 스킬 §3). 설치·갱신은 `app/INSTALL.md`, 관문 방법은 corral-notes 「설치본 네이티브 관문」.
       userData·동봉 herdr 는 사용자가 실제 쓰는 것 그대로다.
     - 격리 실행(세지 않는다) = 위 둘이 아닌 것 — 창 없는 serve, fixture, XDG 를 따로 준 herdr·설치본 바이너리를 다른 userData 로 띄운 인스턴스, 사용자 PATH·셸·provider 로그인을 바꾼 실행.

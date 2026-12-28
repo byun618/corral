@@ -60,7 +60,7 @@ paddock 매핑(`.agents/harness/corral/`)에 없는 것만 둔다. 매핑 파일
 ## 『완료 감지』
 
 - **대기 루프**: 위 명령 그대로(`--block`·`--types`·`--timeout-ms` 상한 600000 안) 돌리고, 빈 결과가 너무 빨리 오거나 `ok:false` 면 루프를 멈추고 원인을 본다. 셸 `&` 가 아니라 도구의 백그라운드 실행으로 띄운다 (LIFE-769·787·795).
-- **공유 프로필의 대기는 소켓 주인 재기동을 견디게 돈다** — 같은 프로필의 다른 일감이 설치본을 재기동하면 소켓 주인이 바뀌어 긴 `check --block` 이 `outcome_unknown` 으로 끝나고, 주인이 그대로여도 긴 대기(540000ms 이상)가 `request_cancelled` 로 끝날 수 있다. ack 없는 대기는 다시 불러도 안전하니 짧은 재연결 루프로 감싸고(`--peek` 로 대기 메시지 0 을 본 뒤 같은 루프로), 끊김을 손실·워커 이상으로 읽지 않는다.
+- **공유 프로필의 대기는 소켓 주인 재기동을 견디게 돈다** — 같은 프로필의 다른 일감이 설치본을 재기동하면 소켓 주인이 바뀌어 긴 `check --block` 이 `outcome_unknown` 으로 끝나고, 주인이 그대로여도 긴 대기(540000ms 이상)가 `request_cancelled` 로 끝날 수 있다(원인 미확인 — 호출자 예산이 짧아 끊기는 경우는 매핑 공통부 `--timeout-ms` 줄). ack 없는 대기는 다시 불러도 안전하니 짧은 재연결 루프로 감싸고(`--peek` 로 대기 메시지 0 을 본 뒤 같은 루프로), 끊김을 손실·워커 이상으로 읽지 않는다.
   ack 만 하는 대기에도 `--types` 를 붙인다. ack 안 한 지난 배달은 `--types` 에 맞는 메시지가 하나라도 있을 때만 다시 온다(`deliveryReplayed`) — heartbeat 뿐인 지난 배달은 `--types worker_done,escalation,question` 대기를 깨우지 않으므로 `--ack <id> --peek` 로 넘길 필요가 없다. 맞는 메시지가 오면 그 배달은 거둬져(메시지는 미배달로 되돌아감) 새 배달이 열리고, 거둔 배달 id 의 `--ack` 는 `delivery_stale` 이다(CORR-21 — 다른 `--types` 로 check 하지 않는 규칙은 매핑 『완료 감지』).
   `rpc.sock` 만 사라져 `runtime_unavailable` 이 오래 가면 워커는 보고를 재시도 스크립트로 남기고 코디가 복구 뒤 한 번 돌린다 — 재기동으로 고치지 않는다 (LIFE-626·754·861·CORR-46).
 
@@ -140,6 +140,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   끝에 dev 소켓이 응답하지 않고·그 자손이 없고·dev userData 를 연 프로세스가 없고·**`corral-herdr-dev/` 아래 guard 서버가 하나도 없을 때만** 「정리 끝」이다. 기록 밖 guard 서버(dev 창을 먼저 닫아 자손 사슬이 끊긴 것·블록 없이 띄운 `npm run dev` 의 것·남의 것)는 끝내지 않고 PID·시작 시각을 찍고 exit 1 — 사람이 자기 것인지 확인해 그 PID 에 `kill -TERM` 한다(`herdr server stop` 금지 — 『회수·정리』 729).
   stop 때 Electron 주 프로세스가 그룹 TERM 에 늦게 내려가 15초 뒤 KILL 로 끝날 수 있다 — 정리 결과는 같다(LIFE-870 F-C2r1·F-C4r2·F-C2r4).
   stop 이 guard herdr 서버도 끝내므로 에이전트 「끝남」 같은 런타임 상태는 재기동에서 살아남지 않는다 — base·feature 화면 대조는 다시 띄운 뒤 상태를 다시 만들고 찍는다 (CORR-55).
+  stop 뒤 dev userData 의 SQLite 옆에 `-wal` 이 남으면 다음 판이 열고 닫으며 체크포인트해, 쓴 내용이 0 이어도 본 파일 바이트가 바뀐다 — 판 사이 이행 대조는 논리 덤프 해시나 앞 사본을 `wal_checkpoint(truncate)` 한 뒤의 바이트로 한다 (CORR-55).
   런타임이 `CORRAL_DEV_WAIT_S`(기본 180)초 안에 `ready` 가 아니거나 그 전에 npm 이 끝나면(빌드 오류 등 — 기다리지 않고 바로) start 는 exit 6 — 그때도 `dev-run:stop` 으로 정리한다.
   `dev-run:stop` 은 dev 앱 안 pane 에서 치지 않는다 — 그 pane 의 셸도 앱의 자손이라 같이 끝난다. 설치본 앱 pane 이나 다른 터미널에서 친다.
   손 떼기 전에 `CORRAL_DEV_CHECK_ONLY=1` 로 같은 블록의 점검 부분을 실제 값으로 먼저 친다(learnings harness.md 「손 넘김 명령 블록」). 설치본 무영향 대조용으로 띄우기 전·정리 뒤 설치본 런타임 소켓 inode·`owner.json` pid 를 찍는다.
@@ -294,7 +295,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   앱만 재기동하는 블록은 코디가 세션을 떼어(setsid·nohup, 출력은 파일) 직접 돌릴 수 있다 — herdr 서버가 앱과 별개라 코디 pane 이 산다. 손 넘김은 GUI 조작·외부 쓰기·herdr 서버 재기동만.
 - **종료는 멈출 수 있다** — `--remote-debugging-port` 로 띄운 설치본은 osascript quit 에 끝나지 않고 CDP 도 빈 응답이 될 수 있다(원인 미확정). 교체 스크립트는 옛 PID 가
   정해진 시간 안에 내려가지 않으면 덮어쓰지 않고 멈춘다. 끝내는 것은 샘플(`sample <pid>`)을 남긴 뒤 그 PID 만 TERM→KILL. (LIFE-624·520·813·811·812)
-- **CDP 로 시간을 재거나 누르는 회차는 창이 보일 때만 센다** — 창이 가려지면(`document.visibilityState === 'hidden'`) 렌더러 타이머와 CDP 마우스 입력이 초 단위로 늦어져 지연·연타 회차가 무효다. 회차 전에 보임을 단언하고 연타·끼어들기는 페이지 안 DOM 이벤트로 한다.
+- **CDP 로 시간을 재거나 누르는 회차는 창이 보일 때만 센다** — 창이 가려지면(`document.visibilityState === 'hidden'`) 렌더러 타이머와 CDP 마우스 입력이 초 단위로 늦어져 지연·연타 회차가 무효다. 다른 창에 덮인 가림은 `visibilityState` 가 `visible` 로 남을 수 있어 그 값만으로 보임을 단언하지 못한다 — 가림은 창 z-order 로 본다(LIFE-854). 회차 전에 보임을 단언하고 연타·끼어들기는 페이지 안 DOM 이벤트로 한다.
   클릭 좌표는 화면에 보이는 사각형 안에서 고르고(스크롤 컨테이너 안 요소는 사각형이 화면 밖까지 뻗는다) `elementFromPoint` 가 대상 안인지 단언한 뒤 누른다 — 결과는 상태 변화로 확인한다. (LIFE-803·808)
 - **입력 금지의 사유는 키 입력이 그 순간 포커스 pane 으로 새는 것이다** — 마우스 이벤트(⌘ 는 `modifiers`)만 쓰고 누르는 자리를 코디가 만든 셸 pane 출력으로 한정하면 사용자 pane·에이전트 TUI 에 입력이 들어가지 않는다. 화면 전환은 CLI(`terminal switch`)로.
   계측 소켓 `click` 은 창 배율이 1 이 아니면 다른 요소를 누른다 — CDP `Input.dispatchMouseEvent`(CSS px)와 수신 대상 단언을 쓴다. 안 통하는 자리: 마우스 리포팅이 켜진 pane, 키 입력·OS 입력 경로가 판정 대상인 회차. (LIFE-835·802)
@@ -342,4 +343,4 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
 - **Claude Code 서브에이전트가 띄운 하위 팀원은 세션 목록에 남는다** — 프로세스를 끝내거나 팀 명단 파일을 지워도 목록에서 빠지지 않는다. 남아 있는 팀원은 `ListAgents` 로 찾아
   `TaskStop`(`<이름>@<팀>`)으로 끝낸다. 조사 위임 지시에는 「하위 위임 금지, 결과 파일을 먼저 쓴다」 를 넣는다 — 재촉 메시지는 그 팀을 다시 살린다 (LIFE-564).
 - **Claude Code 의 질문 상자(AskUserQuestion) Esc 는 턴을 끝낸다** — 2.1.296 은 Esc 를 도구 거절(`is_error`) + `[Request interrupted by user for tool use]` 로 기록하고 다음 지시를 기다린다. 「질문만 건너뛰고 이어 가기」 가 아니다 — 건너뛰기를 설계할 때 이 뜻을 기준에 적고, 판이 바뀌면 기록 모양을 다시 잰다 (CORR-51).
-- **Claude Code 는 이미 신뢰한 폴더의 하위를 신뢰한 것으로 보아 trust 창을 띄우지 않는다** — `/tmp`(=`/private/tmp`)·홈 아래가 그랬다(버전 미기록). 「창 없음」 으로 판정하기 전에 새 집에서 창이 뜨는지 양성 대조를 먼저 보고, 시험 집은 홈·`/tmp` 밖의 사용자 공용 폴더 아래 짧은 경로에 둔다. 수락하면 Claude 가 홈의 `.claude.json` 에 항목을 스스로 쓰므로 그 목록을 남긴다 (CORR-51).
+- **Claude Code 는 이미 신뢰한 폴더의 하위를 신뢰한 것으로 보아 trust 창을 띄우지 않는다** — `/tmp`(=`/private/tmp`)·홈 아래가 그랬다(버전 미기록). 「창 없음」 으로 판정하기 전에 새 집에서 창이 뜨는지 양성 대조를 먼저 보고, 시험 집은 홈·`/tmp` 밖, macOS 의 사용자 공용 폴더(Shared) 아래 짧은 경로에 둔다. 수락하면 Claude 가 홈의 `.claude.json` 에 항목을 스스로 쓰므로 그 목록을 남긴다 (CORR-51).

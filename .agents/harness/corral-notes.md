@@ -148,15 +148,16 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   npm 리더의 시작 시각(`ps -o lstart`)도 같이 적는다. `dev-run:stop` 은 그 PID 의 시작 시각이 기록과 같을 때만(PID 재사용이면 exit 7) 그 파일의 그룹과, 그 그룹의 자손(그룹 밖으로 떨어져 나간 것 포함)·기록한 guard 서버 PID 만 끝낸다(`pgrep -f`·`pkill` 을 쓰지 않는다 — corral.md).
   끝에 dev 소켓이 응답하지 않고·그 자손이 없고·dev userData 를 연 프로세스가 없고·**`corral-herdr-dev/` 아래 guard 서버가 하나도 없을 때만** 「정리 끝」이다. 기록 밖 guard 서버(dev 창을 먼저 닫아 자손 사슬이 끊긴 것·블록 없이 띄운 `npm run dev` 의 것·남의 것)는 끝내지 않고 PID·시작 시각을 찍고 exit 1 — 사람이 자기 것인지 확인해 그 PID 에 `kill -TERM` 한다(`herdr server stop` 금지 — 『회수·정리』 729).
   stop 때 Electron 주 프로세스가 그룹 TERM 에 늦게 내려가 15초 뒤 KILL 로 끝날 수 있다 — 정리 결과는 같다(LIFE-870 F-C2r1·F-C4r2·F-C2r4).
-  늦는 까닭(앱만 다시 띄우기 CORR-36 — 앱 로그 원자료 2회 `b7r-restart-2`·`devrun-stop-2-repro` + CORR-36 runs.md 서술): 그룹 TERM 을 받은 앱이 종료를 가로채고(앱 로그 `quit.intercepted`) 3초 안에 렌더러가 답하지 않으면 `quit.unresponsive` 를 남기고 **「창이 응답하지 않습니다. …」 창**을 띄운다(`app/src/main/file-dialogs.ts` `unresponsiveDialogSpec`) — 버튼은 「저장하지 않고 종료」/「취소」이고 **기본은 「취소」라 Enter 를 누르면 앱이 살아남는다.** 사람이 「저장하지 않고 종료」를 누르지 않으면 앱은 TERM 으로 끝나지 않는다. `dev-run:stop`·`dev-run:restart` 는 누르지 않아도 그룹 TERM 15초 뒤 그룹 KILL 이 끝낸다(stop 은 CORR-36 r3-stop 1회의 KILL 로그 — 창을 본 회차는 아니다).
+  늦는 까닭(앱만 다시 띄우기 CORR-36 — 앱 로그 원자료 2회 `b7r-restart-2`·`devrun-stop-2-repro` + CORR-36 runs.md 서술): 그룹 TERM 을 받은 앱이 종료를 가로채고(앱 로그 `quit.intercepted`) 3초 안에 렌더러가 답하지 않으면 `quit.unresponsive` 를 남기고 **「창이 응답하지 않습니다. …」 창**을 띄운다(`app/src/main/file-dialogs.ts` `unresponsiveDialogSpec`) — 버튼은 「저장하지 않고 종료」/「취소」이고 **기본은 「취소」라 Enter 를 누르면 앱이 살아남는다.** 사람이 「저장하지 않고 종료」를 누르지 않으면 앱은 TERM 으로 끝나지 않는다. `dev-run:stop` 은 누르지 않아도 그룹 TERM 15초 뒤 그룹 KILL 이 끝낸다(CORR-36 r3-stop 1회의 KILL 로그 — 창을 본 회차는 아니다).
+  렌더러가 답하지 못하는 까닭은 **그룹 TERM 이 렌더러까지 직접 죽이기 때문이다** — 실측(CORR-66 F6, corral-specs `CORR-66-dev-relaunch/raw/coordinate/f6/`): 그룹 TERM 은 렌더러(`Electron Helper (Renderer)`)를 16ms 안에 죽였고 3001ms 뒤 `quit.unresponsive` 로 창이 떴다(1회). 주 프로세스(Electron)에만 TERM 하면 렌더러가 살아 있어 바로 답하고(`quit.confirmed` 0~1ms) 창 없이 0.3초 안에 npm 그룹 전체가 내려갔다(2회). 그래서 `dev-run:restart` 는 **주 프로세스에 먼저 TERM** 하고, 15초 안에 그룹이 안 내려갈 때만 그룹 TERM(5초)·그룹 KILL 로 간다.
   stop 이 guard herdr 서버도 끝내므로 에이전트 「끝남」 같은 런타임 상태는 재기동에서 살아남지 않는다 — base·feature 화면 대조는 다시 띄운 뒤 상태를 다시 만들고 찍는다 (CORR-55).
   stop 뒤 dev userData 의 SQLite 옆에 `-wal` 이 남으면 다음 판이 열고 닫으며 체크포인트해, 쓴 내용이 0 이어도 본 파일 바이트가 바뀐다 — 판 사이 이행 대조는 논리 덤프 해시나 앞 사본을 `wal_checkpoint(truncate)` 한 뒤의 바이트로 한다 (CORR-55).
-  - **dev 앱만 다시 띄우기**(guard herdr 서버·그 pane 은 살린 채 앱만 다시 — 예: main 프로세스 코드를 고친 뒤 pane 이 다시 붙는지 볼 때)는 아래 `dev-run:restart` 블록으로 한다 — 손으로 옮겨 치지 않는다(CORR-66). 블록 실측(CORR-66 최종 관문 — corral-specs `CORR-66-dev-relaunch/raw/claude/final-709eba9-bind/`·`final-709eba9-nobind/`): BIND 연속 2회·비BIND 1회 모두 exit 0·ready, 세 회차 다 「창이 응답하지 않습니다」 창이 떠(앱 로그 `quit.unresponsive`) 그룹 TERM 뒤 약 15.1초에 KILL 로 끝났다. **비BIND**: guard 는 Electron 주 프로세스의 자식(자기 그룹)이라 TERM 전 그룹 밖 자손 원목록에 guard 와 그 pane 셸·`zsh -i`·`sleep` 이 섞였고 `guards=` 에도 있었다 — 블록이 guard 와 그 아래를 빼고 끝냈고, guard·pane 프로세스는 PID·시작 시각 그대로 살아남아 guard 의 PPID 가 1(launchd)로 바뀌었다. 다시 띄운 앱은 새 서버를 띄우지 않고 같은 guard 의 default 세션에 붙었다(앱 로그 `link.phase live`·guard 서버 수 1→1·guard `pane list` 의 pane 그대로). 이 비BIND 회차는 herdr-dev `session.json` 을 잠시 비운 dev 실행이다 — 다른 일감이 남긴 작업공간이 있으면 비BIND 앱은 guard 를 자동으로 띄우지 않고 GUI 확인을 기다린다(앱 로그 `backend.status` `confirm`·`app/src/main/backend-start.ts`, 이때 블록 start 는 `guards=` 빈 값으로 ready).
+  - **dev 앱만 다시 띄우기**(guard herdr 서버·그 pane 은 살린 채 앱만 다시 — 예: main 프로세스 코드를 고친 뒤 pane 이 다시 붙는지 볼 때)는 아래 `dev-run:restart` 블록으로 한다 — 손으로 옮겨 치지 않는다(CORR-66). 블록 실측: 주 프로세스에 먼저 TERM 하는 지금 순서(CORR-66 G5)는 **새 경로 실측 전**이다 — 최종 관문 뒤 적는다(앞 판 — 그룹 TERM 먼저 — 의 관측은 corral-specs `CORR-66-dev-relaunch/raw/claude/final-709eba9-bind/`·`final-709eba9-nobind/` 원자료에만 둔다). **비BIND**: guard 는 Electron 주 프로세스의 자식(자기 그룹)이라 TERM 전 그룹 밖 자손 원목록에 guard 와 그 pane 이 섞이고 `guards=` 에도 있다 — 블록은 guard 와 그 아래를 빼고 끝낸다(아래 ②). 다른 일감이 남긴 작업공간이 herdr-dev `session.json` 에 있으면 비BIND 앱은 guard 를 자동으로 띄우지 않고 GUI 확인을 기다린다(앱 로그 `backend.status` `confirm`·`app/src/main/backend-start.ts`, 이때 블록 start 는 `guards=` 빈 값으로 ready).
     블록이 하는 일: ① `dev-run.pid` 의 `pid=` 가 npm·perl 이고 시작 시각이 `lstart=` 와 같은지(stop 과 같은 확인 — 다르면 exit 7), `userdata=`(있으면 — 끝 슬래시 무관)·`socket=` 가 이 userData 의 것인지, `guarddir=` 가 `/…/corral-herdr-dev/` 꼴인지(형태만) 본다 — 설치본 userData 는 받지 않는다 ② TERM **전에** 그룹 밖으로 떨어져 나간 자손을 조상 사슬로 뽑되(TERM 뒤에는 못 뽑는다 — stop 의 `DET` 와 같다) `guards=` PID 에서 사슬을 막아 guard 와 그 아래(pane 셸·에이전트)를 넣지 않는다 — 비BIND 의 guard 는 앱이 detached 로 띄운 자손이라 막지 않으면 guard 의 pane 까지 이 목록에 섞인다(`app/src/main/adapter/internal/server.ts`, CORR-66 리뷰 r1). `guards=` 에 없는 guard 가 자손에 있으면 신호 전에 멈춘다. guard 의 PID·시작 시각을 기준값으로 찍는다
-    ③ `kill -TERM -- -<pid>` 로 **그 npm 그룹만** 끝낸다 — guard 는 다른 그룹이라 닿지 않는다 ④ **15초** 안에 그룹이 안 내려가면 그룹 KILL 하고 계속한다(TERM·KILL 시각을 찍는다 — KILL 뒤 5초에도 그룹이 남으면 띄우지 않고 exit 8) ⑤ ② 의 자손에 TERM 하고 15초 안에 다 내려갔는지, guard 가 같은 PID·시작 시각으로 살아 있는지 본다 — 아니면 띄우지 않고 exit 8
-    ⑥ BIND 였으면(`<userData>/runtime/profile.json` 에 `backend` — start 점검과 같은 근거) start 와 같은 바인딩(`CORRAL_BACKEND_SOCKET`=guard 소켓 `HS`·`CORRAL_SESSION=default`)을 export 하고, start 처럼 `HERDR_*`·`CORRAL_*` 를 지운 셸에서 `<WT>/app` 으로 가 start 의 띄우는 줄 그대로 세션을 떼어 띄운다
-    ⑦ 띄운 즉시 `dev-run.pid` 를 다시 쓴다 — `pid=`·`lstart=`·`command=` 는 새 npm 값, `userdata=` 는 이 `CORRAL_USER_DATA`(옛 기록에 없었어도 넣는다), `worktree=`·`guarddir=`·`socket=`·`cli=`·`guards=` 는 옛 값 그대로. 값마다 따옴표를 친 printf 다 — stop 은 `lstart=` 를 문자열 그대로 비교하므로 공백이 접히면 exit 7 이 난다. 그다음 `status` 가 `ready` 인지 `CORRAL_DEV_WAIT_S` 까지 기다린다(npm 이 먼저 끝나면 바로 exit 6 — 기록은 이미 새 그룹이라 `dev-run:stop` 으로 정리한다).
-    「창이 응답하지 않습니다. …」 창(위 줄)이 떠도 누를 필요는 없다 — 15초 뒤 KILL 이 끝낸다(「저장하지 않고 종료」를 누르면 그 전에 끝난다). Enter·「취소」로 닫으면 앱은 산다. 그 뒤 다시 TERM 하면 앱이 종료를 다시 가로채 3초 뒤 같은 창을 **다시 묻는다**(창이 떠 있는 동안 온 TERM 은 창을 하나 더 띄우지 않는다 — `app/src/main/quit-gate.ts` `invalidate`·`app/src/main/index.ts` `unresponsivePrompt`, 코드 읽기·미실측). 다시 TERM 은 안전하지만 사람 없이는 끝나지 않는다 — 끝을 보장하는 것은 KILL 뿐이라 블록은 다시 TERM 하지 않고 15초 뒤 KILL 한다.
+    ③ **주 프로세스 확정** — 그 npm 그룹(pgid = `pid=`) 멤버 가운데 명령줄 첫 칸이 정확히 `<worktree=>/app/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron` 인 것. PID·시작 시각을 찍는다(점검 모드에도). 1개면 ④, **2개 이상이면 신호 전에 멈춘다(exit 2)**, 0개(앱이 없거나 아직 안 뜸)면 사유 줄을 찍고 ⑤ 로 ④ TERM 직전에 주 프로세스 시작 시각을 다시 대조하고(다르면 신호 없이 exit 7) **주 프로세스에만** `kill -TERM` — **15초** 안에 그룹 전체가 내려가면 ⑤ 를 건너뛴다(정상 경로 — 창 없이 앱이 스스로 내려가며 npm·electron-vite 도 따라 끝난다, 위 F6) ⑤ 안 내려가면 `kill -TERM -- -<pid>` 로 **그 npm 그룹만** 끝내고(guard 는 다른 그룹이라 닿지 않는다) **5초** 뒤 남으면 그룹 KILL(각 단계 시각을 ms 로 찍는다 — KILL 뒤 5초에도 그룹이 남으면 띄우지 않고 exit 8) ⑥ ② 의 자손에 TERM 하고 15초 안에 다 내려갔는지, guard 가 같은 PID·시작 시각으로 살아 있는지 본다 — 아니면 띄우지 않고 exit 8
+    ⑦ BIND 였으면(`<userData>/runtime/profile.json` 에 `backend` — start 점검과 같은 근거) start 와 같은 바인딩(`CORRAL_BACKEND_SOCKET`=guard 소켓 `HS`·`CORRAL_SESSION=default`)을 export 하고, start 처럼 `HERDR_*`·`CORRAL_*` 를 지운 셸에서 `<WT>/app` 으로 가 start 의 띄우는 줄 그대로 세션을 떼어 띄운다
+    ⑧ 띄운 즉시 `dev-run.pid` 를 다시 쓴다 — `pid=`·`lstart=`·`command=` 는 새 npm 값, `userdata=` 는 이 `CORRAL_USER_DATA`(옛 기록에 없었어도 넣는다), `worktree=`·`guarddir=`·`socket=`·`cli=`·`guards=` 는 옛 값 그대로. 값마다 따옴표를 친 printf 다 — stop 은 `lstart=` 를 문자열 그대로 비교하므로 공백이 접히면 exit 7 이 난다. 그다음 `status` 가 `ready` 인지 `CORRAL_DEV_WAIT_S` 까지 기다린다(npm 이 먼저 끝나면 바로 exit 6 — 기록은 이미 새 그룹이라 `dev-run:stop` 으로 정리한다).
+    「창이 응답하지 않습니다. …」 창(위 줄 — 정상 경로에선 뜨지 않는다, 렌더러가 멈춘 앱이거나 ⑤ 의 그룹 TERM 뒤에 뜰 수 있다)이 떠도 누를 필요는 없다 — 그룹 TERM 5초 뒤 KILL 이 끝낸다(「저장하지 않고 종료」를 누르면 그 전에 끝난다). Enter·「취소」로 닫으면 앱은 산다. 그 뒤 다시 TERM 하면 앱이 종료를 다시 가로채 3초 뒤 같은 창을 **다시 묻는다**(창이 떠 있는 동안 온 TERM 은 창을 하나 더 띄우지 않는다 — `app/src/main/quit-gate.ts` `invalidate`·`app/src/main/index.ts` `unresponsivePrompt`, 코드 읽기·미실측). 다시 TERM 은 안전하지만 사람 없이는 끝나지 않는다 — 끝을 보장하는 것은 KILL 뿐이라 블록은 그룹 TERM 을 한 번만 보내고 5초 뒤 KILL 한다.
     KILL 은 런타임 정리를 건너뛰지만 다음 기동이 잠금을 회수한다(`app/src/runtime/server.ts` `recoverLock` — stop 의 KILL 과 같다). dev 앱에 저장하지 않은 편집이 있었으면 잃는다(창의 경고와 같은 손실). 그룹이 이미 없으면(앱이 먼저 내려감) 끝내기를 건너뛰고 guard 확인 뒤 띄우기만 한다 — dev 소켓이 아직 응답하면 멈춘다.
   런타임이 `CORRAL_DEV_WAIT_S`(기본 180)초 안에 `ready` 가 아니거나 그 전에 npm 이 끝나면(빌드 오류 등 — 기다리지 않고 바로) start 는 exit 6 — 그때도 `dev-run:stop` 으로 정리한다.
   `dev-run:stop` 은 dev 앱 안 pane 에서 치지 않는다 — 그 pane 의 셸도 앱의 자손이라 같이 끝난다. 설치본 앱 pane 이나 다른 터미널에서 친다.
@@ -296,7 +297,7 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   ```
 
   ```bash
-  # dev-run:restart — dev-run:start 로 띄운 dev 앱(npm 그룹)만 끝내고 같은 userData·start 의 띄우는 줄로 다시 띄운다 — guard herdr 서버(guards=)와 그 pane 은 살린다. 입력: CORRAL_USER_DATA(필수 — 띄울 때와 같은 값) · CORRAL_DEV_CHECK_ONLY=1 이면 점검과 끝낼 그룹·뺄 guard·TERM 전 그룹 밖 자손 목록까지만(신호 0건) · CORRAL_DEV_WAIT_S(다시 띄운 뒤 ready 대기, 기본 180) · CORRAL_DEV_CLI(기본 pid 기록의 cli=). dev 앱 안 pane 에서 치지 않는다(그 셸도 앱 자손 — 조상이 그 그룹이면 멈춘다). 그룹 TERM 뒤 15초 안에 안 내려가면 그룹 KILL 하고 계속 띄운다. 그룹이 이미 없으면(앱이 먼저 내려감) 끝내기를 건너뛰고 띄우기만 한다 — 그때 dev 소켓이 아직 응답하면 멈춘다. 종료: 0 다시 떠 ready(점검 모드는 점검 통과) · 2 입력·기록 이상(신호 전) · 3 env 정리 실패 · 6 다시 띄운 npm 이 ready 전에 끝남·CORRAL_DEV_WAIT_S 초과(dev-run.pid 는 이미 새 그룹 — dev-run:stop 으로 정리) · 7 pid= 가 npm·perl 이 아님·PID 재사용 · 8 guard 가 내려감·KILL 뒤에도 그룹이 남음·그룹 밖 자손이 안 내려감·앱 없이 dev 소켓이 응답 — 띄우지 않는다
+  # dev-run:restart — dev-run:start 로 띄운 dev 앱(npm 그룹)만 끝내고 같은 userData·start 의 띄우는 줄로 다시 띄운다 — guard herdr 서버(guards=)와 그 pane 은 살린다. 입력: CORRAL_USER_DATA(필수 — 띄울 때와 같은 값) · CORRAL_DEV_CHECK_ONLY=1 이면 점검과 끝낼 그룹·주 프로세스·뺄 guard·TERM 전 그룹 밖 자손 목록까지만(신호 0건) · CORRAL_DEV_WAIT_S(다시 띄운 뒤 ready 대기, 기본 180) · CORRAL_DEV_CLI(기본 pid 기록의 cli=). dev 앱 안 pane 에서 치지 않는다(그 셸도 앱 자손 — 조상이 그 그룹이면 멈춘다). 주 프로세스(그룹 안 <worktree=>/app/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron)에만 먼저 TERM 한다 — 그룹 TERM 은 렌더러까지 직접 죽여 「창이 응답하지 않습니다」 창을 띄운다(CORR-66 F6). 15초 안에 그룹이 안 내려가거나 주 프로세스가 없으면 그룹 TERM, 5초 뒤 남으면 그룹 KILL 하고 계속 띄운다. 주 프로세스 후보가 2개 이상이면 신호 전에 멈춘다. 그룹이 이미 없으면(앱이 먼저 내려감) 끝내기를 건너뛰고 띄우기만 한다 — 그때 dev 소켓이 아직 응답하면 멈춘다. 종료: 0 다시 떠 ready(점검 모드는 점검 통과) · 2 입력·기록 이상·주 프로세스 후보 2개 이상(신호 전) · 3 env 정리 실패 · 6 다시 띄운 npm 이 ready 전에 끝남·CORRAL_DEV_WAIT_S 초과(dev-run.pid 는 이미 새 그룹 — dev-run:stop 으로 정리) · 7 pid= 가 npm·perl 이 아님·PID 재사용·주 프로세스 시작 시각이 TERM 직전에 바뀜(신호 전) · 8 guard 가 내려감·KILL 뒤에도 그룹이 남음·그룹 밖 자손이 안 내려감·앱 없이 dev 소켓이 응답 — 띄우지 않는다
   set -u
   UD="${CORRAL_USER_DATA:-}"; CHECK_ONLY="${CORRAL_DEV_CHECK_ONLY:-}"; WAIT_S="${CORRAL_DEV_WAIT_S:-180}"; CLI_IN="${CORRAL_DEV_CLI:-}"
   for k in $(env | sed -n 's/^\(HERDR_[A-Za-z0-9_]*\)=.*/\1/p; s/^\(CORRAL_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$k"; done
@@ -350,19 +351,36 @@ Codex·Grok 판도 같은 형태의 JSONL 이지만 필드 이름이 다르므�
   DB=""; for d in $DET; do DB="$DB|$d=$(ps -o lstart= -p "$d" 2>/dev/null)"; done
   GB=""; for g in $REC; do isguard "$g" || { echo "멈춤: guard 가 내려갔다 — pane 을 잃었다(guards= 의 $g 가 살아 있는 guard herdr 서버가 아니다). 신호 보내지 않음 — dev-run:stop 뒤 dev-run:start 로"; exit 8; }; GB="$GB|$g=$(ps -o lstart= -p "$g")"; done
   NG0="$(guards | wc -l | tr -d ' ')"
+  EL="$WT/app/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"
+  MAINS="$(ps -axo pid=,pgid=,command= | awk -v g="$PID" -v m="$EL" '$2 == g { c = $0; sub(/^ *[0-9]+ +[0-9]+ /, "", c); if (c == m || index(c, m " ") == 1) print $1 }' | tr '\n' ' ')"   # 명령줄 첫 칸이 정확히 EL 인 그룹 멤버
+  NM="$(echo $MAINS | wc -w | tr -d ' ')"; MP=""; ML=""
+  case "$NM" in
+    0) echo "주 프로세스: 후보 0개 — 그룹 $PID 에 $EL 이 없다(앱이 없거나 아직 안 떴다)${GRP:+ — 주 TERM 없이 그룹을 끝낸다}" ;;
+    1) MP="${MAINS% }"; ML="$(ps -o lstart= -p "$MP")"; echo "주 프로세스: PID $MP · 시작 $ML · $EL" ;;
+    *) echo "멈춤: 그룹 $PID 에 주 프로세스 후보가 ${NM}개다(${MAINS% }) — 어느 것에 TERM 할지 모른다. 신호 보내지 않음"; for m in $MAINS; do echo "  후보: $(ps -o pid=,ppid=,lstart=,command= -p "$m" | cut -c1-200)"; done; exit 2 ;;
+  esac
   echo "끝낼 그룹 $PID: ${GRP:-없음} · 뺄 guard(guards=):${REC:- 없음} · TERM 전 그룹 밖 자손(원목록): ${RAW:-없음} · guard 와 그 아래를 뺀 자손(끝낸다):${DET% } · 살리는 guard·그 아래:${KEEP:- 없음}"
   for g in $REC; do echo "  guard 기준값: $(ps -o pid=,ppid=,lstart=,command= -p "$g" | cut -c1-200)"; done
   echo "바인딩: ${PB:-없음(비BIND)} · guard herdr 서버 수 $NG0 · 설치본 런타임(끝내기 전): 소켓 inode $(ls -i "$INST/runtime/rpc.sock" 2>/dev/null | awk '{print $1}') · owner.json $(tr -d '\n' < "$INST/runtime/owner.json" 2>/dev/null | head -c 200)"
   echo "점검 통과 — userData $UD · worktree $WT · CLI $CLI · pid 기록 userdata= ${RUD:-없음(옛 기록 — 다시 쓸 때 넣는다)}"
   [ -z "$CHECK_ONLY" ] || { echo "CORRAL_DEV_CHECK_ONLY — 신호 없이 끝낸다"; exit 0; }
   if [ -n "$GRP" ]; then
-    T0="$(ms)"; kill -TERM -- "-$PID"; echo "그룹 TERM $(date '+%F %T') (ms $T0): $GRP"
-    while [ -n "$(group)" ] && [ $(( $(ms) - T0 )) -lt 15000 ]; do sleep 0.2; done
-    if [ -n "$(group)" ]; then T1="$(ms)"; echo "15초 안에 안 내려가 그룹 KILL $(date '+%F %T') (ms $T1 · TERM 뒤 $(( T1 - T0 ))ms): $(group | tr '\n' ' ')"; kill -KILL -- "-$PID"
-      for i in 1 2 3 4 5; do [ -z "$(group)" ] && break; sleep 1; done
-      [ -z "$(group)" ] || { echo "멈춤: KILL 뒤 5초에도 그룹이 남았다($(group | tr '\n' ' ')) — 띄우지 않는다"; exit 8; }
-    fi
-    echo "그룹 내려감 $(date '+%F %T') (TERM 뒤 $(( $(ms) - T0 ))ms)"
+    GT=""
+    if [ -n "$MP" ]; then
+      [ "$(ps -o lstart= -p "$MP" 2>/dev/null)" = "$ML" ] || { echo "멈춤: 주 프로세스 $MP 의 시작 시각이 점검 때($ML)와 다르다 — PID 재사용이거나 그새 내려갔다. 신호 보내지 않음 — 다시 친다"; exit 7; }
+      T0="$(ms)"; kill -TERM "$MP"; echo "주 프로세스 TERM $(date '+%F %T') (ms $T0): PID $MP"
+      while [ -n "$(group)" ] && [ $(( $(ms) - T0 )) -lt 15000 ]; do sleep 0.2; done
+      [ -z "$(group)" ] || GT="주 TERM 뒤 $(( $(ms) - T0 ))ms — 15초 안에 안 내려감"
+    else T0="$(ms)"; GT="주 프로세스 없음"; fi
+    if [ -n "$GT" ]; then
+      T1="$(ms)"; GL="$(group | tr '\n' ' ')"; kill -TERM -- "-$PID"; echo "그룹 TERM $(date '+%F %T') (ms $T1 · $GT): $GL"
+      while [ -n "$(group)" ] && [ $(( $(ms) - T1 )) -lt 5000 ]; do sleep 0.2; done
+      if [ -n "$(group)" ]; then T2="$(ms)"; echo "5초 안에 안 내려가 그룹 KILL $(date '+%F %T') (ms $T2 · 그룹 TERM 뒤 $(( T2 - T1 ))ms): $(group | tr '\n' ' ')"; kill -KILL -- "-$PID"
+        for i in 1 2 3 4 5; do [ -z "$(group)" ] && break; sleep 1; done
+        [ -z "$(group)" ] || { echo "멈춤: KILL 뒤 5초에도 그룹이 남았다($(group | tr '\n' ' ')) — 띄우지 않는다"; exit 8; }
+      fi
+      echo "그룹 내려감 $(date '+%F %T') (첫 TERM 뒤 $(( $(ms) - T0 ))ms)"
+    else echo "그룹 내려감 $(date '+%F %T') (주 TERM 뒤 $(( $(ms) - T0 ))ms) — 정상 경로, 그룹 신호 없음"; fi
   else
     [ -S "$SOCK" ] && tmo 10 $CLI --socket "$SOCK" status --json > /dev/null 2>&1 && { echo "멈춤: 그룹 $PID 가 없는데 dev 소켓이 응답한다 — 기록 밖 앱이 이 userData 를 쓰는 중이다"; exit 8; }
     echo "그룹 $PID 가 이미 없다(앱이 먼저 내려감) — 끝내기를 건너뛰고 띄우기만 한다"

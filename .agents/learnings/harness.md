@@ -51,3 +51,11 @@ Last reviewed: 2026-12-29
 - **Evidence:** CORR-53 — 만든 지 2분 만에 다른 코디가 바인딩을 가져갔고, 그 뒤 또 다른 코디가 옛 Run 으로 되돌렸다(질문이 없어 피해 없음).
 - **Disposition:** `.agents/harness/corral/isolation.md` 는 paddock 고정 — paddock 되돌려 보낼 후보(PADD 스페이스 일감).
 - **Observed:** 2026-12-28 · 코디 · claude-opus-5-5
+
+## 명령줄로 프로세스를 고를 때는 `ps -ww` 원문으로 맞추고 자른 뒤에 맞추지 않는다
+
+- **Scope:** `ps` 출력으로 대상 PID 를 고르는 관측·하네스 스크립트
+- **Learning:** 관측용으로 명령줄을 `cut -c` 로 자른 출력에서 대상을 찾으면 긴 경로(.app 안 Helper 등)의 꼬리가 잘려 못 찾는다. 고르기는 `ps -axwwo` 원문에서 하고, 자르기는 보여 줄 때만 한다.
+- **Evidence:** CORR-66 — 관측 함수가 240자로 잘라 `Electron Helper (Renderer)` 를 못 찾아, 렌더러를 멈추지 않은 채 돈 무효 회차가 나왔다.
+- **Disposition:** 다시 나면 `.agents/rules/coding.md` 한 줄.
+- **Observed:** 2026-12-29 · 구현 워커 · claude-opus-5-5

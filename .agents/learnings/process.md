@@ -26,13 +26,13 @@ Last reviewed: 2026-12-29
 - **Disposition:** 다시 나면 task-coordinate §5 최종 관문 손 넘김 줄.
 - **Observed:** 2026-11-02 · 확인 못 함 · 확인 못 함
 
-## 게이트 해석 질문은 「추천대로 전부」를 먼저 묻는다
+## 공유 dev 상태 파일은 띄우기 전마다 사본을 뜨고 되돌린다
 
-- **Scope:** task-coordinate §7 게이트 ① 의 해석·과한 후보 확인
-- **Learning:** 추천이 전부 「유지」면 항목마다 묻기 전에 「추천을 모두 받기」와 「직접 볼 항목 고르기」 중 하나를 먼저 묻고, 고른 항목만 따로 묻는다. 한꺼번에 받아들였어도 devlog 사람 절 확인은 생략하지 않는다.
-- **Evidence:** LIFE-854 — 해석 16건을 나눠 묻자 사용자가 일괄 수락으로 답했다.
-- **Disposition:** 다시 나면 task-coordinate §7.
-- **Observed:** 2026-12-01 · 확인 못 함 · 확인 못 함
+- **Scope:** dev 실행 관문에서 여러 일감이 같이 쓰는 상태 파일(herdr-dev `session.json` 등)
+- **Learning:** dev guard 는 그 파일을 조용히 바꿔 쓴다 — 띄우기 전마다 작업 폴더 밖에 사본과 해시를 남기고 정리 뒤 되돌려 대조한다.
+- **Evidence:** CORR-66 — 사본 없이 돈 첫 회차에서 바뀐 해시를 원래 값으로 못 돌렸다.
+- **Disposition:** 다시 나면 corral-notes 「dev 실행 관문」 회차 준비 줄.
+- **Observed:** 2026-12-29 · 코디 · claude-opus-5-5
 
 ## 직렬 자원 순서를 물을 때는 기한과 기본 행동을 같이 건다
 

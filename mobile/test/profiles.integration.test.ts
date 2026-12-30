@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { ListFeed } from '../../app/src/main/mobile/feed'
 import { buildMobileList, opaqueId, phoneOrder, phoneView, type ListInput } from '../../app/src/main/mobile/list'
+import { mobileListSource } from '../../app/src/main/mobile/list-source'
 import { PairingStore } from '../../app/src/main/mobile/pairing'
 import { FIXTURE_NOW, profilesPrefs, profilesState } from '../../app/src/main/mobile/profiles-fixture'
 import { MobileServer } from '../../app/src/main/mobile/server'
@@ -98,7 +99,7 @@ class ProfileStoreFile {
 
 type ServerParts = { PairingStore: typeof PairingStore; MobileServer: typeof MobileServer; ListFeed: typeof ListFeed }
 
-/** 맥 — 실제 `UiPrefsStore`(임시 폴더)를 목록 공급이 읽는다(main `listSource` 와 같은 `uiPrefs.get()`). `parts` 를 주면 그 코드(base 사본)로. */
+/** 맥 — 실제 `UiPrefsStore`(임시 폴더)를 main 의 목록 공급 함수(`mobileListSource`)가 읽는다. `parts` 를 주면 그 코드(base 사본)로. */
 async function startMac(input: { prefs: Partial<UiPrefs> | null; parts?: ServerParts }) {
   const parts: ServerParts = input.parts ?? { PairingStore, MobileServer, ListFeed }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'c72i-'))
@@ -110,7 +111,12 @@ async function startMac(input: { prefs: Partial<UiPrefs> | null; parts?: ServerP
   const store = new parts.PairingStore({ dir: path.join(dir, 'mobile') })
   store.load()
   const state = profilesState()
-  const read = (): ListInput => ({ state, prefs: input.prefs === null ? null : uiPrefs.get(), now: FIXTURE_NOW })
+  // main 이 실제로 쓰는 공급 경로(`mobileListSource` — index.ts `listSource`)를 거친다. 시각만 fixture 로 고정.
+  const read = (): ListInput => {
+    const source = mobileListSource({ state, uiPrefs: input.prefs === null ? null : uiPrefs })
+    if (source === null) throw new Error('list source')
+    return { ...source, now: FIXTURE_NOW }
+  }
   const feed = new parts.ListFeed({ read, log: () => {} })
   const server = new parts.MobileServer({ pairing: store, appVersion: '0.2.0-it', macName: () => '시험 맥', log: () => {}, onChange: () => {}, list: feed })
   const port = await server.start()
@@ -359,7 +365,9 @@ describe('C8·C9 옛 폰·옛 맥 (base 5170b9f5 사본)', () => {
     await old.start()
     old.pair({ url: mac.url(), host: '127.0.0.1', code: mac.store.createCode().code })
     await until(() => oldStore.getSnapshot(), (snapshot) => snapshot.phase.kind === 'ready')
-    expect([...new Set(wire.sent)].sort()).toEqual([...new Set(baseWire.sent)].sort())
+    // ping 은 연결 유지 주기(시각)에 달렸다 — 두 폰이 붙어 있던 시간이 달라 생기고 말고 한다. 나머지 종류가 같은지가 판정이다.
+    const kinds = (sent: string[]) => [...new Set(sent.filter((type) => type !== 'ping'))].sort()
+    expect(kinds(wire.sent)).toEqual(kinds(baseWire.sent))
     expect(wire.errors.filter((code) => code === 'unknown_type')).toEqual([])
   })
 })

@@ -111,6 +111,21 @@ describe('C3 프로필 배치 = D(p) − 폰에 없는 레포', () => {
   })
 })
 
+describe('프로필 1개(데스크톱이 만든 「기본」, 그룹 0) — 리뷰 r1 지적 4', () => {
+  it('칸은 보낸다 · 프로필 하나 · 줄은 전부 레포 줄 · 폰 repos 전부가 그 순서대로(기록 없는 레포 = 활성)', () => {
+    const prefs = prefsOf({ manualRepoOrder: PROFILE_REPOS.map(rootOf), userProfiles: [{ id: 'p0', name: '기본' }], activeUserProfileId: 'p0' })
+    const got = profilesFor(prefs)
+    if (got === null) throw new Error('profiles')
+    expect(got.activeId).toBe('p0')
+    expect(got.profiles.map((profile) => [profile.id, profile.name])).toEqual([['p0', '기본']])
+    const only = got.profiles[0]
+    if (only === undefined) throw new Error('profile')
+    expect(only.rows).toEqual(expectedRows({ prefs, profileId: 'p0' }))
+    expect(only.rows.every((row) => row.kind === 'repo')).toBe(true)
+    expect(only.rows.map((row) => (row.kind === 'repo' ? row.repo : ''))).toEqual(buildMobileList({ state, prefs, now: FIXTURE_NOW }).repos.map((repo) => repo.id))
+  })
+})
+
 describe('S1·S2 — 프로필 칸이 없으면 새 칸 없음(H4)', () => {
   it('프로필 칸 없음 · 빈 목록 · prefs null → null', () => {
     const none = prefsOf({ manualRepoOrder: PROFILE_REPOS.map(rootOf) })

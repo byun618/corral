@@ -90,11 +90,17 @@ function ChannelListBody() {
       />
     )
   if (view.empty) {
+    // 고른 프로필에만 세션이 없고 맥에는 있다(다른 프로필) — 맥 전체에 없는 것처럼 읽히지 않게 「이 프로필」 기준 문구.
+    const elsewhere = picked !== null && message.list.repos.some((repo) => repo.tasks.length > 0)
     return (
       <View className="flex-1">
         {stale}
         {profileSwitch}
-        <Notice title="열린 AI 세션이 없습니다" body="맥에서 Claude Code · Codex · Grok 세션을 열면 여기에 대화방으로 나타납니다. 폰에서는 새 세션을 시작할 수 없습니다." />
+        {elsewhere ? (
+          <Notice title="이 프로필에 열린 AI 세션이 없습니다" body="다른 프로필에 열린 세션이 있습니다. 위에서 프로필을 바꾸면 보입니다." />
+        ) : (
+          <Notice title="열린 AI 세션이 없습니다" body="맥에서 Claude Code · Codex · Grok 세션을 열면 여기에 대화방으로 나타납니다. 폰에서는 새 세션을 시작할 수 없습니다." />
+        )}
       </View>
     )
   }

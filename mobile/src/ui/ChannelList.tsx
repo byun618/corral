@@ -203,7 +203,7 @@ export function ProfileSwitch({ profiles, activeId, waitingOf, open, onToggle, o
   )
 }
 
-/** 레포 그룹 머리 (CORR-72) — 데스크톱 그룹 줄의 폰 자리. 누르면 접고 편다(폰에만 기억). 접히면 멤버 레포 수. */
+/** 레포 그룹 머리 (CORR-72) — 데스크톱 그룹 줄의 폰 자리. 누르면 접고 편다(폰에만 기억). 접히면 멤버 수(레포 + 에이전트 — 데스크톱 그룹 줄과 같다, CORR-73). */
 export function RepoGroupHeader({ group, onToggle }: { group: RepoGroupView; onToggle: () => void }) {
   return (
     <Pressable
@@ -218,7 +218,7 @@ export function RepoGroupHeader({ group, onToggle }: { group: RepoGroupView; onT
         {group.name}
       </Text>
       <View style={{ flex: 1 }} />
-      {group.collapsed ? <Text style={{ fontSize: 11.5, fontFamily: font.mono, color: color.fgDim }}>{group.repos.length}</Text> : null}
+      {group.collapsed ? <Text style={{ fontSize: 11.5, fontFamily: font.mono, color: color.fgDim }}>{group.repos.length + group.agents.length}</Text> : null}
     </Pressable>
   )
 }

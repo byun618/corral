@@ -14,13 +14,13 @@ import { normalizeBody } from '../runtime/terminal/agent.js'
 import { isSlashCommand, readTalkFrame, readTalkInputState, readTalkSendTrace, TALK_FINAL, TALK_TEXT_MAX, type TalkEvent, type TalkInputState, type TalkOpenResult, type SkipResult, type TalkRequestResult, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
 import { isRequestId } from '../shared/diff-notes.js'
 import { isRecord } from '../shared/json.js'
-import type { AgentHomeRow, PaneRow } from '../shared/types.js'
 import { isInsideHome } from './agent-home.js'
 import { ChatHub, chatFileOf, questionSource, type ChatHubDeps, type ChatSubscription } from './mobile/chat.js'
+import { agentPaneOf, agentTalkChannel, type TalkState } from './mobile/agent-channel.js'
 import { InputHub, type ChannelLookup, type InputBackend, type InputHubDeps } from './mobile/input.js'
 import { inputFileDeps } from './mobile/input-files.js'
 import { KEY, screenPlain } from './mobile/keys.js'
-import type { ListInput, MobileWaitKind } from './mobile/list.js'
+import type { ListInput } from './mobile/list.js'
 import { resolveTranscriptFile } from './transcript.js'
 
 /** 허브 안 기기 이름 — 데스크톱 대화 요청은 전부 이 이름 하나로 묶는다. */
@@ -30,38 +30,8 @@ export const TRUST_STEP_MS = 350
 /** 렌더러 하나가 동시에 드는 구독 상한 — 보는 대화 하나면 충분하다(넘으면 오래된 것부터 닫는다). */
 const SUBS_MAX = 4
 
-/** 대화가 보는 상태 — 에이전트 집 행과 홈(경로 가림). */
-export type TalkState = { agentHomes: readonly AgentHomeRow[]; home: string }
-
-/** 에이전트 탭의 pane 과 그 집 — 없으면 null(레포 pane·없는 pane). */
-export function agentPaneOf(input: { state: TalkState; paneId: string }): { pane: PaneRow; home: string } | null {
-  for (const row of input.state.agentHomes) {
-    for (const tab of row.workspace?.tabs ?? []) {
-      const pane = tab.panes.find((entry) => entry.paneId === input.paneId)
-      if (pane !== undefined) return { pane, home: row.home }
-    }
-  }
-  return null
-}
-
-/** 대기 종류 — 폰 목록 `waitingOf` 와 같은 나눔(질문·권한·로그인·그 밖). 중단 허용 판정(`stopAllowed`)에만 쓴다. */
-function waitingOf(pane: PaneRow): MobileWaitKind | null {
-  if (pane.agentStatus !== 'blocked') return null
-  const reason = pane.agentState.blockedReason
-  if (reason === 'permission') return 'approval'
-  if (reason === 'question' || (pane.digest.pendingQuestions?.length ?? 0) > 0) return 'question'
-  return reason === 'login' ? 'login' : 'other'
-}
-
-/** 채널 id(pane id) → 살아 있는 Claude 채널. 에이전트 탭의 pane 이 아니면 `not_listed`, 세션 참조가 아직 없으면 `no_session`(기동 직후·trust 창). */
-export function agentTalkChannel(input: { state: TalkState | null; channelId: string }): ChannelLookup {
-  if (input.state === null) return { ok: false, reason: 'not_ready' }
-  const found = agentPaneOf({ state: input.state, paneId: input.channelId })
-  if (found === null || found.pane.agent !== 'claude') return { ok: false, reason: 'not_listed' }
-  const session = found.pane.agentSession
-  if (session === null) return { ok: false, reason: 'no_session' }
-  return { ok: true, channel: { agent: 'claude', status: 'live', session, place: { worktree: found.home, home: input.state.home } }, kind: 'claude', waiting: waitingOf(found.pane) }
-}
+// 채널 찾기(`agentTalkChannel`·`agentPaneOf`·대기 판정)는 폰 허브도 같이 쓰려고 `mobile/agent-channel.ts` 로 옮겼다(CORR-73) — 여기서 그대로 다시 내보낸다.
+export { agentPaneOf, agentTalkChannel, type TalkState } from './mobile/agent-channel.js'
 
 const TRUST_EXIT = 'No, exit'
 const TRUST_YES = 'Yes, I trust this folder'

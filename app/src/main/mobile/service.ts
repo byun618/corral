@@ -10,6 +10,7 @@
 import path from 'node:path'
 import QRCode from 'qrcode'
 import type { MobilePairingResult, MobileStatus } from '../../shared/mobile.js'
+import { phoneChannel, phoneChatChannel } from './agent-channel.js'
 import { ServeExposure } from './exposure.js'
 import { ChatHub, chatFileOf, questionSource } from './chat.js'
 import { InputHub, type InputBackend } from './input.js'
@@ -93,6 +94,8 @@ export class MobileService {
         const transcript = resolveChat(session)
         return transcript === null ? null : chatFileOf({ agent, transcript })
       },
+      // CORR-73 — 레포 채널은 base 그대로, 목록 에이전트 칸에 실린 채널은 데스크톱 대화 화면과 같은 찾기(H7).
+      channelOf: phoneChatChannel,
     })
     // 쓰기(LIFE-582) — 대화와 같은 파일이되 **유일한 후보만**(R1-A13 — 표시용 첫 일치를 소유 증명으로 쓰지 않는다). 질문 확인은 열린 대화 판독자에서만 읽는다.
     const chat = this.chat
@@ -107,6 +110,7 @@ export class MobileService {
       ...inputFileDeps(resolveInput),
       deviceValid: (device) => this.pairing.has(device),
       ...questionSource(chat),
+      channelOf: phoneChannel,
     })
     // 폰 알림(LIFE-855) — 기기 필터는 기기 등록부에, 자리 비움은 보낼 때마다 잰다.
     this.notifyHub = new NotifyHub({

@@ -10,17 +10,27 @@ export const BASE_COMMIT = '5170b9f5'
 
 const repoRoot = path.resolve(__dirname, '..', '..')
 
-export function baseCopy(): string {
-  const full = execFileSync('git', ['-C', repoRoot, 'rev-parse', BASE_COMMIT], { encoding: 'utf8' }).trim()
+/** CORR-73 — `commit` 으로 다른 base 를 고른다(CORR-72 반영 feature `b6f5561c` 등). 없으면 `BASE_COMMIT`. */
+export function baseCopy(commit: string = BASE_COMMIT): string {
+  const full = execFileSync('git', ['-C', repoRoot, 'rev-parse', commit], { encoding: 'utf8' }).trim()
   const dir = path.join(os.tmpdir(), `c72-base-${full.slice(0, 12)}`)
   const done = path.join(dir, '.done')
   if (fs.existsSync(done)) return dir
-  fs.rmSync(dir, { recursive: true, force: true })
-  fs.mkdirSync(dir, { recursive: true })
+  // CORR-73 — 시험 파일이 병렬로 같은 사본을 처음 풀 수 있다(CORR-72 리뷰 r3 가설). 프로세스마다 따로 푼 뒤 이름 바꾸기 한 번으로 자리에 놓는다 —
+  // 먼저 놓은 쪽이 이기고 진 쪽은 자기 것을 지운다. 끝까지 못 푼 사본(`.done` 없음)만 지우고 다시 푼다.
+  if (fs.existsSync(dir) && !fs.existsSync(done)) fs.rmSync(dir, { recursive: true, force: true })
+  const staging = `${dir}.tmp-${process.pid}-${Date.now()}`
+  fs.mkdirSync(staging, { recursive: true })
   const archive = execFileSync('git', ['-C', repoRoot, 'archive', '--format=tar', full, 'app/src', 'mobile/src'], { maxBuffer: 1 << 30 })
-  execFileSync('tar', ['-x', '-C', dir], { input: archive })
-  fs.symlinkSync(path.join(repoRoot, 'app', 'node_modules'), path.join(dir, 'app', 'node_modules'))
-  fs.symlinkSync(path.join(repoRoot, 'mobile', 'node_modules'), path.join(dir, 'mobile', 'node_modules'))
-  fs.writeFileSync(done, full)
+  execFileSync('tar', ['-x', '-C', staging], { input: archive })
+  fs.symlinkSync(path.join(repoRoot, 'app', 'node_modules'), path.join(staging, 'app', 'node_modules'))
+  fs.symlinkSync(path.join(repoRoot, 'mobile', 'node_modules'), path.join(staging, 'mobile', 'node_modules'))
+  fs.writeFileSync(path.join(staging, '.done'), full)
+  try {
+    fs.renameSync(staging, dir)
+  } catch (error) {
+    fs.rmSync(staging, { recursive: true, force: true })
+    if (!fs.existsSync(done)) throw error
+  }
   return dir
 }

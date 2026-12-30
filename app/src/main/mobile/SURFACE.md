@@ -87,7 +87,7 @@
 | `hello` | hello 성공 | `{type:'hello', ok:true, protocol:1, server:{app:'corral', version:'<app.getVersion()>', macName:'<맥 이름>', features:['notify']}, device:{id,name}}` |
 | `paired` | pair 성공 — 연결은 그대로 인증된다 | `{type:'paired', protocol:1, server:{app, version, macName, features}, token:'<기기 토큰 — 이때 한 번만>', device:{id,name}}` |
 | `pong` | ping | `{type:'pong', id, at:<ms>}` |
-| `list` | `list.subscribe` 직후 1건 + 목록 내용이 바뀔 때마다 (LIFE-580) | `{type:'list', epoch, seq, at:<ms>, changedAt:<ms>, list, profiles?}` — 아래 「대화방 목록」(`profiles` 는 CORR-72 「프로필 칸」) |
+| `list` | `list.subscribe` 직후 1건 + 목록 내용이 바뀔 때마다 (LIFE-580) | `{type:'list', epoch, seq, at:<ms>, changedAt:<ms>, list, profiles?, agents?}` — 아래 「대화방 목록」(`profiles` 는 CORR-72 「프로필 칸」, `agents` 는 CORR-73 「에이전트 칸」) |
 | `chat.page` | `chat.subscribe` 직후 1건(`reset`·`resume`) · `chat.older` 응답(`older`) · 세대가 바뀌면 구독자 모두에게 `reset` (LIFE-581) | `{type:'chat.page', channel, gen, cursor, mode, at, writtenAt, hasOlder, items[]}` — 아래 「대화」 |
 | `chat.items` | 기록에 새 말풍선이 생기거나 있던 것이 자랄 때 · 이어 받기가 프레임 하나를 넘칠 때 나머지 (LIFE-581) | `{type:'chat.items', channel, gen, cursor, at, readAt, writtenAt, items[]}` — 같은 `id` 는 새 값으로 바꾼다 |
 | `chat.unavailable` | 대화를 못 열 때 1건 · 열린 대화의 채널이 목록에서 사라질 때·기록을 잠깐 못 찾을 때 1건(R1-A1·R2-A4) (LIFE-581) | `{type:'chat.unavailable', channel, reason, retrying}` — `not_listed`(목록에 없음) · `no_session`(세션 참조 없음) · `no_file`(기록 파일 없음) · `not_ready`(맥이 herdr 상태를 아직 못 읽음 — 목록 연결 중 포함) · `unreadable`(읽다 실패). `retrying:true`(`no_session`·`no_file`·`not_ready`) = 구독은 살아 있고 찾으면 서버가 첫 페이지를 보낸다. `false` = 구독 끝 |
@@ -152,24 +152,42 @@
 | --- | --- |
 | `profiles` | `{activeId, profiles[]}` — `activeId` = 맥의 활성 프로필(ui-prefs `activeUserProfileId` 를 읽기만, 없는 id 면 첫 프로필). 폰이 아직 고르지 않았거나 고른 프로필이 사라졌을 때의 첫 값 |
 | `profiles[]` | `{id, name, rows[]}` — 만든 순서. `id`·`name` = ui-prefs `userProfiles` 그대로 |
-| `rows[]` | `{kind:'repo', repo}` 그룹 밖 레포 · `{kind:'group', id, name, repos[]}` 레포 그룹(`id`·`name` = ui-prefs `repoGroupList`, `repos` = 멤버, 데스크톱 순서). `repo`·`repos[]` 는 `list.repos[].id`(경로 해시) |
+| `rows[]` | `{kind:'repo', repo}` 그룹 밖 레포 · `{kind:'group', id, name, repos[], agents?}` 레포 그룹(`id`·`name` = ui-prefs `repoGroupList`, `repos` = 멤버, 데스크톱 순서). `repo`·`repos[]` 는 `list.repos[].id`(경로 해시) · `{kind:'agent-group', id, name, repos:[], agents[]}` 에이전트만 남은 그룹(CORR-73) |
+| `profiles[].agents` · `rows[].agents` | CORR-73 — 에이전트 칸 `agents` 가 있을 때만. 프로필의 `agents` = 그룹 밖 보이는 에이전트(「개인 에이전트」 섹션, 목록 순서), 그룹 줄의 `agents` = 그 그룹에 그려지는 에이전트(있을 때만). 값은 `agents[].id` |
 
 - **값 출처**: 프로필마다 데스크톱 사이드바와 같은 조합 함수 — 그 프로필로 거르기(기록 없는 레포·없는 프로필을 가리키는 기록은 맥 활성 프로필 소속, 그룹 멤버 아님) →
   `buildSidebarSections`(「레포로 묶기」 보기 — 데스크톱 `groupBy`·필터·고정은 적용하지 않는다) → 그룹 배치(그룹 자리 = 첫 멤버 자리). 그 **뒤에** `list.repos` 에 없는 레포
   (열린 AI 세션 없음)를 빼고 레포가 0 이 된 그룹을 뺀다 — 그래서 그룹 자리는 데스크톱 자리 그대로다. `list.repos` 의 레포는 정확히 한 프로필에 있다.
 - **칸이 없는 경우**(칸 자체를 싣지 않는다): ui-prefs 에 프로필 칸이 없거나 비었다(프로필을 안 씀 — 맥은 「기본」 프로필을 새로 만들지 않는다) · ui-prefs 를 못 읽었다 ·
   `list.available:false`. 그때 폰은 프로필·그룹 없는 목록을 그린다. 옛 맥도 칸이 없다 — 새 폰은 같은 화면이다.
-- **보내지 않는 것**: 레포 경로(`repos[].id` 로만) · 맥 그룹 접힘(`collapsedRepoGroups` — 폰 접힘은 폰 장부, 기본 펼침) · 개인 에이전트와 그 귀속(`userProfileAgents`·`repoGroupAgents`
-  — 에이전트만 있는 그룹은 실리지 않는다) · 스페이스 지정.
+- **에이전트 귀속**(CORR-73 — 에이전트 칸이 있을 때만): 데스크톱 사이드바와 같은 분기 — 보이는 에이전트 = `isAgentShown`(활성 = 그 프로필 — 지정 없음·없는 프로필 지정은 모든 프로필),
+  그룹 줄의 에이전트 = `composeRepoView` 에 `grouping.agents`(`repoGroupAgents` 를 `reconcileRepoGroupAgents` 로 정리한 소속)를 준 배치(레포 멤버가 안 그려진 그룹은 줄 끝),
+  섹션 = `placeSidebarAgents` 의 나머지. 데스크톱이 그룹 줄을 그리지 않는 분기(등록 레포 0 · 그 프로필에 보이는 레포 0)면 `rows` 가 비고 보이는 에이전트는 모두 섹션.
+  `list.repos` 에 없는 레포를 뺀 뒤 레포가 0 이 된 그룹은 에이전트가 있으면 `agent-group`, 없으면 뺀다 — `group` 줄의 `repos` 를 비우지 않는다(CORR-72 폰은 빈 `repos` 의 `group` 줄을 받으면 칸 전체를 버린다).
+- **보내지 않는 것**: 레포 경로(`repos[].id` 로만) · 맥 그룹 접힘(`collapsedRepoGroups` — 폰 접힘은 폰 장부, 기본 펼침) · 에이전트 귀속 원문(`userProfileAgents`·`repoGroupAgents` —
+  배치 결과만) · 스페이스 지정.
 - **폰 → 맥은 없다**: 폰의 프로필 고르기·그룹 접기는 폰 장부(`profiles.json`)에만 남고 맥 ui-prefs 를 바꾸지 않는다. 메시지 타입·`server.features` 이름을 더하지 않았다.
 - `waiting` 은 전체 그대로다 — 폰이 고른 프로필로 거르고 다른 프로필 수를 배지로 보인다. 폰 알림(LIFE-855)은 거르지 않는다.
 - 옛 폰은 모르는 최상위 칸을 무시한다(`list`·`repos`·`waiting` 은 칸·값·enum 그대로). 새 폰은 칸 모양이 틀리면 이 칸만 버리고 목록은 그린다 —
   아는 줄(`repo`·`group`)의 모르는 키는 무시하고, 모르는 `kind` 의 줄은 그 줄만 건너뛴다(뒤에 줄 종류를 더해도 이 폰은 칸을 버리지 않는다).
   **새 `kind` 줄은 `list.repos` 의 레포 id 를 싣지 않는다**(실으면 옛 폰에서 그 레포가 사라진다 — 옛 폰은 고른 프로필 `rows` 에 있는 레포만 그린다). 프로토콜 버전은 올리지 않는다.
 
+**에이전트 칸 `agents`**(CORR-73 — 코드 `agents.ts`, 대화 행 `shared/agent-chats.ts` `chatRows`) — `list` 메시지 최상위, `list` 옆. 데스크톱 「개인 에이전트」 섹션의 에이전트와 대화.
+
+| 칸 | 값 |
+| --- | --- |
+| `agents[]` | `{id, name, chats[]}` — 순서 = 맥 상태 `agentHomes` 순서(데스크톱 목록 순서, 기본 먼저). `id` = 에이전트 id 의 해시(`agentIdOf` — 프로필 칸 `agents` 가 같은 값으로 가리킨다), `name` = 데스크톱 화면 이름(`agentDisplayName`) |
+| `chats[]` | 레포 채널과 같은 모양(위 채널 표). 에이전트 workspace 의 탭마다 데스크톱 `chatRows` 행(herdr 탭 순서) 중 **보일 pane 이 Claude 로 감지된 행만** — 셸·감지 전 pane 행은 없다. `id` = 보일 pane id, `status` 늘 `live`, `kind` 늘 `claude`, `title` = `chatTitle`(경로 가림 + 한 줄 120자), `dot`·`dotUnseen` = 데스크톱 `chatDot`(안 읽음 장부 없음 — 같은 값), `preview`·`waiting` = 레포 채널과 같은 함수(가림 기준 = 에이전트 집), `model` = 지문 모델, `timeAt` 늘 null, `depth` 0 · `origin`·`group`·`spawnedBy`·`parent` 늘 null |
+
+- **칸이 없는 경우**(칸 자체를 싣지 않는다): 에이전트 0(집 목록 비었음) · `list.available:false`. 옛 맥도 칸이 없다 — 새 폰은 에이전트 자리 없이 지금 화면이다.
+- **싣지 않는 것**: 끝난 대화(보존 행 — 데스크톱에서도 열 수 없는 비활성 행이고 지우기는 맥 편집이다) · 막힘 유예(데스크톱 행의 `grace` — 목록은 상태가 바뀔 때만 오는 스냅샷이다) ·
+  에이전트 집 경로·홈 경로(제목·미리보기는 경로 가림 — 집 안이면 집 상대, 그 밖의 홈 아래면 `~`) · 에이전트 id 원문 · 실행 도구 상태.
+- `waiting`(「나를 기다리는 것」)에는 에이전트 대화를 넣지 않는다 — `list` 는 `buildMobileList` 결과 그대로다. 질문 대기는 그 대화 행의 점으로 보인다.
+- 옛 폰·CORR-72 폰은 모르는 최상위 칸을 무시한다. 새 폰은 칸 모양이 틀리면 이 칸만 버리고(에이전트 자리 없음) 목록은 그린다.
+
 ### 대화 (LIFE-581 — 코드 `chat.ts`(판독·구독) · `../chat-parse.ts`(기록 줄 → 말풍선), 서버 분기 `server.ts` `subscribeChat`)
 
-- 폰은 **채널 id 만** 준다. 서버가 목록과 같은 함수(`list.ts` `chatChannel` — `buildMobileList` + 보존 행)로 그 채널의 provider 세션 참조를 찾고 기록 파일을 고른다
+- 폰은 **채널 id 만** 준다. 서버가 목록과 같은 함수(`list.ts` `chatChannel` — `buildMobileList` + 보존 행 · 에이전트 대화는 `agent-channel.ts` `phoneChatChannel` — 아래 「쓰기」 의 에이전트 채널과 같은 찾기)로 그 채널의 provider 세션 참조를 찾고 기록 파일을 고른다
   (Claude 본 파일 · Codex rollout · Grok `updates.jsonl`). 경로·세션 id 는 폰에 가지 않고 폰에서 받지도 않는다. 닫힌 세션(보존 행 `retained:<pane id>`)도 지난 기록을 연다.
 - **열린 대화가 0 이면 기록을 읽지 않는다.** 판독자는 첫 구독에 생기고, 마지막 구독이 떠나면 **그 자리에서 stat·꼬리 읽기를 멈춘다**(R1-A3) — 첫 색인·따라잡기 도중이어도
   다음 1 MiB 조각 경계에서 멈춘다(R2-A3). 다 못 읽은 첫 색인은 공개하지 않고(ready 아님) 다시 열면 처음부터 색인한다. 색인은 15초(`CHAT_GRACE_MS`) 들고 있다가 버린다 —
@@ -315,6 +333,14 @@
   `expected_any_input_revision` 을 받아 다르면 같은 턴에 `any_input_changed` 로 아무것도 쓰지 않고, 결과에 쓴 뒤 두 값을 돌려준다. 지시(`agent.prompt`)는 이 값을 쓰지 않는다.
   CLI `terminal prompt` 계약·AgentRecord 는 건드리지 않는다 — 관리되지 않은 pane(GUI 로 연 세션)도 같은 관문을 지난다.
 - **목록의 살아 있는 AI 채널만**: 셸 pane·닫힌 세션·목록 밖은 `failed`(`not_listed`·`closed`), 세션 참조가 아직 없으면(Codex 첫 지시 전) `no_session`. 맥이 guard 바인딩 세션이 아니면 넣지 않는다(대기 → 실패).
+
+  | 쓰기 대상 | 채널 찾기 (코드 `agent-channel.ts` `phoneChannel`) |
+  | --- | --- |
+  | 레포 채널(`list.repos` 의 live 채널) | base 그대로(`input.ts` `listedChannel` — `buildMobileList` + `chatChannel`, 대기 = 목록 채널 `waiting`) |
+  | 에이전트 대화(CORR-73 — **지금 목록 에이전트 칸 `agents[].chats` 에 실린 채널만**) | 데스크톱 대화 화면과 같은 결과(`agent-channel.ts` `agentTalkChannel` — 세션 = 그 pane 의 `agentSession`, 가림 기준 = 에이전트 집, 대기 = herdr `blocked` 사유, 세션 참조가 없으면 `no_session`) |
+  | 그 밖(셸 pane · 에이전트 탭의 안 보이는 pane · 끝난 대화 · 없는 id) | `not_listed` — 쓰지 않는다 |
+
+  에이전트 대화에도 같은 메시지(`input.send`·`question.answer`·`turn.stop`)를 쓴다 — 메시지 타입·`server.features` 이름을 더하지 않았다.
   지시는 herdr **관리 에이전트**(데스크톱 GUI·하네스가 `agent.start` 로 띄운 것)와 **관리 밖 pane**(셸에서 직접 친 `claude`·`codex`·`grok`, `--resume` 포함 — LIFE-597, 582 D1 대체)에 넣는다.
   관리 밖 pane 은 `interactive_ready` 가 켜지지 않으므로 폰 경로만 `agent.prompt` 에 **`unmanaged_agent: <채널 종류>`** 를 실어 보낸다(관리 밖이라고 관측했을 때만 — 관리 pane 은 싣지 않는다).
   guard 는 그 칸이 있고 pane 에 관리 결속이 없을 때만(관리 pane 이 Pending·Blocked·Active 면 지금 술어 그대로) `interactive_ready` 대신 같은 App 턴에서 본다:

@@ -14,7 +14,7 @@ import { UiPrefsStore } from '../ui-prefs.js'
 import { ListFeed, type ListMessage } from './feed.js'
 import { buildMobileList, opaqueId, phoneOrder, phoneView } from './list.js'
 import { buildMobileProfiles, type MobileProfileRow } from './profiles.js'
-import { FIXTURE_NOW, PROFILE_REPOS, profilesPrefs, profilesState, rootOf } from './profiles-fixture.js'
+import { dirtyPrefs, FIXTURE_NOW, orderedPrefs, PROFILE_REPOS, profilesPrefs, profilesState, rootOf } from './profiles-fixture.js'
 
 const state = profilesState()
 /** ui-prefs 는 실제 `UiPrefsStore` 로 디스크에 썼다 다시 읽은 값이다(모양 그대로 — list.user-profile.test 와 같은 방식). */
@@ -108,6 +108,47 @@ describe('C3 프로필 배치 = D(p) − 폰에 없는 레포', () => {
   it('맥 접힘(collapsedRepoGroups)은 보내지 않는다(H6) — 바꿔도 칸이 같다', () => {
     const base = profilesPrefs({ active: 'home' })
     expect(profilesFor(prefsOf({ ...base, collapsedRepoGroups: [] }))).toEqual(profilesFor(prefsOf({ ...base, collapsedRepoGroups: ['ga', 'gb'] })))
+  })
+})
+
+describe('정렬 입력 — 수동 순서 ≠ 등록 순서 · 프로젝트 순서 수동/최근(리뷰 r2 지적 1)', () => {
+  const plain = (active: 'home' | 'work') => profilesFor(prefsOf(profilesPrefs({ active })))?.profiles.map((profile) => profile.rows)
+  for (const projectOrder of ['manual', 'recent'] as const) {
+    for (const active of ['home', 'work'] as const) {
+      it(`${projectOrder} · 맥 활성 ${active} — 프로필마다 기준식과 같다 · 기본 장면과 순서가 다르다(장면이 정렬 입력을 가른다)`, () => {
+        const prefs = prefsOf(orderedPrefs({ active, projectOrder }))
+        const got = profilesFor(prefs)
+        if (got === null) throw new Error('profiles')
+        for (const profile of got.profiles) expect(profile.rows).toEqual(expectedRows({ prefs, profileId: profile.id }))
+        expect(got.profiles.map((profile) => profile.rows)).not.toEqual(plain(active))
+      })
+    }
+  }
+
+  it('그대로 적은 기대(수동, 개인 활성): 개인 = u1 · 묶음 A{a2} · d1 · a1 / 회사 = b3 · 묶음 B{b2, b1}', () => {
+    const got = profilesFor(prefsOf(orderedPrefs({ active: 'home', projectOrder: 'manual' })))
+    expect(got?.profiles.map((profile) => profile.rows)).toEqual([
+      [{ kind: 'repo', repo: id('u1') }, { kind: 'group', id: 'ga', name: '묶음 A', repos: [id('a2')] }, { kind: 'repo', repo: id('d1') }, { kind: 'repo', repo: id('a1') }],
+      [{ kind: 'repo', repo: id('b3') }, { kind: 'group', id: 'gb', name: '묶음 B', repos: [id('b2'), id('b1')] }],
+    ])
+  })
+
+  it('최근 활동 순은 수동 순서와 다르다(같은 수동 순서에서)', () => {
+    const manual = profilesFor(prefsOf(orderedPrefs({ active: 'home', projectOrder: 'manual' })))
+    const recent = profilesFor(prefsOf(orderedPrefs({ active: 'home', projectOrder: 'recent' })))
+    expect(recent?.profiles.map((profile) => profile.rows)).not.toEqual(manual?.profiles.map((profile) => profile.rows))
+  })
+})
+
+describe('오염된 장부 — 데스크톱과 같은 정리(리뷰 r2 지적 2, S4 위)', () => {
+  it('같은 프로필 안 겹친 이름의 뒤쪽 그룹은 버린다(a1 은 그룹 밖) · 활성 id 가 지운 프로필이면 첫 프로필', () => {
+    const prefs = prefsOf(dirtyPrefs())
+    const got = profilesFor(prefs)
+    if (got === null) throw new Error('profiles')
+    expect(got.activeId).toBe('home')
+    for (const profile of got.profiles) expect(profile.rows).toEqual(expectedRows({ prefs, profileId: profile.id }))
+    const home = got.profiles.find((profile) => profile.id === 'home')
+    expect(home?.rows).toEqual([{ kind: 'group', id: 'ga', name: '묶음 A', repos: [id('a2')] }, { kind: 'repo', repo: id('a1') }, { kind: 'repo', repo: id('u1') }, { kind: 'repo', repo: id('d1') }])
   })
 })
 

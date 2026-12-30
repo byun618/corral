@@ -15,7 +15,7 @@ import { ListFeed } from '../../app/src/main/mobile/feed'
 import { buildMobileList, opaqueId, phoneOrder, phoneView, type ListInput } from '../../app/src/main/mobile/list'
 import { mobileListSource } from '../../app/src/main/mobile/list-source'
 import { PairingStore } from '../../app/src/main/mobile/pairing'
-import { FIXTURE_NOW, profilesPrefs, profilesState } from '../../app/src/main/mobile/profiles-fixture'
+import { dirtyPrefs, FIXTURE_NOW, orderedPrefs, profilesPrefs, profilesState } from '../../app/src/main/mobile/profiles-fixture'
 import { MobileServer } from '../../app/src/main/mobile/server'
 import { UiPrefsStore } from '../../app/src/main/ui-prefs'
 import { arrangeRepoGroups, readRepoGroupAgents, readRepoGroupStore, reconcileRepoGroups } from '../../app/src/shared/repo-groups'
@@ -223,6 +223,27 @@ describe('C3·C4 프로필 전환·그룹 — 실제 서버 + 새 폰 코어', (
       const homeWaiting = buildListView({ list: message.list, isUnread: () => false, isCollapsed: () => false, flashUntil: {}, now: 0, waitingExpanded: true, profile: { rows: pickProfile({ profiles: message.profiles, chosen: 'home' }).rows, isGroupCollapsed: () => false } }).waiting
       expect(homeWaiting.map((row) => row.channel.id)).toEqual(['a1-p'])
       expect(message.list.waiting.sort()).toEqual(['a1-p', 'b1-p'])
+    })
+  }
+
+  // 리뷰 r2 지적 1·2 — 정렬 입력(수동 순서 ≠ 등록 순서 · 프로젝트 순서 수동/최근)과 오염된 장부(겹친 이름 그룹 · 활성 id 가 지운 프로필).
+  const scenes: [string, Partial<UiPrefs>, string][] = [
+    ['정렬 수동(섞은 수동 순서)', orderedPrefs({ active: 'work', projectOrder: 'manual' }), 'work'],
+    ['정렬 최근 활동', orderedPrefs({ active: 'home', projectOrder: 'recent' }), 'home'],
+    ['오염된 장부', dirtyPrefs(), 'home'],
+  ]
+  for (const [name, prefs, active] of scenes) {
+    it(`${name} — 맥 칸 activeId = 정리된 활성 · 프로필마다 P(p) = D(p)`, async () => {
+      const mac = await startMac({ prefs })
+      const a = await paired(mac)
+      const memory = new ProfileMemory({ store: new ProfileStoreFile(), now: () => Date.now() })
+      const message = messageOf(a.list.getSnapshot())
+      if (message === null || message.profiles === undefined) throw new Error('profiles 칸이 없다')
+      expect(message.profiles.activeId).toBe(active)
+      for (const profileId of ['home', 'work']) {
+        memory.choose(profileId)
+        expect(phoneRows({ message, memory }).rows).toEqual(desktopRows({ list: mac.read(), profileId }))
+      }
     })
   }
 

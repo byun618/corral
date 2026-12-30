@@ -5,6 +5,8 @@
 //   회사(work) = b1·b2·b3·b4 — 그룹 「묶음 B」 = b1·b2, 「묶음 C」 = b4(멤버가 폰에 하나도 없다 — S6)
 //   u1 = 귀속 기록 없음, d1 = 없는 프로필(gone) 기록 → 둘 다 맥 활성 프로필 소속(H3), 그룹 멤버 아님(S4)
 // 기다림: a1(질문) · b1(권한). 작업 중: b2.
+// 정렬 입력 장면(리뷰 r2 지적 1 — `orderedPrefs`): 수동 순서를 등록 순서와 다르게 섞고, 프로젝트 순서를 수동·최근 활동 두 가지로.
+// 오염된 장부 장면(r2 지적 2 — `dirtyPrefs`): S4 위에 같은 프로필 안 이름이 겹치는 뒤쪽 그룹 · 활성 id 가 지운 프로필.
 import type { RepoRow, UiPrefs } from '../../shared/types.js'
 import { FIXTURE_NOW, fixturePane, fixtureWorktree, liveLink } from './list-fixture.js'
 import type { ListState } from './list.js'
@@ -73,6 +75,25 @@ export function profilesPrefs(input: { active: 'home' | 'work' }): Partial<UiPre
     ],
     repoGroupMembers: { [rootOf('a3')]: 'ga', [rootOf('a2')]: 'ga', [rootOf('b1')]: 'gb', [rootOf('b2')]: 'gb', [rootOf('b4')]: 'gc' },
     collapsedRepoGroups: ['gb'],
+  }
+}
+
+/** 등록 순서(`PROFILE_REPOS`)와 다른 수동 순서 — 프로필마다 그룹 첫 멤버·그룹 밖 레포의 자리가 등록 순서일 때와 달라진다. */
+export const SHUFFLED_REPOS = ['b3', 'u1', 'a2', 'b2', 'd1', 'a1', 'b1', 'a3', 'b4'] as const
+
+/** 정렬 입력이 결과를 가르는 장면 — 수동 순서 ≠ 등록 순서, 프로젝트 순서 `manual`(수동 순서 그대로) 또는 `recent`(최근 활동 순). */
+export function orderedPrefs(input: { active: 'home' | 'work'; projectOrder: 'manual' | 'recent' }): Partial<UiPrefs> {
+  return { ...profilesPrefs({ active: input.active }), manualRepoOrder: SHUFFLED_REPOS.map(rootOf), sidebarProjectOrderBy: input.projectOrder }
+}
+
+/** 오염된 장부 — 개인 안에 「묶음 A」 이름이 겹치는 뒤쪽 그룹 ga2(멤버 a1 — 데스크톱 정리가 버려 a1 은 그룹 밖) · 활성 id 가 지운 프로필(gone → 첫 프로필). */
+export function dirtyPrefs(): Partial<UiPrefs> {
+  const base = profilesPrefs({ active: 'home' })
+  return {
+    ...base,
+    activeUserProfileId: 'gone',
+    repoGroupList: [...(base.repoGroupList ?? []), { id: 'ga2', profileId: 'home', name: '묶음 A' }],
+    repoGroupMembers: { ...base.repoGroupMembers, [rootOf('a1')]: 'ga2' },
   }
 }
 

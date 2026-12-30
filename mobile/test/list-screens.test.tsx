@@ -31,6 +31,8 @@ vi.mock('../src/runtime/list', () => ({
   listStore: { isUnread: () => ctx.unread, markRead: ctx.markRead, refresh: vi.fn() },
   collapse: { isCollapsed: () => false, toggle: vi.fn() },
 }))
+// CORR-72 — 프로필 장부(폰 문서 폴더 JSON)는 이 시험의 대상이 아니다. 프로필 칸이 없는 목록이라 읽히지 않는다.
+vi.mock('../src/runtime/profiles', () => ({ profileMemory: { chosen: () => null, choose: vi.fn(), isGroupCollapsed: () => false, toggleGroup: vi.fn() }, useProfileVersion: () => 0 }))
 // 대화 본문(LIFE-581)은 이 시험의 대상이 아니다 — 구독 열기/닫기만 센다. 본문 시험은 test/chat-*.test.ts(x).
 const chatCtx = vi.hoisted(() => ({ open: vi.fn(), close: vi.fn() }))
 vi.mock('../src/runtime/chat', () => ({

@@ -8,10 +8,12 @@ import { useRouter } from 'expo-router'
 import { useState } from 'react'
 import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native'
 import { statusLine } from '../src/core/band'
-import { buildListView, failureText } from '../src/core/list-view'
+import { buildListView, failureText, type RepoView } from '../src/core/list-view'
+import { pickProfile, waitingByProfile } from '../src/core/profiles'
 import { connection, useConnection } from '../src/runtime/connection'
 import { collapse, listStore, useCollapseVersion, useList } from '../src/runtime/list'
-import { ChannelRow, GhostRow, GroupHeader, RepoDivider, TaskHeader, WaitingHeader } from '../src/ui/ChannelList'
+import { profileMemory, useProfileVersion } from '../src/runtime/profiles'
+import { ChannelRow, GhostRow, GroupHeader, ProfileSwitch, RepoDivider, RepoGroupHeader, TaskHeader, WaitingHeader } from '../src/ui/ChannelList'
 import { ConnectionBand, useNow } from '../src/ui/ConnectionBand'
 import { StaleBand } from '../src/ui/StaleBand'
 import { Screen } from '../src/ui/Screen'
@@ -31,7 +33,9 @@ function ChannelListBody() {
   const router = useRouter()
   const list = useList()
   useCollapseVersion()
+  useProfileVersion()
   const [waitingExpanded, setWaitingExpanded] = useState(false)
+  const [profilesOpen, setProfilesOpen] = useState(false)
   const flashing = Object.values(list.flashUntil).some((until) => until > Date.now())
   const now = useNow(flashing)
   const { conn } = useConnection()
@@ -59,6 +63,9 @@ function ChannelListBody() {
       </View>
     )
   }
+  // CORR-72 — 맥이 프로필 칸을 보냈을 때만 프로필 전환·레포 그룹(옛 맥·프로필을 안 쓰는 맥은 지금 화면 그대로). 고르기·접기는 폰 장부에만.
+  const profiles = message.profiles
+  const picked = profiles === undefined ? null : pickProfile({ profiles, chosen: profileMemory.chosen() })
   const view = buildListView({
     list: message.list,
     isUnread: (channel) => listStore.isUnread(channel),
@@ -66,20 +73,65 @@ function ChannelListBody() {
     flashUntil: list.flashUntil,
     now,
     waitingExpanded,
+    profile: picked === null ? undefined : { rows: picked.rows, isGroupCollapsed: (id) => profileMemory.isGroupCollapsed(id) },
   })
+  const profileSwitch =
+    profiles === undefined || picked === null ? null : (
+      <ProfileSwitch
+        profiles={profiles.profiles}
+        activeId={picked.id}
+        waitingOf={waitingByProfile({ list: message.list, profiles })}
+        open={profilesOpen}
+        onToggle={() => setProfilesOpen((value) => !value)}
+        onChoose={(id) => {
+          profileMemory.choose(id)
+          setProfilesOpen(false)
+        }}
+      />
+    )
   if (view.empty) {
+    // 고른 프로필에만 세션이 없고 맥에는 있다(다른 프로필) — 맥 전체에 없는 것처럼 읽히지 않게 「이 프로필」 기준 문구.
+    const elsewhere = picked !== null && message.list.repos.some((repo) => repo.tasks.length > 0)
     return (
       <View className="flex-1">
         {stale}
-        <Notice title="열린 AI 세션이 없습니다" body="맥에서 Claude Code · Codex · Grok 세션을 열면 여기에 대화방으로 나타납니다. 폰에서는 새 세션을 시작할 수 없습니다." />
+        {profileSwitch}
+        {elsewhere ? (
+          <Notice title="이 프로필에 열린 AI 세션이 없습니다" body="다른 프로필에 열린 세션이 있습니다. 위에서 프로필을 바꾸면 보입니다." />
+        ) : (
+          <Notice title="열린 AI 세션이 없습니다" body="맥에서 Claude Code · Codex · Grok 세션을 열면 여기에 대화방으로 나타납니다. 폰에서는 새 세션을 시작할 수 없습니다." />
+        )}
       </View>
     )
   }
   const open = (id: string) => router.push({ pathname: '/channel/[id]', params: { id } })
+  const repoBlock = (repo: RepoView) => (
+    <View key={repo.id}>
+      <RepoDivider name={repo.name} />
+      {repo.tasks.map((task) => (
+        <View key={task.id}>
+          <TaskHeader task={task} onToggle={() => collapse.toggle(task.id, task.liveDots)} />
+          {task.collapsed
+            ? null
+            : task.rows.map((row) => {
+                switch (row.kind) {
+                  case 'group':
+                    return <GroupHeader key={`h:${row.id}`} row={row} />
+                  case 'ghost':
+                    return <GhostRow key={`g:${row.channel.id}`} row={row} onPress={() => open(row.channel.id)} />
+                  case 'channel':
+                    return <ChannelRow key={row.channel.id} row={row} onPress={() => open(row.channel.id)} />
+                }
+              })}
+        </View>
+      ))}
+    </View>
+  )
   return (
     <View>
       {stale}
       <View style={{ opacity: failure === null ? 1 : 0.45 }}>
+        {profileSwitch}
         {/* 「비서」 고정 행 자리(디자인 §1) — 지금은 비어 있다. */}
         <View />
         {view.waitingTotal > 0 ? (
@@ -99,28 +151,19 @@ function ChannelListBody() {
             <Text style={{ fontSize: 13, color: color.fgDim, fontFamily: font.regular }}>{view.noWaitingSummary}</Text>
           </View>
         ) : null}
-        {view.repos.map((repo) => (
-          <View key={repo.id}>
-            <RepoDivider name={repo.name} />
-            {repo.tasks.map((task) => (
-              <View key={task.id}>
-                <TaskHeader task={task} onToggle={() => collapse.toggle(task.id, task.liveDots)} />
-                {task.collapsed
-                  ? null
-                  : task.rows.map((row) => {
-                      switch (row.kind) {
-                        case 'group':
-                          return <GroupHeader key={`h:${row.id}`} row={row} />
-                        case 'ghost':
-                          return <GhostRow key={`g:${row.channel.id}`} row={row} onPress={() => open(row.channel.id)} />
-                        case 'channel':
-                          return <ChannelRow key={row.channel.id} row={row} onPress={() => open(row.channel.id)} />
-                      }
-                    })}
-              </View>
-            ))}
-          </View>
-        ))}
+        {view.layout.map((row) => {
+          switch (row.kind) {
+            case 'repo':
+              return repoBlock(row.repo)
+            case 'repo-group':
+              return (
+                <View key={`rg:${row.id}`}>
+                  <RepoGroupHeader group={row} onToggle={() => profileMemory.toggleGroup(row.id)} />
+                  {row.collapsed ? null : row.repos.map(repoBlock)}
+                </View>
+              )
+          }
+        })}
       </View>
     </View>
   )

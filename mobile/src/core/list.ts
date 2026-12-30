@@ -56,7 +56,17 @@ export type Repo = { id: string; name: string; tasks: Task[] }
 
 export type ChannelList = { available: true; repos: Repo[]; waiting: string[] } | { available: false; reason: string }
 
-export type ListMessage = { epoch: string; seq: number; at: number; changedAt: number; list: ChannelList }
+/**
+ * 프로필 칸(CORR-72) — 프로필마다 데스크톱 그 프로필 보기의 레포·그룹 배치. 맥이 정해 보낸다(앱은 소속·배치 규칙을 갖지 않는다 — 고르기·접기·표시만).
+ * 레포는 `repos[].id` 로만 가리킨다. `activeId` = 맥의 활성 프로필(앱이 아직 고르지 않았을 때의 첫 값).
+ */
+export type ProfileRow = { kind: 'repo'; repo: string } | { kind: 'group'; id: string; name: string; repos: string[] }
+export type Profile = { id: string; name: string; rows: ProfileRow[] }
+/** 프로필은 하나 이상(빈 칸은 읽을 때 버린다). */
+export type Profiles = { activeId: string; profiles: [Profile, ...Profile[]] }
+
+/** `profiles` = 칸이 없거나(옛 맥·맥이 프로필을 안 씀) 모양이 틀리면 없음 — 그때는 프로필·그룹 없는 목록(지금 화면). */
+export type ListMessage = { epoch: string; seq: number; at: number; changedAt: number; list: ChannelList; profiles?: Profiles }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -181,7 +191,65 @@ function readList(value: unknown): ChannelList | null {
   return { available: true, repos, waiting }
 }
 
-/** 서버 `list` 메시지(이미 JSON 으로 읽은 값) → 목록. 모양이 틀리면 null. */
+function strings(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') return null
+    out.push(item)
+  }
+  return out
+}
+
+/** 줄 하나 — 모르는 `kind`(새 맥이 더한 줄 종류)는 `'skip'`(그 줄만 건너뛴다), 아는 종류의 모양이 틀리면 null. */
+function readProfileRow(value: unknown): ProfileRow | 'skip' | null {
+  if (!isRecord(value) || typeof value.kind !== 'string') return null
+  switch (value.kind) {
+    case 'repo': {
+      const repo = str(value.repo)
+      return repo === null ? null : { kind: 'repo', repo }
+    }
+    case 'group': {
+      const id = str(value.id)
+      const name = str(value.name)
+      const repos = strings(value.repos)
+      return id === null || name === null || repos === null || repos.length === 0 ? null : { kind: 'group', id, name, repos }
+    }
+    default:
+      return 'skip'
+  }
+}
+
+/**
+ * 프로필 칸 읽기 — 표시를 더하는 칸이라 모양이 틀리면 **이 칸만** 버린다(목록은 산다 — 하위 묶음 `readGroups` 와 같은 결).
+ * 반쪽 배치를 그리지 않는다: 아는 줄 하나라도 틀리면 칸 전체를 버리고 프로필 없는 목록으로 그린다(레포가 어느 프로필에서도 안 보이는 일이 없게).
+ * 모르는 줄 종류(새 맥이 더한 것)는 그 줄만 건너뛴다 — 이 앱이 그릴 수 없는 줄이라 잃는 것이 없다.
+ */
+export function readProfiles(value: unknown): Profiles | null {
+  if (!isRecord(value) || !Array.isArray(value.profiles)) return null
+  const activeId = str(value.activeId)
+  if (activeId === null) return null
+  const profiles: Profile[] = []
+  const seen = new Set<string>()
+  for (const raw of value.profiles) {
+    if (!isRecord(raw) || !Array.isArray(raw.rows)) return null
+    const id = str(raw.id)
+    const name = str(raw.name)
+    if (id === null || name === null || seen.has(id)) return null
+    seen.add(id)
+    const rows: ProfileRow[] = []
+    for (const rawRow of raw.rows) {
+      const row = readProfileRow(rawRow)
+      if (row === null) return null
+      if (row !== 'skip') rows.push(row)
+    }
+    profiles.push({ id, name, rows })
+  }
+  const [first, ...rest] = profiles
+  return first === undefined ? null : { activeId, profiles: [first, ...rest] }
+}
+
+/** 서버 `list` 메시지(이미 JSON 으로 읽은 값) → 목록. 모양이 틀리면 null. 프로필 칸만 틀리면 목록은 살리고 `profiles` 만 없음. */
 export function parseListMessage(value: Record<string, unknown>): ListMessage | null {
   const epoch = str(value.epoch)
   const seq = num(value.seq)
@@ -189,7 +257,8 @@ export function parseListMessage(value: Record<string, unknown>): ListMessage | 
   const changedAt = num(value.changedAt)
   const list = readList(value.list)
   if (epoch === null || seq === null || at === null || list === null) return null
-  return { epoch, seq, at, changedAt: changedAt ?? at, list }
+  const profiles = readProfiles(value.profiles)
+  return { epoch, seq, at, changedAt: changedAt ?? at, list, ...(profiles === null ? {} : { profiles }) }
 }
 
 export function allChannels(list: ChannelList): Channel[] {

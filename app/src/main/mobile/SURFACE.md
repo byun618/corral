@@ -87,7 +87,7 @@
 | `hello` | hello 성공 | `{type:'hello', ok:true, protocol:1, server:{app:'corral', version:'<app.getVersion()>', macName:'<맥 이름>', features:['notify']}, device:{id,name}}` |
 | `paired` | pair 성공 — 연결은 그대로 인증된다 | `{type:'paired', protocol:1, server:{app, version, macName, features}, token:'<기기 토큰 — 이때 한 번만>', device:{id,name}}` |
 | `pong` | ping | `{type:'pong', id, at:<ms>}` |
-| `list` | `list.subscribe` 직후 1건 + 목록 내용이 바뀔 때마다 (LIFE-580) | `{type:'list', epoch, seq, at:<ms>, changedAt:<ms>, list}` — 아래 「대화방 목록」 |
+| `list` | `list.subscribe` 직후 1건 + 목록 내용이 바뀔 때마다 (LIFE-580) | `{type:'list', epoch, seq, at:<ms>, changedAt:<ms>, list, profiles?}` — 아래 「대화방 목록」(`profiles` 는 CORR-72 「프로필 칸」) |
 | `chat.page` | `chat.subscribe` 직후 1건(`reset`·`resume`) · `chat.older` 응답(`older`) · 세대가 바뀌면 구독자 모두에게 `reset` (LIFE-581) | `{type:'chat.page', channel, gen, cursor, mode, at, writtenAt, hasOlder, items[]}` — 아래 「대화」 |
 | `chat.items` | 기록에 새 말풍선이 생기거나 있던 것이 자랄 때 · 이어 받기가 프레임 하나를 넘칠 때 나머지 (LIFE-581) | `{type:'chat.items', channel, gen, cursor, at, readAt, writtenAt, items[]}` — 같은 `id` 는 새 값으로 바꾼다 |
 | `chat.unavailable` | 대화를 못 열 때 1건 · 열린 대화의 채널이 목록에서 사라질 때·기록을 잠깐 못 찾을 때 1건(R1-A1·R2-A4) (LIFE-581) | `{type:'chat.unavailable', channel, reason, retrying}` — `not_listed`(목록에 없음) · `no_session`(세션 참조 없음) · `no_file`(기록 파일 없음) · `not_ready`(맥이 herdr 상태를 아직 못 읽음 — 목록 연결 중 포함) · `unreadable`(읽다 실패). `retrying:true`(`no_session`·`no_file`·`not_ready`) = 구독은 살아 있고 찾으면 서버가 첫 페이지를 보낸다. `false` = 구독 끝 |
@@ -99,6 +99,11 @@
 
 **받는 기능 `server.features`(LIFE-855)** — 이 서버가 받는 선택 메시지 묶음. `'notify'` = `notify.subscribe`·`notify.filter`. 칸이 없는 옛 서버에는 폰이 그 메시지를 보내지 않는다
 (모르는 타입의 `unknown_type` 오류에는 어느 메시지인지가 없어 목록·대화 실패로 읽힐 수 있다).
+이름 규칙(CORR-72): **폰 → 맥 선택 메시지 묶음 하나 = 이름 하나**, 소문자 한 단어(점 없음). 서버 → 폰 칸(예: `list` 의 `profiles`)은 이름을 받지 않는다 — 폰은 칸이 있는지로 안다.
+
+**폰이 받는 것 알리기 — `hello.client.accepts`(CORR-72 규칙만, 아직 구현 없음)** — 맥이 새 서버 → 폰 묶음(옛 폰 파서가 거절할 모양)을 보내기 전에 폰이 받을 수 있는지 알아야 할 때,
+폰은 `hello` 의 `client` 에 `accepts:['<묶음 이름>', …]` 를 더한다. 옛 맥은 `client` 를 읽지 않아 무시하고, 칸이 없는 옛 폰 = 빈 목록(받지 못함). 새 메시지 타입으로 알리지 않는다(옛 맥 `unknown_type`).
+처음 쓰는 일감이 서버 파싱과 이름을 더한다.
 
 **맥 이름 `server.macName`(R5 A5ⓓ, 표시용)** — 인증 뒤 `hello`·`paired` 응답에만 있다. 인증 전 응답·오류(`error`)에는 없다.
 출처(`mac-name.ts`): ① `/usr/sbin/scutil --get ComputerName`(macOS 「컴퓨터 이름」, 절대경로라 셸 PATH 없는 GUI 앱에서도 같다, 2초 타임아웃) →
@@ -140,6 +145,27 @@
 - `parent` — 대화 머리 「띄운 세션」(579 Q3, 계보에 부모가 있으면 **항상**, 부모를 모르면 `{title:null}`). `spawnedBy` 는 목록 행용 — 부모가 다른 워크트리(다른 작업·다른 하위 묶음·루트 쪽)에 있거나 모를 때만(LIFE-588 D5).
   열린 AI 세션이 없는 작업(셸만·닫힌 세션만)은 목록에 없다. 행 수는 자르지 않는다 — 제목 120자·미리보기 160자만 자른다.
 - 프레임 크기: 수신 상한 16 KiB 는 서버가 **받는** 프레임에만 걸린다 — `list` 는 그보다 클 수 있다(F9).
+
+**프로필 칸 `profiles`**(CORR-72 — 코드 `profiles.ts`, 판정 `shared/profile-view.ts` `composeRepoView`) — `list` 메시지 최상위, `list` 옆. 데스크톱 사용자 프로필(CORR-57)·레포 그룹(CORR-58)을 폰에서 고르고 접게 한다.
+
+| 칸 | 값 |
+| --- | --- |
+| `profiles` | `{activeId, profiles[]}` — `activeId` = 맥의 활성 프로필(ui-prefs `activeUserProfileId` 를 읽기만, 없는 id 면 첫 프로필). 폰이 아직 고르지 않았거나 고른 프로필이 사라졌을 때의 첫 값 |
+| `profiles[]` | `{id, name, rows[]}` — 만든 순서. `id`·`name` = ui-prefs `userProfiles` 그대로 |
+| `rows[]` | `{kind:'repo', repo}` 그룹 밖 레포 · `{kind:'group', id, name, repos[]}` 레포 그룹(`id`·`name` = ui-prefs `repoGroupList`, `repos` = 멤버, 데스크톱 순서). `repo`·`repos[]` 는 `list.repos[].id`(경로 해시) |
+
+- **값 출처**: 프로필마다 데스크톱 사이드바와 같은 조합 함수 — 그 프로필로 거르기(기록 없는 레포·없는 프로필을 가리키는 기록은 맥 활성 프로필 소속, 그룹 멤버 아님) →
+  `buildSidebarSections`(「레포로 묶기」 보기 — 데스크톱 `groupBy`·필터·고정은 적용하지 않는다) → 그룹 배치(그룹 자리 = 첫 멤버 자리). 그 **뒤에** `list.repos` 에 없는 레포
+  (열린 AI 세션 없음)를 빼고 레포가 0 이 된 그룹을 뺀다 — 그래서 그룹 자리는 데스크톱 자리 그대로다. `list.repos` 의 레포는 정확히 한 프로필에 있다.
+- **칸이 없는 경우**(칸 자체를 싣지 않는다): ui-prefs 에 프로필 칸이 없거나 비었다(프로필을 안 씀 — 맥은 「기본」 프로필을 새로 만들지 않는다) · ui-prefs 를 못 읽었다 ·
+  `list.available:false`. 그때 폰은 프로필·그룹 없는 목록을 그린다. 옛 맥도 칸이 없다 — 새 폰은 같은 화면이다.
+- **보내지 않는 것**: 레포 경로(`repos[].id` 로만) · 맥 그룹 접힘(`collapsedRepoGroups` — 폰 접힘은 폰 장부, 기본 펼침) · 개인 에이전트와 그 귀속(`userProfileAgents`·`repoGroupAgents`
+  — 에이전트만 있는 그룹은 실리지 않는다) · 스페이스 지정.
+- **폰 → 맥은 없다**: 폰의 프로필 고르기·그룹 접기는 폰 장부(`profiles.json`)에만 남고 맥 ui-prefs 를 바꾸지 않는다. 메시지 타입·`server.features` 이름을 더하지 않았다.
+- `waiting` 은 전체 그대로다 — 폰이 고른 프로필로 거르고 다른 프로필 수를 배지로 보인다. 폰 알림(LIFE-855)은 거르지 않는다.
+- 옛 폰은 모르는 최상위 칸을 무시한다(`list`·`repos`·`waiting` 은 칸·값·enum 그대로). 새 폰은 칸 모양이 틀리면 이 칸만 버리고 목록은 그린다 —
+  아는 줄(`repo`·`group`)의 모르는 키는 무시하고, 모르는 `kind` 의 줄은 그 줄만 건너뛴다(뒤에 줄 종류를 더해도 이 폰은 칸을 버리지 않는다).
+  **새 `kind` 줄은 `list.repos` 의 레포 id 를 싣지 않는다**(실으면 옛 폰에서 그 레포가 사라진다 — 옛 폰은 고른 프로필 `rows` 에 있는 레포만 그린다). 프로토콜 버전은 올리지 않는다.
 
 ### 대화 (LIFE-581 — 코드 `chat.ts`(판독·구독) · `../chat-parse.ts`(기록 줄 → 말풍선), 서버 분기 `server.ts` `subscribeChat`)
 

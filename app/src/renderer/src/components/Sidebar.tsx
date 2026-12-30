@@ -12,7 +12,6 @@ import { useSidebarReorder, type NestCommit, type ReorderCommit } from '../hooks
 import type { LayoutGroup, ManualOrder } from '../manual-order.js'
 import {
   activeFilterCount,
-  buildSidebarSections,
   collapsedAncestors,
   lineageAncestors,
   lineageGraph,
@@ -38,7 +37,6 @@ import { RepoRow } from './RepoRow.js'
 import type { RepoGroupMenuEntries } from './RepoRowMenu.js'
 import { RepoGroupNameInput, RepoGroupRow } from './RepoGroupRow.js'
 import {
-  arrangeRepoGroups,
   expandRepoGroupDrop,
   limitRepoGroupDrop,
   placeSidebarAgents,
@@ -50,6 +48,7 @@ import {
   type RepoGroupStore,
   type RepoSection,
 } from '../../../shared/repo-groups.js'
+import { composeRepoView } from '../../../shared/profile-view.js'
 import { RevealConfirmDialog } from './RevealConfirmDialog.js'
 import { ReposSectionHeader } from './ReposSectionHeader.js'
 import { SidebarFooterToolbar } from './SidebarFooterToolbar.js'
@@ -289,14 +288,21 @@ export function Sidebar({
   const livePaneIds = livePaneIdsOf(state.repos)
   const retainedOf = retainedByWorktree({ repos: state.repos, retained: state.retainedAgents })
   // CORR-57 — 활성 프로필의 레포만 보기에 넣는다(고정 카드도 — 숨은 레포 핀은 안 보인다, C4②).
-  const shownRepos = userProfile === undefined ? state.repos : state.repos.filter((repo) => userProfile.isVisible(repo.root))
-  const sections = useSettledSections({ sections: buildSidebarSections({ repos: shownRepos, view, order: manualOrder, now, pinned: cards.pinned }), view, order: manualOrder })
   // CORR-58 — 다 지은 구획을 화면 줄로 묶기만 한다(구획 빌드·지연·폰은 그대로). 그룹이 없으면 구획마다 한 줄 = base.
   // CORR-60 — 그룹이 그려지는 모드(groupBy repo)에서만 그룹에 에이전트를 싣는다(D3·D4 — 그 밖의 모드는 에이전트가 섹션).
-  const rows =
-    repoGrouping === undefined
-      ? sections.map((section) => ({ kind: 'section' as const, section }))
-      : arrangeRepoGroups({ sections, store: repoGrouping.store, profileId: repoGrouping.profileId, agents: agents === undefined || view.groupBy !== 'repo' ? undefined : { members: agents.members, shown: agents.shown } })
+  // CORR-72 — 거르기·빌드·배치는 폰 목록과 같은 조합 함수(`composeRepoView`). 지연(`useSettledSections`)만 그 사이에 끼운다.
+  const repoView = composeRepoView({
+    repos: state.repos,
+    isVisible: userProfile?.isVisible,
+    view,
+    order: manualOrder,
+    now,
+    pinned: cards.pinned,
+    grouping: repoGrouping === undefined ? undefined : { store: repoGrouping.store, profileId: repoGrouping.profileId, agents: agents === undefined || view.groupBy !== 'repo' ? undefined : { members: agents.members, shown: agents.shown } },
+  })
+  const shownRepos = repoView.shownRepos
+  const sections = useSettledSections({ sections: repoView.sections, view, order: manualOrder })
+  const rows = repoView.arrange(sections)
   /** 그린 그룹 id → 그 줄. 끌기 키·드러내기가 본다. */
   const shownRepoGroups = new Map(rows.flatMap((row) => (row.kind === 'repo-group' ? [[row.group.id, row] as const] : [])))
   const repoGroupIdOf = (root: string): string | null => {

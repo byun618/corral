@@ -10,12 +10,17 @@
 // - electron 을 모른다 — 상태는 `read()` 로 주입받는다.
 import { randomBytes } from 'node:crypto'
 import { buildMobileList, type ListInput, type MobileList } from './list.js'
+import { buildMobileProfiles, type MobileProfiles } from './profiles.js'
 
 export const LIST_COALESCE_MS = 100
 export const LIST_MAX_WAIT_MS = 300
 export const LIST_REFRESH_MS = 30_000
 
-export type ListMessage = { type: 'list'; epoch: string; seq: number; at: number; changedAt: number; list: MobileList }
+/**
+ * `profiles`(CORR-72) — 프로필마다 데스크톱 그 프로필 보기의 레포·그룹 배치(`profiles.ts`). ui-prefs 에 프로필 칸이 없거나·읽지 못했거나·목록이
+ * 아직이면 칸 자체가 없다(H4). `list` 는 `buildMobileList` 결과 그대로다 — 옛 폰은 모르는 최상위 칸을 무시한다.
+ */
+export type ListMessage = { type: 'list'; epoch: string; seq: number; at: number; changedAt: number; list: MobileList; profiles?: MobileProfiles }
 
 export type ListFeedDeps = {
   /** 지금 상태 — 구독·push 때만 부른다. 상태를 못 내면(창·herdr 준비 전) null. */
@@ -125,7 +130,8 @@ export class ListFeed {
     const input = this.deps.read()
     if (input === null) return null
     const list = buildMobileList(input)
-    const body = JSON.stringify(list)
+    const profiles = list.available ? buildMobileProfiles({ list: input, listed: new Set(list.repos.map((repo) => repo.id)) }) : null
+    const body = JSON.stringify(profiles === null ? list : { list, profiles })
     const changedAt = this.pendingSince ?? this.now()
     this.pendingSince = null
     if (this.cache !== null && this.cache.body === body) {
@@ -134,7 +140,7 @@ export class ListFeed {
     }
     this.seq += 1
     this.lastChangedAt = changedAt
-    const message: ListMessage = { type: 'list', epoch: this.epoch, seq: this.seq, at: this.now(), changedAt: this.lastChangedAt, list }
+    const message: ListMessage = { type: 'list', epoch: this.epoch, seq: this.seq, at: this.now(), changedAt: this.lastChangedAt, list, ...(profiles === null ? {} : { profiles }) }
     const text = JSON.stringify(message)
     this.cache = { stamp: this.stamp, seq: this.seq, body, text }
     // push 1회 비용(만들기 + 직렬화) — J6 네이티브 판정 재료. 내용(제목 등)은 남기지 않는다.

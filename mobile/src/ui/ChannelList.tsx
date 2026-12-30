@@ -1,6 +1,7 @@
-// 대화방 목록 행들 (design-handoff §2 ChannelRow · WaitingSection · RepoDivider · TaskHeader · LIFE-588 GroupHeader) — 그리기만 한다. 값은 `core/list-view.ts`.
+// 대화방 목록 행들 (design-handoff §2 ChannelRow · WaitingSection · RepoDivider · TaskHeader · LIFE-588 GroupHeader · CORR-72 ProfileSwitch·RepoGroupHeader) — 그리기만 한다. 값은 `core/list-view.ts`.
 import { Pressable, Text, View } from 'react-native'
-import type { ChannelRowView, GhostRowView, GroupRowView, TaskView, Tone } from '../core/list-view'
+import type { Profile } from '../core/list'
+import type { ChannelRowView, GhostRowView, GroupRowView, RepoGroupView, TaskView, Tone } from '../core/list-view'
 import { Avatar, StatusGlyph } from './StatusGlyph'
 import { color, font } from './tokens'
 
@@ -142,5 +143,82 @@ export function WaitingHeader({ count }: { count: number }) {
       <Text style={{ fontSize: 13, fontFamily: font.semibold, color: color.dotQuestion }}>나를 기다리는 것</Text>
       <Text style={{ fontSize: 12, fontFamily: font.mono, color: color.dotQuestion }}>{count}</Text>
     </View>
+  )
+}
+
+/**
+ * 프로필 전환 (CORR-72) — 데스크톱 사이드바 좌하단 프로필 버튼의 폰 자리: 활성 프로필 이름 + 다른 프로필의 「나를 기다리는 것」 수 배지(0 이면 없음).
+ * 누르면 프로필 목록이 아래로 펼쳐진다(만든 순서 · 각 프로필의 기다리는 수). 고르면 폰에만 기억한다 — 맥의 활성 프로필은 바뀌지 않는다.
+ */
+export function ProfileSwitch({ profiles, activeId, waitingOf, open, onToggle, onChoose }: {
+  profiles: readonly Profile[]
+  activeId: string
+  waitingOf: Readonly<Record<string, number>>
+  open: boolean
+  onToggle: () => void
+  onChoose: (id: string) => void
+}) {
+  const active = profiles.find((profile) => profile.id === activeId)
+  const others = profiles.reduce((sum, profile) => (profile.id === activeId ? sum : sum + (waitingOf[profile.id] ?? 0)), 0)
+  return (
+    <View style={{ borderBottomWidth: 1, borderBottomColor: color.line }}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`프로필 ${active?.name ?? ''}${others > 0 ? ` · 다른 프로필 기다림 ${others}` : ''}`}
+        accessibilityState={{ expanded: open }}
+        onPress={onToggle}
+        className="active:opacity-70"
+        style={{ height: 44, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 18 }}
+      >
+        <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 14, fontFamily: font.semibold, color: color.fg }}>
+          {active?.name ?? ''}
+        </Text>
+        <Text style={{ fontSize: 11, fontFamily: font.mono, color: color.fgDim }}>{open ? '▴' : '▾'}</Text>
+        <View style={{ flex: 1 }} />
+        {others > 0 ? (
+          <View accessibilityLabel={`다른 프로필 기다림 ${others}`} style={{ minWidth: 20, height: 20, borderRadius: 10, paddingHorizontal: 6, alignItems: 'center', justifyContent: 'center', backgroundColor: color.questionTint8 }}>
+            <Text style={{ fontSize: 11.5, fontFamily: font.mono, color: color.dotQuestion }}>{others}</Text>
+          </View>
+        ) : null}
+      </Pressable>
+      {open
+        ? profiles.map((profile) => (
+            <Pressable
+              key={profile.id}
+              accessibilityRole="button"
+              accessibilityState={{ selected: profile.id === activeId }}
+              onPress={() => onChoose(profile.id)}
+              className="active:opacity-70"
+              style={{ height: 44, flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 30, paddingRight: 18 }}
+            >
+              <Text style={{ width: 14, fontSize: 12, color: color.fg, fontFamily: font.regular }}>{profile.id === activeId ? '✓' : ''}</Text>
+              <Text numberOfLines={1} style={{ flex: 1, fontSize: 14, color: color.fg, fontFamily: profile.id === activeId ? font.semibold : font.regular }}>
+                {profile.name}
+              </Text>
+              {(waitingOf[profile.id] ?? 0) > 0 ? <Text style={{ fontSize: 12, fontFamily: font.mono, color: color.dotQuestion }}>{waitingOf[profile.id]}</Text> : null}
+            </Pressable>
+          ))
+        : null}
+    </View>
+  )
+}
+
+/** 레포 그룹 머리 (CORR-72) — 데스크톱 그룹 줄의 폰 자리. 누르면 접고 편다(폰에만 기억). 접히면 멤버 레포 수. */
+export function RepoGroupHeader({ group, onToggle }: { group: RepoGroupView; onToggle: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ expanded: !group.collapsed }}
+      onPress={onToggle}
+      className="active:opacity-70"
+      style={{ height: 44, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 18 }}
+    >
+      <Text style={{ width: 12, fontSize: 11, fontFamily: font.mono, color: color.fgDim }}>{group.collapsed ? '▸' : '▾'}</Text>
+      <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 13, fontFamily: font.semibold, color: group.collapsed ? color.fgMuted : color.fg }}>
+        {group.name}
+      </Text>
+      <View style={{ flex: 1 }} />
+      {group.collapsed ? <Text style={{ fontSize: 11.5, fontFamily: font.mono, color: color.fgDim }}>{group.repos.length}</Text> : null}
+    </Pressable>
   )
 }

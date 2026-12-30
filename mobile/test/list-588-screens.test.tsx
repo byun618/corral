@@ -29,6 +29,8 @@ vi.mock('../src/runtime/list', () => ({
   listStore: { isUnread: () => false, markRead: vi.fn(), refresh: vi.fn() },
   collapse: { isCollapsed: () => ctx.collapsed, toggle: vi.fn() },
 }))
+// CORR-72 — 프로필 장부(폰 문서 폴더 JSON)는 이 시험의 대상이 아니다. 프로필 칸이 없는 목록이라 읽히지 않는다.
+vi.mock('../src/runtime/profiles', () => ({ profileMemory: { chosen: () => null, choose: vi.fn(), isGroupCollapsed: () => false, toggleGroup: vi.fn() }, useProfileVersion: () => 0 }))
 vi.mock('../src/runtime/chat', () => ({
   useChat: () => ({ channel: null, phase: { kind: 'idle' }, gen: null, items: [], hasOlder: false, loadingOlder: false, receivedAt: null }),
   chatStore: { open: vi.fn(), close: vi.fn(), loadOlder: vi.fn(), retry: vi.fn() },

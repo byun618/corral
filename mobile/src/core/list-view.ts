@@ -6,7 +6,7 @@
 //   · 작업 접힘(기본 규칙 + 기억) · 접힌 머리의 점 묶음(4개 넘으면 +N) · 안 읽음 점
 //   · 둘째 줄 접두어·글(디자인 §2 ChannelRow) · 셋째 줄(출신·`레포 › 작업`·띄운 세션)
 //   · 하위 워크트리 묶음 머리(LIFE-588 D1·D4) — 서버 `groups` 순서·글 그대로. 머리 아래 행은 `↳ 출신` 을 빼고, 위 섹션은 `레포 › 작업 › 하위`
-import type { Channel, ChannelList, Dot, Group, Task, WaitKind } from './list'
+import type { Channel, ChannelList, Dot, Group, ProfileRow, Task, WaitKind } from './list'
 import type { ListFailure } from './list-store'
 
 export const WAITING_SHOWN = 3
@@ -181,6 +181,17 @@ export type TaskView = {
   count: number
 }
 
+export type RepoView = { id: string; name: string; tasks: TaskView[] }
+
+/**
+ * 레포 그룹(CORR-72) — 데스크톱 그룹 머리 + 멤버 레포. 접힘은 폰 장부(기본 펼침). 접혀도 `repos` 는 원천으로 남는다(머리에 수를 보인다).
+ * 하위 워크트리 묶음(`GroupRowView`)과 다른 것이다 — 이쪽은 레포 여러 개를 묶는다.
+ */
+export type RepoGroupView = { kind: 'repo-group'; id: string; name: string; collapsed: boolean; repos: RepoView[] }
+
+/** 레포 목록 줄 — 그룹 밖 레포 또는 레포 그룹. 프로필 칸이 없으면 레포 줄만(`repos` 순서 그대로). */
+export type LayoutRow = { kind: 'repo'; repo: RepoView } | RepoGroupView
+
 export type ListView = {
   waiting: ChannelRowView[]
   waitingTotal: number
@@ -188,10 +199,16 @@ export type ListView = {
   waitingMore: number
   /** 기다림 0 일 때 한 줄 요약. */
   noWaitingSummary: string | null
-  repos: { id: string; name: string; tasks: TaskView[] }[]
-  /** 열린 AI 세션이 하나도 없다(B9) — 「아직 못 받음」 과 다르다. */
+  /** 보이는 레포(프로필을 골랐으면 그 프로필 것만, 배치 순서 — 접힌 그룹 멤버 포함). */
+  repos: RepoView[]
+  /** 그리는 줄 — 그룹 머리·접힘 포함. */
+  layout: LayoutRow[]
+  /** 보이는 레포에 열린 AI 세션이 하나도 없다(B9) — 「아직 못 받음」 과 다르다. */
   empty: boolean
 }
+
+/** 고른 프로필의 배치(맥이 보낸 것 그대로)와 폰 그룹 접힘 — 없으면 프로필·그룹 없는 목록. */
+export type ProfileViewInput = { rows: readonly ProfileRow[]; isGroupCollapsed: (id: string) => boolean }
 
 export type ViewInput = {
   list: Extract<ChannelList, { available: true }>
@@ -200,6 +217,7 @@ export type ViewInput = {
   flashUntil: Readonly<Record<string, number>>
   now: number
   waitingExpanded: boolean
+  profile?: ProfileViewInput
 }
 
 function shownDot(input: { channel: Channel; unread: boolean }): Dot {
@@ -264,14 +282,16 @@ export function buildListView(input: ViewInput): ListView {
   }
 
   const waitingRows = new Map<string, ChannelRowView>()
-  let working = 0
-  const repos = list.repos.map((repo) => ({
+  const repoOfChannel = new Map<string, string>()
+  const workingOf = new Map<string, number>()
+  const all = list.repos.map((repo): RepoView => ({
     id: repo.id,
     name: repo.name,
     tasks: repo.tasks.map((task): TaskView => {
       const live = task.channels.filter((channel) => channel.status === 'live')
       const dots = live.map((channel) => shownDot({ channel, unread: input.isUnread(channel) }))
-      working += dots.filter((dot) => dot === 'working' || dot === 'monitoring').length
+      workingOf.set(repo.id, (workingOf.get(repo.id) ?? 0) + dots.filter((dot) => dot === 'working' || dot === 'monitoring').length)
+      for (const channel of task.channels) repoOfChannel.set(channel.id, repo.id)
       const groups = groupsOf(task)
       const rows: TaskView['rows'] = []
       let current: Group | null = null
@@ -303,7 +323,15 @@ export function buildListView(input: ViewInput): ListView {
       }
     }),
   }))
-  const waiting = list.waiting.map((id) => waitingRows.get(id)).filter((row): row is ChannelRowView => row !== undefined)
+  const layout = input.profile === undefined ? all.map((repo): LayoutRow => ({ kind: 'repo', repo })) : profileLayout({ rows: input.profile.rows, repos: all, isGroupCollapsed: input.profile.isGroupCollapsed })
+  const repos = layout.flatMap((row) => (row.kind === 'repo' ? [row.repo] : row.repos))
+  // H5 — 프로필을 골랐으면 「나를 기다리는 것」 도 그 프로필 레포의 채널만(서버 `waiting` 순서 그대로).
+  const shownRepoIds = new Set(repos.map((repo) => repo.id))
+  const waiting = list.waiting.flatMap((id) => {
+    const row = waitingRows.get(id)
+    return row !== undefined && shownRepoIds.has(repoOfChannel.get(id) ?? '') ? [row] : []
+  })
+  const working = repos.reduce((sum, repo) => sum + (workingOf.get(repo.id) ?? 0), 0)
   const shown = input.waitingExpanded || waiting.length <= WAITING_SHOWN ? waiting : waiting.slice(0, WAITING_SHOWN)
   const empty = repos.every((repo) => repo.tasks.length === 0)
   return {
@@ -312,6 +340,27 @@ export function buildListView(input: ViewInput): ListView {
     waitingMore: waiting.length - shown.length,
     noWaitingSummary: waiting.length > 0 || empty ? null : working > 0 ? `기다리는 세션 없음 · 작업 중 ${working}` : '기다리는 세션 없음',
     repos,
+    layout,
     empty,
   }
+}
+
+/**
+ * 맥이 보낸 배치 → 그릴 줄(CORR-72). 배치를 다시 계산하지 않는다 — 줄 순서·그룹 멤버 순서 그대로, 목록에 없는 레포만 건너뛴다
+ * (맥이 이미 뺀다 — 같은 메시지의 두 칸이 어긋나도 없는 레포를 그리지 않게). 멤버가 하나도 없는 그룹은 그리지 않는다.
+ */
+function profileLayout(input: { rows: readonly ProfileRow[]; repos: readonly RepoView[]; isGroupCollapsed: (id: string) => boolean }): LayoutRow[] {
+  const byId = new Map(input.repos.map((repo) => [repo.id, repo]))
+  return input.rows.flatMap((row): LayoutRow[] => {
+    switch (row.kind) {
+      case 'repo': {
+        const repo = byId.get(row.repo)
+        return repo === undefined ? [] : [{ kind: 'repo', repo }]
+      }
+      case 'group': {
+        const repos = row.repos.flatMap((id) => byId.get(id) ?? [])
+        return repos.length === 0 ? [] : [{ kind: 'repo-group', id: row.id, name: row.name, collapsed: input.isGroupCollapsed(row.id), repos }]
+      }
+    }
+  })
 }

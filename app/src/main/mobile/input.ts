@@ -196,6 +196,11 @@ export type InputHubDeps = {
    * 데스크톱 개인 에이전트 대화 인스턴스는 에이전트 탭의 pane 만(`agentTalkChannel`), 폰 허브는 base + 목록 에이전트 칸의 채널(`agent-channel.ts` `phoneChannel` — CORR-73).
    */
   channelOf?: (input: { list: ListInput; channelId: string }) => ChannelLookup
+  /**
+   * 지시 거절(CORR-73) — 넣기 전에 사유를 돌려주면 그 사유로 `failed`(백엔드 쓰기 0). 폰 허브만 준다: 목록 에이전트 대화의 슬래시 명령(`slash` —
+   * 데스크톱 대화 화면과 같은 거절, `agent-channel.ts` `phoneRefusal`). 없으면 거절 없음(레포 채널·데스크톱 인스턴스 동작 그대로).
+   */
+  refuse?: (input: { list: ListInput; channelId: string; text: string }) => string | null
 }
 
 /** 채널 찾기 결과 — `waiting` 은 목록 행의 대기 종류(`MobileChannel.waiting`). */
@@ -696,6 +701,9 @@ export class InputHub {
     const gone = this.gone(entry)
     if (gone !== null) return this.settle(entry, 'failed', gone)
     if (normalizeBody(text).length === 0) return this.settle(entry, 'failed', 'empty')
+    const list = this.deps.refuse === undefined ? null : this.deps.read()
+    const refused = list === null ? null : (this.deps.refuse?.({ list, channelId: input.channel, text: input.text }) ?? null)
+    if (refused !== null) return this.settle(entry, 'failed', refused)
     const located = this.locate(input.channel)
     if (!located.ok) return this.settle(entry, 'failed', located.reason)
     if (this.queued(input.channel) > INPUT_QUEUE_MAX) return this.settle(entry, 'failed', 'queue_full')

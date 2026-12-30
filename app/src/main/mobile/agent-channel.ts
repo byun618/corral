@@ -1,6 +1,7 @@
 // 개인 에이전트 대화의 채널 찾기 (CORR-51 → CORR-73 이동) — 데스크톱 대화 화면(`agent-talk.ts` `AgentTalk`)과 폰 허브(`phoneChannel`·`phoneChatChannel`)가 같이 쓴다.
 // 채널 = 에이전트 탭의 pane(`agentHomes[].workspace` 안). 가림 기준 경로 = 그 에이전트 집, 대기 = herdr `blocked` 사유. 순수 함수만 둔다(electron·백엔드 없음 —
 // 폰 허브가 렌더러 IPC 쪽 `agent-talk.ts` 를 끌어오지 않게 떼었다). 폰 목록 칸(`agents.ts`)은 이 파일을 import 하지 않는다 — 쓰기 허브(`input.ts`) 사슬을 목록 쪽에 끌어오지 않게.
+import { isSlashCommand } from '../../shared/agent-talk.js'
 import type { AgentHomeRow, PaneRow } from '../../shared/types.js'
 import { buildMobileAgents } from './agents.js'
 import { listedChannel, type ChannelLookup } from './input.js'
@@ -39,14 +40,27 @@ export function agentTalkChannel(input: { state: TalkState | null; channelId: st
   return { ok: true, channel: { agent: 'claude', status: 'live', session, place: { worktree: found.home, home: input.state.home } }, kind: 'claude', waiting: waitingOf(found.pane) }
 }
 
+/** 지금 목록 에이전트 칸에 실린 대화인가. */
+function listedAgentChat(input: { list: ListInput; channelId: string }): boolean {
+  const agents = buildMobileAgents(input.list)
+  return agents !== null && agents.some((agent) => agent.chats.some((chat) => chat.id === input.channelId))
+}
+
+/**
+ * 폰 쓰기 거절(CORR-73 r1 R1-01) — 목록 에이전트 대화에 슬래시 명령(`isSlashCommand` — 데스크톱 대화 화면과 같은 함수)이면 `slash`.
+ * 데스크톱 `AgentTalk.send` 가 같은 글을 main 에서 거절한다(CORR-51 C2④ — 슬래시는 터미널에서). 레포 채널은 base 그대로 거절하지 않는다.
+ */
+export function phoneRefusal(input: { list: ListInput; channelId: string; text: string }): string | null {
+  return isSlashCommand(input.text) && listedAgentChat(input) ? 'slash' : null
+}
+
 /**
  * 에이전트 채널 찾기(H7) — **지금 목록 에이전트 칸에 실린 채널일 때만** 데스크톱 대화 화면의 채널 찾기(`agentTalkChannel`)와 같은 결과
  * (세션·가림 기준 = 에이전트 집·대기 판정·`no_session`). 칸에 없으면 null(부르는 쪽이 base 결과를 낸다).
  */
 function agentChannel(input: { list: ListInput; channelId: string }): ChannelLookup | null {
   const { state } = input.list
-  const agents = buildMobileAgents(input.list)
-  if (agents === null || !agents.some((agent) => agent.chats.some((chat) => chat.id === input.channelId))) return null
+  if (!listedAgentChat(input)) return null
   return agentTalkChannel({ state: { agentHomes: state.agentHomes ?? [], home: state.home }, channelId: input.channelId })
 }
 

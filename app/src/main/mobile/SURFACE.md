@@ -333,14 +333,6 @@
   `expected_any_input_revision` 을 받아 다르면 같은 턴에 `any_input_changed` 로 아무것도 쓰지 않고, 결과에 쓴 뒤 두 값을 돌려준다. 지시(`agent.prompt`)는 이 값을 쓰지 않는다.
   CLI `terminal prompt` 계약·AgentRecord 는 건드리지 않는다 — 관리되지 않은 pane(GUI 로 연 세션)도 같은 관문을 지난다.
 - **목록의 살아 있는 AI 채널만**: 셸 pane·닫힌 세션·목록 밖은 `failed`(`not_listed`·`closed`), 세션 참조가 아직 없으면(Codex 첫 지시 전) `no_session`. 맥이 guard 바인딩 세션이 아니면 넣지 않는다(대기 → 실패).
-
-  | 쓰기 대상 | 채널 찾기 (코드 `agent-channel.ts` `phoneChannel`) |
-  | --- | --- |
-  | 레포 채널(`list.repos` 의 live 채널) | base 그대로(`input.ts` `listedChannel` — `buildMobileList` + `chatChannel`, 대기 = 목록 채널 `waiting`) |
-  | 에이전트 대화(CORR-73 — **지금 목록 에이전트 칸 `agents[].chats` 에 실린 채널만**) | 데스크톱 대화 화면과 같은 결과(`agent-channel.ts` `agentTalkChannel` — 세션 = 그 pane 의 `agentSession`, 가림 기준 = 에이전트 집, 대기 = herdr `blocked` 사유, 세션 참조가 없으면 `no_session`) |
-  | 그 밖(셸 pane · 에이전트 탭의 안 보이는 pane · 끝난 대화 · 없는 id) | `not_listed` — 쓰지 않는다 |
-
-  에이전트 대화에도 같은 메시지(`input.send`·`question.answer`·`turn.stop`)를 쓴다 — 메시지 타입·`server.features` 이름을 더하지 않았다.
   지시는 herdr **관리 에이전트**(데스크톱 GUI·하네스가 `agent.start` 로 띄운 것)와 **관리 밖 pane**(셸에서 직접 친 `claude`·`codex`·`grok`, `--resume` 포함 — LIFE-597, 582 D1 대체)에 넣는다.
   관리 밖 pane 은 `interactive_ready` 가 켜지지 않으므로 폰 경로만 `agent.prompt` 에 **`unmanaged_agent: <채널 종류>`** 를 실어 보낸다(관리 밖이라고 관측했을 때만 — 관리 pane 은 싣지 않는다).
   guard 는 그 칸이 있고 pane 에 관리 결속이 없을 때만(관리 pane 이 Pending·Blocked·Active 면 지금 술어 그대로) `interactive_ready` 대신 같은 App 턴에서 본다:
@@ -350,6 +342,17 @@
   CLI `terminal prompt`·orchestration 은 이 칸을 싣지 않으므로 관리 밖 pane 에는 지금처럼 `agent_not_ready` 다.
   guard 가 이 갈래를 아는지는 handshake 의 `"unmanaged_prompt": 1` 로 안다 — 없는 guard(설치본 herdr 서버를 재기동하기 전, LIFE-582 D15)면 관리 밖 pane 지시는 **쓰지 않고** `failed/guard_outdated`
   (옛 guard 는 모르는 칸을 무시하고 `interactive_ready` 를 요구하므로 보내도 거절되지만, 기다리지 않고 바로 끝낸다). 질문 답·중단(`pane.send_text`)은 관리 여부와 무관하게 같은 seq 비교로 받는다.
+- **에이전트 대화 쓰기**(CORR-73): 채널 찾기는 아래 표 — 레포 채널은 base 그대로다.
+
+  | 쓰기 대상 | 채널 찾기 (코드 `agent-channel.ts` `phoneChannel`) |
+  | --- | --- |
+  | 레포 채널(`list.repos` 의 live 채널) | base 그대로(`input.ts` `listedChannel` — `buildMobileList` + `chatChannel`, 대기 = 목록 채널 `waiting`) |
+  | 에이전트 대화(CORR-73 — **지금 목록 에이전트 칸 `agents[].chats` 에 실린 채널만**) | 데스크톱 대화 화면과 같은 결과(`agent-channel.ts` `agentTalkChannel` — 세션 = 그 pane 의 `agentSession`, 가림 기준 = 에이전트 집, 대기 = herdr `blocked` 사유, 세션 참조가 없으면 `no_session`) |
+  | 그 밖(셸 pane · 에이전트 탭의 안 보이는 pane · 끝난 대화 · 없는 id) | `not_listed` — 쓰지 않는다 |
+
+  에이전트 대화에도 같은 메시지(`input.send`·`question.answer`·`turn.stop`)를 쓴다 — 메시지 타입·`server.features` 이름을 더하지 않았다.
+  **슬래시 명령 거절**(r1 R1-01): 에이전트 대화에 `/` 로 시작하는 글(앞 공백 무시 — 데스크톱과 같은 `shared/agent-talk.ts` `isSlashCommand`)을 보내면 넣기 전에 `failed/slash` — 백엔드 쓰기 0.
+  데스크톱 대화 화면(`AgentTalk.send` `refuse('slash')`)과 같은 거절이다(코드 `agent-channel.ts` `phoneRefusal`, 허브 주입 `refuse`). 레포 채널은 거절하지 않는다(base 그대로). 폰 문구 「슬래시 명령은 맥 터미널에서 보내 주세요」.
 - **메시지 id 당 많아야 한 번**: (기기, id) 를 기억한다(기기당 끝난 것 500개까지 상태를). 같은 id 를 다시 보내면 넣지 않고 `input.state` 로 지금 상태만. 같은 글이라도 새 id 면 새 지시다.
   500개에서 밀린 id 는 상태를 잊어도 **표지는 남긴다**(앱 기동 동안) — 다시 오면 넣지 않고 `unknown/expired`(R1-A6).
 - **접수 때 대상을 묶는다**(R1-A5·R2-A4·LIFE-598 r2): 지시를 받으면 그 pane 의 backend epoch·PTY 세대·provider 세션·**입력 revision**(접수 때 herdr 관측, R0)을 묶는다.
@@ -495,7 +498,7 @@
   Grok 입력창에 글 `mac_draft` · 관측 뒤 전이 `state_changed`. Grok 의 Ctrl+C 는 입력 줄의 글을 지우므로 **빈 입력 줄을 본 같은 guard 턴**(입력 500 ms 이상 조용 · 같은 seq)의
   입력 revision 으로 `pane.send_text` 를 울타리 친다(R3-A6) — 화면을 읽은 뒤 맥 입력이 끼면 guard 가 거절해 Ctrl+C 0회 `failed/state_changed`. Claude·Codex 의 Esc 는 그대로(seq 비교만 — LIFE-598 r2 가 울타리를 쳤다가 r3 에서 되돌림. 같은 pane 대기 지시의 사슬은 관측 revision → +1 을 쓰기 전에 건다, 위 「허브 자기 쓰기」). 멈춤 = 상태가 working·blocked 를 떠남 또는 기록의 그 턴 `interrupted`(5초 — 사슬 확정용 재관측을 했으면 그 뒤부터 잰다, LIFE-598 r5), 아니면 `unconfirmed/still_running`.
   백그라운드 작업(Bash·서브에이전트)은 멈추지 않는다(Z1ⓓ).
-- 답·중단은 채널당 한 번에 하나(겹치면 `failed/busy`). 그 밖 이유: `empty`(정리 뒤 빈 글) · `bad_answer` · `not_ready` · `backend`(guard 오류 — 넣기 전이면 failed, 뒤면 unconfirmed) ·
+- 답·중단은 채널당 한 번에 하나(겹치면 `failed/busy`). 그 밖 이유: `empty`(정리 뒤 빈 글) · `slash`(에이전트 대화의 슬래시 명령 — CORR-73, 위 「에이전트 대화 쓰기」) · `bad_answer` · `not_ready` · `backend`(guard 오류 — 넣기 전이면 failed, 뒤면 unconfirmed) ·
   `revoked` · `target_changed`(세션·세대가 바뀜) · `mac_input`(접수 뒤 맥 입력 — LIFE-709) · `guard_outdated`(입력 revision 이 없는 guard, 또는 관리 밖 pane 인데 `unmanaged_prompt` 가 없는 guard) · `record_ambiguous`(기록 후보 둘 이상) · `record_unreadable`(커서용 기록을 못 읽음 — 넣지 않았다).
 - 로그: `mobile.input_send {bytes, sha}`(정규화 본문 sha256 앞 8자) · `mobile.input_answer {questions}` · `mobile.input_stop` · `mobile.input_state {op, state, reason}` · `mobile.input_delivered {ms}` · `mobile.input_error` — 본문은 없다.
 

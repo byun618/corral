@@ -11,12 +11,11 @@ import { readTalkFrame, TALK_FINAL, type TalkFrame, type TalkInputState, type Ta
 import type { AgentHomeRow, AgentSessionRef, PaneRow } from '../../shared/types.js'
 import type { TerminalIdentity } from '../adapter/index.js'
 import { AgentTalk } from '../agent-talk.js'
-import { phoneChannel, phoneChatChannel } from './agent-channel.js'
-import { ChatHub, questionSource } from './chat.js'
 import { InputHub, observedSessionKey, type InputBackend, type KeyResult, type PaneObservation, type ScreenRead, type SendResult } from './input.js'
 import { KEY } from './keys.js'
 import { fixturePane, fixtureWorktree, liveLink } from './list-fixture.js'
 import type { ListInput, ListState } from './list.js'
+import { phoneHubs } from './service.js'
 
 const cleanups: (() => void)[] = []
 afterEach(() => {
@@ -121,7 +120,8 @@ type Side = {
   record: ReturnType<typeof recordWriter>
   subscribe: (paneId: string) => void
   items: () => TalkItem[]
-  send: (id: string, text: string) => void
+  /** 데스크톱은 접수 결과(동기 거절 포함), 폰은 없음(결과는 `settled`). */
+  send: (id: string, text: string, channel?: string) => unknown
   answer: (input: { id: string; question: number; call: string | null; digest: string | null; choice: number }) => void
   stop: (id: string) => void
   settled: (id: string) => Promise<Settled>
@@ -185,7 +185,7 @@ function desktop(listState: () => ListState = () => state()): Side {
     record,
     subscribe: (paneId) => void talk.subscribe({ subId: 'sub-d', paneId }),
     items: () => applyFrames(frames),
-    send: (id, text) => void talk.send({ requestId: id, paneId: 'pa1', text }),
+    send: (id, text, channel = 'pa1') => talk.send({ requestId: id, paneId: channel, text }),
     answer: (input) => void talk.answer({ requestId: input.id, paneId: 'pa1', question: input.question, call: input.call, digest: input.digest, answers: [{ choices: [input.choice], other: null }] }),
     stop: (id) => void talk.stop({ requestId: id, paneId: 'pa1' }),
     settled: (id) =>
@@ -199,9 +199,12 @@ function desktop(listState: () => ListState = () => state()): Side {
 /** 폰 쪽 — `service.ts` 와 같은 조립(대화 허브 + 쓰기 허브, 새 채널 찾기). 기기 하나가 채널 id 만 보낸다. */
 function phone(listState: () => ListState = () => state()): Side {
   const { file, record, backend, read } = setupFiles(listState)
-  const chat = new ChatHub({ read, log: () => {}, resolveFile: () => file, pollMs: 20, graceMs: 30, refreshMs: 5, retryMs: 20, channelOf: phoneChatChannel })
+  // `service.ts` 의 조립 함수 그대로(r1 R1-02 — 배선을 이 시험이 본다). 시간·기록 찾기만 꽂는다.
+  const hubs = phoneHubs({ read, log: () => {}, resolveChatFile: () => file, backend: () => backend, deviceValid: () => true, chat: { pollMs: 20, graceMs: 30, refreshMs: 5, retryMs: 20 }, hub: { resolveFile: () => ({ kind: 'found', file }), timing: TIMING } })
+  const chat = hubs.chat
   cleanups.push(() => chat.stop())
-  const hub = new InputHub({ read, log: () => {}, backend: () => backend, resolveFile: () => ({ kind: 'found', file }), ...questionSource(chat), timing: TIMING, channelOf: phoneChannel })
+  const hub = hubs.input
+  if (hub === null) throw new Error('input hub')
   const frames: TalkFrame[] = []
   const wires: { id: string; state: string; reason: string | null }[] = []
   hub.attach({ device: 'phone-1', sink: (text) => wires.push(JSON.parse(text)) })
@@ -220,7 +223,7 @@ function phone(listState: () => ListState = () => state()): Side {
         },
       }),
     items: () => applyFrames(frames),
-    send: (id, text) => hub.send({ device: 'phone-1', id, channel: 'pa1', text }),
+    send: (id, text, channel = 'pa1') => hub.send({ device: 'phone-1', id, channel, text }),
     answer: (input) => hub.answer({ device: 'phone-1', id: input.id, channel: 'pa1', question: input.question, call: input.call, digest: input.digest, answers: [{ choices: [input.choice], other: null }] }),
     stop: (id) => hub.stopTurn({ device: 'phone-1', id, channel: 'pa1' }),
     settled: (id) =>
@@ -309,4 +312,42 @@ describe('C5 같은 결과 — 데스크톱 AgentTalk 와 폰 허브(새 채널 
       else expect(results[0]?.keys).toEqual([{ paneId: 'pa1', text: KEY.esc }])
     }
   })
+  it('r1 R1-01 슬래시 보내기 — 에이전트 대화: 데스크톱·폰 둘 다 백엔드 쓰기 0(데스크톱 동기 거절 slash · 폰 failed/slash)', async () => {
+    const d = desktop()
+    expect(d.send('send-s', '/clear')).toEqual({ ok: false, reason: 'slash' })
+    const p = phone()
+    p.send('send-s', '  /clear')
+    expect(await p.settled('send-s')).toEqual({ state: 'failed', reason: 'slash' })
+    expect([d.backend.prompts, d.backend.keys, p.backend.prompts, p.backend.keys]).toEqual([[], [], [], []])
+  })
+  it('r1 R1-01 슬래시 보내기 — 레포 채널은 base 그대로(채널 찾기·거절 주입 없는 허브와 같은 결과·같은 넣기)', async () => {
+    const run = async (hub: InputHub, backend: FakeBackend, wires: { id: string; state: string; reason: string | null }[]) => {
+      hub.send({ device: 'phone-1', id: 'send-r', channel: 'r1', text: '/compact' })
+      const settled = await until(() => {
+        const found = wires.filter((wire) => wire.id === 'send-r').find((wire) => FINAL.has(wire.state))
+        return found === undefined ? undefined : { state: found.state, reason: found.reason }
+      })
+      return { settled, prompts: backend.prompts }
+    }
+    const results = []
+    // 가짜 백엔드가 관측하는 세션을 레포 pane 이 갖는 장면(에이전트 대화는 그대로 목록에 있다 — 거절이 채널을 가르는지 본다).
+    const repoScene = (): ListState => {
+      const base = state({ pane: { agentSession: { kind: 'id', agent: 'claude', source: 'herdr', id: 'agent-other' } } })
+      return { ...base, repos: base.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((tree) => ({ ...tree, workspace: tree.workspace === null ? null : { ...tree.workspace, tabs: tree.workspace.tabs.map((tab) => ({ ...tab, panes: tab.panes.map((pane) => ({ ...pane, agentSession: SESSION_REF })) })) } })) })) }
+    }
+    for (const kind of ['phone', 'base'] as const) {
+      const { file, backend, read } = setupFiles(repoScene)
+      const wires: { id: string; state: string; reason: string | null }[] = []
+      const hub =
+        kind === 'phone'
+          ? phoneHubs({ read, log: () => {}, resolveChatFile: () => file, backend: () => backend, deviceValid: () => true, hub: { resolveFile: () => ({ kind: 'found', file }), timing: TIMING } }).input
+          : new InputHub({ read, log: () => {}, backend: () => backend, resolveFile: () => ({ kind: 'found', file }), questionItems: () => null, timing: TIMING })
+      if (hub === null) throw new Error('hub')
+      hub.attach({ device: 'phone-1', sink: (text) => wires.push(JSON.parse(text)) })
+      results.push(await run(hub, backend, wires))
+    }
+    expect(results[0]).toEqual(results[1])
+    expect(results[0]).toMatchObject({ settled: { state: 'delivered' }, prompts: [{ paneId: 'r1', text: '/compact' }] })
+  })
+
 })

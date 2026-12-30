@@ -227,16 +227,18 @@ function readProfileRow(value: unknown): ProfileRow | 'skip' | null {
       const id = str(value.id)
       const name = str(value.name)
       const repos = strings(value.repos)
-      // CORR-73 여분 칸 — 없으면 에이전트 0, 있는데 모양이 틀리면 칸 전체를 버린다(아는 줄의 틀린 모양).
-      const agents = value.agents === undefined ? [] : strings(value.agents)
-      if (id === null || name === null || repos === null || repos.length === 0 || agents === null) return null
+      if (id === null || name === null || repos === null || repos.length === 0) return null
+      // CORR-73 여분 칸 — 없거나 모양이 틀리면 에이전트 0 으로 읽는다(그 하위 칸만 비운다 — 그룹 줄·CORR-72 프로필 기능은 산다, r1 R1-04).
+      const agents = strings(value.agents) ?? []
       return agents.length === 0 ? { kind: 'group', id, name, repos } : { kind: 'group', id, name, repos, agents }
     }
     case 'agent-group': {
       const id = str(value.id)
       const name = str(value.name)
-      const agents = strings(value.agents)
-      return id === null || name === null || agents === null || agents.length === 0 ? null : { kind: 'agent-group', id, name, repos: [], agents }
+      if (id === null || name === null) return null
+      // 에이전트 칸이 틀리거나 비면 그릴 것이 없는 줄 — 그 줄만 건너뛴다(r1 R1-04).
+      const agents = strings(value.agents) ?? []
+      return agents.length === 0 ? 'skip' : { kind: 'agent-group', id, name, repos: [], agents }
     }
     default:
       return 'skip'
@@ -266,13 +268,9 @@ export function readProfiles(value: unknown): Profiles | null {
       if (row === null) return null
       if (row !== 'skip') rows.push(row)
     }
-    if (raw.agents === undefined) {
-      profiles.push({ id, name, rows })
-      continue
-    }
-    const agents = strings(raw.agents)
-    if (agents === null) return null
-    profiles.push({ id, name, rows, agents })
+    // CORR-73 섹션 칸 — 없거나 모양이 틀리면 그 칸만 없는 프로필(섹션 0 — r1 R1-04). 프로필·줄은 산다.
+    const agents = raw.agents === undefined ? null : strings(raw.agents)
+    profiles.push(agents === null ? { id, name, rows } : { id, name, rows, agents })
   }
   const [first, ...rest] = profiles
   return first === undefined ? null : { activeId, profiles: [first, ...rest] }

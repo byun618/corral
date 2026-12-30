@@ -22,7 +22,9 @@ function baseApp(): string {
   const dir = path.join(os.tmpdir(), `c73-app-base-${full.slice(0, 12)}`)
   const done = path.join(dir, '.done')
   if (fs.existsSync(done)) return dir
-  if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
+  // 반쪽 사본만 지운다 — 다른 프로세스가 그 사이 이름 바꾸기를 끝냈으면 그대로 쓴다(mobile/test/base-copy.ts 와 같은 가드, r1 R1-03).
+  if (fs.existsSync(dir) && !fs.existsSync(done)) fs.rmSync(dir, { recursive: true, force: true })
+  if (fs.existsSync(done)) return dir
   const staging = `${dir}.tmp-${process.pid}-${Date.now()}`
   fs.mkdirSync(staging, { recursive: true })
   execFileSync('tar', ['-x', '-C', staging], { input: execFileSync('git', ['-C', repoRoot, 'archive', '--format=tar', full, 'app/src'], { maxBuffer: 1 << 30 }) })

@@ -5,6 +5,7 @@ import { parseChatMessage, type ChatMessage } from './chat'
 import { parseInputState, type InputStateMessage } from './input'
 import { parseListMessage, type ListMessage } from './list'
 import { parseNotifyMessage, type NotifyMessage } from './notify'
+import { parseOpenResult, type OpenResult } from './open'
 
 export const PROTOCOL_VERSION = 1
 
@@ -62,6 +63,8 @@ export type ServerMessage =
   | { type: 'input'; message: InputStateMessage }
   /** 폰 알림(LIFE-855) — `notify`·`notify.replay`·`notify.filter`. 모양이 틀리면 `other`(무시). */
   | { type: 'notify'; message: NotifyMessage }
+  /** 폰에서 열기 결과(CORR-74). 모양이 틀리면 `other`(무시 — 답 없음 마감이 닫는다). */
+  | { type: 'open'; message: OpenResult }
   | { type: 'error'; code: string; supported: number[] }
   | { type: 'other' }
 
@@ -127,6 +130,10 @@ export function parseServerMessage(text: string): ServerMessage {
     case 'notify.filter': {
       const message = parseNotifyMessage(parsed)
       return message === null ? { type: 'other' } : { type: 'notify', message }
+    }
+    case 'open.result': {
+      const message = parseOpenResult(parsed)
+      return message === null ? { type: 'other' } : { type: 'open', message }
     }
     case 'error': {
       const supported = Array.isArray(parsed.supported) ? parsed.supported.filter((v): v is number => typeof v === 'number') : []

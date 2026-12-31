@@ -134,6 +134,7 @@ import { bindStartupZoomSync, pushWindowChrome as pushChrome, syncWindowZoom, wi
 import { observePanes } from '../runtime/orchestration/index.js'
 import { OrchestrationStore } from '../runtime/orchestration/store.js'
 import { MobileService } from './mobile/service.js'
+import { phoneOpenActions } from './mobile/open-actions.js'
 import { HerdrInputBackend } from './mobile/input-backend.js'
 import { mobileListSource } from './mobile/list-source.js'
 import { DiffNotesSender } from './diff-notes-send.js'
@@ -2046,6 +2047,13 @@ app.whenReady().then(async () => {
     run: runTailscale,
     // 폰 알림(LIFE-855) 자리 비움 — 보낼 때마다 잰다.
     away: macAwayState,
+    // 폰에서 열기(CORR-74) — 데스크톱과 같은 함수: 새 대화 = 아래 같은 opener 인스턴스(직렬 줄 공유), 닫기 = 탭 닫기를 확인을 마친 것으로(폰이 늘 확인 창 — H6),
+    // 새 세션 = 워크트리 열기(workspace 없을 때) → 행 만들기, 신뢰 = 대화 화면과 같은 판독·키. 붙은 세션·대화 화면이 아직이면 null(`not_ready`).
+    open: () => {
+      const talk = agentTalk
+      if (currentSocketPath() === null || talk === null) return null
+      return phoneOpenActions({ agentChat, closeTabsByIds, openWorktreeRow, createRowInWorkspace, talk })
+    },
   })
   // diff 메모 보내기 (LIFE-832 D6) — 폰 쓰기와 같은 guard 봉투·같은 조건(목록 세션이 guard 바인딩일 때만). 소켓이 바뀌면 새 백엔드.
   let diffNotesBackend: { socket: string; backend: HerdrInputBackend } | null = null

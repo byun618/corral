@@ -11,6 +11,7 @@
 import { randomBytes } from 'node:crypto'
 import { buildMobileAgents, type MobileAgent } from './agents.js'
 import { buildMobileList, type ListInput, type MobileList } from './list.js'
+import { buildMobileOpenable, type MobileOpenable } from './openable.js'
 import { buildMobileProfiles, type MobileProfiles } from './profiles.js'
 
 export const LIST_COALESCE_MS = 100
@@ -22,12 +23,30 @@ export const LIST_REFRESH_MS = 30_000
  * 아직이면 칸 자체가 없다(H4). `list` 는 `buildMobileList` 결과 그대로다 — 옛 폰은 모르는 최상위 칸을 무시한다.
  * `agents`(CORR-73) — 개인 에이전트마다 이름·대화 행(`agents.ts`). 에이전트가 0 이거나 목록이 아직이면 칸 자체가 없다(H2).
  */
-export type ListMessage = { type: 'list'; epoch: string; seq: number; at: number; changedAt: number; list: MobileList; profiles?: MobileProfiles; agents?: MobileAgent[] }
+export type ListMessage = {
+  type: 'list'
+  epoch: string
+  seq: number
+  at: number
+  changedAt: number
+  list: MobileList
+  profiles?: MobileProfiles
+  agents?: MobileAgent[]
+  /** CORR-74 — 열 수 있는 워크트리(`openable.ts`). 폰에서 열기가 꺼진 맥·목록이 아직·고를 워크트리 0 이면 없다. */
+  openable?: MobileOpenable
+  /** CORR-74 — 신뢰 대기 채널 id(`open.ts` `trustWaiting`). 0 이면 없다. */
+  trust?: string[]
+}
 
 export type ListFeedDeps = {
   /** 지금 상태 — 구독·push 때만 부른다. 상태를 못 내면(창·herdr 준비 전) null. */
   read: () => ListInput | null
   log: (tag: string, fields?: Record<string, unknown>) => void
+  /**
+   * CORR-74 — 폰에서 열기가 켜진 맥만(`features` 의 `open` 과 같은 조건). 없으면 `openable`·`trust` 칸 없음. `trust` = 신뢰 대기 채널 id —
+   * 이 메시지를 만들며 계산한 칸(`snapshot`)을 넘긴다(목록을 다시 계산하지 않게 — R1-11).
+   */
+  open?: { trust: (input: { list: ListInput; snapshot: { list: MobileList; agents: MobileAgent[] | null } }) => string[] }
   coalesceMs?: number
   maxWaitMs?: number
   refreshMs?: number
@@ -134,8 +153,11 @@ export class ListFeed {
     const list = buildMobileList(input)
     const profiles = list.available ? buildMobileProfiles({ list: input, listed: new Set(list.repos.map((repo) => repo.id)) }) : null
     const agents = list.available ? buildMobileAgents(input) : null
-    const extra = { ...(profiles === null ? {} : { profiles }), ...(agents === null ? {} : { agents }) }
-    const body = JSON.stringify(profiles === null && agents === null ? list : { list, ...extra })
+    const open = list.available ? this.deps.open : undefined
+    const openable = open === undefined ? null : buildMobileOpenable(input)
+    const trust = open === undefined ? [] : open.trust({ list: input, snapshot: { list, agents } })
+    const extra = { ...(profiles === null ? {} : { profiles }), ...(agents === null ? {} : { agents }), ...(openable === null ? {} : { openable }), ...(trust.length === 0 ? {} : { trust }) }
+    const body = JSON.stringify(Object.keys(extra).length === 0 ? list : { list, ...extra })
     const changedAt = this.pendingSince ?? this.now()
     this.pendingSince = null
     if (this.cache !== null && this.cache.body === body) {

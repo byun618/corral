@@ -21,6 +21,7 @@ const ctx = vi.hoisted(() => {
 })
 
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn(), back: vi.fn() }), useLocalSearchParams: () => ({ id: 'p' }) }))
+vi.mock('../src/runtime/open', () => import('./open-off'))
 vi.mock('../src/runtime/connection', () => ({
   useConnection: () => ({ conn: ctx.conn, info: { macName: '맥', serverVersion: '9.9.9' }, appVersion: '0.2.0' }),
   connection: { reconnectNow: vi.fn() },

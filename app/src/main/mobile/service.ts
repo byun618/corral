@@ -20,6 +20,7 @@ import { ListFeed } from './feed.js'
 import type { ListInput } from './list.js'
 import { fallbackMacName, readMacName } from './mac-name.js'
 import { NotifyHub, type AwayState } from './notify.js'
+import { OpenHub, type OpenActions } from './open.js'
 import { MAX_DEVICES, PairingStore } from './pairing.js'
 import type { PhoneNotifyDecision } from '../../shared/phone-notify.js'
 import { pairingPayload } from './protocol.js'
@@ -57,6 +58,11 @@ export type MobileServiceDeps = {
   inputBackend?: () => InputBackend | null
   /** 폰 알림(LIFE-855)의 자리 비움 측정 — 보낼 때마다 부른다. main 은 `powerMonitor.getSystemIdleState(180)`. 없으면 「모름」(막지 않는다). */
   away?: () => AwayState
+  /**
+   * 폰에서 열기(CORR-74) — 데스크톱과 같은 동작 묶음(새 대화 opener·탭 닫기·워크트리 열기·행 만들기·신뢰 판독·키). 지금 못 하면 null(`not_ready`).
+   * 없으면(시험·listSource 없음) `features` 에 `open` 이 없고 네 메시지는 `unknown_type`.
+   */
+  open?: () => OpenActions | null
 }
 
 /**
@@ -117,6 +123,8 @@ export class MobileService {
   private readonly chat: ChatHub | null
   private readonly input: InputHub | null
   private readonly notifyHub: NotifyHub
+  /** 폰에서 열기(CORR-74) — `open` 과 `listSource` 가 다 있을 때만. */
+  private readonly openHub: OpenHub | null
   private herdr: { socket: string; backend: HerdrInputBackend } | null = null
   private enabled = false
   private chain: Promise<void> = Promise.resolve()
@@ -133,7 +141,12 @@ export class MobileService {
     this.pairing.load()
     const onChange = (): void => this.push()
     const listSource = deps.listSource
-    this.feed = listSource === undefined ? null : new ListFeed({ read: listSource, log: deps.log })
+    const openActions = deps.open
+    this.feed = listSource === undefined ? null : new ListFeed({ read: listSource, log: deps.log, ...(openActions === undefined ? {} : { open: { trust: (input) => this.openHub?.trustWaiting(input) ?? [] } }) })
+    this.openHub =
+      listSource === undefined || openActions === undefined
+        ? null
+        : new OpenHub({ read: listSource, actions: openActions, log: deps.log, onChange: () => this.feed?.changed(), active: () => (this.feed?.subscriberCount() ?? 0) > 0, now: deps.now })
     // 대화(LIFE-581)·쓰기(LIFE-582) 허브 — 조립은 `phoneHubs` 한 곳(시험도 같은 함수를 부른다 — CORR-73 r1 R1-02).
     const inputBackend = deps.inputBackend ?? (deps.inputSocket === undefined ? undefined : () => this.herdrBackend())
     const hubs = listSource === undefined ? null : phoneHubs({ read: listSource, log: deps.log, resolveChatFile: deps.resolveChatFile, backend: inputBackend, deviceValid: (device) => this.pairing.has(device) })
@@ -158,6 +171,7 @@ export class MobileService {
       chat: this.chat ?? undefined,
       input: this.input ?? undefined,
       notify: this.notifyHub,
+      open: this.openHub ?? undefined,
       accepting: () => this.exposure.exposure().kind === 'exposed',
       allowedOrigin: () => {
         const exposure = this.exposure.exposure()

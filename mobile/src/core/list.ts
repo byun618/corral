@@ -1,6 +1,7 @@
 // 대화방 목록 메시지 — 정본은 `app/src/main/mobile/SURFACE.md` §3 「대화방 목록」(서버 `list.ts`). 여기는 그 모양의 앱 쪽 사본과 읽기.
 // 서버가 값·순서를 데스크톱 파생 함수로 다 정해서 보낸다 — 앱은 제목·상태 점·정렬·그룹 규칙을 갖지 않는다(J4·L2ⓑ).
 // RN 을 모른다(단위 시험 대상).
+import type { Openable, OpenableRepo } from './open'
 
 /** 데스크톱 상태 점 9값(`shared/agent-dot.ts` `AgentDot`) — 앱은 값을 읽기만 한다. */
 export const DOTS = ['waiting', 'blocked', 'working', 'monitoring', 'interrupted', 'failed', 'done', 'unverifiable', 'idle'] as const
@@ -80,7 +81,19 @@ export type Agent = { id: string; name: string; chats: Channel[] }
  * `profiles` = 칸이 없거나(옛 맥·맥이 프로필을 안 씀) 모양이 틀리면 없음 — 그때는 프로필·그룹 없는 목록(지금 화면).
  * `agents` = 칸이 없거나(옛 맥·에이전트 0) 모양이 틀리면 없음 — 그때는 에이전트 자리 없는 지금 화면(CORR-73).
  */
-export type ListMessage = { epoch: string; seq: number; at: number; changedAt: number; list: ChannelList; profiles?: Profiles; agents?: Agent[] }
+export type ListMessage = {
+  epoch: string
+  seq: number
+  at: number
+  changedAt: number
+  list: ChannelList
+  profiles?: Profiles
+  agents?: Agent[]
+  /** CORR-74 — 열 수 있는 워크트리(맥이 정한 목록). 칸이 없거나(옛 맥·열기 꺼짐) 모양이 틀리면 없음 — 「새 세션」 을 그리지 않는다. */
+  openable?: Openable
+  /** CORR-74 — 신뢰 대기 채널 id(맥이 화면을 읽어 정함). 칸이 없거나 틀리면 없음. */
+  trust?: string[]
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -301,6 +314,37 @@ export function readAgents(value: unknown): Agent[] | null {
   return agents
 }
 
+/** 열 수 있는 워크트리 칸(CORR-74) — 모양이 틀리면 **이 칸만** 버린다(목록은 산다). 워크트리 0 인 레포는 건너뛰고, 레포가 0 이면 칸 없음. */
+export function readOpenable(value: unknown): Openable | null {
+  if (!isRecord(value) || !Array.isArray(value.repos)) return null
+  const repos: OpenableRepo[] = []
+  for (const raw of value.repos) {
+    if (!isRecord(raw) || !Array.isArray(raw.worktrees)) return null
+    const id = str(raw.id)
+    const name = str(raw.name)
+    if (id === null || name === null) return null
+    const worktrees: OpenableRepo['worktrees'] = []
+    for (const row of raw.worktrees) {
+      const rowId = isRecord(row) ? str(row.id) : null
+      const rowName = isRecord(row) ? str(row.name) : null
+      if (rowId === null || rowName === null) return null
+      worktrees.push({ id: rowId, name: rowName })
+    }
+    if (worktrees.length > 0) repos.push({ id, name, worktrees })
+  }
+  if (repos.length === 0) return null
+  if (value.profiles === undefined) return { repos }
+  if (!Array.isArray(value.profiles)) return null
+  const profiles: { id: string; repos: string[] }[] = []
+  for (const raw of value.profiles) {
+    const id = isRecord(raw) ? str(raw.id) : null
+    const order = isRecord(raw) ? strings(raw.repos) : null
+    if (id === null || order === null) return null
+    profiles.push({ id, repos: order })
+  }
+  return { repos, profiles }
+}
+
 /** 서버 `list` 메시지(이미 JSON 으로 읽은 값) → 목록. 모양이 틀리면 null. 프로필·에이전트 칸만 틀리면 목록은 살리고 그 칸만 없음. */
 export function parseListMessage(value: Record<string, unknown>): ListMessage | null {
   const epoch = str(value.epoch)
@@ -312,7 +356,19 @@ export function parseListMessage(value: Record<string, unknown>): ListMessage | 
   const profiles = readProfiles(value.profiles)
   // 목록이 아직이면(`available:false`) 맥은 에이전트 칸을 싣지 않는다 — 실려 와도 그리지 않는다.
   const agents = list.available ? readAgents(value.agents) : null
-  return { epoch, seq, at, changedAt: changedAt ?? at, list, ...(profiles === null ? {} : { profiles }), ...(agents === null ? {} : { agents }) }
+  const openable = list.available ? readOpenable(value.openable) : null
+  const trust = list.available ? strings(value.trust) : null
+  return {
+    epoch,
+    seq,
+    at,
+    changedAt: changedAt ?? at,
+    list,
+    ...(profiles === null ? {} : { profiles }),
+    ...(agents === null ? {} : { agents }),
+    ...(openable === null ? {} : { openable }),
+    ...(trust === null || trust.length === 0 ? {} : { trust }),
+  }
 }
 
 export function allChannels(list: ChannelList): Channel[] {

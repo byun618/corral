@@ -4,14 +4,18 @@
 // 당겨서 새로고침 = 즉시 재확인(578 P5ⓑ) + 목록 구독을 다시 보내 전체를 새로 받는다.
 // 목록 실패(R1-A4 — 읽지 못함·구독 거부·응답 없음)는 「받는 중」·「세션 0」 으로 그리지 않는다: 받은 목록이 없으면 실패 안내만,
 // 있으면 「오래된 값」 띠(기준 시각 + 안내)를 위에 두고 목록을 흐리게.
+// 폰에서 열기(CORR-74) — 맥이 `open` 을 받을 때만: 에이전트 머리 「새 대화」, 앱 바 「새 세션」(열 수 있는 워크트리 칸이 있을 때 — 고르기 화면).
+// 결과가 왔을 때 이 화면에 머물러 있었으면 그 대화로 간다(H7 — `core/open.ts`). 실패는 위 한 줄.
 import { useRouter } from 'expo-router'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native'
 import { statusLine } from '../src/core/band'
 import { agentSection, buildListView, failureText, homeEmpty, type AgentView, type RepoView } from '../src/core/list-view'
 import { pickProfile, waitingByProfile } from '../src/core/profiles'
+import { openFailureText } from '../src/core/open'
 import { connection, useConnection } from '../src/runtime/connection'
 import { collapse, listStore, useCollapseVersion, useList } from '../src/runtime/list'
+import { openStore, useOpen, useOpenScreen } from '../src/runtime/open'
 import { profileMemory, useProfileVersion } from '../src/runtime/profiles'
 import { AgentBlock, AgentSectionHeader } from '../src/ui/AgentList'
 import { ChannelRow, GhostRow, GroupHeader, ProfileSwitch, RepoDivider, RepoGroupHeader, TaskHeader, WaitingHeader } from '../src/ui/ChannelList'
@@ -40,6 +44,7 @@ function ChannelListBody() {
   const flashing = Object.values(list.flashUntil).some((until) => until > Date.now())
   const now = useNow(flashing)
   const { conn } = useConnection()
+  const opening = useOpen()
   const phase = list.phase
   const failure = list.failure
   if (phase.kind === 'waiting' && failure !== null) {
@@ -103,6 +108,8 @@ function ChannelListBody() {
         {profileSwitch}
         {elsewhere ? (
           <Notice title="이 프로필에 열린 AI 세션이 없습니다" body="다른 프로필에 열린 세션이 있습니다. 위에서 프로필을 바꾸면 보입니다." />
+        ) : opening.supported && message.openable !== undefined ? (
+          <Notice title="열린 AI 세션이 없습니다" body="위의 「새 세션」 으로 맥의 워크트리에 Claude Code · Codex · Grok 세션을 열 수 있습니다. 맥에서 연 세션도 여기에 대화방으로 나타납니다." />
         ) : (
           <Notice title="열린 AI 세션이 없습니다" body="맥에서 Claude Code · Codex · Grok 세션을 열면 여기에 대화방으로 나타납니다. 폰에서는 새 세션을 시작할 수 없습니다." />
         )}
@@ -110,7 +117,9 @@ function ChannelListBody() {
     )
   }
   const open = (id: string) => router.push({ pathname: '/channel/[id]', params: { id } })
-  const agentBlocks = (agents: readonly AgentView[]) => agents.map((agent) => <AgentBlock key={`a:${agent.id}`} agent={agent} onOpen={open} />)
+  // 「새 대화」 — 맥이 열기를 받을 때만. 결과 전에는 잠근다(한 기기 동시 1건 — H8).
+  const newChat = (agentId: string): (() => void) | undefined => (opening.supported ? () => void openStore.request({ op: { kind: 'agentchat.new', agent: agentId }, origin: HOME_ORIGIN }) : undefined)
+  const agentBlocks = (agents: readonly AgentView[]) => agents.map((agent) => <AgentBlock key={`a:${agent.id}`} agent={agent} onOpen={open} onNew={newChat(agent.id)} busy={opening.pending !== null} />)
   const repoBlock = (repo: RepoView) => (
     <View key={repo.id}>
       <RepoDivider name={repo.name} />
@@ -182,6 +191,24 @@ function ChannelListBody() {
   )
 }
 
+/** 열기 요청 출처 이름(H7) — 이 화면이 포커스를 가진 동안 「머묾」. */
+const HOME_ORIGIN = 'home'
+
+/** 열기 실패 한 줄(CORR-74) — 이 화면에서 낸 요청만. × 로 닫는다. */
+function OpenFailure() {
+  const { last } = useOpen()
+  if (last === null || last.origin !== HOME_ORIGIN || last.outcome.ok) return null
+  const id = last.id
+  return (
+    <View style={{ minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, backgroundColor: color.errorTint12 }}>
+      <Text style={{ flex: 1, fontSize: 12.5, color: color.error, fontFamily: font.medium }}>{openFailureText({ op: last.op, reason: last.outcome.reason })}</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="닫기" onPress={() => openStore.dismiss(id)} className="active:opacity-60" hitSlop={8}>
+        <Text style={{ fontSize: 14, color: color.fgMuted }}>×</Text>
+      </Pressable>
+    </View>
+  )
+}
+
 /** 당겨서 새로고침 — 연결 재확인(578) + 목록 전체 다시 받기. */
 function refresh(): void {
   listStore.refresh()
@@ -194,6 +221,17 @@ export default function Home() {
   const macName = info?.macName ?? '맥'
   const status = statusLine(conn, macName)
   const offline = conn.kind === 'reconnecting' && conn.offline
+  // 폰에서 열기(CORR-74) — 이 화면의 머묾 신호와 결과 이동. 결과가 도착한 순간 여기 머물렀으면(`navigate`) 그 대화로.
+  useOpenScreen(HOME_ORIGIN)
+  const opening = useOpen()
+  const list = useList()
+  const last = opening.last
+  useEffect(() => {
+    if (last === null || !last.navigate || last.origin !== HOME_ORIGIN || !last.outcome.ok) return
+    openStore.consume(last.id)
+    router.push({ pathname: '/channel/[id]', params: { id: last.outcome.channel } })
+  }, [last, router])
+  const canNewSession = opening.supported && conn.kind !== 'mismatch' && list.phase.kind === 'ready' && list.phase.message.openable !== undefined
   return (
     <Screen>
       <View className="h-16 flex-row items-center justify-between px-padx">
@@ -206,11 +244,17 @@ export default function Home() {
             </Text>
           </View>
         </View>
+        {canNewSession ? (
+          <Pressable accessibilityRole="button" onPress={() => router.push('/open')} className="h-11 justify-center px-2 active:opacity-60">
+            <Text className="text-body text-fg-muted">＋ 새 세션</Text>
+          </Pressable>
+        ) : null}
         <Pressable accessibilityRole="button" onPress={() => router.push('/settings')} className="h-11 justify-center px-2 active:opacity-60">
           <Text className="text-body text-fg-muted">설정</Text>
         </Pressable>
       </View>
       <ConnectionBand conn={conn} onReconnect={() => connection.reconnectNow()} />
+      <OpenFailure />
       {conn.kind === 'mismatch' ? (
         <VersionMismatch appVersion={appVersion} serverVersion={info?.serverVersion ?? null} supported={conn.supported} />
       ) : (

@@ -36,7 +36,15 @@ export const IDLE_TIMEOUT_MS = 30_000
 /** 채널 id 길이 상한 — 목록의 id 는 pane id(`w1:p3`)·`retained:<pane id>` 라 짧다. */
 export const CHANNEL_ID_MAX = 200
 
-export const CLIENT_TYPES = ['hello', 'pair', 'ping', 'list.subscribe', 'chat.subscribe', 'chat.older', 'chat.unsubscribe', 'input.send', 'input.cancel', 'input.status', 'question.answer', 'turn.stop', 'input.pending', 'notify.subscribe', 'notify.filter'] as const
+/** 폰에서 열기(CORR-74) — `server.features` 이름. 이 이름이 있을 때만 폰이 `agentchat.new`·`agentchat.close`·`session.new`·`trust.accept` 를 보낸다. */
+export const OPEN_FEATURE = 'open'
+/** 새 세션 도구 — 셸 없음(폰은 채팅 뷰만). */
+export const OPEN_TOOLS = ['claude', 'codex', 'grok'] as const
+export type OpenTool = (typeof OPEN_TOOLS)[number]
+/** 목록 id 모양 — `opaqueId`(sha256 앞 16자). */
+export const LIST_ID = /^[0-9a-f]{16}$/
+
+export const CLIENT_TYPES = ['hello', 'pair', 'ping', 'list.subscribe', 'chat.subscribe', 'chat.older', 'chat.unsubscribe', 'input.send', 'input.cancel', 'input.status', 'question.answer', 'turn.stop', 'input.pending', 'notify.subscribe', 'notify.filter', 'agentchat.new', 'agentchat.close', 'session.new', 'trust.accept'] as const
 export type ClientType = (typeof CLIENT_TYPES)[number]
 
 /** 오류 코드 — 문서 표와 같은 목록이다(`SURFACE.md` §4). */
@@ -107,7 +115,18 @@ export type ClientMessage =
   | { type: 'notify.subscribe'; since: { epoch: string; seq: number } | null }
   /** 이 기기의 폰 알림 필터(LIFE-855 Q3) — 호스트가 기기별로 영속한다. 연결마다 다시 보낸다. */
   | { type: 'notify.filter'; awayOnly: boolean; inputOnly: boolean }
+  /**
+   * 폰에서 열기(CORR-74) — 새 `server.features` 이름 `open` 뒤. 넷 다 목록 id·요청 id(`id` — 입력 id 와 같은 모양)뿐이다(경로·명령·모델·키 칸이 있으면 `bad_message`).
+   * 맥은 받은 id 를 지금 목록에서 다시 찾고, 결과는 `open.result` 하나로 돌려준다.
+   */
+  | { type: 'agentchat.new'; id: string; agent: string }
+  | { type: 'agentchat.close'; id: string; channel: string }
+  | { type: 'session.new'; id: string; worktree: string; tool: OpenTool }
+  | { type: 'trust.accept'; id: string; channel: string }
   | { type: 'unknown'; name: string }
+
+/** 폰에서 열기 요청(CORR-74) — 위 넷. 서버는 이것을 열기 공급(`open.ts`)에 넘긴다. */
+export type OpenRequest = Extract<ClientMessage, { type: 'agentchat.new' | 'agentchat.close' | 'session.new' | 'trust.accept' }>
 
 export type ParseResult = { ok: true; message: ClientMessage } | { ok: false; code: 'bad_json' | 'bad_message' }
 
@@ -180,6 +199,19 @@ export function parseClientMessage(text: string): ParseResult {
     case 'notify.filter':
       if (typeof parsed.awayOnly !== 'boolean' || typeof parsed.inputOnly !== 'boolean') return { ok: false, code: 'bad_message' }
       return { ok: true, message: { type: 'notify.filter', awayOnly: parsed.awayOnly, inputOnly: parsed.inputOnly } }
+    case 'agentchat.new':
+      if (!exactKeys({ value: parsed, keys: ['type', 'id', 'agent'] }) || !inputId(parsed.id) || !listId(parsed.agent)) return { ok: false, code: 'bad_message' }
+      return { ok: true, message: { type: 'agentchat.new', id: parsed.id, agent: parsed.agent } }
+    case 'agentchat.close':
+    case 'trust.accept': {
+      if (!exactKeys({ value: parsed, keys: ['type', 'id', 'channel'] }) || !inputId(parsed.id) || !channelId(parsed.channel)) return { ok: false, code: 'bad_message' }
+      return { ok: true, message: { type: parsed.type, id: parsed.id, channel: parsed.channel } }
+    }
+    case 'session.new': {
+      const tool = OPEN_TOOLS.find((item) => item === parsed.tool)
+      if (!exactKeys({ value: parsed, keys: ['type', 'id', 'worktree', 'tool'] }) || !inputId(parsed.id) || !listId(parsed.worktree) || tool === undefined) return { ok: false, code: 'bad_message' }
+      return { ok: true, message: { type: 'session.new', id: parsed.id, worktree: parsed.worktree, tool } }
+    }
     default:
       return { ok: true, message: { type: 'unknown', name: parsed.type.slice(0, 64) } }
   }
@@ -187,6 +219,13 @@ export function parseClientMessage(text: string): ParseResult {
 
 const inputId = (value: unknown): value is string => typeof value === 'string' && INPUT_ID.test(value)
 const channelId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= CHANNEL_ID_MAX
+/** 목록 id(에이전트·워크트리) — 경로 해시(`opaqueId`) 모양 16진 16자. */
+const listId = (value: unknown): value is string => typeof value === 'string' && LIST_ID.test(value)
+/** 열기 메시지는 정한 칸만(K2) — 칸이 하나라도 더 있으면 거절한다. */
+function exactKeys(input: { value: Record<string, unknown>; keys: readonly string[] }): boolean {
+  const names = Object.keys(input.value)
+  return names.length === input.keys.length && names.every((name) => input.keys.includes(name))
+}
 
 /** 질문 답 모양 — 문항 10개까지, 문항마다 선택지 번호 20개까지(0~19 정수) · 직접 입력 글 합계 `MAX_INPUT_BYTES` 까지(P7 — 서버가 한 줄로 다시 정리한다). */
 function readAnswers(value: unknown): { choices: number[]; other: string | null }[] | null {

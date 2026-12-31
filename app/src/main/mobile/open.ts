@@ -1,0 +1,315 @@
+// 폰에서 열기 (CORR-74) — 폰 → 맥 첫 「만들기」 권한. 에이전트 새 대화·에이전트 대화 닫기·있는 워크트리에 새 세션·폴더 신뢰 수락.
+//
+// · 폰은 목록 id 만 보낸다. 받은 id 는 **지금 목록**(같은 `read()` 로 계산한 칸)에서 다시 찾는다 — 없거나 다른 종류의 id 면 거절하고 아무것도 부르지 않는다(K2).
+// · 동작은 데스크톱과 같은 함수다(주입 — `index.ts` 배선): 새 대화 = 데스크톱 opener 인스턴스(`AgentRequests.open` — 직렬 줄 공유, K3) · 닫기 = 데스크톱 탭 닫기
+//   (`closeTabsByIds`)를 확인을 마친 것으로(`confirmed` — 폰이 늘 확인 창을 띄운다, H6) · 새 세션 = workspace 있으면 `createRow`, 없으면 `openWorktreeRow` 뒤 `createRow`(H3) ·
+//   신뢰 = 데스크톱 대화 화면과 같은 판독·키(`AgentTalk` 의 `readTrustScreen`·`trustKeys` — 수락만, 거절 없음).
+// · 기기당 진행 중 1건(H8) — 결과 전에 같은 기기가 또 보내면 `busy`. 데스크톱 opener 의 직렬 줄은 그대로 같이 선다.
+// · 결과는 요청을 받은 연결로 `open.result` 하나 — 그 연결이 끊기면 결과는 버려진다(폰은 「확인 못 함」 뒤 목록으로 판단 — S9).
+// · 신뢰 대기 표시(H4): 대상 채널 중 pane 이 `blocked`·질문 없음인 것만 화면을 읽어(`readTrustScreen` 과 같은 판독 — 주입 `screen`) `trust` 인 채널 id 를
+//   목록 칸 `trust` 로 싣는다. 기존 `waiting` enum·`chat.unavailable.reason` 은 넓히지 않는다(옛 폰 보호 — C12).
+// · 감지 전 pane(띄운 직후 — 목록에 아직 없음, C9)도 신뢰할 수 있게 폰이 claude 로 연 pane 을 시한 동안 기억한다.
+import { agentIdOf, buildMobileAgents } from './agents.js'
+import { buildMobileList, type ListInput } from './list.js'
+import { findOpenable } from './openable.js'
+import type { OpenRequest, OpenTool } from './protocol.js'
+import type { CloseTabsResult, CreateRowResult, OpenAgentChatResult, PaneRow, WorktreeActionResult } from '../../shared/types.js'
+import type { TrustResult, TrustScreen } from '../../shared/agent-talk.js'
+
+/**
+ * 거절 코드 — `SURFACE.md` 「만들기」 표와 같은 목록. `not_listed` = 지금 목록에 없는(또는 다른 종류의) id · `not_ready` = 목록·herdr 준비 전 ·
+ * `busy` = 이 기기의 앞 요청이 아직 · `not_trust` = 그 화면이 신뢰 창이 아니다 · `not_selected` = ↓ 뒤에도 선택이 Yes 가 아니다(키를 더 보내지 않음) ·
+ * `failed` = 맥이 해 보았지만 실패(herdr 거절 등).
+ */
+export const OPEN_REFUSALS = ['not_listed', 'not_ready', 'busy', 'not_trust', 'not_selected', 'failed'] as const
+export type OpenRefusal = (typeof OPEN_REFUSALS)[number]
+
+export type OpenResultMessage = { type: 'open.result'; id: string; ok: true; channel: string } | { type: 'open.result'; id: string; ok: false; reason: OpenRefusal }
+
+/** 데스크톱과 같은 동작 — main 이 주입한다(`index.ts`). 시험은 가짜로 호출을 센다. */
+export type OpenActions = {
+  openAgentChat: (input: { agentId: string }) => Promise<OpenAgentChatResult>
+  closeTab: (input: { tabId: string; paneIds: readonly string[] }) => Promise<CloseTabsResult>
+  openWorktree: (input: { repoRoot: string; path: string; isLinked: boolean }) => Promise<WorktreeActionResult>
+  createRow: (input: { workspaceId: string; kind: OpenTool }) => Promise<CreateRowResult>
+  trust: (input: { paneId: string }) => Promise<TrustResult>
+  screen: (input: { paneId: string }) => Promise<TrustScreen>
+}
+
+export type OpenHubDeps = {
+  read: () => ListInput | null
+  /** 없으면(guard 바인딩 아님 등) 요청은 `not_ready`. */
+  actions: () => OpenActions | null
+  log: (tag: string, fields?: Record<string, unknown>) => void
+  /** 신뢰 대기 표시가 바뀌었다 — 목록을 다시 보낸다. */
+  onChange: () => void
+  /** 목록 구독자가 있나 — 없으면 신뢰 대기 화면을 읽지 않는다. */
+  active: () => boolean
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
+}
+
+/** 폰이 claude 로 연 pane 을 기억하는 시한 — 감지·신뢰 창까지 넉넉히(사람이 폰을 들고 신뢰 카드를 누르기까지). */
+export const OPENED_TTL_MS = 10 * 60_000
+const OPENED_MAX = 32
+/** 신뢰 창이 막힘 발행보다 늦게 그려질 수 있다 — 막힘 한 번에 화면을 다시 읽는 횟수·간격(데스크톱 카드는 1초 폴링). */
+export const TRUST_READS = 3
+export const TRUST_READ_GAP_MS = 1000
+
+/** 그 채널이 Claude 채널로 있는 자리 — 에이전트 대화 · 레포 Claude 채널 · 폰이 claude 로 연 pane(감지 전 — C9). 그 밖은 null. */
+function claudePlace(input: { list: ListInput; channelId: string; opened: ReadonlySet<string> }): 'agent' | 'repo' | null {
+  const { list, channelId } = input
+  if (list.state.link.phase !== 'live') return null
+  const agents = buildMobileAgents(list) ?? []
+  if (agents.some((agent) => agent.chats.some((chat) => chat.id === channelId))) return 'agent'
+  const repo = buildMobileList(list)
+  if (repo.available && repo.repos.some((item) => item.tasks.some((task) => task.channels.some((channel) => channel.id === channelId && channel.status === 'live' && channel.kind === 'claude')))) return 'repo'
+  if (!input.opened.has(channelId)) return null
+  // 감지 전 pane — 지금 상태에 있고 다른 도구로 감지되지 않았을 때만.
+  const undetected = (pane: PaneRow | undefined): boolean => pane !== undefined && (pane.agent === null || pane.agent === 'claude')
+  const panesOf = (workspace: { tabs: { panes: PaneRow[] }[] } | null | undefined): PaneRow[] => (workspace?.tabs ?? []).flatMap((tab) => tab.panes)
+  const agentPane = (list.state.agentHomes ?? []).flatMap((row) => panesOf(row.workspace)).find((pane) => pane.paneId === channelId)
+  if (agentPane !== undefined) return undetected(agentPane) ? 'agent' : null
+  const panes = list.state.repos.flatMap((row) => row.worktrees).flatMap((worktree) => (worktree.workspace?.tabs ?? []).flatMap((tab) => tab.panes))
+  return undetected(panes.find((pane) => pane.paneId === channelId)) ? 'repo' : null
+}
+
+/**
+ * 신뢰 수락 대상(K7 · H5) — 에이전트 대화 + 레포 Claude 채널. 판독·키 함수는 대상과 무관하게 데스크톱과 같다.
+ * **H5 승인 조건**: 레포 세션을 대상에 넣는 판정은 아래 한 줄이다 — 그 줄을 지우면 에이전트 대화만 남는다(레포 신뢰 시험이 그 줄을 본다).
+ */
+export function trustTarget(input: { list: ListInput; channelId: string; opened: ReadonlySet<string> }): boolean {
+  const place = claudePlace(input)
+  if (place === 'repo') return true // H5 — 레포 Claude 채널(폰에서 연 레포 세션 포함). 이 줄을 지우면 에이전트 대화만.
+  return place === 'agent'
+}
+
+/** 그 pane 의 지금 행 — 에이전트 집 탭·레포 워크트리 탭 어디든. */
+function paneOf(input: { list: ListInput; paneId: string }): PaneRow | null {
+  const { state } = input.list
+  const workspaces = [...(state.agentHomes ?? []).map((agent) => agent.workspace), ...state.repos.flatMap((repo) => repo.worktrees.map((worktree) => worktree.workspace))]
+  for (const workspace of workspaces) for (const tab of workspace?.tabs ?? []) for (const pane of tab.panes) if (pane.paneId === input.paneId) return pane
+  return null
+}
+
+/** 그 pane 을 품은 에이전트 탭 — 목록 에이전트 칸의 대화일 때만. */
+function agentChatTab(input: { list: ListInput; channelId: string }): { tabId: string; paneIds: string[] } | null {
+  const listed = (buildMobileAgents(input.list) ?? []).some((agent) => agent.chats.some((chat) => chat.id === input.channelId))
+  if (!listed) return null
+  for (const agent of input.list.state.agentHomes ?? []) {
+    const tab = agent.workspace?.tabs.find((row) => row.panes.some((pane) => pane.paneId === input.channelId))
+    if (tab !== undefined) return { tabId: tab.tabId, paneIds: tab.panes.map((pane) => pane.paneId) }
+  }
+  return null
+}
+
+function agentRefusal(reason: Extract<OpenAgentChatResult, { kind: 'rejected' }>['reason']): OpenRefusal {
+  switch (reason) {
+    case 'unknown_agent':
+      return 'not_listed'
+    case 'not_ready':
+    case 'no_session':
+      return 'not_ready'
+    case 'not_allowed':
+    case 'unsupported_tool':
+    case 'broken_agent_json':
+    case 'home_failed':
+    case 'launch_failed':
+      return 'failed'
+  }
+}
+
+function trustRefusal(result: Extract<TrustResult, { ok: false }>['reason']): OpenRefusal {
+  switch (result) {
+    case 'not_trust':
+      return 'not_trust'
+    case 'not_selected':
+      return 'not_selected'
+    case 'not_ready':
+      return 'not_ready'
+    case 'not_agent_pane':
+    case 'refused':
+    case 'bad_input':
+      return 'failed'
+  }
+}
+
+type Outcome = { ok: true; channel: string } | { ok: false; reason: OpenRefusal }
+
+export class OpenHub {
+  private readonly deps: OpenHubDeps
+  /** 결과를 기다리는 기기(H8). */
+  private readonly inflight = new Set<string>()
+  /** 폰이 claude 로 연 pane → 연 시각. */
+  private readonly opened = new Map<string, number>()
+  /** 신뢰 대기 판독 — pane → 그 막힘 발행 시각(`observedAt`)과 판독 결과. */
+  private readonly reads = new Map<string, { stamp: number; trust: boolean; reading: boolean }>()
+
+  constructor(deps: OpenHubDeps) {
+    this.deps = deps
+  }
+
+  request(input: { device: string; message: OpenRequest; reply: (text: string) => void }): void {
+    const { device, message } = input
+    const send = (outcome: Outcome): void => {
+      const value: OpenResultMessage = outcome.ok ? { type: 'open.result', id: message.id, ok: true, channel: outcome.channel } : { type: 'open.result', id: message.id, ok: false, reason: outcome.reason }
+      this.deps.log('mobile.open_result', { device, op: message.type, result: outcome.ok ? 'ok' : outcome.reason })
+      input.reply(JSON.stringify(value))
+    }
+    if (this.inflight.has(device)) return send({ ok: false, reason: 'busy' })
+    this.inflight.add(device)
+    void this.run(message)
+      .catch((error: unknown) => {
+        this.deps.log('mobile.open_failed', { op: message.type, error: String(error) })
+        return { ok: false, reason: 'failed' } satisfies Outcome
+      })
+      .then((outcome) => {
+        this.inflight.delete(device)
+        send(outcome)
+      })
+  }
+
+  /** 목록 칸 `trust` — 지금 신뢰 대기인 채널 id(대상 채널 중 판독이 `trust` 이고 그 막힘이 아직인 것). */
+  trustWaiting(list: ListInput): string[] {
+    const out: string[] = []
+    for (const [paneId, read] of this.reads) {
+      const pane = paneOf({ list, paneId })
+      if (read.trust && pane !== null && this.candidate({ list, pane }) && pane.agentState.observedAt === read.stamp) out.push(paneId)
+    }
+    return out
+  }
+
+  /** 상태가 바뀌었다 — 신뢰 대기 후보의 화면을 (새 막힘이면) 읽는다. 목록 구독자가 없으면 아무것도 안 한다. */
+  changed(): void {
+    if (!this.deps.active()) return
+    const list = this.deps.read()
+    if (list === null || list.state.link.phase !== 'live') return
+    const live = new Set<string>()
+    for (const pane of this.candidates(list)) {
+      live.add(pane.paneId)
+      const known = this.reads.get(pane.paneId)
+      if (known !== undefined && known.stamp === pane.agentState.observedAt) continue
+      const entry = { stamp: pane.agentState.observedAt, trust: false, reading: true }
+      this.reads.set(pane.paneId, entry)
+      void this.watch({ paneId: pane.paneId, entry })
+    }
+    let dropped = false
+    for (const [paneId, read] of this.reads) {
+      if (live.has(paneId)) continue
+      this.reads.delete(paneId)
+      if (read.trust) dropped = true
+    }
+    if (dropped) this.deps.onChange()
+  }
+
+  private async watch(input: { paneId: string; entry: { stamp: number; trust: boolean; reading: boolean } }): Promise<void> {
+    const { entry } = input
+    for (let round = 0; round < TRUST_READS; round += 1) {
+      if (round > 0) await (this.deps.sleep ?? defaultSleep)(TRUST_READ_GAP_MS)
+      if (this.reads.get(input.paneId) !== entry) return
+      const actions = this.deps.actions()
+      if (actions === null) break
+      const screen = await actions.screen({ paneId: input.paneId }).catch(() => ({ kind: 'none' }) satisfies TrustScreen)
+      if (this.reads.get(input.paneId) !== entry) return
+      if (screen.kind === 'trust') {
+        entry.trust = true
+        entry.reading = false
+        this.deps.onChange()
+        return
+      }
+    }
+    entry.reading = false
+  }
+
+  /** 신뢰 대기 후보 — 대상 채널 중 그 pane 이 `blocked`·질문 없음(데스크톱 신뢰 카드가 화면을 읽는 조건과 같다). */
+  private candidates(list: ListInput): PaneRow[] {
+    const ids = new Set<string>([...(buildMobileAgents(list) ?? []).flatMap((agent) => agent.chats.map((chat) => chat.id)), ...this.openedIds()])
+    const repo = buildMobileList(list)
+    if (repo.available) for (const item of repo.repos) for (const task of item.tasks) for (const channel of task.channels) if (channel.status === 'live' && channel.kind === 'claude') ids.add(channel.id)
+    return [...ids].flatMap((paneId) => {
+      const pane = paneOf({ list, paneId })
+      return pane !== null && this.candidate({ list, pane }) ? [pane] : []
+    })
+  }
+
+  private candidate(input: { list: ListInput; pane: PaneRow }): boolean {
+    const { pane } = input
+    return pane.agentStatus === 'blocked' && (pane.digest.pendingQuestions?.length ?? 0) === 0 && trustTarget({ list: input.list, channelId: pane.paneId, opened: this.openedIds() })
+  }
+
+  private openedIds(): Set<string> {
+    const now = this.now()
+    for (const [paneId, at] of this.opened) if (now - at > OPENED_TTL_MS) this.opened.delete(paneId)
+    return new Set(this.opened.keys())
+  }
+
+  private remember(paneId: string): void {
+    this.opened.delete(paneId)
+    this.opened.set(paneId, this.now())
+    while (this.opened.size > OPENED_MAX) {
+      const oldest = this.opened.keys().next().value
+      if (oldest === undefined) break
+      this.opened.delete(oldest)
+    }
+  }
+
+  private now(): number {
+    return (this.deps.now ?? Date.now)()
+  }
+
+  private async run(message: OpenRequest): Promise<Outcome> {
+    const list = this.deps.read()
+    if (list === null || list.state.link.phase !== 'live') return { ok: false, reason: 'not_ready' }
+    switch (message.type) {
+      case 'agent.new': {
+        // 목록 에이전트 칸의 id 를 지금 상태의 에이전트 id 로 되찾는다(해시 대조 — 거꾸로 풀 수 없다).
+        const listed = (buildMobileAgents(list) ?? []).some((agent) => agent.id === message.agent)
+        const home = listed ? (list.state.agentHomes ?? []).find((agent) => agentIdOf(agent.agentId) === message.agent) : undefined
+        if (home === undefined) return { ok: false, reason: 'not_listed' }
+        const actions = this.deps.actions()
+        if (actions === null) return { ok: false, reason: 'not_ready' }
+        const result = await actions.openAgentChat({ agentId: home.agentId })
+        if (result.kind === 'rejected') return { ok: false, reason: agentRefusal(result.reason) }
+        this.remember(result.paneId)
+        return { ok: true, channel: result.paneId }
+      }
+      case 'agent.close': {
+        const tab = agentChatTab({ list, channelId: message.channel })
+        if (tab === null) return { ok: false, reason: 'not_listed' }
+        const actions = this.deps.actions()
+        if (actions === null) return { ok: false, reason: 'not_ready' }
+        const result = await actions.closeTab(tab)
+        return result.outcome === 'closed' && result.closed.includes(tab.tabId) ? { ok: true, channel: message.channel } : { ok: false, reason: 'failed' }
+      }
+      case 'session.new': {
+        const target = findOpenable({ list, worktreeId: message.worktree })
+        if (target === null) return { ok: false, reason: 'not_listed' }
+        const actions = this.deps.actions()
+        if (actions === null) return { ok: false, reason: 'not_ready' }
+        let workspaceId = target.workspaceId
+        if (workspaceId === null) {
+          // workspace 없는 워크트리 — 데스크톱 「열기」 와 같은 함수(주 체크아웃이면 레포 workspace, linked 면 부모 확보 뒤 열기 — H3). 새 git worktree 는 만들지 않는다.
+          const opened = await actions.openWorktree({ repoRoot: target.repoRoot, path: target.path, isLinked: target.isLinked })
+          if (!opened.ok || opened.workspaceId === null) return { ok: false, reason: 'failed' }
+          workspaceId = opened.workspaceId
+        }
+        const row = await actions.createRow({ workspaceId, kind: message.tool })
+        if (!row.ok || row.paneId === null) return { ok: false, reason: 'failed' }
+        if (message.tool === 'claude') this.remember(row.paneId)
+        return { ok: true, channel: row.paneId }
+      }
+      case 'trust.accept': {
+        if (!trustTarget({ list, channelId: message.channel, opened: this.openedIds() })) return { ok: false, reason: 'not_listed' }
+        const actions = this.deps.actions()
+        if (actions === null) return { ok: false, reason: 'not_ready' }
+        const result = await actions.trust({ paneId: message.channel })
+        if (!result.ok) return { ok: false, reason: trustRefusal(result.reason) }
+        return { ok: true, channel: message.channel }
+      }
+    }
+  }
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}

@@ -22,6 +22,7 @@ import type { ChatMessage } from './chat'
 import type { InputStateMessage } from './input'
 import type { ListMessage } from './list'
 import type { NotifyMessage } from './notify'
+import type { OpenResult } from './open'
 import { CLOSE, PROTOCOL_VERSION, parseServerMessage, serverPairFailure, type PairFailure, type ServerInfo } from './protocol'
 
 // --- 주입 ---------------------------------------------------------------------------------------------
@@ -152,6 +153,8 @@ export type SessionEvent =
   | { kind: 'input'; attempt: number; message: InputStateMessage }
   /** 폰 알림(LIFE-855) — 지금 시도의 소켓으로 온 `notify`·`notify.replay`·`notify.filter`. */
   | { kind: 'notify'; attempt: number; message: NotifyMessage }
+  /** 폰에서 열기 결과(CORR-74) — 지금 시도의 소켓으로 온 `open.result`. */
+  | { kind: 'open'; attempt: number; message: OpenResult }
   /** 인증 뒤 서버 오류 — 대화가 「서버가 대화를 모른다(`unknown_type`)」 를 알 수 있게(목록 신호 `list_failed` 는 그대로). */
   | { kind: 'server_error'; attempt: number; code: string }
 
@@ -597,6 +600,10 @@ export class ConnectionManager {
       case 'notify':
         if (attempt.phase !== 'live') return
         this.emitSession({ kind: 'notify', attempt: attempt.seq, message: message.message })
+        return
+      case 'open':
+        if (attempt.phase !== 'live') return
+        this.emitSession({ kind: 'open', attempt: attempt.seq, message: message.message })
         return
       case 'error':
         attempt.lastError = message.code

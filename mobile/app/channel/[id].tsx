@@ -5,7 +5,8 @@
 // 버전 불일치(B8 · 579 Q10)면 목록 화면과 같이 채널 정보(제목·소속·모델·출신)를 숨기고 버전 안내만 — 읽음 장부도 바꾸지 않는다(R1-A6).
 // 셋째 줄 「띄운 세션」 은 부모가 있으면 항상(579 Q3, R1 C2 — 목록 행 규칙과 다르다).
 // 개인 에이전트 대화(CORR-73)도 같은 화면이다 — 머리 둘째 줄이 `에이전트 이름 › 대화 제목`, 안 읽음 장부를 쓰지 않는다(데스크톱 에이전트 행과 같다).
-// 새 대화·닫기·신뢰 카드는 없다(CORR-74 몫).
+// 폰에서 열기(CORR-74) — 맥이 `open` 을 받을 때만: 에이전트 대화 머리 「닫기」(늘 확인 창 — H6), 신뢰 대기 채널(맥이 정한 `list.trust`)의 신뢰 카드(수락만 — 거절은 맥 터미널).
+// 방금 이 폰이 연 대화가 아직 목록에 없으면(감지 전) 「준비 중」. 닫기 결과가 왔을 때 이 화면에 머물러 있었으면 목록으로 돌아간다(H7).
 // 목록 실패(R2-A2 — 읽지 못함·구독 거부·응답 없음)면 Home 과 같은 정책: 「오래된 값」 띠(기준 시각 · 호환 불가면 업데이트 안내),
 // 상태는 「확인 불가」, 실패 중에는 읽음 장부를 바꾸지 않는다(최신이 아닌 것을 봤다고 치지 않는다).
 import { useLocalSearchParams, useRouter } from 'expo-router'
@@ -27,10 +28,12 @@ import {
   withOther,
   type StepAnswer,
 } from '../../src/core/input'
+import { openFailureText } from '../../src/core/open'
 import { connection, useConnection } from '../../src/runtime/connection'
 import { chatStore, useChat } from '../../src/runtime/chat'
 import { inputStore, useInput } from '../../src/runtime/input'
 import { listStore, useList } from '../../src/runtime/list'
+import { openStore, useOpen, useOpenScreen } from '../../src/runtime/open'
 import { toneColor } from '../../src/ui/ChannelList'
 import { Composer } from '../../src/ui/Composer'
 import { ConnectionBand } from '../../src/ui/ConnectionBand'
@@ -41,6 +44,19 @@ import { Avatar, StatusGlyph } from '../../src/ui/StatusGlyph'
 import { color, font } from '../../src/ui/tokens'
 import { StaleBand } from '../../src/ui/StaleBand'
 import { VersionMismatch } from '../../src/ui/VersionMismatch'
+
+/** 신뢰 카드(CORR-74 K7) — 수락만. 판독·키는 맥이 데스크톱 신뢰 카드와 같은 함수로 한다. 거절(`No, exit`)은 맥 터미널에서. */
+function TrustCard({ busy, onTrust }: { busy: boolean; onTrust: () => void }) {
+  return (
+    <View accessibilityLabel="폴더 신뢰" style={{ marginHorizontal: 16, marginVertical: 8, padding: 14, gap: 8, borderRadius: 12, borderWidth: 1, borderColor: color.line, backgroundColor: color.window }}>
+      <Text style={{ fontSize: 15, fontFamily: font.semibold, color: color.fg }}>이 폴더를 신뢰할까요?</Text>
+      <Text style={{ fontSize: 13, lineHeight: 19, color: color.fgMuted, fontFamily: font.regular }}>Claude Code 가 이 폴더의 파일을 읽고 고치고 실행하려면 맥의 신뢰 창을 통과해야 합니다. 신뢰하지 않으려면 맥 터미널에서 고릅니다.</Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="신뢰하고 시작" disabled={busy} onPress={onTrust} className="active:opacity-70" style={{ height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 999, backgroundColor: color.fg, opacity: busy ? 0.4 : 1 }}>
+        <Text style={{ fontSize: 14, fontFamily: font.semibold, color: color.surface }}>{busy ? '맥에 보내는 중…' : '신뢰하고 시작'}</Text>
+      </Pressable>
+    </View>
+  )
+}
 
 export default function ChannelPlaceholder() {
   const router = useRouter()
@@ -144,6 +160,23 @@ export default function ChannelPlaceholder() {
   const keyRef = useRef('send')
   if (!unknown) keyRef.current = question !== null ? `answer:${question.id}:${current.step}` : 'send'
   const composerKey = keyRef.current
+  // --- 폰에서 열기 (CORR-74) ---
+  const origin = `channel:${id}`
+  useOpenScreen(origin)
+  const opening = useOpen()
+  const [confirmClose, setConfirmClose] = useState(false)
+  const lastOpen = opening.last
+  useEffect(() => {
+    if (lastOpen === null || !lastOpen.navigate || lastOpen.origin !== origin || !lastOpen.outcome.ok || lastOpen.op.kind !== 'agent.close') return
+    openStore.consume(lastOpen.id)
+    router.back()
+  }, [lastOpen, origin, router])
+  const openBusy = opening.pending !== null
+  const canClose = !mismatch && opening.supported && found?.agent === true
+  const trustWaiting = !mismatch && opening.supported && message?.trust?.includes(id) === true
+  const preparing = !mismatch && channel === null && message !== null && opening.opened.includes(id)
+  const openFailure = !mismatch && lastOpen !== null && lastOpen.origin === origin && !lastOpen.outcome.ok ? { id: lastOpen.id, text: openFailureText({ op: lastOpen.op, reason: lastOpen.outcome.reason }) } : null
+  const trustCard = trustWaiting ? <TrustCard busy={openBusy} onTrust={() => void openStore.request({ op: { kind: 'trust.accept', channel: id }, origin })} /> : null
   return (
     <Screen>
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, paddingRight: 16, paddingVertical: 8 }}>
@@ -172,12 +205,50 @@ export default function ChannelPlaceholder() {
             </Text>
           ) : null}
         </View>
+        {canClose ? (
+          <Pressable accessibilityRole="button" accessibilityLabel="대화 닫기" disabled={openBusy} onPress={() => setConfirmClose(true)} className="active:opacity-60" hitSlop={8} style={{ paddingTop: 12, opacity: openBusy ? 0.4 : 1 }}>
+            <Text style={{ fontSize: 13, fontFamily: font.medium, color: color.fgMuted }}>닫기</Text>
+          </Pressable>
+        ) : null}
         {!mismatch && channel !== null ? (
           <View style={{ paddingTop: 2 }}>
             <StopButton view={stop} onStop={() => void inputStore.stop({ channel: id })} />
           </View>
         ) : null}
       </View>
+      {canClose && confirmClose ? (
+        // 늘 확인 창(H6) — 확인 뒤 맥은 데스크톱에서 확인을 마친 닫기와 같이 처리한다.
+        <View accessibilityLabel="대화 닫기 확인" style={{ marginHorizontal: 16, marginBottom: 8, padding: 14, gap: 8, borderRadius: 12, borderWidth: 1, borderColor: color.line, backgroundColor: color.window }}>
+          <Text style={{ fontSize: 15, fontFamily: font.semibold, color: color.fg }}>대화를 닫을까요?</Text>
+          <Text style={{ fontSize: 13, lineHeight: 19, color: color.fgMuted, fontFamily: font.regular }}>맥의 이 대화 탭이 닫히고 진행 중인 작업이 멈춥니다. 끝난 대화로 남지 않습니다.</Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 16 }}>
+            <Pressable accessibilityRole="button" accessibilityLabel="취소" onPress={() => setConfirmClose(false)} className="active:opacity-60" style={{ height: 40, justifyContent: 'center' }}>
+              <Text style={{ fontSize: 14, color: color.fgMuted, fontFamily: font.medium }}>취소</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="닫기 확인"
+              disabled={openBusy}
+              onPress={() => {
+                setConfirmClose(false)
+                openStore.request({ op: { kind: 'agent.close', channel: id }, origin })
+              }}
+              className="active:opacity-60"
+              style={{ height: 40, justifyContent: 'center' }}
+            >
+              <Text style={{ fontSize: 14, color: color.error, fontFamily: font.semibold }}>닫기</Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : null}
+      {openFailure !== null ? (
+        <View style={{ minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, backgroundColor: color.errorTint12 }}>
+          <Text style={{ flex: 1, fontSize: 12.5, color: color.error, fontFamily: font.medium }}>{openFailure.text}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="열기 결과 닫기" onPress={() => openStore.dismiss(openFailure.id)} className="active:opacity-60" hitSlop={8}>
+            <Text style={{ fontSize: 14, color: color.fgMuted }}>×</Text>
+          </Pressable>
+        </View>
+      ) : null}
       <ConnectionBand conn={conn} onReconnect={() => connection.reconnectNow()} />
       {failure !== null && staleAt !== null ? <StaleBand failure={failure} receivedAt={staleAt} /> : null}
       {channel !== null && !unknown && channel.dot === 'monitoring' ? (
@@ -203,6 +274,7 @@ export default function ChannelPlaceholder() {
         // 키보드 인셋 — edge-to-edge(app.config `edgeToEdgeEnabled`)에서는 `adjustResize` 가 창을 줄이지 않아 키보드가 입력창을 덮는다(최종 관문 Z8 s06).
         // 대화+입력창 묶음만 키보드 높이만큼 올린다 — 대화의 제스처·따라가기 코드는 그대로.
         <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+          {trustCard}
           <Conversation
             channel={channel}
             chat={chat}
@@ -218,8 +290,12 @@ export default function ChannelPlaceholder() {
         </KeyboardAvoidingView>
       ) : (
         <View className="flex-1 items-center justify-center gap-2 px-padx">
-          {channel === null ? (
-            <Text style={{ fontSize: 15, color: color.fgMuted, fontFamily: font.regular }}>{failure !== null && staleAt === null ? failureText(failure).title : '이 세션은 지금 목록에 없습니다'}</Text>
+          {/* 신뢰 창 상태로 아직 목록에 없는 대화(감지 전 — CORR-74 C9)도 맥이 신뢰 대기로 알리면 카드를 그린다. */}
+          {trustCard}
+          {channel === null && trustCard === null ? (
+            <Text style={{ fontSize: 15, color: color.fgMuted, fontFamily: font.regular }}>
+              {failure !== null && staleAt === null ? failureText(failure).title : preparing ? '대화를 준비하는 중입니다 — 맥에서 세션이 뜨면 이어집니다' : '이 세션은 지금 목록에 없습니다'}
+            </Text>
           ) : null}
         </View>
       )}

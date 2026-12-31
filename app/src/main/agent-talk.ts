@@ -313,6 +313,32 @@ export class AgentTalk {
     }
   }
 
+  /**
+   * 폰 신뢰 카드(CORR-74 K7) — 수락만. 판독·키·겹침 막기(`trusting`)는 데스크톱 `trust` 와 같은 함수다. 대상 판정(에이전트 대화 + 레포 Claude 채널 — H5)은
+   * 부르는 쪽(폰 허브 `mobile/open.ts` `trustTarget`)이 지금 목록으로 먼저 한다 — 여기서는 집 pane 으로 좁히지 않는다.
+   */
+  async trustFromPhone(input: { paneId: string }): Promise<TrustResult> {
+    const { paneId } = input
+    if (this.trusting.has(paneId)) return { ok: false, reason: 'refused' }
+    this.trusting.add(paneId)
+    try {
+      const result = await this.trustKeys({ paneId, choice: 'trust' })
+      this.deps.log('agent_talk.trust_phone', { result: result.ok ? 'ok' : result.reason })
+      return result
+    } finally {
+      this.trusting.delete(paneId)
+    }
+  }
+
+  /** 폰 신뢰 대기 표시(CORR-74 H4) — 그 pane 화면 판독(`readTrustScreen`, 데스크톱 `screen` 과 같은 판독). 대상 판정은 부르는 쪽이 한다. */
+  async trustScreenOf(input: { paneId: string }): Promise<TrustScreen> {
+    const backend = this.deps.backend()
+    if (backend === null) return { kind: 'none' }
+    const pane = await backend.locate(input.paneId)
+    if (pane === null) return { kind: 'none' }
+    return readTrustScreen((await backend.screen(pane)).text)
+  }
+
   private async trustKeys(input: { paneId: string; choice: TrustChoice }): Promise<TrustResult> {
     const backend = this.deps.backend()
     if (backend === null) return { ok: false, reason: 'not_ready' }

@@ -5,9 +5,10 @@
 import { act, createElement, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DesktopNotifyEvent } from '../../../shared/desktop-notify.js'
+import type { DesktopNotifyEvent, DesktopNotifyRequest } from '../../../shared/desktop-notify.js'
 import type { PhoneNotifyDecision } from '../../../shared/phone-notify.js'
 import { DEFAULT_SETTINGS, type Settings } from '../../../shared/terminal-settings.js'
+import { BLOCKED_GRACE_MS } from '../../../shared/agent-chats.js'
 import { makeAgentWorld, NOW, standardAgents, type AgentWorld } from '../notify-agents.fixture.js'
 import { resetSettingsStoreForTest } from '../settings-store.js'
 import { useDesktopNotify } from './useDesktopNotify.js'
@@ -17,8 +18,11 @@ vi.mock('sonner', () => ({ toast: Object.assign((title: string) => toasts.calls.
 
 Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true)
 
-type Call = { channel: string; value: unknown }
+/** 부른 통로 — `agent` = 에이전트 폰 결정(`requires` 있음). */
+type Call = { channel: string; value: unknown; agent: boolean }
 let calls: Call[]
+let requests: DesktopNotifyRequest[]
+let phones: PhoneNotifyDecision[]
 let badges: Array<number | 'clear'>
 let emit: (event: DesktopNotifyEvent) => void
 
@@ -38,14 +42,24 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
   vi.setSystemTime(NOW)
   calls = []
+  requests = []
+  phones = []
   badges = []
   toasts.calls.length = 0
   const stored: Settings = { ...DEFAULT_SETTINGS }
-  const record = (channel: string) => (value: unknown) => void calls.push({ channel, value })
+  const record = (channel: string) => (value: unknown) => void calls.push({ channel, value, agent: false })
   // 렌더러가 부른 preload 통로를 이름으로 기록한다 — 모르는 이름을 부르면 기록에 남는다(새 IPC 통로 0 확인).
   const known: Record<string, unknown> = {
     getSettingsSync: () => stored,
     onSettings: () => () => undefined,
+    desktopNotify: (request: DesktopNotifyRequest) => {
+      requests.push(request)
+      calls.push({ channel: 'desktopNotify', value: request, agent: false })
+    },
+    phoneNotify: (decision: PhoneNotifyDecision) => {
+      phones.push(decision)
+      calls.push({ channel: 'phoneNotify', value: decision, agent: decision.requires !== undefined })
+    },
     onDesktopNotifyEvent: (listener: (event: DesktopNotifyEvent) => void) => {
       emit = listener
       return () => undefined
@@ -87,10 +101,10 @@ function run(withAgents: boolean) {
   push(NOW + 10_000)
   act(() => vi.advanceTimersByTime(5000))
   // OS 알림 실패 → 대체 토스트 — 낸 요청마다.
-  for (const call of calls.filter((entry) => entry.channel === 'desktopNotify')) act(() => emit({ event: 'failed', id: (call.value as { id: string }).id, error: 'x' }))
+  for (const request of [...requests]) act(() => emit({ event: 'failed', id: request.id, error: 'x' }))
   act(() => root?.unmount())
   root = null
-  return { calls: [...calls], badges: [...badges], toasts: [...toasts.calls] }
+  return { calls: [...calls], phones: [...phones], badges: [...badges], toasts: [...toasts.calls] }
 }
 
 describe('C8 에이전트 사건은 phoneNotify 한 통로로만', () => {
@@ -98,19 +112,20 @@ describe('C8 에이전트 사건은 phoneNotify 한 통로로만', () => {
     const got = run(true)
     const channels = [...new Set(got.calls.map((call) => call.channel))].sort()
     calls = []
+    requests = []
+    phones = []
     badges = []
     toasts.calls.length = 0
     const base = run(false)
     expect(channels).toEqual([...new Set(base.calls.map((call) => call.channel))].sort())
     expect(channels).toEqual(['desktopNotify', 'notifyLog', 'phoneNotify'])
-    const phones = got.calls.filter((call) => call.channel === 'phoneNotify').map((call) => call.value as PhoneNotifyDecision)
-    const agent = phones.filter((decision) => decision.requires !== undefined)
+    const agent = got.phones.filter((decision) => decision.requires !== undefined)
     expect(agent.map((decision) => [decision.channel, decision.worktree, decision.wait, decision.requires])).toEqual([
       ['a2', '비서', 'question', 'agents'],
       ['b1', '개인', 'permission', 'agents'],
     ])
     const keys = (decision: PhoneNotifyDecision) => Object.keys(decision).filter((key) => key !== 'requires').sort()
-    for (const decision of phones) expect(keys(decision)).toEqual(['at', 'channel', 'decision', 'id', 'kind', 'title', 'wait', 'worktree'])
+    for (const decision of got.phones) expect(keys(decision)).toEqual(['at', 'channel', 'decision', 'id', 'kind', 'title', 'wait', 'worktree'])
   })
 })
 
@@ -118,10 +133,12 @@ describe('C2 훅 표면 — 에이전트를 뺀 같은 열과 같다 (D6 A)', ()
   it('데스크톱 요청·결정 로그·레포 폰 결정·대체 토스트·Dock 배지 deep-equal', () => {
     const got = run(true)
     calls = []
+    requests = []
+    phones = []
     badges = []
     toasts.calls.length = 0
     const base = run(false)
-    const strip = (list: Call[]) => list.filter((call) => !(call.channel === 'phoneNotify' && (call.value as PhoneNotifyDecision).requires !== undefined))
+    const strip = (list: Call[]) => list.filter((call) => !call.agent)
     expect(strip(got.calls)).toEqual(base.calls)
     expect(got.badges).toEqual(base.badges)
     expect(got.toasts).toEqual(base.toasts)
@@ -129,5 +146,25 @@ describe('C2 훅 표면 — 에이전트를 뺀 같은 열과 같다 (D6 A)', ()
     expect(base.calls.filter((call) => call.channel === 'desktopNotify').length).toBeGreaterThan(0)
     expect(base.toasts.length).toBeGreaterThan(0)
     expect(base.badges).toContain(2)
+  })
+})
+
+describe('A14 요청 없이 시간만 흐름 — 훅이 막힘 유예 끝에 다시 판정', () => {
+  it('에이전트 막힘(사유 모름) → 새 상태 없이 유예 끝 타이머에서 폰 결정 other 1건 · 데스크톱 요청 0', () => {
+    const w = makeAgentWorld({ repoPanes: ['r1'], agents: standardAgents() })
+    root = createRoot(document.createElement('div'))
+    const initial = w.state()
+    act(() => root?.render(createElement(Harness, { initial })))
+    vi.setSystemTime(NOW + 1000)
+    w.move({ paneId: 'a2', status: 'blocked', at: NOW + 1000, reason: 'unknown' })
+    act(() => probe.setState(w.state()))
+    expect(phones).toEqual([])
+    act(() => vi.advanceTimersByTime(BLOCKED_GRACE_MS - 1))
+    expect(phones).toEqual([])
+    act(() => vi.advanceTimersByTime(1))
+    expect(phones.map((decision) => [decision.channel, decision.wait, decision.at, decision.requires])).toEqual([['a2', 'other', NOW + 1000, 'agents']])
+    expect(requests).toEqual([])
+    act(() => vi.advanceTimersByTime(10_000))
+    expect(phones).toHaveLength(1)
   })
 })

@@ -19,7 +19,8 @@ const REPO_WT = '/fx/repo/.wt/a'
 export type ChatSpec = { tab: string; panes: { id: string; agent: string | null; title?: string }[]; focus?: string }
 export type AgentSpec = { agentId: string; name: string; chats: ChatSpec[] }
 
-export type Tick = { decisions: NotifyDecision[]; agentDecisions: NotifyDecision[] }
+/** `deadline` = 훅이 타이머를 거는 다음 판정 시각(`notifyTick`) — 시험은 시계를 거기로 옮겨 상태 없이 `tick` 만 다시 부른다(A14). */
+export type Tick = { decisions: NotifyDecision[]; agentDecisions: NotifyDecision[]; deadline: number | null }
 
 export type AgentWorld = {
   move: (input: { paneId: string; status: AgentStatus; at: number; reason?: BlockedReason }) => void
@@ -60,8 +61,8 @@ function freshPane(input: { id: string; agent: string | null; title?: string; cw
 }
 
 /**
- * `repoPanes` = 레포 worktree 하나의 pane(탭 하나씩), `agents` = 에이전트 집. `agents: false` 로 만든 세계는 같은 열에서 에이전트 대화를 뺀 것(C2 대조군) —
- * 상태 묶음에 `agentHomes` 를 싣지 않는다(옛 상태와 같다).
+ * `repoPanes` = 레포 worktree 하나의 pane(탭 하나씩), `agents` = 에이전트 집. `withAgents: false` 로 만든 세계는 같은 열에서 에이전트 대화를 뺀 것(C2 대조군) —
+ * 상태 묶음의 `agentHomes` 가 빈 칸이다(에이전트 칸을 모르는 옛 상태와 같은 입력).
  */
 export function makeAgentWorld(input: { repoPanes: string[]; agents: AgentSpec[]; withAgents?: boolean }): AgentWorld {
   const withAgents = input.withAgents !== false
@@ -110,7 +111,7 @@ export function makeAgentWorld(input: { repoPanes: string[]; agents: AgentSpec[]
   const step = (now: number, current: ReturnType<typeof state>): Tick => {
     const result = notifyTick(models, notifyInputOf({ now, state: current, shadow, ledger: real.panes, watching: watched, settings }))
     models = result.models
-    return { decisions: result.decisions, agentDecisions: result.agentDecisions }
+    return { decisions: result.decisions, agentDecisions: result.agentDecisions, deadline: result.deadline }
   }
   // 훅과 같은 순서 — 한 렌더 전의 진짜 장부로 먼저, 장부가 바뀌었으면 한 번 더.
   const decide = (now: number): Tick => {
@@ -124,7 +125,7 @@ export function makeAgentWorld(input: { repoPanes: string[]; agents: AgentSpec[]
     }
     real = next
     const second = step(now, current)
-    return { decisions: [...first.decisions, ...second.decisions], agentDecisions: [...first.agentDecisions, ...second.agentDecisions] }
+    return { decisions: [...first.decisions, ...second.decisions], agentDecisions: [...first.agentDecisions, ...second.agentDecisions], deadline: second.deadline }
   }
   const transition = (input: { paneId: string; status: AgentStatus; at: number; reason?: BlockedReason; via: 'event' | 'snapshot' }) => {
     const row = rows.get(input.paneId)!

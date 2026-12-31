@@ -1,10 +1,11 @@
-// 폰 에이전트 알림 판정 (CORR-75) — 장면 부류 A1~A12 마다 폰 결정이 기대와 같다(C1) · 데스크톱 결정은 에이전트를 뺀 같은 열과 같다(C2 — D6 A) ·
+// 폰 에이전트 알림 판정 (CORR-75) — 장면 부류 A1~A14 마다 폰 결정이 기대와 같다(C1) · 데스크톱 결정은 에이전트를 뺀 같은 열과 같다(C2 — D6 A) ·
 // 에이전트 사건에 집·홈 경로·에이전트 id 가 없다(C7④) · 결정 모양(`requires`)이 IPC 검증을 지난다(C8).
 // 세계는 훅과 같은 조립 함수·판정(`notifyInputOf` → `notifyTick`)을 쓴다(`notify-agents.fixture.ts`).
 import { describe, expect, it } from 'vitest'
-import { listedChats } from '../../shared/agent-chats.js'
-import { inboxRows } from '../../shared/inbox.js'
-import { phoneFollows } from '../../shared/phone-notify.js'
+import { BLOCKED_GRACE_MS, listedChats } from '../../shared/agent-chats.js'
+import type { DesktopNotifyRequest, NotifyDecisionLog } from '../../shared/desktop-notify.js'
+import { inboxRows, type InboxRow } from '../../shared/inbox.js'
+import { phoneFollows, type PhoneNotifyDecision } from '../../shared/phone-notify.js'
 import { waitingWorktrees } from './card-waiting.js'
 import { agentHome, briefAgent, HOME, makeAgentWorld, NOW, standardAgents, type AgentSpec, type AgentWorld, type Tick } from './notify-agents.fixture.js'
 import { agentPhoneDecisionOf, decisionLogOf, LATE_MATERIAL_WAIT_MS, notifyRequestOf, phoneDecisionOf } from './notify-events.js'
@@ -52,6 +53,8 @@ describe('C1 에이전트 질문 대기 → 폰 결정 (A1·A2)', () => {
       got.push(...agentBrief(w.tick(T(10 * index + 1))))
       w.move({ paneId: 'b1', status: 'blocked', at: T(10 * index + 2), reason })
       got.push(...agentBrief(w.tick(T(10 * index + 2))))
+      // 그 밖(사유 모름)은 막힘 유예 끝에 낸다(A14) — 유예 끝 시각의 재판정.
+      got.push(...agentBrief(w.tick(T(10 * index + 2) + BLOCKED_GRACE_MS)))
     })
     expect(got).toEqual(reasons.map(([, wait]) => ['input', 'b1', wait, 'surface']))
   })
@@ -197,7 +200,7 @@ describe('C1 에이전트 없음 (A10)', () => {
     expect(w.tick(T(1)).agentDecisions).toEqual([])
   })
 
-  it('상태 묶음에 agentHomes·link 칸이 없으면(옛 모양) 에이전트 없음', () => {
+  it('에이전트 칸이 빈 상태 묶음(옛 상태와 같은 입력 — agentHomes 빈 칸) → 에이전트 없음', () => {
     const w = world({ withAgents: false })
     w.move({ paneId: 'a2', status: 'blocked', at: T(1), reason: 'question' })
     expect(w.tick(T(1)).agentDecisions).toEqual([])
@@ -205,13 +208,13 @@ describe('C1 에이전트 없음 (A10)', () => {
 })
 
 /** 장면 열 — 레포·에이전트 전이를 섞는다. 세계 둘(에이전트 있음·뺌)에 같은 열을 넣는다. */
-type Step = { kind: 'move'; paneId: string; status: 'working' | 'idle' | 'done' | 'blocked'; at: number; reason?: 'question' | 'permission' | 'login' | 'trust' | 'update' | 'unknown' } | { kind: 'tick'; at: number } | { kind: 'watch'; paneId: string | null } | { kind: 'settings'; patch: Partial<typeof DEFAULT_SETTINGS> } | { kind: 'reload' } | { kind: 'gap'; on: boolean }
+type Step = { kind: 'move'; paneId: string; status: 'working' | 'idle' | 'done' | 'blocked'; at: number; reason?: 'question' | 'permission' | 'login' | 'trust' | 'update' | 'unknown' } | { kind: 'tick'; at: number } | { kind: 'watch'; paneId: string | null } | { kind: 'settings'; patch: Partial<typeof DEFAULT_SETTINGS> } | { kind: 'reload' } | { kind: 'gap'; on: boolean } | { kind: 'question'; paneId: string; at: number }
 
 const AGENT_PANES = new Set(['a1', 'a2', 'b1', 's-cl', 's-sh', 'n1'])
 
 function runColumn(input: { steps: Step[]; withAgents: boolean }) {
   const w = makeAgentWorld({ repoPanes: ['r1', 'r2'], agents: standardAgents(), withAgents: input.withAgents })
-  const out = { requests: [] as unknown[], logs: [] as unknown[], phones: [] as unknown[], agentPhones: [] as unknown[], inbox: [] as unknown[], badge: [] as number[], cards: [] as string[][], waiting: [] as unknown[] }
+  const out: { requests: DesktopNotifyRequest[]; logs: NotifyDecisionLog[]; phones: PhoneNotifyDecision[]; agentPhones: PhoneNotifyDecision[]; inbox: InboxRow[][]; badge: number[]; cards: string[][]; waiting: string[][] } = { requests: [], logs: [], phones: [], agentPhones: [], inbox: [], badge: [], cards: [], waiting: [] }
   for (const step of input.steps) {
     switch (step.kind) {
       case 'move':
@@ -246,12 +249,15 @@ function runColumn(input: { steps: Step[]; withAgents: boolean }) {
       case 'gap':
         w.gap(step.on)
         break
+      case 'question':
+        w.digest({ paneId: step.paneId, patch: { pendingQuestions: [{ question: '색?', header: '색', options: [], multiSelect: false }], pendingQuestionsAt: step.at } })
+        break
     }
   }
   return out
 }
 
-/** A1~A12 를 한 열에 — 레포 사건(쿨다운·보고 있음·완료)이 에이전트 사건과 같은 묶음·같은 시각에 섞인다(A11). */
+/** A1~A14 를 한 열에 — 레포 사건(쿨다운·보고 있음·완료)이 에이전트 사건과 같은 묶음·같은 시각에 섞인다(A11). */
 const COLUMN: Step[] = [
   { kind: 'tick', at: NOW },
   // A1·A11 — 레포 질문과 에이전트 질문이 같은 묶음
@@ -303,6 +309,8 @@ const COLUMN: Step[] = [
   { kind: 'tick', at: T(60) },
   { kind: 'move', paneId: 'b1', status: 'blocked', at: T(61), reason: 'unknown' },
   { kind: 'tick', at: T(61) },
+  // A14 — 에이전트 사유 모름 막힘은 유예 끝 재판정에서(새 상태 없이)
+  { kind: 'tick', at: T(61) + BLOCKED_GRACE_MS },
   { kind: 'settings', patch: { notifyEnabled: true } },
   // A4 재연결 틈 · A3 재적재
   { kind: 'gap', on: true },
@@ -317,9 +325,19 @@ const COLUMN: Step[] = [
   { kind: 'move', paneId: 'a2', status: 'blocked', at: T(82), reason: 'question' },
   { kind: 'move', paneId: 'r2', status: 'blocked', at: T(82), reason: 'question' },
   { kind: 'tick', at: T(82) },
+  // A13 — 에이전트 막힘(사유 모름) 뒤 유예 안에 질문 기록 · 같은 묶음에 레포 막힘(사유 모름 — 레포는 유예 없음)
+  { kind: 'move', paneId: 'a1', status: 'working', at: T(90) },
+  { kind: 'move', paneId: 'r1', status: 'working', at: T(90) },
+  { kind: 'tick', at: T(90) },
+  { kind: 'move', paneId: 'a1', status: 'blocked', at: T(91), reason: 'unknown' },
+  { kind: 'move', paneId: 'r1', status: 'blocked', at: T(91), reason: 'unknown' },
+  { kind: 'tick', at: T(91) },
+  { kind: 'question', paneId: 'a1', at: T(92) },
+  { kind: 'tick', at: T(92) },
+  { kind: 'tick', at: T(91) + BLOCKED_GRACE_MS },
 ]
 
-describe('C2 데스크톱 표면은 에이전트를 뺀 같은 열과 같다 (D6 A — A1~A12 열)', () => {
+describe('C2 데스크톱 표면은 에이전트를 뺀 같은 열과 같다 (D6 A — A1~A14 열)', () => {
   it('데스크톱 요청·결정 로그·레포 폰 결정·받은 함 줄·Dock 수·카드 「기다림」 deep-equal', () => {
     const withAgents = runColumn({ steps: COLUMN, withAgents: true })
     const without = runColumn({ steps: COLUMN, withAgents: false })
@@ -336,13 +354,13 @@ describe('C2 데스크톱 표면은 에이전트를 뺀 같은 열과 같다 (D6
     expect(without.agentPhones).toEqual([])
     expect(withAgents.agentPhones.length).toBeGreaterThan(3)
     // 에이전트 pane 이 데스크톱 표면 어디에도 없다.
-    const paneIds = [...(withAgents.logs as { paneId: string }[]).map((log) => log.paneId), ...(withAgents.inbox.flat() as { paneId: string }[]).map((row) => row.paneId)]
+    const paneIds = [...withAgents.logs.map((log) => log.paneId), ...withAgents.inbox.flat().map((row) => row.paneId)]
     expect(paneIds.filter((paneId) => AGENT_PANES.has(paneId))).toEqual([])
   })
 
   it('같은 열의 에이전트 폰 결정 — 장면별 기대', () => {
     const { agentPhones } = runColumn({ steps: COLUMN, withAgents: true })
-    expect((agentPhones as { channel: string; wait: string; decision: string }[]).map((decision) => [decision.channel, decision.wait, decision.decision])).toEqual([
+    expect(agentPhones.map((decision) => [decision.channel, decision.wait, decision.decision])).toEqual([
       ['a2', 'question', 'surface'],
       ['b1', 'permission', 'surface'],
       ['a2', 'login', 'surface'],
@@ -350,6 +368,7 @@ describe('C2 데스크톱 표면은 에이전트를 뺀 같은 열과 같다 (D6
       ['b1', 'trust', 'kind_off'],
       ['b1', 'other', 'disabled'],
       ['a2', 'question', 'surface'],
+      ['a1', 'question', 'surface'],
     ])
   })
 })
@@ -363,5 +382,89 @@ describe('C7④ 에이전트 사건에 경로·id 원문 없음 (집을 홈 아�
     expect(decisions.map((decision) => decision.title)).toEqual(['notes/오늘.md 와 ~/other/계획.md 정리', '개인 대화'])
     const text = JSON.stringify(decisions)
     for (const leak of [HOME, agentHome('default'), agentHome('personal'), '"default"', 'personal']) expect(text).not.toContain(leak)
+  })
+})
+
+describe('A13·A14 막힘 유예 (H2 예외 — 에이전트 줄에만, 같은 상수 BLOCKED_GRACE_MS)', () => {
+  const question = { pendingQuestions: [{ question: '색?', header: '색', options: [], multiSelect: false }] }
+
+  it('A13 리뷰어 프로브 장면 — 막힘(사유 모름) 뒤 1초에 질문 기록 → question 1건(at = 막힘 발행 시각) · other 따로 0', () => {
+    const w = world()
+    w.move({ paneId: 'a2', status: 'blocked', at: T(1), reason: 'unknown' })
+    const blocked = w.tick(T(1))
+    expect(agentBrief(blocked)).toEqual([])
+    expect(blocked.deadline).toBe(T(1) + BLOCKED_GRACE_MS)
+    w.digest({ paneId: 'a2', patch: { ...question, pendingQuestionsAt: T(2) } })
+    const recorded = w.tick(T(2))
+    expect(agentBrief(recorded)).toEqual([['input', 'a2', 'question', 'surface']])
+    expect(recorded.agentDecisions[0]?.event.at).toBe(T(1))
+    expect(recorded.deadline).toBeNull()
+    expect(agentBrief(w.tick(T(5)))).toEqual([])
+    expect(agentBrief(w.tick(T(1) + BLOCKED_GRACE_MS + 1))).toEqual([])
+  })
+
+  it('A13 유예 안의 막힘만으로는 0 · 유예 안에 질문 없이 working 으로 돌아가면 0(유예 끝이 지나도)', () => {
+    const w = world()
+    w.move({ paneId: 'a2', status: 'blocked', at: T(1), reason: 'unknown' })
+    expect(agentBrief(w.tick(T(1)))).toEqual([])
+    expect(agentBrief(w.tick(T(2)))).toEqual([])
+    w.move({ paneId: 'a2', status: 'working', at: T(2.5) })
+    const back = w.tick(T(2.5))
+    expect(agentBrief(back)).toEqual([])
+    expect(back.deadline).toBeNull()
+    expect(agentBrief(w.tick(T(1) + BLOCKED_GRACE_MS))).toEqual([])
+    expect(agentBrief(w.tick(T(10)))).toEqual([])
+  })
+
+  it('A14 유예 끝까지 기록 없음 → 새 상태 없이 유예 끝 시각의 재판정에서 other 1건(at = 막힘 발행 시각) · 그 뒤 기록이 늦게 와도 추가 0', () => {
+    const w = world()
+    w.move({ paneId: 'a2', status: 'blocked', at: T(1), reason: 'unknown' })
+    const first = w.tick(T(1))
+    expect(agentBrief(first)).toEqual([])
+    // 요청 없이 시간만 흐름 — 훅이 거는 타이머 시각(deadline)에 판정만 다시 부른다(상태 전이 없음).
+    expect(agentBrief(w.tick(T(1) + BLOCKED_GRACE_MS - 1))).toEqual([])
+    const due = first.deadline
+    if (due === null) throw new Error('유예 끝 시각 없음')
+    const late = w.tick(due)
+    expect(agentBrief(late)).toEqual([['input', 'a2', 'other', 'surface']])
+    expect(late.agentDecisions[0]?.event.at).toBe(T(1))
+    expect(late.deadline).toBeNull()
+    w.digest({ paneId: 'a2', patch: { ...question, pendingQuestionsAt: T(6) } })
+    expect(agentBrief(w.tick(T(6)))).toEqual([])
+  })
+
+  it('A14 이력이 빈 pane(처음 본 pane — blockedGraceEnd null)은 유예 없이 지금 규칙 그대로', () => {
+    const w = world()
+    w.reseen({ paneId: 'b1', status: 'blocked', at: T(1), reason: 'unknown' })
+    const tick = w.tick(T(1))
+    expect(agentBrief(tick)).toEqual([['input', 'b1', 'other', 'surface']])
+    expect(tick.deadline).toBeNull()
+  })
+
+  it('사유가 있는 막힘(로그인·신뢰·업데이트)·권한·질문은 유예 없이 바로', () => {
+    const w = world()
+    w.move({ paneId: 'a2', status: 'blocked', at: T(1), reason: 'login' })
+    w.move({ paneId: 'b1', status: 'blocked', at: T(1), reason: 'permission' })
+    const tick = w.tick(T(1))
+    expect(agentBrief(tick)).toEqual([['input', 'a2', 'login', 'surface'], ['input', 'b1', 'permission', 'surface']])
+    expect(tick.deadline).toBeNull()
+  })
+
+  it('레포 pane 은 유예 없음(base 그대로) — 같은 막힘이 바로 other', () => {
+    const w = world()
+    w.move({ paneId: 'r1', status: 'blocked', at: T(1), reason: 'unknown' })
+    const tick = w.tick(T(1))
+    expect(tick.decisions.map((decision) => [decision.event.row.paneId, decision.event.wait])).toEqual([['r1', 'other']])
+    expect(tick.deadline).toBeNull()
+  })
+
+  it('다음 판정 시각 = 레포 대기 중 완료 상한과 에이전트 유예 끝 중 이른 것', () => {
+    const w = world()
+    w.move({ paneId: 'r1', status: 'working', at: T(1) })
+    w.tick(T(1))
+    w.move({ paneId: 'r1', status: 'idle', at: T(2) })
+    w.move({ paneId: 'a2', status: 'blocked', at: T(1.5), reason: 'unknown' })
+    const tick = w.tick(T(2))
+    expect(tick.deadline).toBe(Math.min(T(2) + LATE_MATERIAL_WAIT_MS, T(1.5) + BLOCKED_GRACE_MS))
   })
 })

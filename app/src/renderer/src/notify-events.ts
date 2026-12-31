@@ -32,13 +32,16 @@
 // # 개인 에이전트 대화 (CORR-75 — 폰만, 게이트 ⓪ D6 A)
 // 에이전트 대화의 입력 필요도 **같은 상태 기계**(`notifyStep`)로 사건화한다 — 첫 묶음 거름·같은 `at` 한 번·재관측·이어받기가 레포 pane 과 같다(H2).
 // 줄 재료 = 폰 목록에 실리는 대화(`listedChats` — 보일 pane 이 claude 로 감지된 것, H3) 중 「나를 기다림」 사유(`waitOf`)가 있는 것. 입력 필요만 낸다(H1).
+// 예외(H2 예외 — 리뷰 r1 R1-1): 「막힘(사유 모름)」 은 데스크톱 에이전트 행과 같은 막힘 유예(`BLOCKED_GRACE_MS`·`blockedGraceEnd`) 동안 줄로 세우지 않는다 —
+// herdr `blocked` 가 질문 기록보다 먼저 온다. 유예 안에 기록이 오면 점이 「입력 대기」 라 `question` 줄(같은 `at` = 그 막힘 발행 시각), 끝까지 없으면 유예 끝에 `other` 줄 —
+// 같은 `at` 이라 한 대기에 사건 1건. 유예 끝은 다음 판정 시각(`notifyTick` 의 `deadline`)에 들어가 새 상태 묶음이 없어도 그때 다시 판정한다(A14).
 // 레포 판정과 **판정 상태를 나눈다**(`NotifyModels.agent`) — 레포 결정(종류·사유·억제·쿨다운)은 에이전트가 있든 없든 같다(C2·A11).
 // 에이전트 결정은 폰 통로로만 간다 — 데스크톱 요청·결정 로그·대체 토스트·Dock·받은 함은 지금과 같다(D6 A). 폰은 `requires: 'agents'` 를 받은 연결만(D4).
-import { listedChats } from '../../shared/agent-chats.js'
+import { blockedGraceEnd, listedChats } from '../../shared/agent-chats.js'
 import { agentDisplayName } from '../../shared/agent-name.js'
 import { inboxRows, waitOf, workerPaneIds, type InboxInput, type InboxRow, type InboxWait } from '../../shared/inbox.js'
 import { ingest, ledgerInputOf, type UnreadModel } from './unread.js'
-import type { AppState, PaneRow } from '../../shared/types.js'
+import type { AgentHomeRow, AppState, PaneRow } from '../../shared/types.js'
 import type { DesktopNotifyRequest, NotifyDecisionLog } from '../../shared/desktop-notify.js'
 import type { PhoneNotifyDecision } from '../../shared/phone-notify.js'
 import type { Settings } from '../../shared/terminal-settings.js'
@@ -149,11 +152,14 @@ export type NotifyStepInput = {
   settings: Pick<Settings, 'notifyEnabled' | 'notifyTaskComplete' | 'notifyInputNeeded' | 'notifySuppressWhenFocused'>
 }
 
-/** 판정 입력 — 레포 pane(받은 함 줄) + 개인 에이전트 대화(`agents` — CORR-75). `notifyStep` 은 레포 칸만 읽는다. */
-export type NotifyRoundInput = NotifyStepInput & { agents: NotifyStepInput }
+/**
+ * 판정 입력 — 레포 pane(받은 함 줄) + 개인 에이전트 대화(`agents` — CORR-75). `notifyStep` 은 레포 칸만 읽는다.
+ * `agentGraceEnd` = 막힘 유예 중인 에이전트 대화 가운데 가장 이른 유예 끝(없으면 null) — 다음 판정 시각.
+ */
+export type NotifyRoundInput = NotifyStepInput & { agents: NotifyStepInput; agentGraceEnd: number | null }
 
-/** 판정이 읽는 상태 칸 — 받은 함 분류 입력 + 에이전트 대화(`agentHomes`·`link` — 폰 목록과 같은 조건). 두 칸이 없으면 에이전트 없음. */
-export type NotifyState = InboxInput['state'] & Partial<Pick<AppState, 'agentHomes' | 'link'>>
+/** 판정이 읽는 상태 칸 — 받은 함 분류 입력 + 에이전트 대화(`agentHomes`·`link` — 폰 목록과 같은 조건, 필수 — 빠뜨려 조용히 0 이 되지 않게). */
+export type NotifyState = InboxInput['state'] & Pick<AppState, 'agentHomes' | 'link'>
 
 /**
  * 판정 입력 조립 — 훅(`useDesktopNotify`)과 시험 세계가 **이 함수 하나**를 쓴다(리뷰 r1 A — 조립을 복제하면 훅의 빠진 칸을 시험이 못 본다).
@@ -169,7 +175,7 @@ export function notifyInputOf(input: {
   settings: NotifyStepInput['settings']
 }): NotifyRoundInput {
   const { state } = input
-  const agents = agentRowsOf(state)
+  const agents = agentRowsOf({ state, now: input.now })
   return {
     now: input.now,
     rows: inboxRows({ state, unread: input.shadow.panes, includeWorkers: true }),
@@ -190,6 +196,7 @@ export function notifyInputOf(input: {
       watching: input.watching,
       settings: input.settings,
     },
+    agentGraceEnd: agents.graceEnd,
   }
 }
 
@@ -198,13 +205,21 @@ export function notifyInputOf(input: {
  * 줄 칸(H4): `key` = 폰 목록 채널 id(= 보일 pane id) · `worktreeName` = 에이전트 화면 이름 · `title` = 폰 목록의 그 대화 제목과 같은 문자열 · `at` = 그 대기에 들어선 시각.
  * `repoRoot`·`worktreePath` = 에이전트 집 — 렌더러 안의 쿨다운 열쇠로만 쓰고 폰으로 가지 않는다(`phoneDecisionOf` 는 `key`·`worktreeName`·`title` 만 옮긴다).
  * 목록이 아직(`link` 가 live 아님)이면 폰 목록에도 대화가 없다 — 줄 0.
+ * 막힘 유예(H2 예외): 사유 모름(`other`)인 막힘은 그 발행 자신의 시각 + `BLOCKED_GRACE_MS` 전이면 줄을 세우지 않고 그 끝을 `graceEnd` 로 낸다.
+ * 이력이 빈 pane(처음 본 pane)은 `blockedGraceEnd` 가 null — 유예 없이 지금 규칙 그대로.
  */
-function agentRowsOf(state: NotifyState): { rows: InboxRow[]; paneIds: string[]; facts: Map<string, PaneFacts> } {
+function agentRowsOf(input: { state: NotifyState; now: number }): { rows: InboxRow[]; paneIds: string[]; facts: Map<string, PaneFacts>; graceEnd: number | null } {
+  const { state } = input
   const rows: InboxRow[] = []
   const paneIds: string[] = []
   const facts = new Map<string, PaneFacts>()
-  if (state.link?.phase !== 'live') return { rows, paneIds, facts }
-  for (const agent of state.agentHomes ?? []) {
+  let graceEnd: number | null = null
+  // 칸은 타입에서 필수지만(R1-5 — TS 호출부가 빠뜨리지 못하게) 상태는 IPC 로 오는 값이고 타입 검사 밖의 공급(옛 .mjs 화면 시험 fixture)도 있다 —
+  // 칸이 없으면 렌더를 깨지 않고 에이전트 없음으로 읽는다(목록이 아직일 때와 같다).
+  const agentHomes: readonly AgentHomeRow[] | undefined = state.agentHomes
+  const phase: string | undefined = state.link?.phase
+  if (phase !== 'live' || agentHomes === undefined) return { rows, paneIds, facts, graceEnd }
+  for (const agent of agentHomes) {
     const place = { repoRoot: agent.home, worktreePath: agent.home, worktreeName: agentDisplayName(agent) }
     for (const chat of listedChats({ agent, home: state.home })) {
       const { pane } = chat
@@ -212,10 +227,15 @@ function agentRowsOf(state: NotifyState): { rows: InboxRow[]; paneIds: string[];
       facts.set(pane.paneId, paneFacts(pane))
       const wait = waitOf({ dot: chat.dot, reason: pane.agentState.blockedReason })
       if (wait === null) continue
+      const until = wait === 'other' ? blockedGraceEnd(pane) : null
+      if (until !== null && input.now < until) {
+        graceEnd = graceEnd === null ? until : Math.min(graceEnd, until)
+        continue
+      }
       rows.push({ key: pane.paneId, paneId: pane.paneId, ...place, agent: 'claude', title: chat.title, kind: 'waiting', wait, at: pane.agentState.observedAt })
     }
   }
-  return { rows, paneIds, facts }
+  return { rows, paneIds, facts, graceEnd }
 }
 
 /** 그림자 장부 한 걸음 — 안 읽음 장부와 같은 `ingest`, 보고 있음 없음(보고 있던 완료도 센다 — S16). */
@@ -310,13 +330,16 @@ export const EMPTY_NOTIFY_MODELS: NotifyModels = { repo: EMPTY_NOTIFY, agent: EM
  * 상태 묶음 하나 → 레포 결정(데스크톱 표면·결정 로그·폰) + 에이전트 결정(폰만 — D6 A). 훅과 시험이 이 함수 하나를 쓴다.
  * 에이전트 판정의 「첫 묶음」: 레포 판정이 이미 첫 묶음을 지났으면 처음 보는 대화는 첫 묶음이 아니다 — 에이전트 대화 0 으로 시작한 앱에서
  * 새 대화가 곧장 대기여도 사건이다(A6). 둘 다 처음이면(재시작·재적재 첫 묶음) 이미 선 대기는 본 것으로만(A3).
+ * `deadline` = 다음에 다시 판정할 시각 — 레포의 대기 중 완료 상한(`nextDeadline`)과 에이전트 막힘 유예 끝 중 이른 것(A14). 훅이 이 시각에 타이머로 다시 부른다.
  */
-export function notifyTick(models: NotifyModels, input: NotifyRoundInput): { models: NotifyModels; decisions: NotifyDecision[]; agentDecisions: NotifyDecision[] } {
+export function notifyTick(models: NotifyModels, input: NotifyRoundInput): { models: NotifyModels; decisions: NotifyDecision[]; agentDecisions: NotifyDecision[]; deadline: number | null } {
   const repo = notifyStep(models.repo, input)
   const agentModel = models.repo.initialized && !models.agent.initialized ? { ...models.agent, initialized: true } : models.agent
+  // 에이전트 줄은 대기 줄뿐이고 장부·워커를 비워 두므로 결정은 입력 필요뿐이다(H1 — `agentRowsOf`·`notifyInputOf`).
   const agent = notifyStep(agentModel, input.agents)
-  // 에이전트 줄은 대기 줄뿐이라 결정도 입력 필요뿐이다(H1) — 다른 종류가 오면 버린다.
-  return { models: { repo: repo.model, agent: agent.model }, decisions: repo.decisions, agentDecisions: agent.decisions.filter((decision) => decision.event.kind === 'input') }
+  const repoDeadline = nextDeadline(repo.model)
+  const deadline = repoDeadline === null ? input.agentGraceEnd : input.agentGraceEnd === null ? repoDeadline : Math.min(repoDeadline, input.agentGraceEnd)
+  return { models: { repo: repo.model, agent: agent.model }, decisions: repo.decisions, agentDecisions: agent.decisions, deadline }
 }
 
 /** 다음 판정의 「대기로 알고 있음」 — 묶음에 있는 pane 은 이번 줄로(풀림을 봤으면 빠진다), 빠진 pane 은 이전 값을 `WAIT_CARRY_MS` 까지 이어받는다(r3 AC). */

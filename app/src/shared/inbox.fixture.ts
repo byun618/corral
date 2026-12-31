@@ -1,7 +1,7 @@
 // 받은 함 시험 상태 묶음 (LIFE-853) — 분류·화면 판정 시험이 같이 쓴다. 경로·제목은 가짜다.
 import { emptyAgentState } from './agent-state.js'
 import type { InboxInput } from './inbox.js'
-import { EMPTY_SESSION_DIGEST, type AgentState, type OrchestrationLineage, type PaneRow, type RepoRow, type RetainedAgentRow, type SessionDigest, type WorktreeRow } from './types.js'
+import { EMPTY_SESSION_DIGEST, type AgentState, type AppState, type OrchestrationLineage, type PaneRow, type RepoRow, type RetainedAgentRow, type SessionDigest, type WorktreeRow } from './types.js'
 
 export const NOW = 1_900_000_000_000
 
@@ -81,13 +81,16 @@ export function repo(worktrees: WorktreeRow[], root = '/fx/repo'): RepoRow {
   return { root, name: 'fx', error: null, worktrees }
 }
 
-export function inboxState(input: { repos: RepoRow[]; retained?: RetainedAgentRow[]; lineage?: OrchestrationLineage }): InboxInput['state'] {
+/** 받은 함 분류 입력 + 알림 판정이 읽는 에이전트 칸(CORR-75 — 에이전트 0, 목록 live). */
+export function inboxState(input: { repos: RepoRow[]; retained?: RetainedAgentRow[]; lineage?: OrchestrationLineage }): InboxInput['state'] & Pick<AppState, 'agentHomes' | 'link'> {
   return {
     repos: input.repos,
     retainedAgents: input.retained ?? [],
     orchestrationLineage: input.lineage ?? { state: 'ready', entries: [] },
     integrations: [],
     home: '/fx/home',
+    agentHomes: [],
+    link: { phase: 'live', sessionName: 'default', attempt: 0, nextRetryInMs: null, lastError: null, lastPushAt: null, bufferedAtSnapshot: null, lastResyncAt: null, lastResyncNote: null, resyncCount: 0, droppingPush: false },
   }
 }
 

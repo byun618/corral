@@ -229,7 +229,7 @@ describe('C4 accepts 폰 + accepts 없는 폰 셋(base 폰 코어 사본) — �
   it('에이전트 사건은 새 폰만 실시간·다시 보내기 · 레포 사건은 넷 다', async () => {
     const mac = await startMac()
     const fresh = await phone({ mac, parts: NEW_PHONE, name: 'it-new' })
-    const olds: Array<{ commit: string } & Awaited<ReturnType<typeof phone>>> = []
+    const olds: ({ commit: string } & Awaited<ReturnType<typeof phone>>)[] = []
     for (const commit of BASES) olds.push({ commit, ...(await phone({ mac, parts: await phoneParts(commit), name: `it-${commit}` })) })
     // 실시간
     mac.hub.publish({ ...repoDecision('input:x:1'), channel: 'ag-q', worktree: '비서', title: '자리 고르기', requires: 'agents' })

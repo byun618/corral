@@ -17,7 +17,7 @@ import { toast } from 'sonner'
 import type { DesktopNotifyEvent } from '../../../shared/desktop-notify.js'
 import { livePaneIdsOf } from '../../../shared/sidebar-agents.js'
 import { clickPlan } from '../inbox-model.js'
-import { agentPhoneDecisionOf, badgeCountOf, decisionLogOf, EMPTY_NOTIFY_MODELS, nextDeadline, notifyInputOf, notifyRequestOf, notifyTick, phoneDecisionOf, shadowStep, TEST_NOTIFY_ID_PREFIX, TEST_NOTIFY_TEXT, UNKNOWN_NOTIFY_TEXT, type NotifyEvent, type NotifyModels, type NotifyState } from '../notify-events.js'
+import { agentPhoneDecisionOf, badgeCountOf, decisionLogOf, EMPTY_NOTIFY_MODELS, notifyInputOf, notifyRequestOf, notifyTick, phoneDecisionOf, shadowStep, TEST_NOTIFY_ID_PREFIX, TEST_NOTIFY_TEXT, UNKNOWN_NOTIFY_TEXT, type NotifyEvent, type NotifyModels, type NotifyState } from '../notify-events.js'
 import { getSettings, useSettings } from '../settings-store.js'
 import { EMPTY_UNREAD, type UnreadModel } from '../unread.js'
 import type { UnreadLedger } from './useUnread.js'
@@ -94,7 +94,8 @@ export function useDesktopNotify(input: {
     }
     // 개인 에이전트 대화(CORR-75 — 게이트 ⓪ D6 A) — 폰 통로로만. 데스크톱 요청·결정 로그·대체 토스트로 내지 않는다(같은 IPC 한 통로 — 새 채널 없음).
     for (const decision of result.agentDecisions) window.corral.phoneNotify(agentPhoneDecisionOf(decision))
-    return nextDeadline(result.models.repo)
+    // 다음 판정 시각 — 레포 대기 중 완료 상한 · 에이전트 막힘 유예 끝(A14 — 새 상태가 안 와도 그때 다시 판정).
+    return result.deadline
   }, [surface])
 
   // 상태·장부·보기·설정이 바뀔 때마다 판정, 대기 중 완료가 있으면 가장 이른 상한 시각에 다시 — 상태가 그사이 안 와도 끝나게.

@@ -10,6 +10,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
+import { isRecord } from '../../shared/json.js'
 import type { PhoneAccept, PhoneNotifyDecision } from '../../shared/phone-notify.js'
 import { NotifyHub, readClientAccepts, type AwayState } from './notify.js'
 import { PairingStore } from './pairing.js'
@@ -180,8 +181,10 @@ async function subscribe(client: Client, since: { epoch: string; seq: number } |
   return replay
 }
 
-const notifyIds = (client: Client): string[] => client.frames.flatMap((frame) => (frame.type === 'notify' ? [(frame.event as { id: string }).id] : []))
-const replayIds = (frame: Record<string, unknown>): string[] => (frame.events as { event: { id: string } }[]).map((entry) => entry.event.id)
+/** 사건 칸의 `id` — 모양이 아니면 null. */
+const eventId = (event: unknown): string | null => (isRecord(event) && typeof event.id === 'string' ? event.id : null)
+const notifyIds = (client: Client): string[] => client.frames.flatMap((frame) => (frame.type === 'notify' ? (eventId(frame.event) ?? []) : []))
+const replayIds = (frame: Record<string, unknown>): string[] => (Array.isArray(frame.events) ? frame.events.flatMap((entry: unknown) => (isRecord(entry) ? (eventId(entry.event) ?? []) : [])) : [])
 const settle = () => new Promise((done) => setTimeout(done, 50))
 
 describe('실제 서버 — hello·pair 의 client.accepts (P1·P2·P3·P6)', () => {
@@ -241,7 +244,7 @@ describe('실제 서버 — hello·pair 의 client.accepts (P1·P2·P3·P6)', ()
     const mac = await setup()
     const shape = (frames: Record<string, unknown>[]) => {
       const paired = frames.find((frame) => frame.type === 'paired')!
-      return { ...paired, token: typeof paired.token, device: { ...(paired.device as object), id: 'x', name: 'x' } }
+      return { ...paired, token: typeof paired.token, device: isRecord(paired.device) ? Object.keys(paired.device).sort() : null }
     }
     const fresh = await pair({ port: mac.port, store: mac.store, client: { name: 'corral-mobile', version: '0.16.0', accepts: ['agents'] } })
     const old = await pair({ port: mac.port, store: mac.store })

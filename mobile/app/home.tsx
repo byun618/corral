@@ -118,7 +118,7 @@ function ChannelListBody() {
   }
   const open = (id: string) => router.push({ pathname: '/channel/[id]', params: { id } })
   // 「새 대화」 — 맥이 열기를 받을 때만. 결과 전에는 잠근다(한 기기 동시 1건 — H8).
-  const newChat = (agentId: string): (() => void) | undefined => (opening.supported ? () => void openStore.request({ op: { kind: 'agent.new', agent: agentId }, origin: HOME_ORIGIN }) : undefined)
+  const newChat = (agentId: string): (() => void) | undefined => (opening.supported ? () => void openStore.request({ op: { kind: 'agentchat.new', agent: agentId }, origin: HOME_ORIGIN }) : undefined)
   const agentBlocks = (agents: readonly AgentView[]) => agents.map((agent) => <AgentBlock key={`a:${agent.id}`} agent={agent} onOpen={open} onNew={newChat(agent.id)} busy={opening.pending !== null} />)
   const repoBlock = (repo: RepoView) => (
     <View key={repo.id}>

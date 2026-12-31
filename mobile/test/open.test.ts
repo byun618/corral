@@ -46,12 +46,12 @@ function setup() {
   return { connection, clock, store }
 }
 
-const NEW_CHAT: OpenOp = { kind: 'agent.new', agent: '0123456789abcdef' }
+const NEW_CHAT: OpenOp = { kind: 'agentchat.new', agent: '0123456789abcdef' }
 
 describe('메시지', () => {
   it('보낼 메시지 — 넷, 목록 id·도구·요청 id 뿐', () => {
-    expect(openMessage({ id: 'x', op: NEW_CHAT })).toEqual({ type: 'agent.new', id: 'x', agent: '0123456789abcdef' })
-    expect(openMessage({ id: 'x', op: { kind: 'agent.close', channel: 'p1' } })).toEqual({ type: 'agent.close', id: 'x', channel: 'p1' })
+    expect(openMessage({ id: 'x', op: NEW_CHAT })).toEqual({ type: 'agentchat.new', id: 'x', agent: '0123456789abcdef' })
+    expect(openMessage({ id: 'x', op: { kind: 'agentchat.close', channel: 'p1' } })).toEqual({ type: 'agentchat.close', id: 'x', channel: 'p1' })
     expect(openMessage({ id: 'x', op: { kind: 'session.new', worktree: 'w', tool: 'grok' } })).toEqual({ type: 'session.new', id: 'x', worktree: 'w', tool: 'grok' })
     expect(openMessage({ id: 'x', op: { kind: 'trust.accept', channel: 'p1' } })).toEqual({ type: 'trust.accept', id: 'x', channel: 'p1' })
   })

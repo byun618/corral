@@ -36,7 +36,7 @@ export const IDLE_TIMEOUT_MS = 30_000
 /** 채널 id 길이 상한 — 목록의 id 는 pane id(`w1:p3`)·`retained:<pane id>` 라 짧다. */
 export const CHANNEL_ID_MAX = 200
 
-/** 폰에서 열기(CORR-74) — `server.features` 이름. 이 이름이 있을 때만 폰이 `agent.new`·`agent.close`·`session.new`·`trust.accept` 를 보낸다. */
+/** 폰에서 열기(CORR-74) — `server.features` 이름. 이 이름이 있을 때만 폰이 `agentchat.new`·`agentchat.close`·`session.new`·`trust.accept` 를 보낸다. */
 export const OPEN_FEATURE = 'open'
 /** 새 세션 도구 — 셸 없음(폰은 채팅 뷰만). */
 export const OPEN_TOOLS = ['claude', 'codex', 'grok'] as const
@@ -44,7 +44,7 @@ export type OpenTool = (typeof OPEN_TOOLS)[number]
 /** 목록 id 모양 — `opaqueId`(sha256 앞 16자). */
 export const LIST_ID = /^[0-9a-f]{16}$/
 
-export const CLIENT_TYPES = ['hello', 'pair', 'ping', 'list.subscribe', 'chat.subscribe', 'chat.older', 'chat.unsubscribe', 'input.send', 'input.cancel', 'input.status', 'question.answer', 'turn.stop', 'input.pending', 'notify.subscribe', 'notify.filter', 'agent.new', 'agent.close', 'session.new', 'trust.accept'] as const
+export const CLIENT_TYPES = ['hello', 'pair', 'ping', 'list.subscribe', 'chat.subscribe', 'chat.older', 'chat.unsubscribe', 'input.send', 'input.cancel', 'input.status', 'question.answer', 'turn.stop', 'input.pending', 'notify.subscribe', 'notify.filter', 'agentchat.new', 'agentchat.close', 'session.new', 'trust.accept'] as const
 export type ClientType = (typeof CLIENT_TYPES)[number]
 
 /** 오류 코드 — 문서 표와 같은 목록이다(`SURFACE.md` §4). */
@@ -119,14 +119,14 @@ export type ClientMessage =
    * 폰에서 열기(CORR-74) — 새 `server.features` 이름 `open` 뒤. 넷 다 목록 id·요청 id(`id` — 입력 id 와 같은 모양)뿐이다(경로·명령·모델·키 칸이 있으면 `bad_message`).
    * 맥은 받은 id 를 지금 목록에서 다시 찾고, 결과는 `open.result` 하나로 돌려준다.
    */
-  | { type: 'agent.new'; id: string; agent: string }
-  | { type: 'agent.close'; id: string; channel: string }
+  | { type: 'agentchat.new'; id: string; agent: string }
+  | { type: 'agentchat.close'; id: string; channel: string }
   | { type: 'session.new'; id: string; worktree: string; tool: OpenTool }
   | { type: 'trust.accept'; id: string; channel: string }
   | { type: 'unknown'; name: string }
 
 /** 폰에서 열기 요청(CORR-74) — 위 넷. 서버는 이것을 열기 공급(`open.ts`)에 넘긴다. */
-export type OpenRequest = Extract<ClientMessage, { type: 'agent.new' | 'agent.close' | 'session.new' | 'trust.accept' }>
+export type OpenRequest = Extract<ClientMessage, { type: 'agentchat.new' | 'agentchat.close' | 'session.new' | 'trust.accept' }>
 
 export type ParseResult = { ok: true; message: ClientMessage } | { ok: false; code: 'bad_json' | 'bad_message' }
 
@@ -199,10 +199,10 @@ export function parseClientMessage(text: string): ParseResult {
     case 'notify.filter':
       if (typeof parsed.awayOnly !== 'boolean' || typeof parsed.inputOnly !== 'boolean') return { ok: false, code: 'bad_message' }
       return { ok: true, message: { type: 'notify.filter', awayOnly: parsed.awayOnly, inputOnly: parsed.inputOnly } }
-    case 'agent.new':
+    case 'agentchat.new':
       if (!exactKeys({ value: parsed, keys: ['type', 'id', 'agent'] }) || !inputId(parsed.id) || !listId(parsed.agent)) return { ok: false, code: 'bad_message' }
-      return { ok: true, message: { type: 'agent.new', id: parsed.id, agent: parsed.agent } }
-    case 'agent.close':
+      return { ok: true, message: { type: 'agentchat.new', id: parsed.id, agent: parsed.agent } }
+    case 'agentchat.close':
     case 'trust.accept': {
       if (!exactKeys({ value: parsed, keys: ['type', 'id', 'channel'] }) || !inputId(parsed.id) || !channelId(parsed.channel)) return { ok: false, code: 'bad_message' }
       return { ok: true, message: { type: parsed.type, id: parsed.id, channel: parsed.channel } }

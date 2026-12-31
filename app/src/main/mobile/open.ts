@@ -261,7 +261,7 @@ export class OpenHub {
     const list = this.deps.read()
     if (list === null || list.state.link.phase !== 'live') return { ok: false, reason: 'not_ready' }
     switch (message.type) {
-      case 'agent.new': {
+      case 'agentchat.new': {
         // 목록 에이전트 칸의 id 를 지금 상태의 에이전트 id 로 되찾는다(해시 대조 — 거꾸로 풀 수 없다).
         const listed = (buildMobileAgents(list) ?? []).some((agent) => agent.id === message.agent)
         const home = listed ? (list.state.agentHomes ?? []).find((agent) => agentIdOf(agent.agentId) === message.agent) : undefined
@@ -273,7 +273,7 @@ export class OpenHub {
         this.remember(result.paneId)
         return { ok: true, channel: result.paneId }
       }
-      case 'agent.close': {
+      case 'agentchat.close': {
         const tab = agentChatTab({ list, channelId: message.channel })
         if (tab === null) return { ok: false, reason: 'not_listed' }
         const actions = this.deps.actions()

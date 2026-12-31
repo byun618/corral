@@ -525,8 +525,8 @@
 
 | 타입 | 방향 | 모양 | 맥이 하는 것(데스크톱과 같은 함수) |
 | --- | --- | --- | --- |
-| `agent.new` | 폰 → 맥 | `{type:'agent.new', id:'<요청 id — [A-Za-z0-9_-]{8,64}>', agent:'<에이전트 칸 id — 16진 16자>'}` | 에이전트 새 대화 — 데스크톱 `openAgentChat` 과 같은 opener 인스턴스(직렬 줄 공유). workspace 가 있으면 새 탭(claude), 없으면 workspace 생성 |
-| `agent.close` | 폰 → 맥 | `{type:'agent.close', id, channel:'<에이전트 칸 대화 id>'}` | 에이전트 대화 닫기 — 데스크톱 탭 닫기(`closeTabsByIds`)를 확인을 마친 것으로(`confirmed`). 폰이 늘 확인 창을 띄운 뒤 보낸다. 레포 채널·셸·끝난 대화는 거절 |
+| `agentchat.new` | 폰 → 맥 | `{type:'agentchat.new', id:'<요청 id — [A-Za-z0-9_-]{8,64}>', agent:'<에이전트 칸 id — 16진 16자>'}` | 에이전트 새 대화 — 데스크톱 `openAgentChat` 과 같은 opener 인스턴스(직렬 줄 공유). workspace 가 있으면 새 탭(claude), 없으면 workspace 생성 |
+| `agentchat.close` | 폰 → 맥 | `{type:'agentchat.close', id, channel:'<에이전트 칸 대화 id>'}` | 에이전트 대화 닫기 — 데스크톱 탭 닫기(`closeTabsByIds`)를 확인을 마친 것으로(`confirmed`). 폰이 늘 확인 창을 띄운 뒤 보낸다. 레포 채널·셸·끝난 대화는 거절 |
 | `session.new` | 폰 → 맥 | `{type:'session.new', id, worktree:'<열 수 있는 워크트리 칸 id — 16진 16자>', tool:'claude'\|'codex'\|'grok'}` | 있는 워크트리에 새 세션 — workspace 있으면 `createRow`, 없으면 `openWorktreeRow`(주 체크아웃 = 레포 workspace, linked = 부모 확보 뒤 열기) 뒤 `createRow`. 새 git worktree 를 만들지 않는다. 셸 없음 |
 | `trust.accept` | 폰 → 맥 | `{type:'trust.accept', id, channel:'<Claude 채널 id>'}` | 폴더 신뢰 수락 — 데스크톱 신뢰 카드와 같은 판독·키(`readTrustScreen` → 선택이 Yes 가 아니면 ↓ · 350 ms · 다시 판독 → Yes 일 때만 Enter). 대상 = 에이전트 대화 + 레포 Claude 채널 + 이 맥에서 폰이 claude 로 연 pane(감지 전 — 10분). codex·grok 은 거절(키 0) |
 | `open.result` | 맥 → 폰 | `{type:'open.result', id, ok:true, channel:'<채널 id>'}` \| `{type:'open.result', id, ok:false, reason}` | 요청 하나에 결과 하나 — **요청을 받은 연결로만**. 그 연결이 끊기면 결과는 버려진다(폰은 「확인 못 함」 뒤 목록으로 판단 — 자동 재전송 없음). `channel` = 연 대화의 보일 pane id(새 대화·새 세션) 또는 받은 채널(닫기·신뢰) |

@@ -190,7 +190,7 @@ async function connectPhone(input: { mac: Awaited<ReturnType<typeof startMac>>; 
   return { manager, list, open }
 }
 
-const NEW_TYPES = ['agent.new', 'agent.close', 'session.new', 'trust.accept']
+const NEW_TYPES = ['agentchat.new', 'agentchat.close', 'session.new', 'trust.accept']
 
 describe('K10ⓑ 새 폰 → 옛 맥(66c6d3c3 서버 사본)', () => {
   it('열기 버튼 근거 거짓 · 요청은 보내지 않는다 · unknown_type 0', async () => {
@@ -205,7 +205,7 @@ describe('K10ⓑ 새 폰 → 옛 맥(66c6d3c3 서버 사본)', () => {
     expect(phone.open.getSnapshot().supported).toBe(false)
     const snapshot = phone.list.getSnapshot()
     expect(snapshot.phase.kind === 'ready' ? snapshot.phase.message.openable : 'none').toBeUndefined()
-    expect(phone.open.request({ op: { kind: 'agent.new', agent: opaqueId('agent\u0000default') }, origin: 'home' })).toBeNull()
+    expect(phone.open.request({ op: { kind: 'agentchat.new', agent: opaqueId('agent\u0000default') }, origin: 'home' })).toBeNull()
     expect(phone.open.request({ op: { kind: 'session.new', worktree: opaqueId(openRoot('r1')), tool: 'claude' }, origin: 'open' })).toBeNull()
     await new Promise((done) => setTimeout(done, 100))
     expect(wire.sent.filter((type) => NEW_TYPES.includes(type))).toEqual([])
@@ -249,14 +249,14 @@ describe('K3·K6·H8 새 폰 → 새 맥', () => {
     const first = phone.open.request({ op: { kind: 'session.new', worktree: side?.id ?? '', tool: 'codex' }, origin: 'open' })
     expect(first).not.toBeNull()
     // 결과 전 — 폰이 둘째를 만들지 않는다(버튼 잠김과 같은 규칙).
-    expect(phone.open.request({ op: { kind: 'agent.new', agent: opaqueId('agent\u0000default') }, origin: 'home' })).toBeNull()
+    expect(phone.open.request({ op: { kind: 'agentchat.new', agent: opaqueId('agent\u0000default') }, origin: 'home' })).toBeNull()
     release()
     await until(() => phone.open.getSnapshot().last, (last) => last !== null)
     expect(phone.open.getSnapshot().last?.outcome).toEqual({ ok: true, channel: 'p-row' })
     expect(calls).toEqual([`openWorktree ${openRoot('r2/.wt/side')}`, 'createRow ws-opened codex'])
-    expect(phone.open.request({ op: { kind: 'agent.new', agent: opaqueId('agent\u0000default') }, origin: 'home' })).not.toBeNull()
+    expect(phone.open.request({ op: { kind: 'agentchat.new', agent: opaqueId('agent\u0000default') }, origin: 'home' })).not.toBeNull()
     await until(() => phone.open.getSnapshot().last?.outcome, (outcome) => outcome !== undefined && outcome.ok && outcome.channel === 'p-agent')
-    expect(wire.sent.filter((type) => NEW_TYPES.includes(type))).toEqual(['session.new', 'agent.new'])
+    expect(wire.sent.filter((type) => NEW_TYPES.includes(type))).toEqual(['session.new', 'agentchat.new'])
     expect(wire.errors).toEqual([])
     // 새 폰이 받은 종류 — 결과 메시지가 왔다.
     expect(wire.received.filter((type) => type === 'open.result')).toHaveLength(2)

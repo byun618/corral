@@ -258,7 +258,7 @@ describe('② 버튼 자리', () => {
     expect(has('메모 새 대화')).toBe(true)
     expect(has('＋ 새 세션')).toBe(true)
     await press('비서 새 대화')
-    expect(wire.sent).toEqual([{ type: 'agent.new', id: expect.any(String), agent: 'A-def' }])
+    expect(wire.sent).toEqual([{ type: 'agentchat.new', id: expect.any(String), agent: 'A-def' }])
     await press('＋ 새 세션')
     expect(spies.push).toHaveBeenCalledWith('/open')
   })
@@ -287,7 +287,7 @@ describe('② 버튼 자리', () => {
 })
 
 describe('③ 닫기 확인 창', () => {
-  it('「닫기」 → 확인 창(문구) → 취소면 0건 · 확인이면 agent.close 1건', async () => {
+  it('「닫기」 → 확인 창(문구) → 취소면 0건 · 확인이면 agentchat.close 1건', async () => {
     await render(<Channel />, ready({ list: withRepo, agents }), 'ag-i')
     await press('대화 닫기')
     expect(text()).toContain('대화를 닫을까요?')
@@ -298,7 +298,7 @@ describe('③ 닫기 확인 창', () => {
     expect(wire.sent).toEqual([])
     await press('대화 닫기')
     await press('닫기 확인')
-    expect(wire.sent).toEqual([{ type: 'agent.close', id: expect.any(String), channel: 'ag-i' }])
+    expect(wire.sent).toEqual([{ type: 'agentchat.close', id: expect.any(String), channel: 'ag-i' }])
   })
   it('닫힘 결과가 왔을 때 그 화면에 있으면 목록으로 돌아간다 · 실패면 머물고 한 줄', async () => {
     await render(<Channel />, ready({ list: withRepo, agents }), 'ag-i')
@@ -381,7 +381,7 @@ describe('⑤ S9 결과 뒤 이동', () => {
     await act(async () => wire.emit({ kind: 'live', attempt: 2, reason: 'connect' }))
     expect(text()).toContain('확인하지 못했습니다')
     expect(spies.push).not.toHaveBeenCalled()
-    expect(sentTypes()).toEqual(['agent.new'])
+    expect(sentTypes()).toEqual(['agentchat.new'])
   })
 })
 
@@ -391,7 +391,7 @@ describe('⑥ H8 — 결과 전 같은 버튼 두 번째 누름', () => {
     await press('비서 새 대화')
     await press('비서 새 대화')
     await press('메모 새 대화')
-    expect(sentTypes()).toEqual(['agent.new'])
+    expect(sentTypes()).toEqual(['agentchat.new'])
     expect(button('비서 새 대화').disabled).toBe(true)
     expect(text()).toContain('여는 중…')
   })

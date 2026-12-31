@@ -75,12 +75,12 @@ describe('K2·S3 — 지금 목록에 없는 id·다른 종류의 id 는 거절,
   it('넷 다 — 모르는 id · 다른 종류 id 를 거절하고 동작을 부르지 않는다', async () => {
     const { hub, fake } = makeHub()
     const cases: [OpenRequest, string][] = [
-      [{ type: 'agent.new', id: 'req-00001', agent: '0123456789abcdef' }, 'not_listed'],
+      [{ type: 'agentchat.new', id: 'req-00001', agent: '0123456789abcdef' }, 'not_listed'],
       // 워크트리 id 를 에이전트 자리에
-      [{ type: 'agent.new', id: 'req-00002', agent: wt('r1') }, 'not_listed'],
-      [{ type: 'agent.close', id: 'req-00003', channel: 'nope' }, 'not_listed'],
+      [{ type: 'agentchat.new', id: 'req-00002', agent: wt('r1') }, 'not_listed'],
+      [{ type: 'agentchat.close', id: 'req-00003', channel: 'nope' }, 'not_listed'],
       // 레포 채널 id 를 닫기 자리에(레포 세션 닫기는 없다)
-      [{ type: 'agent.close', id: 'req-00004', channel: 'o1-c' }, 'not_listed'],
+      [{ type: 'agentchat.close', id: 'req-00004', channel: 'o1-c' }, 'not_listed'],
       [{ type: 'session.new', id: 'req-00005', worktree: '0123456789abcdef', tool: 'claude' }, 'not_listed'],
       // 에이전트 id 를 워크트리 자리에
       [{ type: 'session.new', id: 'req-00006', worktree: AGENT, tool: 'claude' }, 'not_listed'],
@@ -95,7 +95,7 @@ describe('K2·S3 — 지금 목록에 없는 id·다른 종류의 id 는 거절,
   it('목록이 아직(link 가 live 아님·상태 없음) — not_ready, 효과 0', async () => {
     const state = openState()
     const down = makeHub({ list: () => openInput({ prefs: null, state: { ...state, link: { ...state.link, phase: 'connecting' } } }) })
-    expect(await ask({ hub: down.hub, message: { type: 'agent.new', id: 'req-00011', agent: AGENT } })).toEqual(no('req-00011', 'not_ready'))
+    expect(await ask({ hub: down.hub, message: { type: 'agentchat.new', id: 'req-00011', agent: AGENT } })).toEqual(no('req-00011', 'not_ready'))
     const none = makeHub({ list: () => null })
     expect(await ask({ hub: none.hub, message: { type: 'session.new', id: 'req-00012', worktree: wt('r2'), tool: 'codex' } })).toEqual(no('req-00012', 'not_ready'))
     expect([...down.fake.calls, ...none.fake.calls]).toEqual([])
@@ -103,14 +103,14 @@ describe('K2·S3 — 지금 목록에 없는 id·다른 종류의 id 는 거절,
 
   it('동작 묶음이 없으면(붙은 세션 없음) not_ready — 목록 id 는 맞아도', async () => {
     const hub = new OpenHub({ read: () => openInput({ prefs: null }), actions: () => null, log: () => {}, onChange: () => {}, active: () => true })
-    expect(await ask({ hub, message: { type: 'agent.new', id: 'req-00013', agent: AGENT } })).toEqual(no('req-00013', 'not_ready'))
+    expect(await ask({ hub, message: { type: 'agentchat.new', id: 'req-00013', agent: AGENT } })).toEqual(no('req-00013', 'not_ready'))
   })
 })
 
 describe('K3 — 에이전트 새 대화', () => {
   it('목록 id 를 지금 상태의 에이전트 id 로 되찾아 opener 에 넘기고, 결과 채널 = 보일 pane id', async () => {
     const { hub, fake } = makeHub()
-    expect(await ask({ hub, message: { type: 'agent.new', id: 'req-00021', agent: agentIdOf('memo') } })).toEqual(ok('req-00021', 'p-new'))
+    expect(await ask({ hub, message: { type: 'agentchat.new', id: 'req-00021', agent: agentIdOf('memo') } })).toEqual(ok('req-00021', 'p-new'))
     expect(fake.calls).toEqual(['openAgentChat memo'])
   })
 
@@ -124,7 +124,7 @@ describe('K3 — 에이전트 새 대화', () => {
     ] as const
     for (const [reason, code] of reasons) {
       const { hub } = makeHub({ fake: fakeActions({ openAgentChat: async () => ({ kind: 'rejected', reason, message: 'x' }) }) })
-      expect(await ask({ hub, message: { type: 'agent.new', id: 'req-00022', agent: AGENT } })).toEqual(no('req-00022', code))
+      expect(await ask({ hub, message: { type: 'agentchat.new', id: 'req-00022', agent: AGENT } })).toEqual(no('req-00022', code))
     }
   })
 })
@@ -192,8 +192,8 @@ describe('K3 S2·S8 — 데스크톱과 같은 opener 인스턴스', () => {
   it('S2 — workspace 없음 → workspace 를 만들고, 있음 → 그 workspace 에 새 탭(claude)', async () => {
     const opener = openerWithFakeHerdr()
     const { hub } = makeHub({ fake: fakeActions({ openAgentChat: ({ agentId }) => opener.open(agentId) }) })
-    expect(await ask({ hub, message: { type: 'agent.new', id: 'req-00031', agent: agentIdOf(AGENT_ID) } })).toEqual(ok('req-00031', 'w1:p1'))
-    expect(await ask({ hub, message: { type: 'agent.new', id: 'req-00032', agent: agentIdOf(AGENT_ID) } })).toEqual(ok('req-00032', 'w1:p2'))
+    expect(await ask({ hub, message: { type: 'agentchat.new', id: 'req-00031', agent: agentIdOf(AGENT_ID) } })).toEqual(ok('req-00031', 'w1:p1'))
+    expect(await ask({ hub, message: { type: 'agentchat.new', id: 'req-00032', agent: agentIdOf(AGENT_ID) } })).toEqual(ok('req-00032', 'w1:p2'))
     expect(opener.calls).toEqual(['workspace.create claude', 'tab.create w1 claude'])
   })
 
@@ -201,7 +201,7 @@ describe('K3 S2·S8 — 데스크톱과 같은 opener 인스턴스', () => {
     const opener = openerWithFakeHerdr()
     const { hub } = makeHub({ fake: fakeActions({ openAgentChat: ({ agentId }) => opener.open(agentId) }) })
     const desktop = opener.open(AGENT_ID)
-    const phone = ask({ hub, message: { type: 'agent.new', id: 'req-00033', agent: agentIdOf(AGENT_ID) } })
+    const phone = ask({ hub, message: { type: 'agentchat.new', id: 'req-00033', agent: agentIdOf(AGENT_ID) } })
     const [desk, mine] = await Promise.all([desktop, phone])
     expect(desk).toMatchObject({ kind: 'opened', paneId: 'w1:p1', createdWorkspace: true })
     expect(mine).toEqual(ok('req-00033', 'w1:p2'))
@@ -223,29 +223,29 @@ describe('H8 — 기기당 진행 중 1건', () => {
     })
     const { hub } = makeHub({ fake })
     const first = ask({ hub, message: { type: 'session.new', id: 'req-00041', worktree: wt('r1/.wt/feat'), tool: 'codex' } })
-    const second = await ask({ hub, message: { type: 'agent.new', id: 'req-00042', agent: AGENT } })
+    const second = await ask({ hub, message: { type: 'agentchat.new', id: 'req-00042', agent: AGENT } })
     expect(second).toEqual(no('req-00042', 'busy'))
     expect(fake.calls).toEqual([])
-    const other = ask({ hub, message: { type: 'agent.new', id: 'req-00043', agent: AGENT }, device: 'd2' })
+    const other = ask({ hub, message: { type: 'agentchat.new', id: 'req-00043', agent: AGENT }, device: 'd2' })
     expect(await other).toEqual(ok('req-00043', 'p-new'))
     release()
     expect(await first).toEqual(ok('req-00041', 'p-ws-feat-codex'))
     // 결과가 간 뒤에는 다시 받는다.
-    expect(await ask({ hub, message: { type: 'agent.new', id: 'req-00044', agent: AGENT } })).toEqual(ok('req-00044', 'p-new'))
+    expect(await ask({ hub, message: { type: 'agentchat.new', id: 'req-00044', agent: AGENT } })).toEqual(ok('req-00044', 'p-new'))
   })
 
   it('동작이 던져도 기기 줄이 풀린다(failed)', async () => {
     const { hub } = makeHub({ fake: fakeActions({ openAgentChat: async () => Promise.reject(new Error('boom')) }) })
-    expect(await ask({ hub, message: { type: 'agent.new', id: 'req-00045', agent: AGENT } })).toEqual(no('req-00045', 'failed'))
-    expect(await ask({ hub, message: { type: 'agent.close', id: 'req-00046', channel: 'ag-i' } })).toEqual(ok('req-00046', 'ag-i'))
+    expect(await ask({ hub, message: { type: 'agentchat.new', id: 'req-00045', agent: AGENT } })).toEqual(no('req-00045', 'failed'))
+    expect(await ask({ hub, message: { type: 'agentchat.close', id: 'req-00046', channel: 'ag-i' } })).toEqual(ok('req-00046', 'ag-i'))
   })
 })
 
 describe('K4 S4 — 에이전트 대화 닫기', () => {
   it('조용한 대화·진행 중 대화 — 그 탭(pane 전부)을 닫는다', async () => {
     const { hub, fake } = makeHub()
-    expect(await ask({ hub, message: { type: 'agent.close', id: 'req-00051', channel: 'ag-i' } })).toEqual(ok('req-00051', 'ag-i'))
-    expect(await ask({ hub, message: { type: 'agent.close', id: 'req-00052', channel: 'ag-t' } })).toEqual(ok('req-00052', 'ag-t'))
+    expect(await ask({ hub, message: { type: 'agentchat.close', id: 'req-00051', channel: 'ag-i' } })).toEqual(ok('req-00051', 'ag-i'))
+    expect(await ask({ hub, message: { type: 'agentchat.close', id: 'req-00052', channel: 'ag-t' } })).toEqual(ok('req-00052', 'ag-t'))
     expect(fake.calls).toEqual(['closeTab ws-default-t1 [ag-i]', 'closeTab ws-tidy-t0 [ag-t]'])
   })
 
@@ -268,7 +268,7 @@ describe('K4 S4 — 에이전트 대화 닫기', () => {
       })
     for (const scene of [{ alwaysConfirm: false, running: true }, { alwaysConfirm: true, running: false }]) {
       const { hub } = makeHub({ fake: fakeActions({ closeTab: gated(scene) }) })
-      expect(await ask({ hub, message: { type: 'agent.close', id: 'req-00053', channel: 'ag-t' } })).toEqual(ok('req-00053', 'ag-t'))
+      expect(await ask({ hub, message: { type: 'agentchat.close', id: 'req-00053', channel: 'ag-t' } })).toEqual(ok('req-00053', 'ag-t'))
     }
     expect(closed).toEqual(['ws-tidy-t0', 'ws-tidy-t0'])
   })
@@ -276,14 +276,14 @@ describe('K4 S4 — 에이전트 대화 닫기', () => {
   it('레포 채널·셸 pane·끝난 대화(보존 행)·감지 전 pane 은 거절 — 효과 0', async () => {
     const { hub, fake } = makeHub()
     for (const channel of ['o1-c', 'o3-t', 'ag-ss', 'retained:ag-gone', 'ag-gone', 'ag-n']) {
-      expect(await ask({ hub, message: { type: 'agent.close', id: 'req-00054', channel } })).toEqual(no('req-00054', 'not_listed'))
+      expect(await ask({ hub, message: { type: 'agentchat.close', id: 'req-00054', channel } })).toEqual(no('req-00054', 'not_listed'))
     }
     expect(fake.calls).toEqual([])
   })
 
   it('게이트가 닫지 못하면(새 실행 중 pane 등) failed', async () => {
     const { hub } = makeHub({ fake: fakeActions({ closeTab: async () => ({ outcome: 'needs-confirm', closed: [], running: [] }) }) })
-    expect(await ask({ hub, message: { type: 'agent.close', id: 'req-00055', channel: 'ag-i' } })).toEqual(no('req-00055', 'failed'))
+    expect(await ask({ hub, message: { type: 'agentchat.close', id: 'req-00055', channel: 'ag-i' } })).toEqual(no('req-00055', 'failed'))
   })
 })
 
@@ -347,7 +347,7 @@ describe('K7 S7 — 신뢰 수락 대상', () => {
   it('폰이 연 에이전트 대화 — 감지 전(목록에 없음)이어도 대상, 열지 않은 감지 전 pane 은 아니다', async () => {
     const { hub, fake } = makeHub({ fake: fakeActions({ openAgentChat: async ({ agentId }) => ({ kind: 'opened', agentId, workspaceId: 'ws-default', tabId: 'ws-default-t3', paneId: 'ag-n', createdWorkspace: false }) }) })
     expect(await ask({ hub, message: { type: 'trust.accept', id: 'req-00075', channel: 'ag-n' } })).toEqual(no('req-00075', 'not_listed'))
-    expect(await ask({ hub, message: { type: 'agent.new', id: 'req-00076', agent: AGENT } })).toEqual(ok('req-00076', 'ag-n'))
+    expect(await ask({ hub, message: { type: 'agentchat.new', id: 'req-00076', agent: AGENT } })).toEqual(ok('req-00076', 'ag-n'))
     expect(await ask({ hub, message: { type: 'trust.accept', id: 'req-00077', channel: 'ag-n' } })).toEqual(ok('req-00077', 'ag-n'))
     expect(fake.calls).toEqual(['trust ag-n'])
   })
@@ -355,7 +355,7 @@ describe('K7 S7 — 신뢰 수락 대상', () => {
   it('폰이 연 pane 기억은 시한이 있다 — 지나면 감지 전 pane 은 대상이 아니다', async () => {
     let clock = 0
     const { hub } = makeHub({ now: () => clock, fake: fakeActions({ openAgentChat: async ({ agentId }) => ({ kind: 'opened', agentId, workspaceId: 'ws-default', tabId: 'ws-default-t3', paneId: 'ag-n', createdWorkspace: false }) }) })
-    await ask({ hub, message: { type: 'agent.new', id: 'req-00078', agent: AGENT } })
+    await ask({ hub, message: { type: 'agentchat.new', id: 'req-00078', agent: AGENT } })
     clock = 11 * 60_000
     expect(await ask({ hub, message: { type: 'trust.accept', id: 'req-00079', channel: 'ag-n' } })).toEqual(no('req-00079', 'not_listed'))
   })

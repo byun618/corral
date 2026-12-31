@@ -27,13 +27,14 @@ const AG = opaqueId('agent\u0000default')
 
 describe('K1·K2 파서 — 새 메시지 넷', () => {
   it('클라이언트 타입 = base 15 + 새 4(끝에 추가)', () => {
-    expect(CLIENT_TYPES.slice(0, 15)).toEqual(['hello', 'pair', 'ping', 'list.subscribe', 'chat.subscribe', 'chat.older', 'chat.unsubscribe', 'input.send', 'input.cancel', 'input.status', 'question.answer', 'turn.stop', 'input.pending', 'notify.subscribe', 'notify.filter'])
-    expect(CLIENT_TYPES.slice(15)).toEqual(['agent.new', 'agent.close', 'session.new', 'trust.accept'])
+    // 앞 15 = base 그대로(순서까지)는 K1 검사 스크립트가 git base 와 견준다 — 여기서 base 이름을 다시 적으면 경계 검사(herdr `ping` 지문)에 걸린다.
+    expect(CLIENT_TYPES).toHaveLength(19)
+    expect(CLIENT_TYPES.slice(15)).toEqual(['agentchat.new', 'agentchat.close', 'session.new', 'trust.accept'])
   })
 
   it('모양이 맞으면 받는다 — 목록 id·도구 enum·요청 id 뿐', () => {
-    expect(parseClientMessage(JSON.stringify({ type: 'agent.new', id: 'req-00001', agent: AG }))).toEqual({ ok: true, message: { type: 'agent.new', id: 'req-00001', agent: AG } })
-    expect(parseClientMessage(JSON.stringify({ type: 'agent.close', id: 'req-00002', channel: 'w1:p3' }))).toEqual({ ok: true, message: { type: 'agent.close', id: 'req-00002', channel: 'w1:p3' } })
+    expect(parseClientMessage(JSON.stringify({ type: 'agentchat.new', id: 'req-00001', agent: AG }))).toEqual({ ok: true, message: { type: 'agentchat.new', id: 'req-00001', agent: AG } })
+    expect(parseClientMessage(JSON.stringify({ type: 'agentchat.close', id: 'req-00002', channel: 'w1:p3' }))).toEqual({ ok: true, message: { type: 'agentchat.close', id: 'req-00002', channel: 'w1:p3' } })
     expect(parseClientMessage(JSON.stringify({ type: 'trust.accept', id: 'req-00003', channel: 'w1:p3' }))).toEqual({ ok: true, message: { type: 'trust.accept', id: 'req-00003', channel: 'w1:p3' } })
     for (const tool of ['claude', 'codex', 'grok']) {
       expect(parseClientMessage(JSON.stringify({ type: 'session.new', id: 'req-00004', worktree: WT, tool }))).toEqual({ ok: true, message: { type: 'session.new', id: 'req-00004', worktree: WT, tool } })
@@ -49,11 +50,11 @@ describe('K1·K2 파서 — 새 메시지 넷', () => {
       { type: 'session.new', id: 'req-00005', worktree: WT, tool: 'claude', path: '/tmp/x' },
       { type: 'session.new', id: 'req-00005', worktree: WT, tool: 'claude', command: 'rm -rf /' },
       { type: 'session.new', id: 'req-00005', worktree: WT, tool: 'claude', args: ['--x'] },
-      { type: 'agent.new', id: 'req-00005', agent: AG, tool: 'claude' },
-      { type: 'agent.new', id: 'req-00005', agent: AG, model: 'x' },
-      { type: 'agent.new', id: 'req-00005', agent: 'default' },
-      { type: 'agent.new', id: 'req-00005', agent: '/fx-home/agents/default' },
-      { type: 'agent.close', id: 'req-00005', channel: 'w1:p3', confirmed: false },
+      { type: 'agentchat.new', id: 'req-00005', agent: AG, tool: 'claude' },
+      { type: 'agentchat.new', id: 'req-00005', agent: AG, model: 'x' },
+      { type: 'agentchat.new', id: 'req-00005', agent: 'default' },
+      { type: 'agentchat.new', id: 'req-00005', agent: '/fx-home/agents/default' },
+      { type: 'agentchat.close', id: 'req-00005', channel: 'w1:p3', confirmed: false },
       { type: 'trust.accept', id: 'req-00005', channel: 'w1:p3', keys: '\r' },
       { type: 'trust.accept', id: 'req-00005', channel: 'w1:p3', choice: 'exit' },
       { type: 'trust.accept', id: 'short', channel: 'w1:p3' },
@@ -115,8 +116,8 @@ const featuresOf = (reply: Json): unknown => {
 }
 
 const MESSAGES: Json[] = [
-  { type: 'agent.new', id: 'req-00011', agent: AG },
-  { type: 'agent.close', id: 'req-00012', channel: 'w1:p3' },
+  { type: 'agentchat.new', id: 'req-00011', agent: AG },
+  { type: 'agentchat.close', id: 'req-00012', channel: 'w1:p3' },
   { type: 'session.new', id: 'req-00013', worktree: WT, tool: 'claude' },
   { type: 'trust.accept', id: 'req-00014', channel: 'w1:p3' },
 ]
@@ -149,7 +150,7 @@ describe('K1 서버 — `open` 이름 켬 조건·인증 전후', () => {
       client.ws.send(JSON.stringify(message))
       expect(await result).toEqual({ type: 'open.result', id: message.id, ok: false, reason: 'not_listed' })
     }
-    expect(seen.map((entry) => entry.message.type)).toEqual(['agent.new', 'agent.close', 'session.new', 'trust.accept'])
+    expect(seen.map((entry) => entry.message.type)).toEqual(['agentchat.new', 'agentchat.close', 'session.new', 'trust.accept'])
     const device = reply.device
     expect(seen.every((entry) => typeof device === 'object' && device !== null && 'id' in device && entry.device === device.id)).toBe(true)
   })

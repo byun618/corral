@@ -112,7 +112,7 @@ export type MobileServerDeps = {
   input?: InputSource
   /** 폰 알림(LIFE-855). 없으면 `notify.*` 는 `unknown_type`. */
   notify?: NotifySource
-  /** 폰에서 열기(CORR-74). 없으면 `agent.new`·`agent.close`·`session.new`·`trust.accept` 는 `unknown_type` 이고 `features` 에 `open` 이 없다. */
+  /** 폰에서 열기(CORR-74). 없으면 `agentchat.new`·`agentchat.close`·`session.new`·`trust.accept` 는 `unknown_type` 이고 `features` 에 `open` 이 없다. */
   open?: OpenSource
   /** 시험만 줄인다. */
   authTimeoutMs?: number
@@ -346,8 +346,8 @@ export class MobileServer {
           const result = notify.setFilter({ device, filter: { awayOnly: message.awayOnly, inputOnly: message.inputOnly } })
           return this.send(connection.ws, { type: 'notify.filter', ok: result.ok, awayOnly: result.filter.awayOnly, inputOnly: result.filter.inputOnly })
         }
-        case 'agent.new':
-        case 'agent.close':
+        case 'agentchat.new':
+        case 'agentchat.close':
         case 'session.new':
         case 'trust.accept':
           return this.requestOpen({ connection, device, message })
@@ -422,8 +422,8 @@ export class MobileServer {
       case 'input.pending':
       case 'notify.subscribe':
       case 'notify.filter':
-      case 'agent.new':
-      case 'agent.close':
+      case 'agentchat.new':
+      case 'agentchat.close':
       case 'session.new':
       case 'trust.accept':
       case 'unknown':

@@ -167,7 +167,7 @@ export default function ChannelPlaceholder() {
   const [confirmClose, setConfirmClose] = useState(false)
   const lastOpen = opening.last
   useEffect(() => {
-    if (lastOpen === null || !lastOpen.navigate || lastOpen.origin !== origin || !lastOpen.outcome.ok || lastOpen.op.kind !== 'agent.close') return
+    if (lastOpen === null || !lastOpen.navigate || lastOpen.origin !== origin || !lastOpen.outcome.ok || lastOpen.op.kind !== 'agentchat.close') return
     openStore.consume(lastOpen.id)
     router.back()
   }, [lastOpen, origin, router])
@@ -231,7 +231,7 @@ export default function ChannelPlaceholder() {
               disabled={openBusy}
               onPress={() => {
                 setConfirmClose(false)
-                openStore.request({ op: { kind: 'agent.close', channel: id }, origin })
+                openStore.request({ op: { kind: 'agentchat.close', channel: id }, origin })
               }}
               className="active:opacity-60"
               style={{ height: 40, justifyContent: 'center' }}

@@ -21,7 +21,7 @@ export type OpenRefusal = (typeof OPEN_REFUSALS)[number] | 'other'
 /** 맥 `open.result`. */
 export type OpenResult = { id: string; ok: true; channel: string } | { id: string; ok: false; reason: OpenRefusal }
 
-export type OpenOp = { kind: 'agent.new'; agent: string } | { kind: 'agent.close'; channel: string } | { kind: 'session.new'; worktree: string; tool: OpenTool } | { kind: 'trust.accept'; channel: string }
+export type OpenOp = { kind: 'agentchat.new'; agent: string } | { kind: 'agentchat.close'; channel: string } | { kind: 'session.new'; worktree: string; tool: OpenTool } | { kind: 'trust.accept'; channel: string }
 
 /** 결과 — `unconfirmed` 는 폰이 정한 것(연결이 바뀜·답 없음). */
 export type OpenOutcome = { ok: true; channel: string } | { ok: false; reason: OpenRefusal | 'unconfirmed' }
@@ -58,10 +58,10 @@ export function parseOpenResult(value: Record<string, unknown>): OpenResult | nu
 export function openMessage(input: { id: string; op: OpenOp }): Record<string, unknown> {
   const { id, op } = input
   switch (op.kind) {
-    case 'agent.new':
-      return { type: 'agent.new', id, agent: op.agent }
-    case 'agent.close':
-      return { type: 'agent.close', id, channel: op.channel }
+    case 'agentchat.new':
+      return { type: 'agentchat.new', id, agent: op.agent }
+    case 'agentchat.close':
+      return { type: 'agentchat.close', id, channel: op.channel }
     case 'session.new':
       return { type: 'session.new', id, worktree: op.worktree, tool: op.tool }
     case 'trust.accept':
@@ -80,9 +80,9 @@ export function newOpenId(input: { now: number; random: () => number }): string 
 export function openFailureText(input: { op: OpenOp; reason: OpenRefusal | 'unconfirmed' }): string {
   const what = (() => {
     switch (input.op.kind) {
-      case 'agent.new':
+      case 'agentchat.new':
         return '새 대화를 열지 못했습니다'
-      case 'agent.close':
+      case 'agentchat.close':
         return '대화를 닫지 못했습니다'
       case 'session.new':
         return '새 세션을 열지 못했습니다'
@@ -221,7 +221,7 @@ export class OpenStore {
     const { outcome } = input
     // H7 — 결과가 도착한 이 순간, 요청 화면에 머물러 있고 앱이 앞일 때만.
     const navigate = outcome.ok && this.active && this.screen === pending.origin
-    if (outcome.ok && (pending.op.kind === 'agent.new' || pending.op.kind === 'session.new')) this.remember(outcome.channel)
+    if (outcome.ok && (pending.op.kind === 'agentchat.new' || pending.op.kind === 'session.new')) this.remember(outcome.channel)
     this.log?.add('open_result', { op: pending.op.kind, result: outcome.ok ? 'ok' : outcome.reason, navigate })
     this.set({ pending: null, last: { id: pending.id, op: pending.op, origin: pending.origin, outcome, navigate }, opened: this.openedNow() })
   }

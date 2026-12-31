@@ -9,9 +9,12 @@
 //   **연결된 채 기기 필터가 거른 사건은 그 기기의 「놓친 것」이 아니다**(리뷰 r1 지적 1) — 허브가 기기별로 거른 seq 를 기억하고 다시 보내기에서 뺀다.
 //   보낸 사건은 기억하지 않는다 — 반쯤 열린 연결로 보내고 폰이 못 받은 것은 폰 워터마크가 그대로라 다시 보내야 한다.
 //   이 기억은 허브 메모리뿐이다 — 맥 앱 재기동이면 epoch 가 바뀌어 다시 보내기 자체가 0, 폰 장부가 사라지면 `since` 가 없어 0.
+// - **받을 수 있는 폰만**(CORR-75 — 묶음 D4): 결정에 `requires`(개인 에이전트 사건 = `agents`)가 있으면 그 이름을 `hello.client.accepts` 에 실은
+//   연결에만 보낸다 — 실시간·다시 보내기 둘 다. 이름이 없는 연결(옛 폰)에는 그 사건이 없는 것과 같다(「놓친 것」 도 아니다). 레포 사건은 지금처럼 모든 연결에.
 // - **electron 을 모른다** — 자리 비움 측정·시계는 주입받는다.
 import { randomUUID } from 'node:crypto'
-import { phoneFollows, type PhoneNotifyDecision, type PhoneNotifyEvent, type PhoneNotifyFilter } from '../../shared/phone-notify.js'
+import { isRecord } from '../../shared/json.js'
+import { phoneFollows, readPhoneAccept, type PhoneAccept, type PhoneNotifyDecision, type PhoneNotifyEvent, type PhoneNotifyFilter } from '../../shared/phone-notify.js'
 
 /** 다시 보내기 버퍼 상한 — 개수. */
 export const NOTIFY_BUFFER_LIMIT = 50
@@ -26,13 +29,33 @@ export type AwayState = 'active' | 'idle' | 'locked' | 'unknown'
 /** 폰이 받은 마지막 위치 — 구독 때 준다. */
 export type NotifyWatermark = { epoch: string; seq: number }
 
-type Buffered = { seq: number; storedAt: number; event: PhoneNotifyEvent }
+/** `requires` = 받을 연결이 실어야 하는 이름(없으면 null — 모든 연결). */
+type Buffered = { seq: number; storedAt: number; event: PhoneNotifyEvent; requires: PhoneAccept | null }
 
 /** 기기 필터가 이 사건을 보내나 (C3·C4). away = 보내는 순간 잰 값. `idle`·`locked`·`unknown`(측정 실패 포함) 은 막지 않는다. */
 export function deviceAllows(input: { event: Pick<PhoneNotifyEvent, 'kind'>; filter: PhoneNotifyFilter; away: AwayState }): boolean {
   if (input.filter.inputOnly && input.event.kind !== 'input') return false
   if (input.filter.awayOnly && input.away === 'active') return false
   return true
+}
+
+/** `hello.client.accepts` 원소 수 상한 — 넘으면 모양 틀림(빈 목록). */
+const CLIENT_ACCEPTS_MAX = 32
+
+/**
+ * `hello.client.accepts`·`pair.client.accepts`(CORR-72 규칙 · CORR-75 구현 · H6+) — 폰이 받을 수 있다고 알린 서버 → 폰 묶음 이름 중 아는 것.
+ * `client` 가 객체가 아니거나 `accepts` 가 없거나 모양이 틀리면(배열 아님·문자열 아닌 원소·상한 넘음) **빈 목록** — 연결은 그대로 받는다(P3).
+ * 정본 표 `SURFACE.md` 「폰이 받는 것 알리기」.
+ */
+export function readClientAccepts(client: unknown): ReadonlySet<PhoneAccept> {
+  const accepts = isRecord(client) ? client['accepts'] : undefined
+  if (!Array.isArray(accepts) || accepts.length > CLIENT_ACCEPTS_MAX || !accepts.every((item) => typeof item === 'string')) return new Set()
+  return new Set(accepts.flatMap((item) => readPhoneAccept(item) ?? []))
+}
+
+/** 그 연결이 이 사건을 받을 수 있나 — `requires` 가 없으면(레포 사건) 늘 받는다. */
+export function connectionAccepts(input: { requires: PhoneAccept | null; accepts: ReadonlySet<PhoneAccept> }): boolean {
+  return input.requires === null || input.accepts.has(input.requires)
 }
 
 /** 측정 — 던지면 `unknown`(막지 않는다). */
@@ -51,10 +74,11 @@ export function missedSince(input: { buffer: readonly Buffered[]; epoch: string;
   return input.buffer.filter((entry) => entry.seq > since.seq)
 }
 
-type Sink = { device: string; send: (text: string) => void }
+type Sink = { device: string; accepts: ReadonlySet<PhoneAccept>; send: (text: string) => void }
 
 export type NotifySource = {
-  subscribe(input: { device: string; since: NotifyWatermark | null; sink: (text: string) => void }): () => void
+  /** `accepts` = 그 연결의 `hello`/`pair` `client.accepts`(`readClientAccepts`) — 없으면 빈 목록(옛 폰). */
+  subscribe(input: { device: string; since: NotifyWatermark | null; accepts?: ReadonlySet<PhoneAccept>; sink: (text: string) => void }): () => void
   setFilter(input: { device: string; filter: PhoneNotifyFilter }): { ok: boolean; filter: PhoneNotifyFilter }
 }
 
@@ -95,7 +119,8 @@ export class NotifyHub implements NotifySource {
     if (this.buffer.some((entry) => entry.event.id === decision.id)) return 0
     const event: PhoneNotifyEvent = { id: decision.id, kind: decision.kind, wait: decision.wait, at: decision.at, channel: decision.channel, worktree: decision.worktree, title: decision.title }
     this.seq += 1
-    const entry: Buffered = { seq: this.seq, storedAt: now, event }
+    const requires = decision.requires ?? null
+    const entry: Buffered = { seq: this.seq, storedAt: now, event, requires }
     this.buffer.push(entry)
     if (this.buffer.length > NOTIFY_BUFFER_LIMIT) {
       this.buffer = this.buffer.slice(-NOTIFY_BUFFER_LIMIT)
@@ -103,6 +128,7 @@ export class NotifyHub implements NotifySource {
     }
     let sent = 0
     for (const sink of [...this.sinks]) {
+      if (!connectionAccepts({ requires, accepts: sink.accepts })) continue
       const away = measureAway(this.deps.away)
       if (!deviceAllows({ event, filter: this.deps.filterOf(sink.device), away })) {
         this.markFiltered({ device: sink.device, seq: entry.seq })
@@ -119,14 +145,15 @@ export class NotifyHub implements NotifySource {
    * 구독 — `since` 뒤의 놓친 것을 `notify.replay` 한 건으로(0건이어도 보낸다 — 폰이 지금 epoch·seq 를 워터마크로 삼는다), 그 뒤 실시간.
    * 같은 동기 구간에서 붙이므로 다시 보내기와 실시간 사이에 빠지는 사건이 없다.
    */
-  subscribe(input: { device: string; since: NotifyWatermark | null; sink: (text: string) => void }): () => void {
+  subscribe(input: { device: string; since: NotifyWatermark | null; accepts?: ReadonlySet<PhoneAccept>; sink: (text: string) => void }): () => void {
     this.prune(this.now())
     const filter = this.deps.filterOf(input.device)
     const skipped = this.filtered.get(input.device)
-    const missed = missedSince({ buffer: this.buffer, epoch: this.epoch, since: input.since }).filter((entry) => skipped === undefined || !skipped.has(entry.seq))
+    const accepts = input.accepts ?? new Set<PhoneAccept>()
+    const missed = missedSince({ buffer: this.buffer, epoch: this.epoch, since: input.since }).filter((entry) => (skipped === undefined || !skipped.has(entry.seq)) && connectionAccepts({ requires: entry.requires, accepts }))
     const away = missed.length === 0 ? 'unknown' : measureAway(this.deps.away)
     const events = missed.filter((entry) => deviceAllows({ event: entry.event, filter, away })).map((entry) => ({ seq: entry.seq, event: entry.event }))
-    const sink: Sink = { device: input.device, send: input.sink }
+    const sink: Sink = { device: input.device, accepts, send: input.sink }
     this.sinks.add(sink)
     input.sink(JSON.stringify({ type: 'notify.replay', epoch: this.epoch, seq: this.seq, events }))
     this.deps.log('mobile.notify_replay', { device: input.device, missed: missed.length, sent: events.length })

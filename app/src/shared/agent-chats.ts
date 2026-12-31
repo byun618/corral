@@ -3,7 +3,8 @@
 // 「대화」 = 에이전트 workspace 의 **탭 하나**. 대화의 「보일 pane」 = 그 탭에서 `focused` 인 pane, 없으면 첫 pane.
 // 점은 herdr `agentStatus` 그대로 고른다(안 읽음 장부를 거치지 않는다 — CORR-47 C4·C8). 렌더러(`personal-agent.ts`·`agent-talk.ts`)는 여기서 다시 내보낸다.
 import { agentDot, type AgentDot } from './agent-dot.js'
-import type { PaneRow, TabRow, WorkspaceRow } from './types.js'
+import { maskPaths, oneLine, TITLE_MAX } from './mask-paths.js'
+import type { AgentHomeRow, PaneRow, TabRow, WorkspaceRow } from './types.js'
 
 /**
  * herdr `blocked` 발행이 Claude 의 질문 기록·사유보다 먼저 온다(CORR-51 F1 — 묶음 재확인 실측 간격 약 1초). 그 짧은 창 동안 「확인 중」 안내·
@@ -77,4 +78,22 @@ export function chatRows(workspace: WorkspaceRow | null): ChatRow[] {
       const dot = pane === null ? null : chatDot(pane)
       return { tabId: tab.tabId, paneId: pane?.paneId ?? null, title: chatTitle({ tab, index }), dot, grace: pane === null || dot === null ? null : chatGrace({ pane, dot }) }
     })
+}
+
+/** 폰 목록에 싣는 대화 한 줄 — 보일 pane · 점 · 폰에 보이는 제목(경로 가림 기준 = 에이전트 집, 한 줄 `TITLE_MAX`). */
+export type ListedChat = { pane: PaneRow; dot: AgentDot; title: string }
+
+/**
+ * 폰 목록에 싣는 대화 (CORR-73 H4) — 대화 행 중 **보일 pane 이 claude 로 감지된 것만**(셸·감지 전 pane 은 채팅 뷰로 열 수 없다), 탭 순서.
+ * 폰 목록(`main/mobile/agents.ts`)과 폰 알림 판정(`renderer/src/notify-events.ts` — CORR-75 H3·H4)이 이 함수 하나를 쓴다 —
+ * 에이전트 사건의 채널·제목이 늘 그 순간 폰 목록의 대화와 같다.
+ */
+export function listedChats(input: { agent: AgentHomeRow; home: string }): ListedChat[] {
+  const { agent } = input
+  const panes = new Map((agent.workspace?.tabs ?? []).flatMap((tab) => tab.panes).map((pane) => [pane.paneId, pane]))
+  return chatRows(agent.workspace).flatMap((row): ListedChat[] => {
+    const pane = row.paneId === null ? undefined : panes.get(row.paneId)
+    if (pane === undefined || pane.agent !== 'claude' || row.dot === null) return []
+    return [{ pane, dot: row.dot, title: oneLine(maskPaths({ text: row.title, worktree: agent.home, home: input.home }), TITLE_MAX) }]
+  })
 }

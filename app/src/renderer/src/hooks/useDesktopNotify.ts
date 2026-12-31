@@ -15,10 +15,9 @@
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import type { DesktopNotifyEvent } from '../../../shared/desktop-notify.js'
-import type { InboxInput } from '../../../shared/inbox.js'
 import { livePaneIdsOf } from '../../../shared/sidebar-agents.js'
 import { clickPlan } from '../inbox-model.js'
-import { badgeCountOf, decisionLogOf, EMPTY_NOTIFY, nextDeadline, notifyInputOf, notifyRequestOf, notifyStep, phoneDecisionOf, shadowStep, TEST_NOTIFY_ID_PREFIX, TEST_NOTIFY_TEXT, UNKNOWN_NOTIFY_TEXT, type NotifyEvent, type NotifyModel } from '../notify-events.js'
+import { agentPhoneDecisionOf, badgeCountOf, decisionLogOf, EMPTY_NOTIFY_MODELS, notifyInputOf, notifyRequestOf, notifyTick, phoneDecisionOf, shadowStep, TEST_NOTIFY_ID_PREFIX, TEST_NOTIFY_TEXT, UNKNOWN_NOTIFY_TEXT, type NotifyEvent, type NotifyModels, type NotifyState } from '../notify-events.js'
 import { getSettings, useSettings } from '../settings-store.js'
 import { EMPTY_UNREAD, type UnreadModel } from '../unread.js'
 import type { UnreadLedger } from './useUnread.js'
@@ -47,8 +46,8 @@ export function useLastNotifyOutcome(): LastOutcome {
 }
 
 export function useDesktopNotify(input: {
-  /** 판정이 읽는 칸 — 받은 함 분류 입력과 같다. */
-  state: InboxInput['state'] | null
+  /** 판정이 읽는 칸 — 받은 함 분류 입력 + 에이전트 대화(CORR-75 — 폰만). */
+  state: NotifyState | null
   unread: Pick<UnreadLedger, 'entries' | 'watching' | 'acknowledgePane'>
   /** 받은 함 줄 수(`useInbox().count`) — Dock 배지. */
   inboxCount: number
@@ -65,7 +64,7 @@ export function useDesktopNotify(input: {
     return shadow.current
   }, [state])
 
-  const model = useRef<NotifyModel>(EMPTY_NOTIFY)
+  const models = useRef<NotifyModels>(EMPTY_NOTIFY_MODELS)
   const sent = useRef(new Map<string, NotifyEvent | null>())
   const latest = useRef({ ...input, settings, shadowed })
   latest.current = { ...input, settings, shadowed }
@@ -85,15 +84,18 @@ export function useDesktopNotify(input: {
     const current = latest.current
     if (current.state === null) return null
     const now = Date.now()
-    const result = notifyStep(model.current, notifyInputOf({ now, state: current.state, shadow: current.shadowed, ledger: current.unread.entries, watching: current.unread.watching, settings: current.settings }))
-    model.current = result.model
+    const result = notifyTick(models.current, notifyInputOf({ now, state: current.state, shadow: current.shadowed, ledger: current.unread.entries, watching: current.unread.watching, settings: current.settings }))
+    models.current = result.models
     for (const decision of result.decisions) {
       window.corral.notifyLog(decisionLogOf({ decision, now }))
       // 폰 통로(LIFE-855) — 억제한 결정도 사유와 함께 넘긴다. 폰이 따를 사유는 main 이 고른다(판정은 여기 한 번).
       window.corral.phoneNotify(phoneDecisionOf(decision))
       if (decision.outcome.kind === 'surface') surface(decision.event)
     }
-    return nextDeadline(result.model)
+    // 개인 에이전트 대화(CORR-75 — 게이트 ⓪ D6 A) — 폰 통로로만. 데스크톱 요청·결정 로그·대체 토스트로 내지 않는다(같은 IPC 한 통로 — 새 채널 없음).
+    for (const decision of result.agentDecisions) window.corral.phoneNotify(agentPhoneDecisionOf(decision))
+    // 다음 판정 시각 — 레포 대기 중 완료 상한 · 에이전트 막힘 유예 끝(A14 — 새 상태가 안 와도 그때 다시 판정).
+    return result.deadline
   }, [surface])
 
   // 상태·장부·보기·설정이 바뀔 때마다 판정, 대기 중 완료가 있으면 가장 이른 상한 시각에 다시 — 상태가 그사이 안 와도 끝나게.

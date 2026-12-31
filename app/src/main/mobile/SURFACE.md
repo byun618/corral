@@ -59,8 +59,8 @@
 
 | 타입 | 언제 | 모양 |
 | --- | --- | --- |
-| `hello` | 인증 전 | `{type:'hello', protocol:1, token:'<기기 토큰>', client?:{name,version}}` |
-| `pair` | 인증 전 | `{type:'pair', protocol:1, code:'<8자 코드>', name:'<기기 이름, 64자까지>'}` |
+| `hello` | 인증 전 | `{type:'hello', protocol:1, token:'<기기 토큰>', client?:{name,version,accepts?}}` — `accepts` 는 아래 「폰이 받는 것 알리기」(CORR-75) |
+| `pair` | 인증 전 | `{type:'pair', protocol:1, code:'<8자 코드>', name:'<기기 이름, 64자까지>', client?:{name,version,accepts?}}` — `client` 는 `hello` 와 같은 모양(CORR-75 H6+ — 페어링한 연결을 그대로 쓰므로). 이름·버전·받을 수 있는 것의 이름만 싣는다 |
 | `ping` | 인증 뒤 | `{type:'ping', id?: string\|number}` |
 | `list.subscribe` | 인증 뒤 (LIFE-580) | `{type:'list.subscribe'}` — 대화방 목록 구독. 다시 보내면 이전 구독을 끊고 전체를 다시 받는다(재연결·포그라운드 복귀) |
 | `chat.subscribe` | 인증 뒤 (LIFE-581) | `{type:'chat.subscribe', channel:'<목록의 채널 id, 200자까지>', gen?:string, from?:number, cursor?:number}` — 대화 하나 구독(연결당 하나 — 다시 보내면 이전 대화 구독을 끊는다). `gen`·`from`·`cursor` 셋이 다 있으면 이어 받기(R1-A2 — r0 의 `after` 대신) |
@@ -101,9 +101,17 @@
 (모르는 타입의 `unknown_type` 오류에는 어느 메시지인지가 없어 목록·대화 실패로 읽힐 수 있다).
 이름 규칙(CORR-72): **폰 → 맥 선택 메시지 묶음 하나 = 이름 하나**, 소문자 한 단어(점 없음). 서버 → 폰 칸(예: `list` 의 `profiles`)은 이름을 받지 않는다 — 폰은 칸이 있는지로 안다.
 
-**폰이 받는 것 알리기 — `hello.client.accepts`(CORR-72 규칙만, 아직 구현 없음)** — 맥이 새 서버 → 폰 묶음(옛 폰 파서가 거절할 모양)을 보내기 전에 폰이 받을 수 있는지 알아야 할 때,
-폰은 `hello` 의 `client` 에 `accepts:['<묶음 이름>', …]` 를 더한다. 옛 맥은 `client` 를 읽지 않아 무시하고, 칸이 없는 옛 폰 = 빈 목록(받지 못함). 새 메시지 타입으로 알리지 않는다(옛 맥 `unknown_type`).
-처음 쓰는 일감이 서버 파싱과 이름을 더한다.
+**폰이 받는 것 알리기 — `client.accepts`(CORR-72 규칙 · CORR-75 구현)** — 맥이 새 서버 → 폰 묶음(옛 폰이 받으면 안 되는 것)을 보내기 전에 폰이 받을 수 있는지 알아야 할 때,
+폰은 `hello`·`pair` 의 `client` 에 `accepts:['<묶음 이름>', …]` 를 더한다. 새 메시지 타입으로 알리지 않는다(옛 맥 `unknown_type`). 코드 `notify.ts` `readClientAccepts`, 이름 표 `shared/phone-notify.ts` `PHONE_ACCEPTS`(폰 사본 `mobile/src/core/protocol.ts` `CLIENT_ACCEPTS`).
+
+| 이름 | 받는 것 | 보내는 폰 | 이름이 없는 연결 |
+| --- | --- | --- | --- |
+| `agents` | 개인 에이전트 대화의 폰 알림 사건(아래 「폰 알림」 — 누르면 에이전트 대화가 열린다, CORR-73 폰부터) | CORR-75 폰부터 | 그 사건을 실시간·다시 보내기 모두 받지 않는다 |
+
+- 읽는 때: `hello` 인증 성공 때, 그리고 `pair` 성공 때(폰은 페어링한 그 연결을 그대로 쓴다 — H6+). 연결마다 한 번 — 그 연결의 알림 구독이 이 값으로 거른다.
+- 모양: `client` 가 객체이고 `accepts` 가 문자열 배열(32개까지)일 때만 읽고 **아는 이름만** 남긴다. 칸 없음·배열 아님·문자열 아닌 원소 섞임·상한 넘음 = **빈 목록**(연결·인증은 그대로, 레포 사건은 그대로 받는다). 모르는 이름은 버린다.
+- 옛 맥: `hello`·`pair` 파서가 `client.accepts` 를 읽지 않는다 — 인증·페어링·응답은 칸이 없을 때와 같고, 에이전트 사건을 내지 않는다.
+- 이름 규칙: 소문자 한 단어(점 없음). 새 이름은 이 표에 줄을 더하고 폰 사본을 같이 고친다.
 
 **맥 이름 `server.macName`(R5 A5ⓓ, 표시용)** — 인증 뒤 `hello`·`paired` 응답에만 있다. 인증 전 응답·오류(`error`)에는 없다.
 출처(`mac-name.ts`): ① `/usr/sbin/scutil --get ComputerName`(macOS 「컴퓨터 이름」, 절대경로라 셸 PATH 없는 GUI 앱에서도 같다, 2초 타임아웃) →
@@ -510,11 +518,16 @@
   값은 `devices.json` 기기 행의 `notify:{awayOnly, inputOnly}` — 칸이 없으면(옛 등록부) 기본값 `awayOnly:true, inputOnly:false`. 쓰기가 실패하면 등록부는 그대로다. 기기를 해지하면 행과 함께 지워진다.
 - **사건** `event`: `id`(= 데스크톱 `notify.decision` 로그의 id) · `kind`(`completed`·`failed`·`interrupted`·`input`) · `wait`(입력 필요 사유 — `question`·`permission`·`login`·`trust`·`update`·`other`, 아니면 null) · `at`(그 상태에 들어선 시각) ·
   `channel`(누름 대상 — 목록 `channel.id` 와 같은 값) · `worktree`(worktree 표시 이름) · `title`(사이드바 행 제목).
+- **개인 에이전트 사건**(CORR-75): 에이전트 대화 중 폰 목록 `agents[].chats` 에 실린 것(보일 pane 이 claude)의 **입력 필요만**(완료·실패·중단 없음) — 레포 pane 과 같은 판정 규칙(첫 묶음 거름·같은 `at` 한 번·재관측), 같은 IPC `corral:phoneNotify`.
+  칸 모양은 레포 사건과 같고 값만 다르다: `channel` = 그 대화의 목록 채널 id(보일 pane id) · `worktree` = 목록 `agents[].name`(에이전트 화면 이름) · `title` = 목록의 그 대화 `title` 과 같은 문자열(경로 가림·한 줄).
+  **막힘 유예**: 사유 모름 막힘(`wait:'other'` 이 될 것)은 발행 뒤 `BLOCKED_GRACE_MS`(`shared/agent-chats.ts` — 데스크톱 에이전트 행과 같은 상수, 기준 = 그 막힘 발행 자신의 시각, 이력 빈 pane 은 유예 없음) 동안 사건이 되지 않는다 — 그 안에 질문 기록이 오면 `wait:'question'`(`at` = 막힘 발행 시각) 1건, 끝까지 없으면 유예 끝에 `other` 1건(새 상태가 없어도 그 시각에 다시 판정). 레포 pane 사건·데스크톱 표면은 유예 없음.
+  집 경로·홈 경로·에이전트 id 원문은 싣지 않는다. 데스크톱 설정(전체 끔·「입력 필요」 끔)·기기 필터는 레포 사건과 같다. 데스크톱 표면(OS 알림·대체 토스트·결정 로그·Dock·받은 함)으로는 내지 않는다(게이트 ⓪ D6 A).
+  IPC 결정에만 `requires:'agents'` 가 붙고(`readPhoneDecision` — 알려진 이름이 아니면 버림), 허브는 **`accepts` 에 `agents` 를 실은 연결에만** 보낸다 — 실시간·다시 보내기 둘 다. 옛 폰에는 그 사건이 없는 것과 같다. `requires` 는 폰으로 가는 `event` 에 없다.
 - **다시 보내기**: 호스트 메모리 버퍼 — 따르는 사건을 최근 50건·1시간까지 `epoch`(앱 기동마다 새 값)+단조 `seq` 로 둔다. `notify.subscribe` 의 `since` 가 같은 epoch 면 그 뒤 것, 아니면(앱 재기동·처음) 0건.
   **연결된 채 기기 필터가 거른 사건은 다시 보내기에서 뺀다** — 그 기기의 놓친 것이 아니다(허브 메모리·기기별·그 사건이 버퍼에서 빠질 때까지 기억). 연결 중 보낸 사건은 기억하지 않는다(폰이 못 받았으면 워터마크가 그대로라 다시 간다).
   끊긴 동안 난 사건은 재접속 때 그 순간 기기 값(자리 비움은 그때 잰 값)으로 건다.
   같은 `id` 는 버퍼에 한 번만. 1건 그대로·2건 이상 요약, 이미 울린 `id` 빼기는 폰 몫이다. 폰은 받은 `epoch`·`seq` 를 호스트별로 저장한다.
-- 로그: `mobile.notify {id, kind, seq, devices}` · `mobile.notify_skip {id, reason}` · `mobile.notify_replay {device, missed, sent}` · `mobile.notify_filter_failed` · `mobile.notify_rejected` — 제목은 없다.
+- 로그: `mobile.hello {device, accepts}` · `mobile.paired {device, accepts}` · `mobile.notify {id, kind, seq, devices}` · `mobile.notify_skip {id, reason}` · `mobile.notify_replay {device, missed, sent}` · `mobile.notify_filter_failed` · `mobile.notify_rejected` — 제목은 없다.
 
 ## 4. 오류 코드
 

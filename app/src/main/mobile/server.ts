@@ -18,7 +18,7 @@ import type { AddressInfo, Socket } from 'node:net'
 import { WebSocketServer, type WebSocket, type RawData } from 'ws'
 import { isRecord } from '../../shared/json.js'
 import type { ChatResume, ChatSubscription } from './chat.js'
-import type { NotifySource } from './notify.js'
+import { readClientAccepts, type NotifySource } from './notify.js'
 import type { Device, PairingStore } from './pairing.js'
 import {
   AUTH_TIMEOUT_MS,
@@ -52,6 +52,8 @@ type Connection = {
   input: (() => void) | null
   /** 폰 알림 구독(LIFE-855) — 목록과 같은 보내기 직전 확인. 연결이 끝날 때 뗀다. */
   notify: (() => void) | null
+  /** 이 연결의 `client.accepts`(CORR-75 — hello·pair 둘 다) — 받을 수 있는 서버 → 폰 묶음. 인증 전·칸 없는 옛 폰은 빈 목록. 알림 구독에 넘긴다. */
+  accepts: ReturnType<typeof readClientAccepts>
 }
 
 /** 목록 공급(LIFE-580 `feed.ts`) — 서버는 구독·해제만 안다. */
@@ -270,7 +272,7 @@ export class MobileServer {
 
   private accept(input: { ws: WebSocket }): void {
     const { ws } = input
-    const connection: Connection = { ws, deviceId: null, timer: null, closing: false, lastSeenAt: Date.now(), unsubscribe: null, chat: null, input: null, notify: null }
+    const connection: Connection = { ws, deviceId: null, timer: null, closing: false, lastSeenAt: Date.now(), unsubscribe: null, chat: null, input: null, notify: null, accepts: new Set() }
     connection.timer = setTimeout(() => this.reject(connection, 'auth_timeout', CLOSE.authTimeout), this.deps.authTimeoutMs ?? AUTH_TIMEOUT_MS)
     this.connections.add(connection)
     ws.on('message', (data, isBinary) => {
@@ -370,7 +372,8 @@ export class MobileServer {
         this.deps.pairing.touch(device.id)
         this.replacePrevious(connection, device.id)
         this.admit(connection, device)
-        this.deps.log('mobile.hello', { device: device.id })
+        connection.accepts = readClientAccepts(message.client)
+        this.deps.log('mobile.hello', { device: device.id, accepts: [...connection.accepts] })
         return this.send(connection.ws, { type: 'hello', ok: true, ...this.versions(), device: { id: device.id, name: device.name } })
       }
       case 'pair': {
@@ -389,7 +392,9 @@ export class MobileServer {
           return this.reject(connection, result.reason, CLOSE.pairRejected)
         }
         this.admit(connection, result.device)
-        this.deps.log('mobile.paired', { device: result.device.id })
+        // 폰은 페어링한 이 연결을 그대로 쓴다 — `pair.client.accepts` 도 hello 와 같이 읽는다(CORR-75 H6+).
+        connection.accepts = readClientAccepts(message.client)
+        this.deps.log('mobile.paired', { device: result.device.id, accepts: [...connection.accepts] })
         return this.send(connection.ws, {
           type: 'paired',
           ...this.versions(),
@@ -473,6 +478,7 @@ export class MobileServer {
     connection.notify = notify.subscribe({
       device: deviceId,
       since: input.since,
+      accepts: connection.accepts,
       sink: (text) => {
         if (connection.closing || connection.ws.readyState !== connection.ws.OPEN) return
         if (!this.deps.pairing.has(deviceId)) return this.reject(connection, 'revoked', CLOSE.revoked)

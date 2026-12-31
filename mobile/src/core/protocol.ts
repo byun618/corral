@@ -136,3 +136,12 @@ export function parseServerMessage(text: string): ServerMessage {
       return { type: 'other' }
   }
 }
+
+/**
+ * 앱이 `hello.client.accepts` 로 맥에 알리는 「서버 → 앱 묶음」 이름(CORR-72 규칙 · CORR-75) — 정본 표 `SURFACE.md` 「폰이 받는 것 알리기」(맥 `shared/phone-notify.ts` `PHONE_ACCEPTS`).
+ * `agents` = 개인 에이전트 대화의 폰 알림 — 이 앱은 그 알림을 눌러 에이전트 대화를 연다(`findChannel` — CORR-73). 옛 맥은 `client` 를 읽지 않아 무시한다.
+ */
+export const CLIENT_ACCEPTS = ['agents'] as const
+
+/** `hello`·`pair` 의 `client` 칸. */
+export type HelloClient = { name: string; version: string; accepts: readonly string[] }

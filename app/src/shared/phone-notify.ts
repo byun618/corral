@@ -24,10 +24,16 @@ export type PhoneNotifyDecision = {
   worktree: string
   /** 사이드바 행 제목. */
   title: string
+  /**
+   * 받을 수 있는 폰 (CORR-75) — 연결이 `hello.client.accepts` 에 이 이름을 실었을 때만 그 연결로 보낸다(실시간·다시 보내기 둘 다).
+   * 칸이 없으면 모든 연결 — 레포 사건. 개인 에이전트 대화의 사건은 `agents`(옛 폰은 에이전트 채널을 열 수 없다 — 묶음 D4).
+   * 폰으로 가는 사건(`PhoneNotifyEvent`)에는 싣지 않는다 — 폰은 칸 모양이 레포 사건과 같은 사건을 받는다.
+   */
+  requires?: PhoneAccept
 }
 
-/** 폰으로 가는 사건 — 결정에서 사유를 뺀 것. 서버→폰 `notify` 메시지의 `event`. */
-export type PhoneNotifyEvent = Omit<PhoneNotifyDecision, 'decision'>
+/** 폰으로 가는 사건 — 결정에서 사유·받을 폰을 뺀 것. 서버→폰 `notify` 메시지의 `event`. */
+export type PhoneNotifyEvent = Omit<PhoneNotifyDecision, 'decision' | 'requires'>
 
 /**
  * 폰이 따르는 데스크톱 결정 (게이트 ⓪ Q4) — `disabled`·`kind_off`·`worker` 는 따르고(폰 0), `watching`·`cooldown` 은 따르지 않는다(폰은 감).
@@ -56,3 +62,15 @@ export type PhoneNotifyFilter = {
 
 /** 옛 등록부(칸 없음)·새 기기의 값. */
 export const DEFAULT_PHONE_FILTER: PhoneNotifyFilter = { awayOnly: true, inputOnly: false }
+
+/**
+ * 폰이 `hello.client.accepts` 로 알리는 「서버 → 폰 묶음」 이름 (CORR-72 규칙 · CORR-75 첫 이름) — 소문자 한 단어.
+ * `agents` = 개인 에이전트 대화의 폰 알림(누르면 에이전트 대화가 열린다 — CORR-73 폰부터). 정본 표 `main/mobile/SURFACE.md` 「폰이 받는 것 알리기」.
+ */
+export const PHONE_ACCEPTS = ['agents'] as const
+export type PhoneAccept = (typeof PHONE_ACCEPTS)[number]
+
+/** 알려진 이름이면 그 이름, 아니면 null. */
+export function readPhoneAccept(value: unknown): PhoneAccept | null {
+  return PHONE_ACCEPTS.find((name) => name === value) ?? null
+}

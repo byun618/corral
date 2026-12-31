@@ -84,7 +84,7 @@ export const CLOSE = {
 
 export type ClientMessage =
   | { type: 'hello'; protocol: number; token: unknown; client: unknown }
-  | { type: 'pair'; protocol: number; code: unknown; name: unknown }
+  | { type: 'pair'; protocol: number; code: unknown; name: unknown; client: unknown }
   | { type: 'ping'; id: string | number | null }
   /** 대화방 목록 구독(LIFE-580) — 인증 뒤. 다시 보내면 전체 스냅샷을 다시 받는다(재연결·포그라운드 복귀). */
   | { type: 'list.subscribe' }
@@ -141,7 +141,7 @@ export function parseClientMessage(text: string): ParseResult {
         : { ok: false, code: 'bad_message' }
     case 'pair':
       return typeof parsed.protocol === 'number'
-        ? { ok: true, message: { type: 'pair', protocol: parsed.protocol, code: parsed.code, name: parsed.name } }
+        ? { ok: true, message: { type: 'pair', protocol: parsed.protocol, code: parsed.code, name: parsed.name, client: parsed.client } }
         : { ok: false, code: 'bad_message' }
     case 'ping': {
       const id = typeof parsed.id === 'string' || typeof parsed.id === 'number' ? parsed.id : null

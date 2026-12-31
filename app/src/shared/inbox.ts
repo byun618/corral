@@ -94,7 +94,7 @@ export function inboxRows(input: InboxInput): InboxRow[] {
         }
         const pane = panes.get(node.paneId)
         if (pane === undefined) continue
-        const wait = node.kind === 'shell' ? null : waitOf({ node, reason: pane.agentState.blockedReason })
+        const wait = node.kind === 'shell' ? null : waitOf({ dot: node.dot, reason: pane.agentState.blockedReason })
         if (wait !== null) {
           waiting.push({ ...base, kind: 'waiting', wait, at: pane.agentState.observedAt })
           continue
@@ -116,10 +116,11 @@ export function inboxRows(input: InboxInput): InboxRow[] {
   return [...waiting.sort(inboxOrder), ...done.sort(inboxOrder)]
 }
 
-function waitOf(input: { node: AgentRowNode; reason: BlockedReason | null }): InboxWait | null {
-  const { node, reason } = input
-  if (node.dot === 'waiting') return reason === 'permission' ? 'permission' : 'question'
-  if (node.dot !== 'blocked') return null
+/** 나를 기다리는 사유 — 행 점과 막힘 사유로. 폰 에이전트 사건(CORR-75 `notify-events.ts`)도 이 함수 하나로 고른다. */
+export function waitOf(input: { dot: AgentRowNode['dot']; reason: BlockedReason | null }): InboxWait | null {
+  const { dot, reason } = input
+  if (dot === 'waiting') return reason === 'permission' ? 'permission' : 'question'
+  if (dot !== 'blocked') return null
   switch (reason) {
     case 'login':
     case 'trust':

@@ -22,7 +22,7 @@ import type { ChatMessage } from './chat'
 import type { InputStateMessage } from './input'
 import type { ListMessage } from './list'
 import type { NotifyMessage } from './notify'
-import { CLOSE, PROTOCOL_VERSION, parseServerMessage, serverPairFailure, type PairFailure, type ServerInfo } from './protocol'
+import { CLIENT_ACCEPTS, CLOSE, PROTOCOL_VERSION, parseServerMessage, serverPairFailure, type HelloClient, type PairFailure, type ServerInfo } from './protocol'
 
 // --- 주입 ---------------------------------------------------------------------------------------------
 
@@ -509,13 +509,13 @@ export class ConnectionManager {
     attempt.phase = 'authing'
     if (attempt.purpose === 'pair' && attempt.pairTarget !== null) {
       this.log('pair_send', { attempt: attempt.seq })
-      this.write(attempt, { type: 'pair', protocol: PROTOCOL_VERSION, code: attempt.pairTarget.code, name: this.deps.deviceName.slice(0, 64) })
+      this.write(attempt, { type: 'pair', protocol: PROTOCOL_VERSION, code: attempt.pairTarget.code, name: this.deps.deviceName.slice(0, 64), client: helloClient(this.deps.appVersion) })
       return
     }
     const record = this.record
     if (record === null) return this.endAttempt(attempt)
     this.log('hello_send', { attempt: attempt.seq })
-    this.write(attempt, { type: 'hello', protocol: PROTOCOL_VERSION, token: record.token, client: { name: 'corral-mobile', version: this.deps.appVersion } })
+    this.write(attempt, { type: 'hello', protocol: PROTOCOL_VERSION, token: record.token, client: helloClient(this.deps.appVersion) })
   }
 
   private onMessage(attempt: Attempt, data: unknown): void {
@@ -941,6 +941,11 @@ export class ConnectionManager {
 }
 
 const OPEN = 1
+
+/** `hello`·`pair` 의 `client` — 이름·앱 버전·받을 수 있는 서버 → 앱 묶음(`accepts`, CORR-75 — 페어링한 연결을 그대로 쓰므로 pair 에도 싣는다, H6+). */
+export function helloClient(appVersion: string): HelloClient {
+  return { name: 'corral-mobile', version: appVersion, accepts: [...CLIENT_ACCEPTS] }
+}
 
 function infoOf(record: PairingRecord): PairingInfo {
   return {

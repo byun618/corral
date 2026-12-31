@@ -286,7 +286,7 @@ export class AgentTalk {
     const paneId = field(input, 'paneId')
     const state = this.deps.state()
     if (typeof paneId !== 'string' || state === null || agentPaneOf({ state, paneId }) === null) return { kind: 'none' }
-    return this.trustScreenOf({ paneId })
+    return (await this.trustScreenOf({ paneId })) ?? { kind: 'none' }
   }
 
   /** 신뢰 카드(C6③④) — 키는 처음 고른 pane 에만 간다. `~/.claude.json` 은 건드리지 않는다(Claude 가 수락을 스스로 적는다). */
@@ -323,11 +323,12 @@ export class AgentTalk {
   }
 
   /** 폰 신뢰 대기 표시(CORR-74 H4) — 그 pane 화면 판독(`readTrustScreen`, 데스크톱 `screen` 과 같은 판독). 대상 판정은 부르는 쪽이 한다. */
-  async trustScreenOf(input: { paneId: string }): Promise<TrustScreen> {
+  async trustScreenOf(input: { paneId: string }): Promise<TrustScreen | null> {
+    // null = 모름(백엔드 없음·pane 을 못 찾음) — 폰 허브는 직전 판독을 지킨다(R3-04). 데스크톱 `screen()` 은 `none` 으로 낸다(그대로).
     const backend = this.deps.backend()
-    if (backend === null) return { kind: 'none' }
+    if (backend === null) return null
     const pane = await backend.locate(input.paneId)
-    if (pane === null) return { kind: 'none' }
+    if (pane === null) return null
     return readTrustScreen((await backend.screen(pane)).text)
   }
 

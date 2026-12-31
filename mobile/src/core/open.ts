@@ -105,7 +105,8 @@ export function openFailureText(input: { op: OpenOp; reason: OpenRefusal | 'unco
       return `${what} · 선택을 바꾸지 못했습니다 — 맥 터미널에서 확인해 주세요`
     case 'failed':
     case 'other':
-      return `${what} · 맥에서 실패했습니다`
+      // 닫기 실패의 흔한 까닭 — 쪼갠 탭에 실행 중인 다른 pane 이 있어 맥이 묻는다(폰은 그 대화만 확인했다 — R3-01).
+      return input.op.kind === 'agentchat.close' ? `${what} · 실행 중인 프로세스가 있을 수 있습니다 — 맥에서 닫아 주세요` : `${what} · 맥에서 실패했습니다`
   }
 }
 

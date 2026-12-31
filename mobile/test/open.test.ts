@@ -71,6 +71,8 @@ describe('메시지', () => {
     const texts = reasons.map((reason) => openFailureText({ op: NEW_CHAT, reason }))
     expect(new Set(texts).size).toBe(texts.length)
     expect(openFailureText({ op: NEW_CHAT, reason: 'unconfirmed' })).toContain('확인하지 못했습니다')
+    // R3-01 — 닫기 실패는 맥에서 닫으라고 안내(쪼갠 탭의 실행 중 pane 을 맥이 묻는다).
+    expect(openFailureText({ op: { kind: 'agentchat.close', channel: 'p1' }, reason: 'failed' })).toContain('맥에서 닫아 주세요')
   })
 })
 

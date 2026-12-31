@@ -243,7 +243,7 @@ async function servicePhone(service: MobileService): Promise<{ client: Client; r
 }
 
 describe('MobileService 연결 — 열기 허브를 서버·목록에 붙인다', () => {
-  it('열기 동작이 주입되면 `open` 이름·목록 칸 `openable`·신뢰 대기 `trust`·결과 메시지', async () => {
+  it('열기 동작이 주입되면 `open` 이름·목록 칸 `openable`·신뢰 대기 `trust`(H5 레포 — 고정 상태의 신뢰 창은 레포 채널 o3-t)·결과 메시지', async () => {
     const service = await exposedService({ open: true })
     const { client, reply } = await servicePhone(service)
     // 서비스는 폰 알림(`notify`)을 늘 켠다 — 그 뒤에 `open`.

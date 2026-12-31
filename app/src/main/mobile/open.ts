@@ -35,7 +35,8 @@ export type OpenActions = {
   openWorktree: (input: { repoRoot: string; path: string; isLinked: boolean }) => Promise<WorktreeActionResult>
   createRow: (input: { workspaceId: string; kind: OpenTool }) => Promise<CreateRowResult>
   trust: (input: { paneId: string }) => Promise<TrustResult>
-  screen: (input: { paneId: string }) => Promise<TrustScreen>
+  /** 화면 판독 — null 은 모름(백엔드 없음·pane 못 찾음). */
+  screen: (input: { paneId: string }) => Promise<TrustScreen | null>
 }
 
 export type OpenHubDeps = {
@@ -125,13 +126,16 @@ function paneOf(input: { list: ListInput; paneId: string }): PaneRow | null {
   return allPanes(input.list).find((pane) => pane.paneId === input.paneId) ?? null
 }
 
-/** 그 pane 을 품은 에이전트 탭 — 목록 에이전트 칸의 대화일 때만. */
+/**
+ * 그 pane 을 품은 에이전트 탭 — 목록 에이전트 칸의 대화일 때만. 폰이 확인한 pane = **요청한 대화 pane 하나**(R3-01) — 쪼갠 탭의 다른 pane 이
+ * 실행 중이면 데스크톱 게이트가 `needs-confirm` 으로 멈추고(닫힘 0) 폰은 `failed`. 폰 확인 창은 그 대화만 보여 주기 때문이다.
+ */
 function agentChatTab(input: { list: ListInput; channelId: string }): { tabId: string; paneIds: string[] } | null {
   const listed = (buildMobileAgents(input.list) ?? []).some((agent) => agent.chats.some((chat) => chat.id === input.channelId))
   if (!listed) return null
   for (const agent of input.list.state.agentHomes ?? []) {
     const tab = agent.workspace?.tabs.find((row) => row.panes.some((pane) => pane.paneId === input.channelId))
-    if (tab !== undefined) return { tabId: tab.tabId, paneIds: tab.panes.map((pane) => pane.paneId) }
+    if (tab !== undefined) return { tabId: tab.tabId, paneIds: [input.channelId] }
   }
   return null
 }
@@ -226,7 +230,10 @@ export class OpenHub {
       }
       const entry: ReadEntry = { stamp: pane.agentState.observedAt, trust: false }
       this.reads.set(pane.paneId, entry)
-      void this.watch({ paneId: pane.paneId, entry })
+      // 판독이 던지면 항목을 지워 다음 피드가 새로 연다(R3-05 — 같은 막힘이 영영 안 읽히지 않게).
+      void this.watch({ paneId: pane.paneId, entry }).catch(() => {
+        if (this.reads.get(pane.paneId) === entry) this.reads.delete(pane.paneId)
+      })
     }
     for (const paneId of [...this.reads.keys()]) if (!live.has(paneId)) this.reads.delete(paneId)
     return out
@@ -252,8 +259,10 @@ export class OpenHub {
       }
       const actions = this.deps.actions()
       if (actions === null) continue
-      const screen = await actions.screen({ paneId }).catch(() => ({ kind: 'none' }) satisfies TrustScreen)
+      // 판독 오류는 「모름」 — 직전 값을 지키고 그 간격만 건너뛴다(R3-04). 성공한 판독이 신뢰 창이 아니라고 말할 때만 거둔다.
+      const screen = await actions.screen({ paneId }).catch(() => null)
       if (!current()) return
+      if (screen === null) continue
       const trust = screen.kind === 'trust'
       if (trust !== entry.trust) {
         entry.trust = trust

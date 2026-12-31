@@ -134,6 +134,7 @@ import { bindStartupZoomSync, pushWindowChrome as pushChrome, syncWindowZoom, wi
 import { observePanes } from '../runtime/orchestration/index.js'
 import { OrchestrationStore } from '../runtime/orchestration/store.js'
 import { MobileService } from './mobile/service.js'
+import { phoneOpenActions } from './mobile/open-actions.js'
 import { HerdrInputBackend } from './mobile/input-backend.js'
 import { mobileListSource } from './mobile/list-source.js'
 import { DiffNotesSender } from './diff-notes-send.js'
@@ -2051,14 +2052,7 @@ app.whenReady().then(async () => {
     open: () => {
       const talk = agentTalk
       if (currentSocketPath() === null || talk === null) return null
-      return {
-        openAgentChat: ({ agentId }) => agentChat.open({ agentId }),
-        closeTab: ({ tabId, paneIds }) => closeTabsByIds({ tabIds: [tabId], confirmed: true, alwaysConfirm: false, confirmedPaneIds: paneIds, quietPaneIds: [] }),
-        openWorktree: (input) => openWorktreeRow(input),
-        createRow: ({ workspaceId, kind }) => createRowInWorkspace({ workspaceId, kind }),
-        trust: ({ paneId }) => talk.trustFromPhone({ paneId }),
-        screen: ({ paneId }) => talk.trustScreenOf({ paneId }),
-      }
+      return phoneOpenActions({ agentChat, closeTabsByIds, openWorktreeRow, createRowInWorkspace, talk })
     },
   })
   // diff 메모 보내기 (LIFE-832 D6) — 폰 쓰기와 같은 guard 봉투·같은 조건(목록 세션이 guard 바인딩일 때만). 소켓이 바뀌면 새 백엔드.

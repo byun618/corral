@@ -273,8 +273,6 @@ export class MobileService {
     this.feed?.changed()
     // 열린 대화의 세션이 바뀌었을 수 있다(`/clear`·새 세션 — R1-A1). 열린 대화가 없으면 아무 일도 안 한다.
     this.chat?.changed()
-    // 신뢰 대기 후보의 화면 판독(CORR-74) — 목록 구독자가 없으면 아무 일도 안 한다.
-    this.openHub?.changed()
   }
 
   /** 렌더러 사건 결정 하나(LIFE-855) — 폰 통로로. 꺼져 있어도 버퍼에는 둔다(켜고 재접속한 폰이 같은 기동 안이면 받는다). */

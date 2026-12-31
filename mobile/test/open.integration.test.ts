@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
+import { ChatHub } from '../../app/src/main/mobile/chat'
 import { ListFeed } from '../../app/src/main/mobile/feed'
 import { FIXTURE_NOW } from '../../app/src/main/mobile/list-fixture'
 import { opaqueId, type ListInput } from '../../app/src/main/mobile/list'
@@ -19,6 +20,7 @@ import { UiPrefsStore } from '../../app/src/main/ui-prefs'
 import type { UiPrefs } from '../../app/src/shared/types'
 import { createTimerClock } from '../src/core/clock'
 import { ConnectionManager, type ConnState, type SocketLike, type Timing } from '../src/core/connection'
+import { parseChatMessage } from '../src/core/chat'
 import { parseListMessage } from '../src/core/list'
 import { ListStore } from '../src/core/list-store'
 import { ConnectionLog } from '../src/core/log'
@@ -47,12 +49,11 @@ function storedPrefs(patch: Partial<UiPrefs>): UiPrefs {
   return value
 }
 
-/** 그 공급으로 `ListFeed` 가 낸 첫 메시지(JSON 값). `Feed` 를 주면 그 코드(base 사본)로, `trust` 를 주면 열기가 켜진 맥. */
-function messageText(input: { read: () => ListInput; Feed?: typeof ListFeed; trust?: string[] }): Record<string, unknown> {
+/** 그 공급으로 `ListFeed` 가 낸 첫 메시지(JSON 값). `Feed` 를 주면 그 코드(base 사본)로 — 열기가 없는 맥. */
+function messageText(input: { read: () => ListInput; Feed?: typeof ListFeed }): Record<string, unknown> {
   const Feed = input.Feed ?? ListFeed
   const got: string[] = []
-  const trust = input.trust
-  const feed = new Feed({ read: input.read, log: () => {}, ...(trust === undefined ? {} : { open: { trust: () => trust } }) })
+  const feed = new Feed({ read: input.read, log: () => {} })
   feed.subscribe((text) => got.push(text))()
   feed.stop()
   const [text] = got
@@ -60,7 +61,54 @@ function messageText(input: { read: () => ListInput; Feed?: typeof ListFeed; tru
   return JSON.parse(text)
 }
 
+/** 신뢰 창 화면 — o3-t 만 Claude 신뢰 창(나머지는 아님). 판독 함수 자리만 가짜고, 그 밖 동작은 부르지 않는다. */
+const trustScreenActions: OpenActions = {
+  openAgentChat: async () => Promise.reject(new Error('안 부름')),
+  closeTab: async () => Promise.reject(new Error('안 부름')),
+  openWorktree: async () => Promise.reject(new Error('안 부름')),
+  createRow: async () => Promise.reject(new Error('안 부름')),
+  trust: async () => Promise.reject(new Error('안 부름')),
+  screen: async ({ paneId }) => (paneId === 'o3-t' ? { kind: 'trust', selected: 'exit' } : { kind: 'none' }),
+}
+
+/**
+ * 열기가 켜진 새 맥의 실제 경로(R1-10) — `ListFeed` + `OpenHub`(서비스와 같은 연결: 피드 → `trustWaiting` → 판독 → 피드 다시). 신뢰 대기 칸이 실린 메시지가 올 때까지 받는다.
+ */
+async function freshMessage(input: { read: () => ListInput }): Promise<Record<string, unknown>> {
+  const holder: { hub: OpenHub | null } = { hub: null }
+  const feed = new ListFeed({ read: input.read, log: () => {}, coalesceMs: 5, open: { trust: (list) => holder.hub?.trustWaiting(list) ?? [] } })
+  holder.hub = new OpenHub({ read: input.read, actions: () => trustScreenActions, log: () => {}, onChange: () => feed.changed(), active: () => feed.subscriberCount() > 0 })
+  const got: Record<string, unknown>[] = []
+  const stop = feed.subscribe((text) => got.push(JSON.parse(text)))
+  try {
+    await until(() => got, (all) => all.some((message) => 'trust' in message))
+  } finally {
+    stop()
+    feed.stop()
+  }
+  const found = got.find((message) => 'trust' in message)
+  if (found === undefined) throw new Error('no trust message')
+  return found
+}
+
+/** 같은 상태에서 신뢰 창 대화를 여는 대화 허브의 첫 메시지(실제 `ChatHub` — 기록 파일 없음). */
+async function trustChatFrame(input: { read: () => ListInput; channelId: string }): Promise<Record<string, unknown>> {
+  const hub = new ChatHub({ read: input.read, resolveFile: () => null, log: () => {}, pollMs: 20, graceMs: 50, refreshMs: 10 })
+  const frames: Record<string, unknown>[] = []
+  const subscription = hub.subscribe({ channelId: input.channelId, resume: null, sink: (text) => frames.push(JSON.parse(text)) })
+  try {
+    await until(() => frames, (all) => all.length > 0)
+  } finally {
+    subscription.close()
+    hub.stop()
+  }
+  const [first] = frames
+  if (first === undefined) throw new Error('no chat frame')
+  return first
+}
+
 type OldParser = { parseListMessage: (value: Record<string, unknown>) => Record<string, unknown> | null }
+type OldChatParser = { parseChatMessage: (value: Record<string, unknown>) => Record<string, unknown> | null }
 
 describe('K10ⓐ 옛 폰 → 새 맥 (git 사본)', () => {
   it('세 판의 옛 파서가 새 맥 메시지를 읽는다 — null 아님 · list·profiles·agents 가 66c6d3c3 맥 출력과 같다', async () => {
@@ -68,8 +116,8 @@ describe('K10ⓐ 옛 폰 → 새 맥 (git 사본)', () => {
     const oldFeed: { ListFeed: typeof ListFeed } = await import(`${base73}/app/src/main/mobile/feed.ts`)
     for (const active of ['home', 'work'] as const) {
       const list = openInput({ prefs: storedPrefs(openPrefs({ active })) })
-      // 신뢰 창 대화(o3-t — 막힘·사유 trust)·세션 없는 워크트리가 든 상태, 열기가 켜진 맥(신뢰 대기 칸 포함).
-      const fresh = messageText({ read: () => list, trust: ['o3-t'] })
+      // 신뢰 창 대화(o3-t — 막힘·사유 trust)·세션 없는 워크트리가 든 상태, 열기가 켜진 맥(신뢰 대기 칸은 실제 허브 판독 경로로).
+      const fresh = await freshMessage({ read: () => list })
       const old = messageText({ read: () => list, Feed: oldFeed.ListFeed })
       expect(fresh.trust).toEqual(['o3-t'])
       expect(fresh.openable).toBeDefined()
@@ -85,9 +133,20 @@ describe('K10ⓐ 옛 폰 → 새 맥 (git 사본)', () => {
     }
   })
 
-  it('새 칸이 틀려도 그 칸만 버린다(새 폰) — 목록은 산다', () => {
+  it('R1-10 — 신뢰 창 대화의 대화 메시지(실제 대화 허브 출력)를 세 판의 옛 파서가 읽는다(chat_invalid 0)', async () => {
     const list = openInput({ prefs: null })
-    const fresh = messageText({ read: () => list, trust: ['o3-t'] })
+    const frame = await trustChatFrame({ read: () => list, channelId: 'o3-t' })
+    expect(frame.type).toBe('chat.unavailable')
+    for (const commit of [undefined, CORR72, CORR73]) {
+      const parser: OldChatParser = await import(`${baseCopy(commit)}/mobile/src/core/chat.ts`)
+      expect(parser.parseChatMessage(frame)).not.toBeNull()
+    }
+    expect(parseChatMessage(frame)).not.toBeNull()
+  })
+
+  it('새 칸이 틀려도 그 칸만 버린다(새 폰) — 목록은 산다', async () => {
+    const list = openInput({ prefs: null })
+    const fresh = await freshMessage({ read: () => list })
     const broken = parseListMessage({ ...fresh, openable: { repos: [{ id: 1 }] }, trust: [1] })
     expect(broken).not.toBeNull()
     expect(broken?.openable).toBeUndefined()
@@ -167,7 +226,7 @@ async function startMac(input: { parts: ServerParts; actions?: OpenActions }) {
   const read = (): ListInput => ({ ...openInput({ prefs: null }), now: FIXTURE_NOW })
   const actions = input.actions
   const holder: { hub: OpenHub | null } = { hub: null }
-  const feed = new parts.ListFeed({ read, log: () => {}, ...(actions === undefined ? {} : { open: { trust: (list: ListInput) => holder.hub?.trustWaiting(list) ?? [] } }) })
+  const feed = new parts.ListFeed({ read, log: () => {}, ...(actions === undefined ? {} : { open: { trust: (input) => holder.hub?.trustWaiting(input) ?? [] } }) })
   holder.hub = actions === undefined ? null : new OpenHub({ read, actions: () => actions, log: () => {}, onChange: () => feed.changed(), active: () => true })
   const hub = holder.hub
   const server = new parts.MobileServer({ pairing: store, appVersion: '0.2.0-it', macName: () => '시험 맥', log: () => {}, onChange: () => {}, list: feed, ...(hub === null ? {} : { open: hub }) })

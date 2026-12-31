@@ -74,6 +74,10 @@
 | `input.pending` | 인증 뒤 (LIFE-582 r1) | `{type:'input.pending'}` — 이 기기의 끝나지 않은(`queued`·`sending`) 요청 전부를 `input.state` 로(지시는 `text` 까지) — 앱이 다시 시작해 id 를 잊었을 때의 복구(R1-A8) |
 | `notify.subscribe` | 인증 뒤 (LIFE-855) | `{type:'notify.subscribe', since:{epoch:'<1~64자>', seq:<0 이상 정수>}\|null}` — 폰 알림 구독. `since` = 이 호스트에서 마지막으로 받은 위치(없으면 다시 보내기 없이 실시간만). 다시 보내면 이전 구독을 끊는다. 아래 「폰 알림」 |
 | `notify.filter` | 인증 뒤 (LIFE-855) | `{type:'notify.filter', awayOnly:boolean, inputOnly:boolean}` — 이 기기의 폰 알림 필터 저장(기기 등록부). 연결마다 다시 보낸다 |
+| `agentchat.new` | 인증 뒤 (CORR-74 — `features` 의 `open`) | `{type:'agentchat.new', id, agent}` — 에이전트 새 대화. 아래 「만들기」 |
+| `agentchat.close` | 인증 뒤 (CORR-74 — `open`) | `{type:'agentchat.close', id, channel}` — 에이전트 대화 닫기. 아래 「만들기」 |
+| `session.new` | 인증 뒤 (CORR-74 — `open`) | `{type:'session.new', id, worktree, tool}` — 있는 워크트리에 새 세션. 아래 「만들기」 |
+| `trust.accept` | 인증 뒤 (CORR-74 — `open`) | `{type:'trust.accept', id, channel}` — 폴더 신뢰 수락. 아래 「만들기」 |
 
 인증 전에 `hello`·`pair` 가 아닌 것(`ping`·`list.subscribe`·`chat.*`·쓰기 메시지·`notify.*` 포함)은 `not_authenticated` 로 닫는다. 노출이 `exposed` 가 아니면(Funnel·HTTPS 꺼짐·실패 등) `hello`·`pair` 도
 `unavailable` 로 닫는다(R1-A2). 서버가 거절·close 를 시작한 연결은 **그 뒤 도착한 메시지를 처리하지 않는다** — 같은 write 로 이어 온
@@ -96,6 +100,10 @@
 | `notify.replay` | `notify.subscribe` 직후 1건(놓친 것 0건이어도) (LIFE-855) | `{type:'notify.replay', epoch, seq:<지금 마지막 seq>, events:[{seq, event}…]}` — 놓친 사건(그 기기 필터를 지난 것만) |
 | `notify.filter` | `notify.filter` 응답 (LIFE-855) | `{type:'notify.filter', ok, awayOnly, inputOnly}` — 저장된 값. 쓰기 실패면 `ok:false` 와 이전 값 |
 | `error` | 아래 표 | `{type:'error', code, message}` (`protocol_mismatch` 는 `supported:[1]` 도) |
+| `open.result` | 만들기 요청 하나에 1건 — 요청을 보낸 연결로만 (CORR-74) | `{type:'open.result', id, ok, channel?\|reason?}` — 아래 「만들기」 |
+
+**만들기(CORR-74)** — 열기가 켜진 맥의 `hello`·`paired` 는 `features` 에 `'open'` 을 더한다(위 `hello` 예시는 `['notify']` 만 쓴 맥). `'open'` = `agentchat.new`·`agentchat.close`·`session.new`·`trust.accept`.
+같은 맥의 `list` 에는 `openable?`(열 수 있는 워크트리)·`trust?`(신뢰 대기 채널 id) 칸도 실린다. 모양·거절 코드는 아래 「만들기 — 폰에서 열기」 절.
 
 **받는 기능 `server.features`(LIFE-855)** — 이 서버가 받는 선택 메시지 묶음. `'notify'` = `notify.subscribe`·`notify.filter`. 칸이 없는 옛 서버에는 폰이 그 메시지를 보내지 않는다
 (모르는 타입의 `unknown_type` 오류에는 어느 메시지인지가 없어 목록·대화 실패로 읽힐 수 있다).
@@ -547,10 +555,10 @@
 | 칸 | 모양 | 없을 때 |
 | --- | --- | --- |
 | `openable` | `{repos:[{id, name, worktrees:[{id, name}]}], profiles?:[{id, repos:['<repos[].id>'…]}]}` — 데스크톱 사이드바가 필터를 끈 보기에서 레포마다 그리는 워크트리 행 전부·그 순서(세션 있음·없음, workspace 있음·없음, AI 세션 0 인 레포 포함). id = 경로 해시, `name` = 데스크톱 행 이름(홈 아래 경로 가림). `profiles` = 프로필마다 그 보기의 레포 순서(프로필 칸을 쓰는 맥만) | 열기가 꺼진 맥 · 목록이 아직(`available:false`) · 고를 워크트리 0 |
-| `trust` | `['<채널 id>'…]` — 신뢰 대기 채널: 위 신뢰 대상 중 pane 이 `blocked`·질문 없음이고 맥이 화면을 읽어(`readTrustScreen`) 신뢰 창인 것. 막힘 한 번에 1초 간격 3번까지 읽는다(목록 구독자가 있을 때만) | 열기가 꺼진 맥 · 목록이 아직 · 0개 |
+| `trust` | `['<채널 id>'…]` — 신뢰 대기 채널: 위 신뢰 대상 중 pane 이 `blocked`·질문 없음이고 맥이 화면을 읽어(`readTrustScreen`) 신뢰 창인 것. 후보(`blocked`·질문 없음)인 동안 목록 구독자가 있으면 1초 간격으로 이어 읽는다 — 신뢰 창이면 그 막힘에서는 더 읽지 않고, 막힘이 풀리거나 다른 발행이 오거나 구독자가 0 이면 멈춘다 | 열기가 꺼진 맥 · 목록이 아직 · 0개 |
 
 - 신뢰 대기는 기존 `waiting` enum·`chat.unavailable.reason` 을 넓혀 알리지 않는다 — 옛 폰이 받는 메시지는 그대로다(그 채널은 옛 폰에 「그 밖의 대기」 로 보인다).
-- 로그: `mobile.open_result {device, op, result}` · `mobile.open_failed {op, error}` · `agent_talk.trust_phone {result}` — id·경로·제목은 없다.
+- 로그: `mobile.open_result {device, op, result}` · `mobile.open_failed {op, error}`(`error` = 오류 이름만) · `agent_talk.trust_phone {result}` — id·경로·제목은 없다.
 
 ## 4. 오류 코드
 
@@ -668,4 +676,4 @@ QR 은 아래 JSON 문자열을 담는다. 같은 내용을 설정 › Mobile �
 | L13 (R1) | **중단 = 지금 턴만** | 백그라운드 Bash·서브에이전트는 멈추지 않는다(Z1ⓓ 실측) — 백그라운드 정지 키는 보내지 않는다 | 중단 버튼 「이 턴 멈추기」(장전 「한 번 더 → 중단」) — 문구가 범위를 「이 턴」 으로 말한다 |
 | L14 (최종 관문 Z2ⓒ) | **탭이 든 지시 — Claude·Grok** — 두 provider 가 입력창에서 탭을 공백 4칸으로 바꿔 기록한다(Claude 2.1.296 · Grok 1.0.50 실측, Codex 는 보존). 본문 정리는 탭을 남기고 기록 대조는 앞뒤 공백만 떼므로 0건이 된다 | 실제로는 들어갔어도 「들어감」 으로 확정하지 않는다(거짓 실패 — 안전 방향). CLI `terminal prompt` 도 같은 대조(앞뒤 SPACE·TAB·CR·LF 만 떼고 길이·지문 비교 — `cli/README.md`)라 같은 0건이다(코드 읽기, 실측 안 함) | 「들어갔는지 확인하지 못했습니다」(`unconfirmed/record_missing`) — 대화에서 확인 |
 | L15 (최종 관문 Z4ⓓ · D10) | **Codex 비동기 질문(`request_user_input_async`)** — codex-cli 0.162.1 은 질문 직후 약 2초만 blocked 였다가 턴을 끝낸다(「Wait for the answer」 프롬프트여도). 턴이 끝나면 맥에도 고르는 UI 가 없다(⇧← 무반응 — `raw/claude/final/codex-ended/m4`) | 폰·맥 모두 다음 지시로 답한다. 버튼 답은 Codex 가 질문 직후 기다리는 짧은 창에서만 — 그 창에서도 접힌 표시와 입력창 사이에 쿼터 배너(`⚠ weekly limit: N% left · /status`)가 끼면 측정 밖 모양이라 답하지 않는다(L6 실물 사례, 배너 허용은 후속 후보) | 카드 잠금 「Codex 가 턴을 마쳤습니다 — 아래 입력창에 답을 지시로 보내 주세요」 · 짧은 창의 버튼 답 실패는 「그 사이 질문이 바뀌어 답하지 않았습니다」 |
-| L16 (CORR-74) | **폰 → 맥 만들기** — 기기당 진행 중 1건, 결과는 요청한 연결로만 | 결과 전에 연결이 끊기면 결과를 모른다(맥은 했을 수 있다) — 다시 보내지 않는다. 같은 기기의 둘째 요청은 `busy`. 신뢰 대기 표시는 막힘 한 번에 화면 3번 판독까지 — 그 뒤에 그려진 신뢰 창은 다음 상태 발행까지 표시되지 않는다 | 「확인하지 못했습니다 — 목록에서 확인해 주세요」 · 결과 전 버튼 잠김 |
+| L16 (CORR-74) | **폰 → 맥 만들기** — 기기당 진행 중 1건, 결과는 요청한 연결로만 | 결과 전에 연결이 끊기면 결과를 모른다(맥은 했을 수 있다) — 다시 보내지 않는다. 같은 기기의 둘째 요청은 `busy`. 신뢰 대기 표시는 맥이 1초 간격으로 화면을 읽어 정한다 — 창이 뜬 뒤 표시까지 최대 약 1초 + 목록 합치기(100ms) | 「확인하지 못했습니다 — 목록에서 확인해 주세요」 · 결과 전 버튼 잠김 |

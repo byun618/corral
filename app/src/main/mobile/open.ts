@@ -8,9 +8,11 @@
 // · 결과는 요청을 받은 연결로 `open.result` 하나 — 그 연결이 끊기면 결과는 버려진다(폰은 「확인 못 함」 뒤 목록으로 판단 — S9).
 // · 신뢰 대기 표시(H4): 대상 채널 중 pane 이 `blocked`·질문 없음인 것만 화면을 읽어(`readTrustScreen` 과 같은 판독 — 주입 `screen`) `trust` 인 채널 id 를
 //   목록 칸 `trust` 로 싣는다. 기존 `waiting` enum·`chat.unavailable.reason` 은 넓히지 않는다(옛 폰 보호 — C12).
+//   후보 찾기는 목록 피드가 메시지를 만들 때(구독자가 있을 때만·합치기 뒤) 그 피드가 이미 만든 칸으로 한 번 한다(R1-11 — 목록을 다시 계산하지 않는다).
+//   판독은 후보가 `blocked`·질문 없음이고 구독자가 있는 동안 1초 간격으로 이어 간다(데스크톱 신뢰 카드와 같은 모양 — R1-08).
 // · 감지 전 pane(띄운 직후 — 목록에 아직 없음, C9)도 신뢰할 수 있게 폰이 claude 로 연 pane 을 시한 동안 기억한다.
-import { agentIdOf, buildMobileAgents } from './agents.js'
-import { buildMobileList, type ListInput } from './list.js'
+import { agentIdOf, buildMobileAgents, type MobileAgent } from './agents.js'
+import { buildMobileList, type ListInput, type MobileList } from './list.js'
 import { findOpenable } from './openable.js'
 import type { OpenRequest, OpenTool } from './protocol.js'
 import type { CloseTabsResult, CreateRowResult, OpenAgentChatResult, PaneRow, WorktreeActionResult } from '../../shared/types.js'
@@ -52,44 +54,71 @@ export type OpenHubDeps = {
 /** 폰이 claude 로 연 pane 을 기억하는 시한 — 감지·신뢰 창까지 넉넉히(사람이 폰을 들고 신뢰 카드를 누르기까지). */
 export const OPENED_TTL_MS = 10 * 60_000
 const OPENED_MAX = 32
-/** 신뢰 창이 막힘 발행보다 늦게 그려질 수 있다 — 막힘 한 번에 화면을 다시 읽는 횟수·간격(데스크톱 카드는 1초 폴링). */
-export const TRUST_READS = 3
+/** 신뢰 창 판독 간격 — 후보(`blocked`·질문 없음)이고 구독자가 있는 동안 이 간격으로 다시 읽는다(데스크톱 카드는 1초 폴링). */
 export const TRUST_READ_GAP_MS = 1000
 
+/** 목록 칸 — 피드가 이미 만든 것(`ListFeed`)이나 여기서 한 번 만든 것. 신뢰 대상 판정은 이 칸으로만 한다. */
+export type TrustSnapshot = { list: MobileList; agents: MobileAgent[] | null }
+
+/** 대상 판정에 쓰는 집합 — 에이전트 칸 대화 id · 레포 Claude 채널 id · 폰이 claude 로 연 pane id. 한 번 만들어 후보마다 쓴다. */
+type TrustScope = { agentChats: ReadonlySet<string>; repoClaude: ReadonlySet<string>; opened: ReadonlySet<string> }
+
+function trustScope(input: { snapshot: TrustSnapshot; opened: ReadonlySet<string> }): TrustScope {
+  const { list, agents } = input.snapshot
+  const agentChats = new Set((agents ?? []).flatMap((agent) => agent.chats.map((chat) => chat.id)))
+  // H5 — 레포 Claude 채널 모으기(아래 `trustTarget` 의 H5 줄을 떼면 쓰이지 않는다).
+  const repoClaude = new Set(list.available ? list.repos.flatMap((repo) => repo.tasks.flatMap((task) => task.channels.filter((channel) => channel.status === 'live' && channel.kind === 'claude').map((channel) => channel.id))) : [])
+  return { agentChats, repoClaude, opened: input.opened }
+}
+
+function snapshotOf(list: ListInput): TrustSnapshot {
+  const built = buildMobileList(list)
+  return { list: built, agents: built.available ? buildMobileAgents(list) : null }
+}
+
 /** 그 채널이 Claude 채널로 있는 자리 — 에이전트 대화 · 레포 Claude 채널 · 폰이 claude 로 연 pane(감지 전 — C9). 그 밖은 null. */
-function claudePlace(input: { list: ListInput; channelId: string; opened: ReadonlySet<string> }): 'agent' | 'repo' | null {
-  const { list, channelId } = input
+function claudePlace(input: { list: ListInput; scope: TrustScope; channelId: string }): 'agent' | 'repo' | null {
+  const { list, scope, channelId } = input
   if (list.state.link.phase !== 'live') return null
-  const agents = buildMobileAgents(list) ?? []
-  if (agents.some((agent) => agent.chats.some((chat) => chat.id === channelId))) return 'agent'
-  const repo = buildMobileList(list)
-  if (repo.available && repo.repos.some((item) => item.tasks.some((task) => task.channels.some((channel) => channel.id === channelId && channel.status === 'live' && channel.kind === 'claude')))) return 'repo'
-  if (!input.opened.has(channelId)) return null
+  if (scope.agentChats.has(channelId)) return 'agent'
+  if (scope.repoClaude.has(channelId)) return 'repo' // H5 — 레포 자리(아래 `trustTarget` 의 H5 줄을 떼면 대상이 아니다)
+  if (!scope.opened.has(channelId)) return null
   // 감지 전 pane — 지금 상태에 있고 다른 도구로 감지되지 않았을 때만.
   const undetected = (pane: PaneRow | undefined): boolean => pane !== undefined && (pane.agent === null || pane.agent === 'claude')
   const panesOf = (workspace: { tabs: { panes: PaneRow[] }[] } | null | undefined): PaneRow[] => (workspace?.tabs ?? []).flatMap((tab) => tab.panes)
   const agentPane = (list.state.agentHomes ?? []).flatMap((row) => panesOf(row.workspace)).find((pane) => pane.paneId === channelId)
   if (agentPane !== undefined) return undetected(agentPane) ? 'agent' : null
-  const panes = list.state.repos.flatMap((row) => row.worktrees).flatMap((worktree) => (worktree.workspace?.tabs ?? []).flatMap((tab) => tab.panes))
+  // H5 — 폰이 연 레포 pane(감지 전) 자리.
+  const panes = list.state.repos.flatMap((row) => row.worktrees).flatMap((worktree) => panesOf(worktree.workspace))
   return undetected(panes.find((pane) => pane.paneId === channelId)) ? 'repo' : null
 }
 
 /**
  * 신뢰 수락 대상(K7 · H5) — 에이전트 대화 + 레포 Claude 채널. 판독·키 함수는 대상과 무관하게 데스크톱과 같다.
  * **H5 승인 조건**: 레포 세션을 대상에 넣는 판정은 아래 한 줄이다 — 그 줄을 지우면 에이전트 대화만 남는다(레포 신뢰 시험이 그 줄을 본다).
+ * 신뢰 대기 후보(`OpenHub.trustWaiting`)도 이 함수 하나로 거른다 — 레포 채널을 따로 모으는 곳은 `H5` 표지가 붙은 자리뿐이다.
  */
-export function trustTarget(input: { list: ListInput; channelId: string; opened: ReadonlySet<string> }): boolean {
+export function trustTarget(input: { list: ListInput; scope: TrustScope; channelId: string }): boolean {
   const place = claudePlace(input)
   if (place === 'repo') return true // H5 — 레포 Claude 채널(폰에서 연 레포 세션 포함). 이 줄을 지우면 에이전트 대화만.
   return place === 'agent'
 }
 
+/** 신뢰 창을 읽을 만한 pane — 막힘·질문 없음(데스크톱 신뢰 카드가 화면을 읽는 조건과 같다). */
+function blockedQuiet(pane: PaneRow): boolean {
+  return pane.agentStatus === 'blocked' && (pane.digest.pendingQuestions?.length ?? 0) === 0
+}
+
+/** 지금 상태의 pane 전부 — 에이전트 집 탭·레포 워크트리 탭. */
+function allPanes(list: ListInput): PaneRow[] {
+  const { state } = list
+  const workspaces = [...(state.agentHomes ?? []).map((agent) => agent.workspace), ...state.repos.flatMap((repo) => repo.worktrees.map((worktree) => worktree.workspace))]
+  return workspaces.flatMap((workspace) => (workspace?.tabs ?? []).flatMap((tab) => tab.panes))
+}
+
 /** 그 pane 의 지금 행 — 에이전트 집 탭·레포 워크트리 탭 어디든. */
 function paneOf(input: { list: ListInput; paneId: string }): PaneRow | null {
-  const { state } = input.list
-  const workspaces = [...(state.agentHomes ?? []).map((agent) => agent.workspace), ...state.repos.flatMap((repo) => repo.worktrees.map((worktree) => worktree.workspace))]
-  for (const workspace of workspaces) for (const tab of workspace?.tabs ?? []) for (const pane of tab.panes) if (pane.paneId === input.paneId) return pane
-  return null
+  return allPanes(input.list).find((pane) => pane.paneId === input.paneId) ?? null
 }
 
 /** 그 pane 을 품은 에이전트 탭 — 목록 에이전트 칸의 대화일 때만. */
@@ -136,14 +165,16 @@ function trustRefusal(result: Extract<TrustResult, { ok: false }>['reason']): Op
 
 type Outcome = { ok: true; channel: string } | { ok: false; reason: OpenRefusal }
 
+type ReadEntry = { stamp: number; trust: boolean }
+
 export class OpenHub {
   private readonly deps: OpenHubDeps
   /** 결과를 기다리는 기기(H8). */
   private readonly inflight = new Set<string>()
   /** 폰이 claude 로 연 pane → 연 시각. */
   private readonly opened = new Map<string, number>()
-  /** 신뢰 대기 판독 — pane → 그 막힘 발행 시각(`observedAt`)과 판독 결과. */
-  private readonly reads = new Map<string, { stamp: number; trust: boolean; reading: boolean }>()
+  /** 신뢰 대기 판독 — pane → 그 막힘 발행 시각(`observedAt`)과 판독 결과. 판독 중인 동안·trust 로 판정된 뒤 같은 막힘이면 남는다. */
+  private readonly reads = new Map<string, ReadEntry>()
 
   constructor(deps: OpenHubDeps) {
     this.deps = deps
@@ -160,7 +191,8 @@ export class OpenHub {
     this.inflight.add(device)
     void this.run(message)
       .catch((error: unknown) => {
-        this.deps.log('mobile.open_failed', { op: message.type, error: String(error) })
+        // 오류 이름만 — 메시지에는 경로가 실릴 수 있다(SURFACE 로그 줄 — R1-05).
+        this.deps.log('mobile.open_failed', { op: message.type, error: error instanceof Error ? error.name : 'unknown' })
         return { ok: false, reason: 'failed' } satisfies Outcome
       })
       .then((outcome) => {
@@ -169,72 +201,58 @@ export class OpenHub {
       })
   }
 
-  /** 목록 칸 `trust` — 지금 신뢰 대기인 채널 id(대상 채널 중 판독이 `trust` 이고 그 막힘이 아직인 것). */
-  trustWaiting(list: ListInput): string[] {
-    const out: string[] = []
-    for (const [paneId, read] of this.reads) {
-      const pane = paneOf({ list, paneId })
-      if (read.trust && pane !== null && this.candidate({ list, pane }) && pane.agentState.observedAt === read.stamp) out.push(paneId)
-    }
-    return out
-  }
-
-  /** 상태가 바뀌었다 — 신뢰 대기 후보의 화면을 (새 막힘이면) 읽는다. 목록 구독자가 없으면 아무것도 안 한다. */
-  changed(): void {
-    if (!this.deps.active()) return
-    const list = this.deps.read()
-    if (list === null || list.state.link.phase !== 'live') return
+  /**
+   * 목록 칸 `trust` — 지금 신뢰 대기인 채널 id(대상 채널 중 판독이 `trust` 이고 그 막힘이 아직인 것). 목록 피드가 메시지를 만들 때 부른다(구독자가 있을 때만).
+   * 그때 새 막힘인 후보의 판독을 시작하고, 후보에서 빠진 판독은 버린다. `snapshot` = 피드가 이미 만든 칸(없으면 여기서 한 번 만든다).
+   */
+  trustWaiting(input: { list: ListInput; snapshot?: TrustSnapshot }): string[] {
+    const { list } = input
+    if (list.state.link.phase !== 'live') return []
+    const scope = trustScope({ snapshot: input.snapshot ?? snapshotOf(list), opened: this.openedIds() })
     const live = new Set<string>()
-    for (const pane of this.candidates(list)) {
+    const out: string[] = []
+    for (const pane of allPanes(list)) {
+      if (!blockedQuiet(pane) || !trustTarget({ list, scope, channelId: pane.paneId })) continue
       live.add(pane.paneId)
       const known = this.reads.get(pane.paneId)
-      if (known !== undefined && known.stamp === pane.agentState.observedAt) continue
-      const entry = { stamp: pane.agentState.observedAt, trust: false, reading: true }
+      if (known !== undefined && known.stamp === pane.agentState.observedAt) {
+        if (known.trust) out.push(pane.paneId)
+        continue
+      }
+      const entry: ReadEntry = { stamp: pane.agentState.observedAt, trust: false }
       this.reads.set(pane.paneId, entry)
       void this.watch({ paneId: pane.paneId, entry })
     }
-    let dropped = false
-    for (const [paneId, read] of this.reads) {
-      if (live.has(paneId)) continue
-      this.reads.delete(paneId)
-      if (read.trust) dropped = true
-    }
-    if (dropped) this.deps.onChange()
+    for (const paneId of [...this.reads.keys()]) if (!live.has(paneId)) this.reads.delete(paneId)
+    return out
   }
 
-  private async watch(input: { paneId: string; entry: { stamp: number; trust: boolean; reading: boolean } }): Promise<void> {
-    const { entry } = input
-    for (let round = 0; round < TRUST_READS; round += 1) {
+  /**
+   * 한 막힘의 판독 — 판독이 `trust` 가 될 때까지 1초 간격으로 이어 간다(R1-08). 멈추는 때: 후보 상태가 바뀜(막힘 풀림·질문·다른 발행 — 다음 피드가
+   * 새 판독을 연다) · 목록 구독자 0(다시 붙으면 피드가 처음부터 연다) · 이 판독이 버려짐. 동작 묶음이 잠시 없으면(`null`) 건너뛰고 다음 간격에 다시.
+   */
+  private async watch(input: { paneId: string; entry: ReadEntry }): Promise<void> {
+    const { paneId, entry } = input
+    const current = (): boolean => this.reads.get(paneId) === entry
+    for (let round = 0; ; round += 1) {
       if (round > 0) await (this.deps.sleep ?? defaultSleep)(TRUST_READ_GAP_MS)
-      if (this.reads.get(input.paneId) !== entry) return
+      if (!current()) return
+      const list = this.deps.read()
+      const pane = list === null || list.state.link.phase !== 'live' ? null : paneOf({ list, paneId })
+      if (!this.deps.active() || pane === null || !blockedQuiet(pane) || pane.agentState.observedAt !== entry.stamp) {
+        this.reads.delete(paneId)
+        return
+      }
       const actions = this.deps.actions()
-      if (actions === null) break
-      const screen = await actions.screen({ paneId: input.paneId }).catch(() => ({ kind: 'none' }) satisfies TrustScreen)
-      if (this.reads.get(input.paneId) !== entry) return
+      if (actions === null) continue
+      const screen = await actions.screen({ paneId }).catch(() => ({ kind: 'none' }) satisfies TrustScreen)
+      if (!current()) return
       if (screen.kind === 'trust') {
         entry.trust = true
-        entry.reading = false
         this.deps.onChange()
         return
       }
     }
-    entry.reading = false
-  }
-
-  /** 신뢰 대기 후보 — 대상 채널 중 그 pane 이 `blocked`·질문 없음(데스크톱 신뢰 카드가 화면을 읽는 조건과 같다). */
-  private candidates(list: ListInput): PaneRow[] {
-    const ids = new Set<string>([...(buildMobileAgents(list) ?? []).flatMap((agent) => agent.chats.map((chat) => chat.id)), ...this.openedIds()])
-    const repo = buildMobileList(list)
-    if (repo.available) for (const item of repo.repos) for (const task of item.tasks) for (const channel of task.channels) if (channel.status === 'live' && channel.kind === 'claude') ids.add(channel.id)
-    return [...ids].flatMap((paneId) => {
-      const pane = paneOf({ list, paneId })
-      return pane !== null && this.candidate({ list, pane }) ? [pane] : []
-    })
-  }
-
-  private candidate(input: { list: ListInput; pane: PaneRow }): boolean {
-    const { pane } = input
-    return pane.agentStatus === 'blocked' && (pane.digest.pendingQuestions?.length ?? 0) === 0 && trustTarget({ list: input.list, channelId: pane.paneId, opened: this.openedIds() })
   }
 
   private openedIds(): Set<string> {
@@ -299,7 +317,8 @@ export class OpenHub {
         return { ok: true, channel: row.paneId }
       }
       case 'trust.accept': {
-        if (!trustTarget({ list, channelId: message.channel, opened: this.openedIds() })) return { ok: false, reason: 'not_listed' }
+        const scope = trustScope({ snapshot: snapshotOf(list), opened: this.openedIds() })
+        if (!trustTarget({ list, scope, channelId: message.channel })) return { ok: false, reason: 'not_listed' }
         const actions = this.deps.actions()
         if (actions === null) return { ok: false, reason: 'not_ready' }
         const result = await actions.trust({ paneId: message.channel })

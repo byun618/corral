@@ -42,8 +42,11 @@ export type ListFeedDeps = {
   /** 지금 상태 — 구독·push 때만 부른다. 상태를 못 내면(창·herdr 준비 전) null. */
   read: () => ListInput | null
   log: (tag: string, fields?: Record<string, unknown>) => void
-  /** CORR-74 — 폰에서 열기가 켜진 맥만(`features` 의 `open` 과 같은 조건). 없으면 `openable`·`trust` 칸 없음. `trust` = 신뢰 대기 채널 id. */
-  open?: { trust: (input: ListInput) => string[] }
+  /**
+   * CORR-74 — 폰에서 열기가 켜진 맥만(`features` 의 `open` 과 같은 조건). 없으면 `openable`·`trust` 칸 없음. `trust` = 신뢰 대기 채널 id —
+   * 이 메시지를 만들며 계산한 칸(`snapshot`)을 넘긴다(목록을 다시 계산하지 않게 — R1-11).
+   */
+  open?: { trust: (input: { list: ListInput; snapshot: { list: MobileList; agents: MobileAgent[] | null } }) => string[] }
   coalesceMs?: number
   maxWaitMs?: number
   refreshMs?: number
@@ -152,7 +155,7 @@ export class ListFeed {
     const agents = list.available ? buildMobileAgents(input) : null
     const open = list.available ? this.deps.open : undefined
     const openable = open === undefined ? null : buildMobileOpenable(input)
-    const trust = open === undefined ? [] : open.trust(input)
+    const trust = open === undefined ? [] : open.trust({ list: input, snapshot: { list, agents } })
     const extra = { ...(profiles === null ? {} : { profiles }), ...(agents === null ? {} : { agents }), ...(openable === null ? {} : { openable }), ...(trust.length === 0 ? {} : { trust }) }
     const body = JSON.stringify(Object.keys(extra).length === 0 ? list : { list, ...extra })
     const changedAt = this.pendingSince ?? this.now()

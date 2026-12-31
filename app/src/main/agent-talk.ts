@@ -302,15 +302,7 @@ export class AgentTalk {
     const state = this.deps.state()
     if (state === null) return { ok: false, reason: 'not_ready' }
     if (agentPaneOf({ state, paneId }) === null) return { ok: false, reason: 'not_agent_pane' }
-    if (this.trusting.has(paneId)) return { ok: false, reason: 'refused' }
-    this.trusting.add(paneId)
-    try {
-      const result = await this.trustKeys({ paneId, choice })
-      this.deps.log('agent_talk.trust', { choice, result: result.ok ? 'ok' : result.reason })
-      return result
-    } finally {
-      this.trusting.delete(paneId)
-    }
+    return this.trustOnce({ paneId, choice, logged: (result) => this.deps.log('agent_talk.trust', { choice, result }) })
   }
 
   /**
@@ -318,12 +310,17 @@ export class AgentTalk {
    * 부르는 쪽(폰 허브 `mobile/open.ts` `trustTarget`)이 지금 목록으로 먼저 한다 — 여기서는 집 pane 으로 좁히지 않는다.
    */
   async trustFromPhone(input: { paneId: string }): Promise<TrustResult> {
+    return this.trustOnce({ paneId: input.paneId, choice: 'trust', logged: (result) => this.deps.log('agent_talk.trust_phone', { result }) })
+  }
+
+  /** 데스크톱·폰 신뢰 공통 — 같은 pane 겹침 막기(`trusting` 장부) 안에서 판독·키(`trustKeys`). `logged` 는 결과 글(`ok`·거절 사유)을 받는다. */
+  private async trustOnce(input: { paneId: string; choice: TrustChoice; logged: (result: string) => void }): Promise<TrustResult> {
     const { paneId } = input
     if (this.trusting.has(paneId)) return { ok: false, reason: 'refused' }
     this.trusting.add(paneId)
     try {
-      const result = await this.trustKeys({ paneId, choice: 'trust' })
-      this.deps.log('agent_talk.trust_phone', { result: result.ok ? 'ok' : result.reason })
+      const result = await this.trustKeys({ paneId, choice: input.choice })
+      input.logged(result.ok ? 'ok' : result.reason)
       return result
     } finally {
       this.trusting.delete(paneId)

@@ -10,8 +10,8 @@ import { createAgentChatOpener } from '../agent-chat.js'
 import { AGENT_ID, archiveAgentHome, createAgentHome, listAgents, prepareAgentHome } from '../agent-home.js'
 import { closeTabsGated } from '../close-tabs.js'
 import { agentIdOf } from './agents.js'
-import { fixturePane } from './list-fixture.js'
-import { opaqueId, type ListInput } from './list.js'
+import { FIXTURE_NOW, fixturePane } from './list-fixture.js'
+import { buildMobileList, opaqueId, type ListInput } from './list.js'
 import { OpenHub, type OpenActions } from './open.js'
 import type { OpenRequest } from './protocol.js'
 import { openInput, openRoot, openState } from './open-fixture.js'
@@ -55,10 +55,28 @@ function fakeActions(over: Partial<OpenActions> = {}): Fake {
   return { calls, actions }
 }
 
-function makeHub(input: { list?: () => ListInput | null; fake?: Fake; onChange?: () => void; now?: () => number } = {}): { hub: OpenHub; fake: Fake } {
+/** 신뢰 판독 간격 시계 — 판독이 후보인 동안 이어지므로(R1-08) 시험이 간격을 손으로 넘긴다. 넘기지 않으면 다음 판독은 오지 않는다. */
+class Ticker {
+  private waiting: (() => void)[] = []
+  sleep = (): Promise<void> => new Promise((resolve) => this.waiting.push(resolve))
+  /** 기다리는 간격을 하나 넘기고 그 뒤 일을 흘린다. */
+  async tick(): Promise<void> {
+    for (const resolve of this.waiting.splice(0)) resolve()
+    await flush()
+  }
+}
+
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+function makeHub(
+  input: { list?: () => ListInput | null; fake?: Fake; onChange?: () => void; now?: () => number; ticker?: Ticker; active?: () => boolean; actions?: () => OpenActions | null } = {},
+): { hub: OpenHub; fake: Fake } {
   const fake = input.fake ?? fakeActions()
   const list = input.list ?? (() => openInput({ prefs: null }))
-  const hub = new OpenHub({ read: list, actions: () => fake.actions, log: () => {}, onChange: input.onChange ?? (() => {}), active: () => true, now: input.now, sleep: async () => {} })
+  const ticker = input.ticker ?? new Ticker()
+  const hub = new OpenHub({ read: list, actions: input.actions ?? (() => fake.actions), log: () => {}, onChange: input.onChange ?? (() => {}), active: input.active ?? (() => true), now: input.now, sleep: ticker.sleep })
   return { hub, fake }
 }
 
@@ -342,6 +360,13 @@ describe('K7 S7 — 신뢰 수락 대상', () => {
     state = withPane({ state, worktree: openRoot('r1/.wt/feat'), pane: fixturePane('p-row', null, { agentStatus: 'unknown' }) })
     expect(await ask({ hub, message: { type: 'trust.accept', id: 'req-00074', channel: 'p-row' } })).toEqual(ok('req-00074', 'p-row'))
     expect(fake.calls).toEqual(['createRow ws-feat claude', 'trust p-row'])
+    // R1-06 — codex 로 연 pane 은 기억하지 않는다: 감지 전(agent null)이어도 대상이 아니다.
+    const codex = fakeActions({ createRow: async ({ workspaceId, kind }) => (codex.calls.push(`createRow ${workspaceId} ${kind}`), { ok: true, paneId: 'p-codex', tabId: 't-row', retries: 0, error: null }) })
+    const other = makeHub({ list: () => openInput({ prefs: null, state }), fake: codex })
+    expect(await ask({ hub: other.hub, message: { type: 'session.new', id: 'req-00082', worktree: wt('r1/.wt/feat'), tool: 'codex' } })).toEqual(ok('req-00082', 'p-codex'))
+    state = withPane({ state, worktree: openRoot('r1/.wt/feat'), pane: fixturePane('p-codex', null, { agentStatus: 'unknown' }) })
+    expect(await ask({ hub: other.hub, message: { type: 'trust.accept', id: 'req-00083', channel: 'p-codex' } })).toEqual(no('req-00083', 'not_listed'))
+    expect(codex.calls).toEqual(['createRow ws-feat codex'])
   })
 
   it('폰이 연 에이전트 대화 — 감지 전(목록에 없음)이어도 대상, 열지 않은 감지 전 pane 은 아니다', async () => {
@@ -395,59 +420,139 @@ function withPane(input: { state: ReturnType<typeof openState>; worktree: string
   }
 }
 
+/** 그 pane 을 고친 상태 — 에이전트 집·레포 어디든. */
+function mapPane(input: { state: ReturnType<typeof openState>; paneId: string; change: (pane: PaneRow) => PaneRow }): ReturnType<typeof openState> {
+  const workspace = <T extends WorkspaceRow | null>(row: T): T => (row === null ? row : { ...row, tabs: row.tabs.map((tab) => ({ ...tab, panes: tab.panes.map((pane) => (pane.paneId === input.paneId ? input.change(pane) : pane)) })) })
+  return {
+    ...input.state,
+    agentHomes: (input.state.agentHomes ?? []).map((home) => ({ ...home, workspace: workspace(home.workspace) })),
+    repos: input.state.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => ({ ...row, workspace: workspace(row.workspace) })) })),
+  }
+}
+const blockAt = (observedAt: number) => (pane: PaneRow): PaneRow => ({ ...pane, agentStatus: 'blocked', agentState: { ...pane.agentState, observedAt } })
+const idle = (pane: PaneRow): PaneRow => ({ ...pane, agentStatus: 'idle' })
+
+/** 판독 기록과 화면 차례 — 차례가 끝나면 늘 none. */
+function screens(input: { seq?: Record<string, string[]> } = {}): { reads: string[]; fake: Fake } {
+  const reads: string[] = []
+  const seq = input.seq ?? {}
+  const fake = fakeActions({
+    screen: async ({ paneId }) => {
+      reads.push(paneId)
+      return seq[paneId]?.shift() === 'trust' ? { kind: 'trust', selected: 'exit' } : { kind: 'none' }
+    },
+  })
+  return { reads, fake }
+}
+
 describe('H4 — 신뢰 대기 칸(맥 판독)', () => {
-  it('대상 채널 중 막힘·질문 없음인 pane 만 화면을 읽고, 판독이 trust 면 칸에 싣는다', async () => {
+  it('대상 채널 중 막힘·질문 없음인 pane 만 화면을 읽고, 판독이 trust 면 칸에 싣는다 · 같은 막힘은 다시 읽지 않는다', async () => {
     const changes: string[] = []
-    const fake = fakeActions({ screen: async ({ paneId }) => (paneId === 'o3-t' ? { kind: 'trust', selected: 'exit' } : { kind: 'none' }) })
-    const reads: string[] = []
-    const wrapped: Fake = { calls: fake.calls, actions: { ...fake.actions, screen: (input) => (reads.push(input.paneId), fake.actions.screen(input)) } }
+    const { reads, fake } = screens({ seq: { 'o3-t': ['trust'] } })
     const list = openInput({ prefs: null })
-    const { hub } = makeHub({ list: () => list, fake: wrapped, onChange: () => changes.push('changed') })
-    expect(hub.trustWaiting(list)).toEqual([])
-    hub.changed()
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    const { hub } = makeHub({ list: () => list, fake, onChange: () => changes.push('changed') })
+    expect(hub.trustWaiting({ list })).toEqual([])
+    await flush()
     // 질문 대기(ag-q)·작업 중·한가·codex 는 읽지 않는다. 막힘·질문 없음인 Claude 채널은 o3-t 하나.
     expect(reads).toEqual(['o3-t'])
     expect(changes).toEqual(['changed'])
-    expect(hub.trustWaiting(list)).toEqual(['o3-t'])
-    // 같은 막힘이면 다시 읽지 않는다.
-    hub.changed()
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(hub.trustWaiting({ list })).toEqual(['o3-t'])
+    await flush()
     expect(reads).toEqual(['o3-t'])
   })
 
-  it('막힘이 풀리면(다른 발행) 칸에서 빠지고 알린다', async () => {
-    const changes: string[] = []
-    let state = openState()
-    const fake = fakeActions({ screen: async () => ({ kind: 'trust', selected: null }) })
-    const { hub } = makeHub({ list: () => openInput({ prefs: null, state }), fake, onChange: () => changes.push('changed') })
-    hub.changed()
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(hub.trustWaiting(openInput({ prefs: null, state }))).toEqual(['o3-t'])
-    state = { ...state, repos: openState().repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => ({ ...row, workspace: row.workspace === null ? null : { ...row.workspace, tabs: row.workspace.tabs.map((tab) => ({ ...tab, panes: tab.panes.map((pane) => (pane.paneId === 'o3-t' ? { ...pane, agentStatus: 'idle' as const } : pane)) })) } })) })) }
-    hub.changed()
-    expect(hub.trustWaiting(openInput({ prefs: null, state }))).toEqual([])
-    expect(changes).toEqual(['changed', 'changed'])
-  })
-
-  it('판독이 늦게 trust 가 되면(창이 막힘 뒤에 그려짐) 정한 횟수 안에서 다시 읽는다', async () => {
-    const screens = ['none', 'trust']
-    const reads: string[] = []
-    const fake = fakeActions({ screen: async ({ paneId }) => (reads.push(paneId), screens.shift() === 'trust' ? { kind: 'trust', selected: 'exit' } : { kind: 'none' }) })
-    const list = openInput({ prefs: null })
+  it('R1-01 — 에이전트 칸 대화(데스크톱이 연 대화 — 폰이 연 기억 없음)도 신뢰 대기 후보다', async () => {
+    const state = mapPane({ state: openState(), paneId: 'ag-i', change: blockAt(FIXTURE_NOW - 3000) })
+    const list = openInput({ prefs: null, state })
+    const { reads, fake } = screens({ seq: { 'ag-i': ['trust'], 'o3-t': [] } })
     const { hub } = makeHub({ list: () => list, fake })
-    hub.changed()
-    for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(reads).toEqual(['o3-t', 'o3-t'])
-    expect(hub.trustWaiting(list)).toEqual(['o3-t'])
+    hub.trustWaiting({ list })
+    await flush()
+    expect(reads.sort()).toEqual(['ag-i', 'o3-t'])
+    expect(hub.trustWaiting({ list })).toEqual(['ag-i'])
   })
 
-  it('목록 구독자가 없으면 읽지 않는다', async () => {
-    const reads: string[] = []
-    const fake = fakeActions({ screen: async ({ paneId }) => (reads.push(paneId), { kind: 'trust', selected: null }) })
-    const hub = new OpenHub({ read: () => openInput({ prefs: null }), actions: () => fake.actions, log: () => {}, onChange: () => {}, active: () => false, sleep: async () => {} })
-    hub.changed()
-    await new Promise((resolve) => setTimeout(resolve, 0))
+  it('막힘이 풀리면(다른 발행) 칸에서 빠지고 판독을 멈춘다', async () => {
+    let state = openState()
+    const { reads, fake } = screens({ seq: { 'o3-t': ['trust'] } })
+    const { hub } = makeHub({ list: () => openInput({ prefs: null, state }), fake })
+    hub.trustWaiting({ list: openInput({ prefs: null, state }) })
+    await flush()
+    expect(hub.trustWaiting({ list: openInput({ prefs: null, state }) })).toEqual(['o3-t'])
+    state = mapPane({ state, paneId: 'o3-t', change: idle })
+    expect(hub.trustWaiting({ list: openInput({ prefs: null, state }) })).toEqual([])
+    expect(reads).toEqual(['o3-t'])
+  })
+
+  it('R1-08 — 늦게 그려지는 창: 후보인 동안 1초 간격으로 이어 읽는다(3번에 멈추지 않는다)', async () => {
+    const ticker = new Ticker()
+    const changes: string[] = []
+    const { reads, fake } = screens({ seq: { 'o3-t': ['none', 'none', 'none', 'none', 'trust'] } })
+    const list = openInput({ prefs: null })
+    const { hub } = makeHub({ list: () => list, fake, ticker, onChange: () => changes.push('changed') })
+    hub.trustWaiting({ list })
+    await flush()
+    for (let i = 0; i < 4; i += 1) await ticker.tick()
+    expect(reads).toHaveLength(5)
+    expect(changes).toEqual(['changed'])
+    expect(hub.trustWaiting({ list })).toEqual(['o3-t'])
+    // trust 로 판정한 뒤에는 같은 막힘에서 더 읽지 않는다.
+    await ticker.tick()
+    expect(reads).toHaveLength(5)
+  })
+
+  it('R1-08 — 동작 묶음이 잠시 없으면 그 간격만 건너뛰고 이어 읽는다', async () => {
+    const ticker = new Ticker()
+    const { reads, fake } = screens({ seq: { 'o3-t': ['trust'] } })
+    let ready = false
+    const list = openInput({ prefs: null })
+    const { hub } = makeHub({ list: () => list, fake, ticker, actions: () => (ready ? fake.actions : null) })
+    hub.trustWaiting({ list })
+    await flush()
+    await ticker.tick()
     expect(reads).toEqual([])
+    ready = true
+    await ticker.tick()
+    expect(reads).toEqual(['o3-t'])
+    expect(hub.trustWaiting({ list })).toEqual(['o3-t'])
+  })
+
+  it('R1-08 — 후보 상태가 바뀌면(다음 발행 전에도) 판독을 멈춘다 · 구독자 0 이면 멈추고 다시 붙은 피드가 처음부터 연다', async () => {
+    const ticker = new Ticker()
+    let state = openState()
+    let active = true
+    const { reads, fake } = screens()
+    const { hub } = makeHub({ list: () => openInput({ prefs: null, state }), fake, ticker, active: () => active })
+    hub.trustWaiting({ list: openInput({ prefs: null, state }) })
+    await flush()
+    await ticker.tick()
+    expect(reads).toEqual(['o3-t', 'o3-t'])
+    state = mapPane({ state, paneId: 'o3-t', change: idle })
+    await ticker.tick()
+    await ticker.tick()
+    expect(reads).toEqual(['o3-t', 'o3-t'])
+    // 다시 막힘(새 발행) — 피드가 새 판독을 연다. 구독자가 빠지면 멈춘다.
+    state = mapPane({ state, paneId: 'o3-t', change: blockAt(FIXTURE_NOW) })
+    hub.trustWaiting({ list: openInput({ prefs: null, state }) })
+    await flush()
+    expect(reads).toHaveLength(3)
+    active = false
+    await ticker.tick()
+    await ticker.tick()
+    expect(reads).toHaveLength(3)
+    active = true
+    hub.trustWaiting({ list: openInput({ prefs: null, state }) })
+    await flush()
+    expect(reads).toHaveLength(4)
+  })
+
+  it('피드가 만든 칸(snapshot)을 주면 그 칸으로 대상을 고른다 — 에이전트 칸이 없는 스냅샷이면 에이전트 대화는 후보가 아니다', async () => {
+    const state = mapPane({ state: openState(), paneId: 'ag-i', change: blockAt(FIXTURE_NOW - 3000) })
+    const list = openInput({ prefs: null, state })
+    const { reads, fake } = screens()
+    const { hub } = makeHub({ list: () => list, fake })
+    hub.trustWaiting({ list, snapshot: { list: buildMobileList(list), agents: null } })
+    await flush()
+    expect(reads).toEqual(['o3-t'])
   })
 })

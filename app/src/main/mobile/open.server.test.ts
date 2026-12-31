@@ -253,7 +253,7 @@ describe('MobileService 연결 — 열기 허브를 서버·목록에 붙인다'
     const list = await first
     const openable = list.openable
     expect(typeof openable === 'object' && openable !== null && 'repos' in openable && Array.isArray(openable.repos)).toBe(true)
-    // 신뢰 대기 판독은 상태가 바뀔 때(맥 상태 발행) 돈다.
+    // 신뢰 대기 판독은 목록 메시지를 만들 때 시작하고, 신뢰 창이면 목록을 다시 보낸다(R1-11 — 피드 경로).
     const next = client.next('list')
     service.listChanged()
     expect((await next).trust).toEqual(['o3-t'])

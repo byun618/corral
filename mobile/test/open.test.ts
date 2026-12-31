@@ -71,8 +71,14 @@ describe('메시지', () => {
     const texts = reasons.map((reason) => openFailureText({ op: NEW_CHAT, reason }))
     expect(new Set(texts).size).toBe(texts.length)
     expect(openFailureText({ op: NEW_CHAT, reason: 'unconfirmed' })).toContain('확인하지 못했습니다')
-    // R3-01 — 닫기 실패는 맥에서 닫으라고 안내(쪼갠 탭의 실행 중 pane 을 맥이 묻는다).
-    expect(openFailureText({ op: { kind: 'agentchat.close', channel: 'p1' }, reason: 'failed' })).toContain('맥에서 닫아 주세요')
+    // R3-01·R4-04 — 닫기 실패만 「실행 중이면 맥에서 닫아 주세요」 를 덧붙인다. 다른 동작의 failed 는 「맥에서 실패했습니다」 로 끝난다.
+    expect(openFailureText({ op: { kind: 'agentchat.close', channel: 'p1' }, reason: 'failed' })).toBe('대화를 닫지 못했습니다 · 맥에서 실패했습니다 — 실행 중인 프로세스가 있으면 맥에서 닫아 주세요')
+    const others: OpenOp[] = [NEW_CHAT, { kind: 'session.new', worktree: 'w1', tool: 'claude' }, { kind: 'trust.accept', channel: 'p1' }]
+    for (const op of others) {
+      const text = openFailureText({ op, reason: 'failed' })
+      expect(text.endsWith(' · 맥에서 실패했습니다')).toBe(true)
+      expect(text).not.toContain('맥에서 닫아 주세요')
+    }
   })
 })
 

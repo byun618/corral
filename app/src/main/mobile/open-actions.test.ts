@@ -1,4 +1,4 @@
-// CORR-74 R1-09 — `index.ts` 가 꽂는 폰 열기 동작 묶음의 인자. 닫기는 데스크톱 탭 닫기를 확인을 마친 것으로(confirmed·그 탭 pane 전부), 나머지는 받은 값 그대로.
+// CORR-74 R1-09 — `index.ts` 가 꽂는 폰 열기 동작 묶음의 인자. 닫기는 데스크톱 탭 닫기를 확인을 마친 것으로(confirmed·확인한 pane = 요청한 대화 pane 하나), 나머지는 받은 값 그대로.
 import { describe, expect, it } from 'vitest'
 import { phoneOpenActions, type PhoneOpenParts } from './open-actions.js'
 
@@ -20,7 +20,7 @@ function parts(): { calls: unknown[]; parts: PhoneOpenParts } {
 }
 
 describe('R1-09 폰 열기 동작 묶음 — 데스크톱 함수 인자', () => {
-  it('닫기 = 그 탭 하나를 확인을 마친 것으로(confirmed·늘 확인 안 함·확인한 pane = 요청의 pane 전부·조용한 pane 없음)', async () => {
+  it('닫기 = 그 탭 하나를 확인을 마친 것으로(confirmed·늘 확인 안 함·확인한 pane = 받은 paneIds 그대로 — 허브는 요청한 대화 pane 하나만 준다·조용한 pane 없음)', async () => {
     const fake = parts()
     await phoneOpenActions(fake.parts).closeTab({ tabId: 't-1', paneIds: ['p-1', 'p-2'] })
     expect(fake.calls).toEqual([['closeTabsByIds', { tabIds: ['t-1'], confirmed: true, alwaysConfirm: false, confirmedPaneIds: ['p-1', 'p-2'], quietPaneIds: [] }]])

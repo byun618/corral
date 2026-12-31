@@ -273,7 +273,7 @@ describe('H8 — 기기당 진행 중 1건', () => {
 })
 
 describe('K4 S4 — 에이전트 대화 닫기', () => {
-  it('조용한 대화·진행 중 대화 — 그 탭(pane 전부)을 닫는다', async () => {
+  it('조용한 대화·진행 중 대화 — 그 탭을 닫는다(확인한 pane = 요청한 대화 pane 하나)', async () => {
     const { hub, fake } = makeHub()
     expect(await ask({ hub, message: { type: 'agentchat.close', id: 'req-00051', channel: 'ag-i' } })).toEqual(ok('req-00051', 'ag-i'))
     expect(await ask({ hub, message: { type: 'agentchat.close', id: 'req-00052', channel: 'ag-t' } })).toEqual(ok('req-00052', 'ag-t'))

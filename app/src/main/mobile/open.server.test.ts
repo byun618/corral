@@ -7,12 +7,15 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { opaqueId } from './list.js'
-import { openInput, openRoot } from './open-fixture.js'
+import { FIXTURE_NOW } from './list-fixture.js'
+import { openInput, openRoot, openState } from './open-fixture.js'
 import { PairingStore } from './pairing.js'
 import { CLIENT_TYPES, CLOSE, OPEN_FEATURE, PROTOCOL_VERSION, parseClientMessage, type OpenRequest } from './protocol.js'
 import { MobileServer, type OpenSource } from './server.js'
 import { MobileService } from './service.js'
 import { runTailscale } from './tailscale.js'
+import type { ListState } from './list.js'
+import type { PaneRow, WorkspaceRow } from '../../shared/types.js'
 
 type Json = Record<string, unknown>
 const cleanups: (() => Promise<void> | void)[] = []
@@ -197,7 +200,19 @@ describe('K1 서버 — `open` 이름 켬 조건·인증 전후', () => {
 const FAKE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../scripts/mobile-repro/fake-tailscale.mjs')
 const DNS = 'fake-mac.example.ts.net'
 
-async function exposedService(input: { open: boolean }): Promise<MobileService> {
+/** 에이전트 칸 대화 ag-i 만 신뢰 대기(막힘)인 상태 — 레포 채널 o3-t 는 한가(R4-02, open.test.ts `agentWait` 와 같은 모양). */
+function agentWaitState(): ListState {
+  const change = (pane: PaneRow): PaneRow => (pane.paneId === 'ag-i' ? { ...pane, agentStatus: 'blocked', agentState: { ...pane.agentState, observedAt: FIXTURE_NOW - 3000 } } : pane.paneId === 'o3-t' ? { ...pane, agentStatus: 'idle' } : pane)
+  const workspace = <T extends WorkspaceRow | null>(row: T): T => (row === null ? row : { ...row, tabs: row.tabs.map((tab) => ({ ...tab, panes: tab.panes.map(change) })) })
+  const state = openState()
+  return {
+    ...state,
+    agentHomes: (state.agentHomes ?? []).map((home) => ({ ...home, workspace: workspace(home.workspace) })),
+    repos: state.repos.map((repo) => ({ ...repo, worktrees: repo.worktrees.map((row) => ({ ...row, workspace: workspace(row.workspace) })) })),
+  }
+}
+
+async function exposedService(input: { open: boolean; state?: ListState }): Promise<MobileService> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'c74v-'))
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }))
   const fakeDir = path.join(root, 'fake')
@@ -212,7 +227,7 @@ async function exposedService(input: { open: boolean }): Promise<MobileService> 
     locate: async () => FAKE,
     run: (args) => runTailscale(args),
     recheckMs: 60_000,
-    listSource: () => openInput({ prefs: null }),
+    listSource: () => openInput({ prefs: null, ...(input.state === undefined ? {} : { state: input.state }) }),
     resolveChatFile: () => null,
     inputBackend: () => null,
     ...(input.open
@@ -223,7 +238,7 @@ async function exposedService(input: { open: boolean }): Promise<MobileService> 
             openWorktree: async () => ({ ok: true, workspaceId: 'w', rejection: null, error: null }),
             createRow: async () => ({ ok: true, paneId: 'p-row', tabId: 't', retries: 0, error: null }),
             trust: async () => ({ ok: true }),
-            screen: async ({ paneId }) => (paneId === 'o3-t' ? { kind: 'trust', selected: 'exit' } : { kind: 'none' }),
+            screen: async ({ paneId }) => (paneId === 'o3-t' || paneId === 'ag-i' ? { kind: 'trust', selected: 'exit' } : { kind: 'none' }),
           }),
         }
       : {}),
@@ -243,8 +258,8 @@ async function servicePhone(service: MobileService): Promise<{ client: Client; r
 }
 
 describe('MobileService 연결 — 열기 허브를 서버·목록에 붙인다', () => {
-  it('열기 동작이 주입되면 `open` 이름·목록 칸 `openable`·신뢰 대기 `trust`(H5 레포 — 고정 상태의 신뢰 창은 레포 채널 o3-t)·결과 메시지', async () => {
-    const service = await exposedService({ open: true })
+  it('열기 동작이 주입되면 `open` 이름·목록 칸 `openable`·신뢰 대기 `trust`(에이전트 칸 대화 ag-i)·결과 메시지', async () => {
+    const service = await exposedService({ open: true, state: agentWaitState() })
     const { client, reply } = await servicePhone(service)
     // 서비스는 폰 알림(`notify`)을 늘 켠다 — 그 뒤에 `open`.
     expect(featuresOf(reply)).toEqual(['notify', OPEN_FEATURE])
@@ -256,10 +271,21 @@ describe('MobileService 연결 — 열기 허브를 서버·목록에 붙인다'
     // 신뢰 대기 판독은 목록 메시지를 만들 때 시작하고, 신뢰 창이면 목록을 다시 보낸다(R1-11 — 피드 경로).
     const next = client.next('list')
     service.listChanged()
-    expect((await next).trust).toEqual(['o3-t'])
+    expect((await next).trust).toEqual(['ag-i'])
     const result = client.next('open.result')
     client.ws.send(JSON.stringify({ type: 'session.new', id: 'req-00021', worktree: WT, tool: 'codex' }))
     expect(await result).toEqual({ type: 'open.result', id: 'req-00021', ok: true, channel: 'p-row' })
+  })
+
+  it('H5 레포 — 레포 Claude 채널(o3-t)의 신뢰 창도 목록 `trust` 에 실린다', async () => {
+    const service = await exposedService({ open: true })
+    const { client } = await servicePhone(service)
+    const first = client.next('list')
+    client.ws.send(JSON.stringify({ type: 'list.subscribe' }))
+    await first
+    const next = client.next('list')
+    service.listChanged()
+    expect((await next).trust).toEqual(['o3-t'])
   })
 
   it('주입이 없으면 이름도 칸도 없다', async () => {

@@ -88,6 +88,8 @@ class FakeBackend implements InputBackend {
   readonly prompts: { paneId: string; text: string }[] = []
   readonly keys: { paneId: string; text: string }[] = []
   readonly located: string[] = []
+  /** true 면 `locate` 가 pane 을 못 찾는다(null). */
+  lost = false
   /** 키를 넣을 때 기록에 쓰는 줄 — 없으면 쓰지 않는다. */
   keyLine: ((key: string) => string | null) | null = null
   readonly file: string
@@ -98,6 +100,7 @@ class FakeBackend implements InputBackend {
 
   async locate(paneId: string): Promise<TerminalIdentity | null> {
     this.located.push(paneId)
+    if (this.lost) return null
     return { epoch: 'e', ptyId: 't', paneId, tabId: 'tab', workspaceId: 'wa', path: AGENT_HOME, repo: AGENT_HOME, title: 'x' }
   }
 
@@ -153,7 +156,7 @@ function talkState(input: { paPane?: Partial<PaneRow> } = {}): { talk: TalkState
   return { talk: { agentHomes: [home], home: USER_HOME }, list }
 }
 
-function setup(input: { paPane?: Partial<PaneRow> } = {}) {
+function setup(input: { paPane?: Partial<PaneRow>; noBackend?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'c51t-'))
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
   const file = path.join(dir, `${SESSION}.jsonl`)
@@ -169,7 +172,7 @@ function setup(input: { paPane?: Partial<PaneRow> } = {}) {
   const talk = new AgentTalk({
     state: () => state.talk,
     read: () => ({ state: state.list, prefs: null }),
-    backend: () => backend,
+    backend: () => (input.noBackend === true ? null : backend),
     pushEvent: (event) => events.push(event),
     pushInput: (pushed) => inputs.push(pushed),
     log: (tag, fields) => {
@@ -661,5 +664,17 @@ describe('CORR-74 폰 신뢰 — 데스크톱과 같은 판독·키', () => {
     expect(await t.talk.trustScreenOf({ paneId: 'r1' })).toEqual({ kind: 'trust', selected: 'exit' })
     t.backend.screens = [EMPTY]
     expect(await t.talk.trustScreenOf({ paneId: 'r1' })).toEqual({ kind: 'none' })
+  })
+
+  it('R4-01 — 백엔드 없음·pane 못 찾음이면 trustScreenOf 는 null(모름 — 폰 허브가 직전 값 유지), 같은 상황의 데스크톱 screen() 은 none(K12 불변)', async () => {
+    const gone = setup({ noBackend: true })
+    expect(await gone.talk.trustScreenOf({ paneId: 'pb1' })).toBeNull()
+    expect(await gone.talk.screen({ paneId: 'pb1' })).toEqual({ kind: 'none' })
+    const lost = setup()
+    lost.backend.lost = true
+    lost.backend.screens = [trustScreen('exit'), trustScreen('exit')]
+    expect(await lost.talk.trustScreenOf({ paneId: 'pb1' })).toBeNull()
+    expect(await lost.talk.screen({ paneId: 'pb1' })).toEqual({ kind: 'none' })
+    expect(lost.backend.located).toEqual(['pb1', 'pb1'])
   })
 })

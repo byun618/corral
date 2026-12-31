@@ -286,12 +286,7 @@ export class AgentTalk {
     const paneId = field(input, 'paneId')
     const state = this.deps.state()
     if (typeof paneId !== 'string' || state === null || agentPaneOf({ state, paneId }) === null) return { kind: 'none' }
-    const backend = this.deps.backend()
-    if (backend === null) return { kind: 'none' }
-    const pane = await backend.locate(paneId)
-    if (pane === null) return { kind: 'none' }
-    const read = await backend.screen(pane)
-    return readTrustScreen(read.text)
+    return this.trustScreenOf({ paneId })
   }
 
   /** 신뢰 카드(C6③④) — 키는 처음 고른 pane 에만 간다. `~/.claude.json` 은 건드리지 않는다(Claude 가 수락을 스스로 적는다). */

@@ -12,7 +12,7 @@ import { closeTabsGated } from '../close-tabs.js'
 import { agentIdOf } from './agents.js'
 import { FIXTURE_NOW, fixturePane } from './list-fixture.js'
 import { buildMobileList, opaqueId, type ListInput } from './list.js'
-import { OpenHub, type OpenActions } from './open.js'
+import { OpenHub, TRUST_SLOW_GAP_MS, type OpenActions } from './open.js'
 import type { OpenRequest } from './protocol.js'
 import { openInput, openRoot, openState } from './open-fixture.js'
 
@@ -57,12 +57,23 @@ function fakeActions(over: Partial<OpenActions> = {}): Fake {
 
 /** 신뢰 판독 간격 시계 — 판독이 후보인 동안 이어지므로(R1-08) 시험이 간격을 손으로 넘긴다. 넘기지 않으면 다음 판독은 오지 않는다. */
 class Ticker {
-  private waiting: (() => void)[] = []
-  sleep = (): Promise<void> => new Promise((resolve) => this.waiting.push(resolve))
-  /** 기다리는 간격을 하나 넘기고 그 뒤 일을 흘린다. */
+  private waiting: { ms: number; resolve: () => void }[] = []
+  /** 가짜 시계(ms) — 간격을 넘길 때 그 간격만큼 간다(R2-02 — 30초 뒤 느린 간격). */
+  time = 0
+  now = (): number => this.time
+  sleep = (ms: number): Promise<void> => new Promise((resolve) => this.waiting.push({ ms, resolve }))
+  /** 기다리는 간격 중 가장 짧은 것만큼 시계를 넘기고, 그때 끝나는 것만 깨운 뒤 일을 흘린다. 기다리는 것이 없으면 시계만 1초. */
   async tick(): Promise<void> {
-    for (const resolve of this.waiting.splice(0)) resolve()
+    const step = this.waiting.length === 0 ? 1000 : Math.min(...this.waiting.map((wait) => wait.ms))
+    this.time += step
+    const due = this.waiting.filter((wait) => wait.ms <= step)
+    this.waiting = this.waiting.filter((wait) => wait.ms > step).map((wait) => ({ ...wait, ms: wait.ms - step }))
+    for (const wait of due) wait.resolve()
     await flush()
+  }
+  /** 다음에 깨어날 때까지 남은 간격(없으면 null). */
+  next(): number | null {
+    return this.waiting.length === 0 ? null : Math.min(...this.waiting.map((wait) => wait.ms))
   }
 }
 
@@ -76,7 +87,7 @@ function makeHub(
   const fake = input.fake ?? fakeActions()
   const list = input.list ?? (() => openInput({ prefs: null }))
   const ticker = input.ticker ?? new Ticker()
-  const hub = new OpenHub({ read: list, actions: input.actions ?? (() => fake.actions), log: () => {}, onChange: input.onChange ?? (() => {}), active: input.active ?? (() => true), now: input.now, sleep: ticker.sleep })
+  const hub = new OpenHub({ read: list, actions: input.actions ?? (() => fake.actions), log: () => {}, onChange: input.onChange ?? (() => {}), active: input.active ?? (() => true), now: input.now ?? ticker.now, sleep: ticker.sleep })
   return { hub, fake }
 }
 
@@ -299,6 +310,11 @@ describe('K4 S4 — 에이전트 대화 닫기', () => {
     expect(fake.calls).toEqual([])
   })
 
+  it('R2-06 — 게이트가 그 탭을 닫지 않고 `closed` 를 돌려주면(`closed:[]` — 건너뜀) failed', async () => {
+    const { hub } = makeHub({ fake: fakeActions({ closeTab: async () => ({ outcome: 'closed', closed: [] }) }) })
+    expect(await ask({ hub, message: { type: 'agentchat.close', id: 'req-00056', channel: 'ag-i' } })).toEqual(no('req-00056', 'failed'))
+  })
+
   it('게이트가 닫지 못하면(새 실행 중 pane 등) failed', async () => {
     const { hub } = makeHub({ fake: fakeActions({ closeTab: async () => ({ outcome: 'needs-confirm', closed: [], running: [] }) }) })
     expect(await ask({ hub, message: { type: 'agentchat.close', id: 'req-00055', channel: 'ag-i' } })).toEqual(no('req-00055', 'failed'))
@@ -385,6 +401,22 @@ describe('K7 S7 — 신뢰 수락 대상', () => {
     expect(await ask({ hub, message: { type: 'trust.accept', id: 'req-00079', channel: 'ag-n' } })).toEqual(no('req-00079', 'not_listed'))
   })
 
+  it('R2-07 — 폰이 연 pane 이 상태에 보인 뒤 사라지면 기억을 지운다(같은 id 가 다시 와도 감지 전 pane 은 대상 아님)', async () => {
+    let state = openState()
+    const { hub } = makeHub({ list: () => openInput({ prefs: null, state }), fake: fakeActions({ openAgentChat: async ({ agentId }) => ({ kind: 'opened', agentId, workspaceId: 'ws-default', tabId: 'ws-default-t3', paneId: 'ag-n', createdWorkspace: false }) }) })
+    await ask({ hub, message: { type: 'agentchat.new', id: 'req-00084', agent: AGENT } })
+    // 상태에 보임(ag-n — 감지 전) → 대상.
+    hub.trustWaiting({ list: openInput({ prefs: null, state }) })
+    expect(await ask({ hub, message: { type: 'trust.accept', id: 'req-00085', channel: 'ag-n' } })).toEqual(ok('req-00085', 'ag-n'))
+    // 사라짐 → 기억 삭제. 같은 id 가 다시 와도(감지 전) 대상 아님.
+    const gone = { ...state, agentHomes: (state.agentHomes ?? []).map((home) => (home.workspace === null ? home : { ...home, workspace: { ...home.workspace, tabs: home.workspace.tabs.map((tab) => ({ ...tab, panes: tab.panes.filter((pane) => pane.paneId !== 'ag-n') })) } })) }
+    const back = state
+    state = gone
+    hub.trustWaiting({ list: openInput({ prefs: null, state }) })
+    state = back
+    expect(await ask({ hub, message: { type: 'trust.accept', id: 'req-00086', channel: 'ag-n' } })).toEqual(no('req-00086', 'not_listed'))
+  })
+
   it('codex·grok pane·셸·보존 행은 거절 — 키 0', async () => {
     const { hub, fake } = makeHub()
     for (const channel of ['o3-x', 'ag-ss', 'o1-s', 'retained:ag-gone']) expect(await ask({ hub, message: { type: 'trust.accept', id: 'req-00080', channel } })).toEqual(no('req-00080', 'not_listed'))
@@ -462,13 +494,14 @@ describe('H4 — 신뢰 대기 칸(맥 판독)', () => {
   })
 
   it('R1-01 — 에이전트 칸 대화(데스크톱이 연 대화 — 폰이 연 기억 없음)도 신뢰 대기 후보다', async () => {
-    const state = mapPane({ state: openState(), paneId: 'ag-i', change: blockAt(FIXTURE_NOW - 3000) })
+    // 에이전트 쪽만 본다 — 레포 신뢰 대기(o3-t)는 한가로 두어 H5 한 줄을 떼도 이 시험은 그대로다(R2-01).
+    const state = mapPane({ state: mapPane({ state: openState(), paneId: 'ag-i', change: blockAt(FIXTURE_NOW - 3000) }), paneId: 'o3-t', change: idle })
     const list = openInput({ prefs: null, state })
-    const { reads, fake } = screens({ seq: { 'ag-i': ['trust'], 'o3-t': [] } })
+    const { reads, fake } = screens({ seq: { 'ag-i': ['trust'] } })
     const { hub } = makeHub({ list: () => list, fake })
     hub.trustWaiting({ list })
     await flush()
-    expect(reads.sort()).toEqual(['ag-i', 'o3-t'])
+    expect(reads).toEqual(['ag-i'])
     expect(hub.trustWaiting({ list })).toEqual(['ag-i'])
   })
 
@@ -496,9 +529,69 @@ describe('H4 — 신뢰 대기 칸(맥 판독)', () => {
     expect(reads).toHaveLength(5)
     expect(changes).toEqual(['changed'])
     expect(hub.trustWaiting({ list })).toEqual(['o3-t'])
-    // trust 로 판정한 뒤에는 같은 막힘에서 더 읽지 않는다.
+    // trust 로 판정한 뒤에는 느린 간격(10초)으로만 다시 확인한다(R2-03).
+    expect(ticker.next()).toBe(TRUST_SLOW_GAP_MS)
+  })
+
+  it('R2-02 — 신뢰 창이 아닌 막힘: 처음 30초는 1초, 그 뒤 10초 간격 — 60초 동안 판독 34번(0~30초 31번 + 40·50·60초)', async () => {
+    const ticker = new Ticker()
+    const { reads, fake } = screens()
+    const list = openInput({ prefs: null })
+    const { hub } = makeHub({ list: () => list, fake, ticker })
+    hub.trustWaiting({ list })
+    await flush()
+    while (ticker.time < 60_000) await ticker.tick()
+    expect(ticker.time).toBe(60_000)
+    expect(reads).toHaveLength(31 + 3)
+    expect(hub.trustWaiting({ list })).toEqual([])
+  })
+
+  it('R2-03 — 신뢰 창으로 판정한 뒤 다시 확인해 신뢰 창이 아니면 칸에서 뺀다 · 수락이 not_trust 면 항목을 지워 다음 피드가 새로 읽는다', async () => {
+    const ticker = new Ticker()
+    const changes: string[] = []
+    const { reads, fake } = screens({ seq: { 'o3-t': ['trust'] } })
+    const list = openInput({ prefs: null })
+    const { hub } = makeHub({ list: () => list, fake, ticker, onChange: () => changes.push('changed') })
+    hub.trustWaiting({ list })
+    await flush()
+    expect(hub.trustWaiting({ list })).toEqual(['o3-t'])
     await ticker.tick()
-    expect(reads).toHaveLength(5)
+    expect(ticker.time).toBe(TRUST_SLOW_GAP_MS)
+    expect(reads).toEqual(['o3-t', 'o3-t'])
+    expect(changes).toEqual(['changed', 'changed'])
+    expect(hub.trustWaiting({ list })).toEqual([])
+    // 수락 쪽 — 판독 항목이 trust 인데 맥 판독이 not_trust 로 거절하면 항목을 지운다.
+    const accept = screens({ seq: { 'o3-t': ['trust', 'trust'] } })
+    const refused: Fake = { calls: accept.fake.calls, actions: { ...accept.fake.actions, trust: async () => ({ ok: false, reason: 'not_trust' }) } }
+    const second = makeHub({ list: () => list, fake: refused, onChange: () => changes.push('second') })
+    second.hub.trustWaiting({ list })
+    await flush()
+    expect(second.hub.trustWaiting({ list })).toEqual(['o3-t'])
+    expect(await ask({ hub: second.hub, message: { type: 'trust.accept', id: 'req-00090', channel: 'o3-t' } })).toEqual(no('req-00090', 'not_trust'))
+    expect(changes.filter((change) => change === 'second')).toHaveLength(2)
+    // 다음 피드 빌드가 새 판독을 연다(같은 막힘이어도).
+    expect(second.hub.trustWaiting({ list })).toEqual([])
+    await flush()
+    expect(accept.reads).toEqual(['o3-t', 'o3-t'])
+    expect(second.hub.trustWaiting({ list })).toEqual(['o3-t'])
+  })
+
+  it('R2-06 — 후보에서 빠진 판독 항목은 지운다: 같은 막힘으로 다시 후보가 되면 옛 양성을 싣지 않고 새로 읽는다', async () => {
+    let state = openState()
+    const { reads, fake } = screens({ seq: { 'o3-t': ['trust', 'none'] } })
+    const { hub } = makeHub({ list: () => openInput({ prefs: null, state }), fake })
+    const build = () => hub.trustWaiting({ list: openInput({ prefs: null, state }) })
+    build()
+    await flush()
+    expect(build()).toEqual(['o3-t'])
+    const blocked = state
+    state = mapPane({ state, paneId: 'o3-t', change: idle })
+    expect(build()).toEqual([])
+    state = blocked
+    expect(build()).toEqual([])
+    await flush()
+    expect(reads).toEqual(['o3-t', 'o3-t'])
+    expect(build()).toEqual([])
   })
 
   it('R1-08 — 동작 묶음이 잠시 없으면 그 간격만 건너뛰고 이어 읽는다', async () => {

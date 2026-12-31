@@ -54,8 +54,12 @@ export type OpenHubDeps = {
 /** 폰이 claude 로 연 pane 을 기억하는 시한 — 감지·신뢰 창까지 넉넉히(사람이 폰을 들고 신뢰 카드를 누르기까지). */
 export const OPENED_TTL_MS = 10 * 60_000
 const OPENED_MAX = 32
-/** 신뢰 창 판독 간격 — 후보(`blocked`·질문 없음)이고 구독자가 있는 동안 이 간격으로 다시 읽는다(데스크톱 카드는 1초 폴링). */
+/** 신뢰 창 판독 간격 — 후보(`blocked`·질문 없음)이고 구독자가 있는 동안, 같은 막힘의 처음 `TRUST_FAST_WINDOW_MS` 는 이 간격(데스크톱 카드는 1초 폴링). */
 export const TRUST_READ_GAP_MS = 1000
+/** 같은 막힘에서 1초 간격으로 읽는 시간 — 신뢰 창은 막힘 발행 직후에 뜨는 것이 보통이다. 그 뒤로는 `TRUST_SLOW_GAP_MS`(R2-02 — herdr 상시 부하 상한). */
+export const TRUST_FAST_WINDOW_MS = 30_000
+/** 느린 간격 — 늦게 뜬 창의 첫 판독·이미 신뢰 창으로 판정한 것의 재확인(R2-03). */
+export const TRUST_SLOW_GAP_MS = 10_000
 
 /** 목록 칸 — 피드가 이미 만든 것(`ListFeed`)이나 여기서 한 번 만든 것. 신뢰 대상 판정은 이 칸으로만 한다. */
 export type TrustSnapshot = { list: MobileList; agents: MobileAgent[] | null }
@@ -171,8 +175,8 @@ export class OpenHub {
   private readonly deps: OpenHubDeps
   /** 결과를 기다리는 기기(H8). */
   private readonly inflight = new Set<string>()
-  /** 폰이 claude 로 연 pane → 연 시각. */
-  private readonly opened = new Map<string, number>()
+  /** 폰이 claude 로 연 pane → 연 시각·상태에서 한 번 보였나(보인 뒤 사라지면 지운다 — R2-07). */
+  private readonly opened = new Map<string, { at: number; seen: boolean }>()
   /** 신뢰 대기 판독 — pane → 그 막힘 발행 시각(`observedAt`)과 판독 결과. 판독 중인 동안·trust 로 판정된 뒤 같은 막힘이면 남는다. */
   private readonly reads = new Map<string, ReadEntry>()
 
@@ -208,6 +212,7 @@ export class OpenHub {
   trustWaiting(input: { list: ListInput; snapshot?: TrustSnapshot }): string[] {
     const { list } = input
     if (list.state.link.phase !== 'live') return []
+    this.syncOpened(list)
     const scope = trustScope({ snapshot: input.snapshot ?? snapshotOf(list), opened: this.openedIds() })
     const live = new Set<string>()
     const out: string[] = []
@@ -228,14 +233,16 @@ export class OpenHub {
   }
 
   /**
-   * 한 막힘의 판독 — 판독이 `trust` 가 될 때까지 1초 간격으로 이어 간다(R1-08). 멈추는 때: 후보 상태가 바뀜(막힘 풀림·질문·다른 발행 — 다음 피드가
-   * 새 판독을 연다) · 목록 구독자 0(다시 붙으면 피드가 처음부터 연다) · 이 판독이 버려짐. 동작 묶음이 잠시 없으면(`null`) 건너뛰고 다음 간격에 다시.
+   * 한 막힘의 판독. 같은 막힘의 처음 30초는 1초, 그 뒤는 10초 간격으로 읽는다(R1-08·R2-02). 판독이 `trust` 가 되면 칸에 싣고, 그 뒤로는 10초 간격으로
+   * 다시 확인해 신뢰 창이 아니면 칸에서 뺀다(R2-03 — 같은 막힘에서 다른 창으로 넘어간 잔상). 멈추는 때: 후보 상태가 바뀜(막힘 풀림·질문·다른 발행 —
+   * 다음 피드가 새 판독을 연다) · 목록 구독자 0(다시 붙으면 피드가 처음부터 연다) · 이 판독이 버려짐. 동작 묶음이 잠시 없으면(`null`) 그 간격만 건너뛴다.
    */
   private async watch(input: { paneId: string; entry: ReadEntry }): Promise<void> {
     const { paneId, entry } = input
     const current = (): boolean => this.reads.get(paneId) === entry
+    const started = this.now()
     for (let round = 0; ; round += 1) {
-      if (round > 0) await (this.deps.sleep ?? defaultSleep)(TRUST_READ_GAP_MS)
+      if (round > 0) await (this.deps.sleep ?? defaultSleep)(entry.trust || this.now() - started >= TRUST_FAST_WINDOW_MS ? TRUST_SLOW_GAP_MS : TRUST_READ_GAP_MS)
       if (!current()) return
       const list = this.deps.read()
       const pane = list === null || list.state.link.phase !== 'live' ? null : paneOf({ list, paneId })
@@ -247,23 +254,33 @@ export class OpenHub {
       if (actions === null) continue
       const screen = await actions.screen({ paneId }).catch(() => ({ kind: 'none' }) satisfies TrustScreen)
       if (!current()) return
-      if (screen.kind === 'trust') {
-        entry.trust = true
+      const trust = screen.kind === 'trust'
+      if (trust !== entry.trust) {
+        entry.trust = trust
         this.deps.onChange()
-        return
       }
+    }
+  }
+
+  /** 폰이 연 pane 이 상태에 한 번 보인 뒤 사라지면 기억을 지운다 — 닫힌 pane 의 id 가 다시 쓰여도 그 자리를 신뢰 대상으로 보지 않게(R2-07). */
+  private syncOpened(list: ListInput): void {
+    if (this.opened.size === 0) return
+    const present = new Set(allPanes(list).map((pane) => pane.paneId))
+    for (const [paneId, entry] of this.opened) {
+      if (present.has(paneId)) entry.seen = true
+      else if (entry.seen) this.opened.delete(paneId)
     }
   }
 
   private openedIds(): Set<string> {
     const now = this.now()
-    for (const [paneId, at] of this.opened) if (now - at > OPENED_TTL_MS) this.opened.delete(paneId)
+    for (const [paneId, entry] of this.opened) if (now - entry.at > OPENED_TTL_MS) this.opened.delete(paneId)
     return new Set(this.opened.keys())
   }
 
   private remember(paneId: string): void {
     this.opened.delete(paneId)
-    this.opened.set(paneId, this.now())
+    this.opened.set(paneId, { at: this.now(), seen: false })
     while (this.opened.size > OPENED_MAX) {
       const oldest = this.opened.keys().next().value
       if (oldest === undefined) break
@@ -317,11 +334,16 @@ export class OpenHub {
         return { ok: true, channel: row.paneId }
       }
       case 'trust.accept': {
+        this.syncOpened(list)
         const scope = trustScope({ snapshot: snapshotOf(list), opened: this.openedIds() })
         if (!trustTarget({ list, scope, channelId: message.channel })) return { ok: false, reason: 'not_listed' }
         const actions = this.deps.actions()
         if (actions === null) return { ok: false, reason: 'not_ready' }
         const result = await actions.trust({ paneId: message.channel })
+        if (!result.ok && result.reason === 'not_trust' && this.reads.delete(message.channel)) {
+          // 그 화면은 신뢰 창이 아니다 — 칸에서 빼고 다음 피드가 새로 읽게 한다(R2-03).
+          this.deps.onChange()
+        }
         if (!result.ok) return { ok: false, reason: trustRefusal(result.reason) }
         return { ok: true, channel: message.channel }
       }

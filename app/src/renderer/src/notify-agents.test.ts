@@ -205,15 +205,18 @@ describe('C1 에이전트 없음 (A10)', () => {
     const w = world()
     w.move({ paneId: 'a2', status: 'blocked', at: T(1), reason: 'question' })
     w.move({ paneId: 'r1', status: 'blocked', at: T(1), reason: 'question' })
-    const { repos, retainedAgents, orchestrationLineage, integrations, home } = w.state()
+    const { repos, retainedAgents, orchestrationLineage, integrations, home, link, agentHomes } = w.state()
     const bare = { repos, retainedAgents, orchestrationLineage, integrations, home }
-    // 타입 밖 공급 재현 — IPC 로 오는 상태처럼 JSON 왕복으로 타입을 벗긴다(칸이 없는 값이 판정에 닿는다).
-    const input = notifyInputOf({ now: T(1), state: JSON.parse(JSON.stringify(bare)), shadow: EMPTY_UNREAD, ledger: new Map(), watching: null, settings: DEFAULT_SETTINGS })
-    expect(input.agents.rows).toEqual([])
-    expect(input.agents.paneIds).toEqual([])
-    const tick = notifyTick({ repo: { ...EMPTY_NOTIFY, initialized: true }, agent: { ...EMPTY_NOTIFY, initialized: true } }, input)
-    expect(tick.agentDecisions).toEqual([])
-    expect(tick.decisions.map((decision) => decision.event.row.paneId)).toEqual(['r1'])
+    // 둘 다 없음 · agentHomes 만 없음(link live) · link 만 없음 — 칸 하나씩 빠진 공급도 던지지 않고 에이전트 0.
+    for (const shape of [bare, { ...bare, link }, { ...bare, agentHomes }]) {
+      // 타입 밖 공급 재현 — IPC 로 오는 상태처럼 JSON 왕복으로 타입을 벗긴다(칸이 없는 값이 판정에 닿는다).
+      const input = notifyInputOf({ now: T(1), state: JSON.parse(JSON.stringify(shape)), shadow: EMPTY_UNREAD, ledger: new Map(), watching: null, settings: DEFAULT_SETTINGS })
+      expect(input.agents.rows).toEqual([])
+      expect(input.agents.paneIds).toEqual([])
+      const tick = notifyTick({ repo: { ...EMPTY_NOTIFY, initialized: true }, agent: { ...EMPTY_NOTIFY, initialized: true } }, input)
+      expect(tick.agentDecisions).toEqual([])
+      expect(tick.decisions.map((decision) => decision.event.row.paneId)).toEqual(['r1'])
+    }
   })
 
   it('에이전트 칸이 빈 상태 묶음(옛 상태와 같은 입력 — agentHomes 빈 칸) → 에이전트 없음', () => {

@@ -281,6 +281,8 @@ describe('② 버튼 자리', () => {
     await press('repo-one › feat')
     for (const tool of ['Claude Code', 'Codex', 'Grok']) expect(has(tool)).toBe(true)
     expect(text().toLowerCase()).not.toMatch(/shell|셸|터미널/)
+    // 도구 버튼은 정확히 셋 — 이름표 없는 버튼(도구 목록에 shell 만 더함)도 잡는다(K15-06b). 버튼 = 「뒤로」 + 도구 셋 + 「다른 워크트리」.
+    expect(buttons().map(label)).toEqual(['뒤로', 'Claude Code', 'Codex', 'Grok', '다른 워크트리'])
     await press('Codex')
     expect(wire.sent).toEqual([{ type: 'session.new', id: expect.any(String), worktree: 'w1f', tool: 'codex' }])
   })

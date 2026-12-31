@@ -594,16 +594,20 @@ describe('H4 — 신뢰 대기 칸(맥 판독)', () => {
     expect(ticker.next()).toBe(TRUST_SLOW_GAP_MS)
   })
 
-  it('R2-02 — 신뢰 창이 아닌 막힘: 처음 30초는 1초, 그 뒤 10초 간격 — 60초 동안 판독 34번(0~30초 31번 + 40·50·60초)', async () => {
+  it('R2-02 — 신뢰 창이 아닌 막힘: 처음 30초는 1초, 그 뒤 10초 간격 — 60초 동안 판독 34번(0~30초 31번 + 40·50·60초), 판독 시각 열 그대로', async () => {
     const ticker = new Ticker()
     const { reads, fake } = screens()
+    // 판독마다 가짜 시계 시각 — 횟수만 세면 간격을 뒤집어도(처음 10초·뒤 1초) 4 + 30 = 34 로 같다(K15-21c).
+    const at: number[] = []
+    const timed: Fake = { calls: fake.calls, actions: { ...fake.actions, screen: async (input) => (at.push(ticker.time), fake.actions.screen(input)) } }
     const list = openInput({ prefs: null, state: agentWait() })
-    const { hub } = makeHub({ list: () => list, fake, ticker })
+    const { hub } = makeHub({ list: () => list, fake: timed, ticker })
     hub.trustWaiting({ list })
     await flush()
     while (ticker.time < 60_000) await ticker.tick()
     expect(ticker.time).toBe(60_000)
     expect(reads).toHaveLength(31 + 3)
+    expect(at).toEqual([...Array.from({ length: 31 }, (_, i) => i * 1000), 40_000, 50_000, 60_000])
     expect(hub.trustWaiting({ list })).toEqual([])
   })
 

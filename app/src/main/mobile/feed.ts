@@ -9,6 +9,7 @@
 // - 시간 경계(smart 정렬의 30분 신선도)는 상태 이벤트 없이 바뀔 수 있어 구독자가 있는 동안 `refreshMs` 마다 다시 계산한다.
 // - electron 을 모른다 — 상태는 `read()` 로 주입받는다.
 import { randomBytes } from 'node:crypto'
+import { buildMobileAgents, type MobileAgent } from './agents.js'
 import { buildMobileList, type ListInput, type MobileList } from './list.js'
 import { buildMobileProfiles, type MobileProfiles } from './profiles.js'
 
@@ -19,8 +20,9 @@ export const LIST_REFRESH_MS = 30_000
 /**
  * `profiles`(CORR-72) — 프로필마다 데스크톱 그 프로필 보기의 레포·그룹 배치(`profiles.ts`). ui-prefs 에 프로필 칸이 없거나·읽지 못했거나·목록이
  * 아직이면 칸 자체가 없다(H4). `list` 는 `buildMobileList` 결과 그대로다 — 옛 폰은 모르는 최상위 칸을 무시한다.
+ * `agents`(CORR-73) — 개인 에이전트마다 이름·대화 행(`agents.ts`). 에이전트가 0 이거나 목록이 아직이면 칸 자체가 없다(H2).
  */
-export type ListMessage = { type: 'list'; epoch: string; seq: number; at: number; changedAt: number; list: MobileList; profiles?: MobileProfiles }
+export type ListMessage = { type: 'list'; epoch: string; seq: number; at: number; changedAt: number; list: MobileList; profiles?: MobileProfiles; agents?: MobileAgent[] }
 
 export type ListFeedDeps = {
   /** 지금 상태 — 구독·push 때만 부른다. 상태를 못 내면(창·herdr 준비 전) null. */
@@ -131,7 +133,9 @@ export class ListFeed {
     if (input === null) return null
     const list = buildMobileList(input)
     const profiles = list.available ? buildMobileProfiles({ list: input, listed: new Set(list.repos.map((repo) => repo.id)) }) : null
-    const body = JSON.stringify(profiles === null ? list : { list, profiles })
+    const agents = list.available ? buildMobileAgents(input) : null
+    const extra = { ...(profiles === null ? {} : { profiles }), ...(agents === null ? {} : { agents }) }
+    const body = JSON.stringify(profiles === null && agents === null ? list : { list, ...extra })
     const changedAt = this.pendingSince ?? this.now()
     this.pendingSince = null
     if (this.cache !== null && this.cache.body === body) {
@@ -140,7 +144,7 @@ export class ListFeed {
     }
     this.seq += 1
     this.lastChangedAt = changedAt
-    const message: ListMessage = { type: 'list', epoch: this.epoch, seq: this.seq, at: this.now(), changedAt: this.lastChangedAt, list, ...(profiles === null ? {} : { profiles }) }
+    const message: ListMessage = { type: 'list', epoch: this.epoch, seq: this.seq, at: this.now(), changedAt: this.lastChangedAt, list, ...extra }
     const text = JSON.stringify(message)
     this.cache = { stamp: this.stamp, seq: this.seq, body, text }
     // push 1회 비용(만들기 + 직렬화) — J6 네이티브 판정 재료. 내용(제목 등)은 남기지 않는다.

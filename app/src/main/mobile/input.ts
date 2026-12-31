@@ -192,14 +192,35 @@ export type InputHubDeps = {
    */
   lead?: string
   /**
-   * 채널 id → 살아 있는 AI 채널(CORR-51). 없으면 폰 목록(`buildMobileList` + `chatChannel`) — 폰 허브는 주지 않는다(동작 그대로).
-   * 데스크톱 개인 에이전트 대화 인스턴스만 준다(에이전트 탭의 pane — 폰 목록에는 없다, B9). `waiting` = 대기 종류(중단 허용 판정).
+   * 채널 id → 살아 있는 AI 채널(CORR-51). 없으면 폰 목록의 base 찾기(`listedChannel`). `waiting` = 대기 종류(중단 허용 판정).
+   * 데스크톱 개인 에이전트 대화 인스턴스는 에이전트 탭의 pane 만(`agentTalkChannel`), 폰 허브는 base + 목록 에이전트 칸의 채널(`agent-channel.ts` `phoneChannel` — CORR-73).
    */
   channelOf?: (input: { list: ListInput; channelId: string }) => ChannelLookup
+  /**
+   * 지시 거절(CORR-73) — 넣기 전에 사유를 돌려주면 그 사유로 `failed`(백엔드 쓰기 0). 폰 허브만 준다: 목록 에이전트 대화의 슬래시 명령(`slash` —
+   * 데스크톱 대화 화면과 같은 거절, `agent-channel.ts` `phoneRefusal`). 없으면 거절 없음(레포 채널·데스크톱 인스턴스 동작 그대로).
+   */
+  refuse?: (input: { list: ListInput; channelId: string; text: string }) => string | null
 }
 
 /** 채널 찾기 결과 — `waiting` 은 목록 행의 대기 종류(`MobileChannel.waiting`). */
 export type ChannelLookup = { ok: true; channel: ChatChannel; kind: MobileAgentKind; waiting: MobileWaitKind | null } | { ok: false; reason: 'not_listed' | 'no_session' | 'not_ready' | 'closed' }
+
+/**
+ * 폰 목록의 채널 찾기(base) — 셸 pane·닫힌 세션·목록 밖은 거절, 세션 참조가 없으면 `no_session`. `channelOf` 를 주지 않은 허브가 쓴다.
+ * 폰 허브는 이것에 에이전트 채널을 더한 `agent-channel.ts` `phoneChannel` 을 준다(CORR-73) — 레포 채널은 이 결과 그대로.
+ */
+export function listedChannel(input: { list: ListInput; channelId: string }): ChannelLookup {
+  const { list, channelId } = input
+  const built = buildMobileList(list)
+  if (!built.available) return { ok: false, reason: 'not_ready' }
+  const listed = built.repos.flatMap((repo) => repo.tasks.flatMap((task) => task.channels)).find((channel) => channel.id === channelId)
+  if (listed === undefined || listed.kind === null) return { ok: false, reason: 'not_listed' }
+  if (listed.status !== 'live') return { ok: false, reason: 'closed' }
+  const found = chatChannel({ list, channelId })
+  if (!found.ok) return found
+  return { ok: true, channel: found.channel, kind: listed.kind, waiting: listed.waiting }
+}
 
 /**
  * 접수 때 묶은 대상(R1-A5). `observed` = 같은 세션의 herdr 관측 키(LIFE-598 — 효과 직전 `PaneObservation.session` 과 대조).
@@ -680,6 +701,9 @@ export class InputHub {
     const gone = this.gone(entry)
     if (gone !== null) return this.settle(entry, 'failed', gone)
     if (normalizeBody(text).length === 0) return this.settle(entry, 'failed', 'empty')
+    const list = this.deps.refuse === undefined ? null : this.deps.read()
+    const refused = list === null ? null : (this.deps.refuse?.({ list, channelId: input.channel, text: input.text }) ?? null)
+    if (refused !== null) return this.settle(entry, 'failed', refused)
     const located = this.locate(input.channel)
     if (!located.ok) return this.settle(entry, 'failed', located.reason)
     if (this.queued(input.channel) > INPUT_QUEUE_MAX) return this.settle(entry, 'failed', 'queue_full')
@@ -1513,15 +1537,7 @@ export class InputHub {
   private locate(channelId: string): ChannelLookup {
     const list = this.deps.read()
     if (list === null) return { ok: false, reason: 'not_ready' }
-    if (this.deps.channelOf !== undefined) return this.deps.channelOf({ list, channelId })
-    const built = buildMobileList(list)
-    if (!built.available) return { ok: false, reason: 'not_ready' }
-    const listed = built.repos.flatMap((repo) => repo.tasks.flatMap((task) => task.channels)).find((channel) => channel.id === channelId)
-    if (listed === undefined || listed.kind === null) return { ok: false, reason: 'not_listed' }
-    if (listed.status !== 'live') return { ok: false, reason: 'closed' }
-    const found = chatChannel({ list, channelId })
-    if (!found.ok) return found
-    return { ok: true, channel: found.channel, kind: listed.kind, waiting: listed.waiting }
+    return (this.deps.channelOf ?? listedChannel)({ list, channelId })
   }
 
   /** 같은 (기기, id) 가 이미 있으면 지금 상태만 다시 보낸다 — 다시 넣지 않는다(P2). 기억에서 밀린 id 도 넣지 않는다(R1-A6). */

@@ -4,14 +4,15 @@
 // 열면 읽음(J1). Android 뒤로 = 목록(스택 기본 동작). 목록이 바뀌면 머리도 따라 바뀐다(상태·제목).
 // 버전 불일치(B8 · 579 Q10)면 목록 화면과 같이 채널 정보(제목·소속·모델·출신)를 숨기고 버전 안내만 — 읽음 장부도 바꾸지 않는다(R1-A6).
 // 셋째 줄 「띄운 세션」 은 부모가 있으면 항상(579 Q3, R1 C2 — 목록 행 규칙과 다르다).
+// 개인 에이전트 대화(CORR-73)도 같은 화면이다 — 머리 둘째 줄이 `에이전트 이름 › 대화 제목`, 안 읽음 장부를 쓰지 않는다(데스크톱 에이전트 행과 같다).
+// 새 대화·닫기·신뢰 카드는 없다(CORR-74 몫).
 // 목록 실패(R2-A2 — 읽지 못함·구독 거부·응답 없음)면 Home 과 같은 정책: 「오래된 값」 띠(기준 시각 · 호환 불가면 업데이트 안내),
 // 상태는 「확인 불가」, 실패 중에는 읽음 장부를 바꾸지 않는다(최신이 아닌 것을 봤다고 치지 않는다).
 import { useLocalSearchParams, useRouter } from 'expo-router'
 import { useEffect, useRef, useState } from 'react'
 import { KeyboardAvoidingView, Pressable, Text, View } from 'react-native'
-import { locateChannel } from '../../src/core/list'
+import { findChannel } from '../../src/core/list'
 import { failureText, headerMeta, headerStatus } from '../../src/core/list-view'
-import { listOf } from '../../src/core/list-store'
 import {
   FINAL_STATES,
   answerLine,
@@ -49,14 +50,14 @@ export default function ChannelPlaceholder() {
   const { conn, info, appVersion } = useConnection()
   const mismatch = conn.kind === 'mismatch'
   // 버전이 다르면 캐시된 목록을 읽지 않는다 — 채널을 찾지도, 읽음으로 치지도 않는다.
-  const list = mismatch ? null : listOf(snapshot)
-  const found = list === null ? null : locateChannel(list, id)
+  const message = mismatch || snapshot.phase.kind !== 'ready' ? null : snapshot.phase.message
+  const found = message === null ? null : findChannel(message, id)
   const channel = found?.channel ?? null
   // 목록 실패 중이면 이 채널 값은 최신이 아니다 — 기준 시각은 그 목록을 받은 시각.
   const failure = mismatch ? null : snapshot.failure
   const staleAt = failure !== null && snapshot.phase.kind === 'ready' ? snapshot.phase.receivedAt : null
   // 열면 읽음 — 열어 둔 동안 새 활동이 와도 본 것으로 친다(보고 있으니까). 목록 실패 중에는 읽음으로 치지 않는다.
-  const unread = channel === null ? false : listStore.isUnread(channel)
+  const unread = channel === null || found?.agent === true ? false : listStore.isUnread(channel)
   const stale = failure !== null
   useEffect(() => {
     if (channel !== null && unread && !stale) listStore.markRead(channel)
@@ -162,7 +163,7 @@ export default function ChannelPlaceholder() {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
               <StatusGlyph dot={status?.dot ?? 'unverifiable'} closed={closed} />
               <Text style={{ fontSize: 13, fontFamily: font.medium, color: status === null ? color.fgMuted : toneColor(status.tone) }}>{status?.label ?? ''}</Text>
-              <Text numberOfLines={1} style={{ flex: 1, fontSize: 11.5, fontFamily: font.mono, color: color.fgDim }}>{`${found.repo.name} › ${found.task.name}`}</Text>
+              <Text numberOfLines={1} style={{ flex: 1, fontSize: 11.5, fontFamily: font.mono, color: color.fgDim }}>{found.crumb}</Text>
             </View>
           ) : null}
           {third !== null ? (

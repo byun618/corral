@@ -10,9 +10,10 @@
 import path from 'node:path'
 import QRCode from 'qrcode'
 import type { MobilePairingResult, MobileStatus } from '../../shared/mobile.js'
+import { phoneChannel, phoneChatChannel, phoneRefusal } from './agent-channel.js'
 import { ServeExposure } from './exposure.js'
-import { ChatHub, chatFileOf, questionSource } from './chat.js'
-import { InputHub, type InputBackend } from './input.js'
+import { ChatHub, chatFileOf, questionSource, type ChatHubDeps } from './chat.js'
+import { InputHub, type InputBackend, type InputHubDeps } from './input.js'
 import { HerdrInputBackend } from './input-backend.js'
 import { inputFileDeps } from './input-files.js'
 import { ListFeed } from './feed.js'
@@ -58,6 +59,55 @@ export type MobileServiceDeps = {
   away?: () => AwayState
 }
 
+/**
+ * 폰 허브 조립 — 대화(`ChatHub`)·쓰기(`InputHub`). `MobileService` 와 시험(`agents.hub.test.ts`)이 같이 부른다(CORR-73 r1 R1-02 — 배선을 시험이 본다).
+ * · 대화: 목록과 같은 재료로 채널을 고른다. 열린 대화가 없으면 판독자도 없다(K9).
+ * · 쓰기: 대화와 같은 파일이되 **유일한 후보만**(R1-A13 — 표시용 첫 일치를 소유 증명으로 쓰지 않는다). 질문 확인은 열린 대화 판독자에서만 읽는다. 백엔드가 없으면 쓰기 허브 없음.
+ * · CORR-73 — 채널 찾기는 레포 채널 base 그대로 + 목록 에이전트 칸의 채널(데스크톱 대화 화면과 같은 찾기 — H7), 에이전트 대화의 슬래시 명령은 거절(R1-01).
+ * `chat`·`hub` = 시험이 시간·기록 찾기를 꽂는 자리 — 채널 찾기·거절은 덮을 수 없다.
+ */
+export function phoneHubs(input: {
+  read: () => ListInput | null
+  log: (tag: string, fields?: Record<string, unknown>) => void
+  /** 기록 파일 찾기 주입(시험) — 없으면 지문과 같은 경로 찾기(`resolveTranscriptFile`). */
+  resolveChatFile?: (session: AgentSessionRef) => string | null
+  backend?: () => InputBackend | null
+  deviceValid?: (device: string) => boolean
+  chat?: Partial<Omit<ChatHubDeps, 'read' | 'log' | 'channelOf'>>
+  hub?: Partial<Omit<InputHubDeps, 'read' | 'log' | 'backend' | 'channelOf' | 'refuse'>>
+}): { chat: ChatHub; input: InputHub | null } {
+  const resolveChat = input.resolveChatFile ?? resolveTranscriptFile
+  const chat = new ChatHub({
+    read: input.read,
+    log: input.log,
+    resolveFile: ({ session, agent }) => {
+      const transcript = resolveChat(session)
+      return transcript === null ? null : chatFileOf({ agent, transcript })
+    },
+    ...input.chat,
+    channelOf: phoneChatChannel,
+  })
+  const injected = input.resolveChatFile
+  const resolveInput = injected === undefined ? undefined : (session: AgentSessionRef) => uniqueOf(injected(session))
+  const backend = input.backend
+  const hub =
+    backend === undefined
+      ? null
+      : new InputHub({
+          read: input.read,
+          log: input.log,
+          backend,
+          // 기록 찾기 규칙은 데스크톱 diff 메모 허브와 같은 함수(LIFE-832 A9).
+          ...inputFileDeps(resolveInput),
+          ...(input.deviceValid === undefined ? {} : { deviceValid: input.deviceValid }),
+          ...questionSource(chat),
+          ...input.hub,
+          channelOf: phoneChannel,
+          refuse: phoneRefusal,
+        })
+  return { chat, input: hub }
+}
+
 export class MobileService {
   private readonly deps: MobileServiceDeps
   private readonly pairing: PairingStore
@@ -84,30 +134,11 @@ export class MobileService {
     const onChange = (): void => this.push()
     const listSource = deps.listSource
     this.feed = listSource === undefined ? null : new ListFeed({ read: listSource, log: deps.log })
-    // 대화(LIFE-581) — 목록과 같은 재료로 채널을 고른다. 열린 대화가 없으면 판독자도 없다(K9).
-    const resolveChat = deps.resolveChatFile ?? resolveTranscriptFile
-    this.chat = listSource === undefined ? null : new ChatHub({
-      read: listSource,
-      log: deps.log,
-      resolveFile: ({ session, agent }) => {
-        const transcript = resolveChat(session)
-        return transcript === null ? null : chatFileOf({ agent, transcript })
-      },
-    })
-    // 쓰기(LIFE-582) — 대화와 같은 파일이되 **유일한 후보만**(R1-A13 — 표시용 첫 일치를 소유 증명으로 쓰지 않는다). 질문 확인은 열린 대화 판독자에서만 읽는다.
-    const chat = this.chat
+    // 대화(LIFE-581)·쓰기(LIFE-582) 허브 — 조립은 `phoneHubs` 한 곳(시험도 같은 함수를 부른다 — CORR-73 r1 R1-02).
     const inputBackend = deps.inputBackend ?? (deps.inputSocket === undefined ? undefined : () => this.herdrBackend())
-    const injected = deps.resolveChatFile
-    const resolveInput = injected === undefined ? undefined : (session: AgentSessionRef) => uniqueOf(injected(session))
-    this.input = listSource === undefined || chat === null || inputBackend === undefined ? null : new InputHub({
-      read: listSource,
-      log: deps.log,
-      backend: inputBackend,
-      // 기록 찾기 규칙은 데스크톱 diff 메모 허브와 같은 함수(LIFE-832 A9).
-      ...inputFileDeps(resolveInput),
-      deviceValid: (device) => this.pairing.has(device),
-      ...questionSource(chat),
-    })
+    const hubs = listSource === undefined ? null : phoneHubs({ read: listSource, log: deps.log, resolveChatFile: deps.resolveChatFile, backend: inputBackend, deviceValid: (device) => this.pairing.has(device) })
+    this.chat = hubs?.chat ?? null
+    this.input = hubs?.input ?? null
     // 폰 알림(LIFE-855) — 기기 필터는 기기 등록부에, 자리 비움은 보낼 때마다 잰다.
     this.notifyHub = new NotifyHub({
       filterOf: (device) => this.pairing.notifyFilter(device),

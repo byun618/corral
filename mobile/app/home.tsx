@@ -1,4 +1,4 @@
-// 대화방 목록 B1–B9 (LIFE-580) — 앱 바(`맥 이름 · 연결됨`) + 연결 띠(578 재사용, B6–B8) + 「비서」 자리 + 「나를 기다리는 것」 + 레포 › 작업 › 채널.
+// 대화방 목록 B1–B9 (LIFE-580) — 앱 바(`맥 이름 · 연결됨`) + 연결 띠(578 재사용, B6–B8) + 「개인 에이전트」 자리(CORR-73) + 「나를 기다리는 것」 + 레포 › 작업 › 채널.
 // 값·순서는 서버(데스크톱 파생 함수)가 정한다 — 이 화면은 `core/list-view.ts` 가 만든 줄을 그리기만 한다.
 // 버전 불일치면 목록을 숨긴다(B8). 끊김이면 마지막 목록을 흐리게(B7, 띠에 기준 시각). 목록을 아직 못 받았으면 「세션 0」(B9)이 아니라 받는 중으로 그린다(L5ⓗ).
 // 당겨서 새로고침 = 즉시 재확인(578 P5ⓑ) + 목록 구독을 다시 보내 전체를 새로 받는다.
@@ -8,11 +8,12 @@ import { useRouter } from 'expo-router'
 import { useState } from 'react'
 import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native'
 import { statusLine } from '../src/core/band'
-import { buildListView, failureText, type RepoView } from '../src/core/list-view'
+import { agentSection, buildListView, failureText, homeEmpty, type AgentView, type RepoView } from '../src/core/list-view'
 import { pickProfile, waitingByProfile } from '../src/core/profiles'
 import { connection, useConnection } from '../src/runtime/connection'
 import { collapse, listStore, useCollapseVersion, useList } from '../src/runtime/list'
 import { profileMemory, useProfileVersion } from '../src/runtime/profiles'
+import { AgentBlock, AgentSectionHeader } from '../src/ui/AgentList'
 import { ChannelRow, GhostRow, GroupHeader, ProfileSwitch, RepoDivider, RepoGroupHeader, TaskHeader, WaitingHeader } from '../src/ui/ChannelList'
 import { ConnectionBand, useNow } from '../src/ui/ConnectionBand'
 import { StaleBand } from '../src/ui/StaleBand'
@@ -74,7 +75,10 @@ function ChannelListBody() {
     now,
     waitingExpanded,
     profile: picked === null ? undefined : { rows: picked.rows, isGroupCollapsed: (id) => profileMemory.isGroupCollapsed(id) },
+    agents: message.agents,
   })
+  // CORR-73 — 개인 에이전트 섹션(맥이 정한 그 프로필의 섹션, 프로필 칸이 없으면 모든 에이전트). 에이전트 칸이 없는 맥이면 비어 지금 화면 그대로.
+  const section = agentSection({ agents: message.agents, profile: picked })
   const profileSwitch =
     profiles === undefined || picked === null ? null : (
       <ProfileSwitch
@@ -89,7 +93,8 @@ function ChannelListBody() {
         }}
       />
     )
-  if (view.empty) {
+  // 레포 세션이 0 이어도 에이전트가 있으면 빈 화면 문구 대신 목록(S11).
+  if (homeEmpty({ view, section })) {
     // 고른 프로필에만 세션이 없고 맥에는 있다(다른 프로필) — 맥 전체에 없는 것처럼 읽히지 않게 「이 프로필」 기준 문구.
     const elsewhere = picked !== null && message.list.repos.some((repo) => repo.tasks.length > 0)
     return (
@@ -105,6 +110,7 @@ function ChannelListBody() {
     )
   }
   const open = (id: string) => router.push({ pathname: '/channel/[id]', params: { id } })
+  const agentBlocks = (agents: readonly AgentView[]) => agents.map((agent) => <AgentBlock key={`a:${agent.id}`} agent={agent} onOpen={open} />)
   const repoBlock = (repo: RepoView) => (
     <View key={repo.id}>
       <RepoDivider name={repo.name} />
@@ -132,8 +138,13 @@ function ChannelListBody() {
       {stale}
       <View style={{ opacity: failure === null ? 1 : 0.45 }}>
         {profileSwitch}
-        {/* 「비서」 고정 행 자리(디자인 §1) — 지금은 비어 있다. */}
-        <View />
+        {/* 「개인 에이전트」 자리(디자인 §1 「비서」 자리 · 데스크톱 순서 — 프로필 줄 아래·레포 위, CORR-73). 섹션이 비면 그리지 않는다. */}
+        {section.length > 0 ? (
+          <View>
+            <AgentSectionHeader />
+            {agentBlocks(section)}
+          </View>
+        ) : null}
         {view.waitingTotal > 0 ? (
           <View>
             <WaitingHeader count={view.waitingTotal} />
@@ -160,6 +171,8 @@ function ChannelListBody() {
                 <View key={`rg:${row.id}`}>
                   <RepoGroupHeader group={row} onToggle={() => profileMemory.toggleGroup(row.id)} />
                   {row.collapsed ? null : row.repos.map(repoBlock)}
+                  {/* 그 그룹의 에이전트 — 데스크톱처럼 멤버 레포 뒤, 그룹을 접으면 같이 접힌다(CORR-73). */}
+                  {row.collapsed ? null : agentBlocks(row.agents)}
                 </View>
               )
           }

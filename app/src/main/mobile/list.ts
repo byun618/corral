@@ -20,12 +20,15 @@ import { readKeyList, readWorktreeOrder, type ManualOrder } from '../../shared/m
 import { buildAgentRows, livePaneIdsOf, retainedByWorktree, type AgentRowNode } from '../../shared/sidebar-agents.js'
 import { buildSidebarSections, lineageGraph, nestSectionItems } from '../../shared/sidebar-sections.js'
 import { readSidebarView, type SidebarView } from '../../shared/sidebar-view.js'
-import type { AgentSessionRef, AppState, PaneRow, UiPrefs, WorktreeRow } from '../../shared/types.js'
+import type { AgentHomeRow, AgentSessionRef, AppState, PaneRow, UiPrefs, WorktreeRow } from '../../shared/types.js'
 import { worktreeIdentity } from '../../shared/worktree-identity.js'
 import { distinctWorktreeName, worktreeDisplayName } from '../../shared/worktree-name.js'
 
-/** 목록이 읽는 상태 칸 — `currentState()` 의 일부. */
-export type ListState = Pick<AppState, 'repos' | 'retainedAgents' | 'orchestrationLineage' | 'integrations' | 'home' | 'link'>
+/**
+ * 목록이 읽는 상태 칸 — `currentState()` 의 일부. `agentHomes` 는 폰 에이전트 칸(`agents.ts` — CORR-73)만 읽는다 — `buildMobileList` 는 보지 않는다.
+ * 선택 칸인 것은 이 칸을 모르는 공급(옛 시험 fixture)이 「에이전트 없음」 으로 읽히게 하려는 것이다 — main 공급(`lastEmittedState`)은 늘 싣는다.
+ */
+export type ListState = Pick<AppState, 'repos' | 'retainedAgents' | 'orchestrationLineage' | 'integrations' | 'home' | 'link'> & { agentHomes?: readonly AgentHomeRow[] }
 
 /** `now` 은 시험만 고정한다 — 데스크톱 smart 정렬의 「신선한 완료」 30분 경계가 이 시각을 본다. */
 export type ListInput = { state: ListState; prefs: UiPrefs | null; now?: number }
@@ -110,7 +113,7 @@ export function channelKey(input: { paneId: string; session: AgentSessionRef | n
   return `s:${opaqueId(`${session.agent}\u0000${session.source}\u0000${target}`)}`
 }
 
-function oneLine(text: string, max: number): string {
+export function oneLine(text: string, max: number): string {
   const flat = text.replace(/\s+/g, ' ').trim()
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
 }

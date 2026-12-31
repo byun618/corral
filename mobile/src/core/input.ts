@@ -284,6 +284,7 @@ const REASON: Record<string, string> = {
   unmanaged: '맥 셸에서 직접 띄운 세션이라 폰에서 지시할 수 없습니다 — 맥에서 새 탭으로 띄운 세션을 써 주세요',
   not_ready: '맥이 아직 세션을 읽지 못했습니다',
   empty: '보낼 글이 없습니다',
+  slash: '슬래시 명령은 맥 터미널에서 보내 주세요',
   offline: '연결이 없어 보내지 않았습니다',
   backend: '맥의 터미널 연결이 실패했습니다',
   record_missing: '대화 기록에서 찾지 못했습니다 — 대화에서 확인해 주세요',

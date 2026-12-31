@@ -8,7 +8,8 @@ import { inboxRows, type InboxRow } from '../../shared/inbox.js'
 import { phoneFollows, type PhoneNotifyDecision } from '../../shared/phone-notify.js'
 import { waitingWorktrees } from './card-waiting.js'
 import { agentHome, briefAgent, HOME, makeAgentWorld, NOW, standardAgents, type AgentSpec, type AgentWorld, type Tick } from './notify-agents.fixture.js'
-import { agentPhoneDecisionOf, decisionLogOf, LATE_MATERIAL_WAIT_MS, notifyRequestOf, phoneDecisionOf } from './notify-events.js'
+import { agentPhoneDecisionOf, decisionLogOf, EMPTY_NOTIFY, LATE_MATERIAL_WAIT_MS, notifyInputOf, notifyRequestOf, notifyTick, phoneDecisionOf } from './notify-events.js'
+import { EMPTY_UNREAD } from './unread.js'
 import { DEFAULT_SETTINGS } from '../../shared/terminal-settings.js'
 
 const T = (seconds: number): number => NOW + seconds * 1000
@@ -198,6 +199,21 @@ describe('C1 에이전트 없음 (A10)', () => {
     w.link('reconnecting')
     w.move({ paneId: 'a2', status: 'blocked', at: T(1), reason: 'question' })
     expect(w.tick(T(1)).agentDecisions).toEqual([])
+  })
+
+  it('에이전트 칸이 없는 입력(타입 밖 공급 — IPC·옛 화면 시험 fixture) → 에이전트 사건 0, 던지지 않음 (리뷰 r2 R2-4)', () => {
+    const w = world()
+    w.move({ paneId: 'a2', status: 'blocked', at: T(1), reason: 'question' })
+    w.move({ paneId: 'r1', status: 'blocked', at: T(1), reason: 'question' })
+    const { repos, retainedAgents, orchestrationLineage, integrations, home } = w.state()
+    const bare = { repos, retainedAgents, orchestrationLineage, integrations, home }
+    // 타입 밖 공급 재현 — IPC 로 오는 상태처럼 JSON 왕복으로 타입을 벗긴다(칸이 없는 값이 판정에 닿는다).
+    const input = notifyInputOf({ now: T(1), state: JSON.parse(JSON.stringify(bare)), shadow: EMPTY_UNREAD, ledger: new Map(), watching: null, settings: DEFAULT_SETTINGS })
+    expect(input.agents.rows).toEqual([])
+    expect(input.agents.paneIds).toEqual([])
+    const tick = notifyTick({ repo: { ...EMPTY_NOTIFY, initialized: true }, agent: { ...EMPTY_NOTIFY, initialized: true } }, input)
+    expect(tick.agentDecisions).toEqual([])
+    expect(tick.decisions.map((decision) => decision.event.row.paneId)).toEqual(['r1'])
   })
 
   it('에이전트 칸이 빈 상태 묶음(옛 상태와 같은 입력 — agentHomes 빈 칸) → 에이전트 없음', () => {
@@ -456,6 +472,23 @@ describe('A13·A14 막힘 유예 (H2 예외 — 에이전트 줄에만, 같은 �
     const tick = w.tick(T(1))
     expect(tick.decisions.map((decision) => [decision.event.row.paneId, decision.event.wait])).toEqual([['r1', 'other']])
     expect(tick.deadline).toBeNull()
+  })
+
+  it('두 대화가 유예 중 — 다음 판정 시각 = 이른 쪽 유예 끝, 그 시각엔 이른 쪽만 · 다음 시각에 늦은 쪽(리뷰 r2 E3)', () => {
+    const w = world()
+    w.move({ paneId: 'a2', status: 'blocked', at: T(1), reason: 'unknown' })
+    w.move({ paneId: 'b1', status: 'blocked', at: T(2), reason: 'unknown' })
+    const held = w.tick(T(2.1))
+    expect(agentBrief(held)).toEqual([])
+    expect(held.deadline).toBe(T(1) + BLOCKED_GRACE_MS)
+    if (held.deadline === null) throw new Error('유예 끝 없음')
+    const early = w.tick(held.deadline)
+    expect(agentBrief(early)).toEqual([['input', 'a2', 'other', 'surface']])
+    expect(early.deadline).toBe(T(2) + BLOCKED_GRACE_MS)
+    if (early.deadline === null) throw new Error('유예 끝 없음')
+    const late = w.tick(early.deadline)
+    expect(agentBrief(late)).toEqual([['input', 'b1', 'other', 'surface']])
+    expect(late.deadline).toBeNull()
   })
 
   it('다음 판정 시각 = 레포 대기 중 완료 상한과 에이전트 유예 끝 중 이른 것', () => {

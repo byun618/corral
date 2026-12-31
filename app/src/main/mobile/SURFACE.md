@@ -520,6 +520,7 @@
   `channel`(누름 대상 — 목록 `channel.id` 와 같은 값) · `worktree`(worktree 표시 이름) · `title`(사이드바 행 제목).
 - **개인 에이전트 사건**(CORR-75): 에이전트 대화 중 폰 목록 `agents[].chats` 에 실린 것(보일 pane 이 claude)의 **입력 필요만**(완료·실패·중단 없음) — 레포 pane 과 같은 판정 규칙(첫 묶음 거름·같은 `at` 한 번·재관측), 같은 IPC `corral:phoneNotify`.
   칸 모양은 레포 사건과 같고 값만 다르다: `channel` = 그 대화의 목록 채널 id(보일 pane id) · `worktree` = 목록 `agents[].name`(에이전트 화면 이름) · `title` = 목록의 그 대화 `title` 과 같은 문자열(경로 가림·한 줄).
+  **막힘 유예**: 사유 모름 막힘(`wait:'other'` 이 될 것)은 발행 뒤 `BLOCKED_GRACE_MS`(`shared/agent-chats.ts` — 데스크톱 에이전트 행과 같은 상수, 기준 = 그 막힘 발행 자신의 시각, 이력 빈 pane 은 유예 없음) 동안 사건이 되지 않는다 — 그 안에 질문 기록이 오면 `wait:'question'`(`at` = 막힘 발행 시각) 1건, 끝까지 없으면 유예 끝에 `other` 1건(새 상태가 없어도 그 시각에 다시 판정). 레포 pane 사건·데스크톱 표면은 유예 없음.
   집 경로·홈 경로·에이전트 id 원문은 싣지 않는다. 데스크톱 설정(전체 끔·「입력 필요」 끔)·기기 필터는 레포 사건과 같다. 데스크톱 표면(OS 알림·대체 토스트·결정 로그·Dock·받은 함)으로는 내지 않는다(게이트 ⓪ D6 A).
   IPC 결정에만 `requires:'agents'` 가 붙고(`readPhoneDecision` — 알려진 이름이 아니면 버림), 허브는 **`accepts` 에 `agents` 를 실은 연결에만** 보낸다 — 실시간·다시 보내기 둘 다. 옛 폰에는 그 사건이 없는 것과 같다. `requires` 는 폰으로 가는 `event` 에 없다.
 - **다시 보내기**: 호스트 메모리 버퍼 — 따르는 사건을 최근 50건·1시간까지 `epoch`(앱 기동마다 새 값)+단조 `seq` 로 둔다. `notify.subscribe` 의 `since` 가 같은 epoch 면 그 뒤 것, 아니면(앱 재기동·처음) 0건.

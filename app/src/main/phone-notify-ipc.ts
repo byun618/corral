@@ -4,7 +4,7 @@
 import { ipcMain, powerMonitor } from 'electron'
 import { isRecord, readNumber, readString } from '../shared/json.js'
 import type { InboxWait } from '../shared/inbox.js'
-import type { PhoneNotifyDecision, PhoneNotifyDecisionReason, PhoneNotifyKind } from '../shared/phone-notify.js'
+import { readPhoneAccept, type PhoneNotifyDecision, type PhoneNotifyDecisionReason, type PhoneNotifyKind } from '../shared/phone-notify.js'
 import { AWAY_IDLE_SECONDS, type AwayState } from './mobile/notify.js'
 
 const KINDS: readonly PhoneNotifyKind[] = ['completed', 'failed', 'interrupted', 'input']
@@ -13,7 +13,7 @@ const REASONS: readonly PhoneNotifyDecisionReason[] = ['surface', 'disabled', 'k
 /** 문자열 칸 상한 — 채널 id·worktree 이름·행 제목. 넘으면 자른다(알림 한 줄에 그 이상은 안 보인다 — 다시 보내기 50건 프레임도 작게 둔다). */
 const TEXT_MAX = 300
 
-/** 렌더러가 보낸 결정 → 검증된 결정. 모양이 틀리면 null(버린다). 알려진 칸만 옮긴다. */
+/** 렌더러가 보낸 결정 → 검증된 결정. 모양이 틀리면 null(버린다). 알려진 칸만 옮긴다. `requires` 는 칸이 있으면 알려진 이름이어야 한다(CORR-75 — 틀리면 버린다). */
 export function readPhoneDecision(value: unknown): PhoneNotifyDecision | null {
   if (!isRecord(value)) return null
   const id = readString(value, 'id')
@@ -27,7 +27,10 @@ export function readPhoneDecision(value: unknown): PhoneNotifyDecision | null {
   const title = readString(value, 'title')
   if (id === null || id.length === 0 || id.length > TEXT_MAX || kind === null || wait === undefined || at === null || decision === null) return null
   if (channel === null || channel.length === 0 || channel.length > TEXT_MAX || worktree === null || title === null) return null
-  return { id, kind, wait, at, decision, channel, worktree: worktree.slice(0, TEXT_MAX), title: title.slice(0, TEXT_MAX) }
+  const read = { id, kind, wait, at, decision, channel, worktree: worktree.slice(0, TEXT_MAX), title: title.slice(0, TEXT_MAX) }
+  if (value['requires'] === undefined) return read
+  const requires = readPhoneAccept(value['requires'])
+  return requires === null ? null : { ...read, requires }
 }
 
 /** 맥 자리 비움 — 보낼 때마다 부른다(캐시 없음). 3분 유휴 또는 잠금. */

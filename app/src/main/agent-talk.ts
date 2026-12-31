@@ -14,13 +14,13 @@ import { normalizeBody } from '../runtime/terminal/agent.js'
 import { isSlashCommand, readTalkFrame, readTalkInputState, readTalkSendTrace, TALK_FINAL, TALK_TEXT_MAX, type TalkEvent, type TalkInputState, type TalkOpenResult, type SkipResult, type TalkRequestResult, type TrustChoice, type TrustResult, type TrustScreen } from '../shared/agent-talk.js'
 import { isRequestId } from '../shared/diff-notes.js'
 import { isRecord } from '../shared/json.js'
-import type { AgentHomeRow, PaneRow } from '../shared/types.js'
 import { isInsideHome } from './agent-home.js'
 import { ChatHub, chatFileOf, questionSource, type ChatHubDeps, type ChatSubscription } from './mobile/chat.js'
+import { agentPaneOf, agentTalkChannel, type TalkState } from './mobile/agent-channel.js'
 import { InputHub, type ChannelLookup, type InputBackend, type InputHubDeps } from './mobile/input.js'
 import { inputFileDeps } from './mobile/input-files.js'
 import { KEY, screenPlain } from './mobile/keys.js'
-import type { ListInput, MobileWaitKind } from './mobile/list.js'
+import type { ListInput } from './mobile/list.js'
 import { resolveTranscriptFile } from './transcript.js'
 
 /** 허브 안 기기 이름 — 데스크톱 대화 요청은 전부 이 이름 하나로 묶는다. */
@@ -30,38 +30,8 @@ export const TRUST_STEP_MS = 350
 /** 렌더러 하나가 동시에 드는 구독 상한 — 보는 대화 하나면 충분하다(넘으면 오래된 것부터 닫는다). */
 const SUBS_MAX = 4
 
-/** 대화가 보는 상태 — 에이전트 집 행과 홈(경로 가림). */
-export type TalkState = { agentHomes: readonly AgentHomeRow[]; home: string }
-
-/** 에이전트 탭의 pane 과 그 집 — 없으면 null(레포 pane·없는 pane). */
-export function agentPaneOf(input: { state: TalkState; paneId: string }): { pane: PaneRow; home: string } | null {
-  for (const row of input.state.agentHomes) {
-    for (const tab of row.workspace?.tabs ?? []) {
-      const pane = tab.panes.find((entry) => entry.paneId === input.paneId)
-      if (pane !== undefined) return { pane, home: row.home }
-    }
-  }
-  return null
-}
-
-/** 대기 종류 — 폰 목록 `waitingOf` 와 같은 나눔(질문·권한·로그인·그 밖). 중단 허용 판정(`stopAllowed`)에만 쓴다. */
-function waitingOf(pane: PaneRow): MobileWaitKind | null {
-  if (pane.agentStatus !== 'blocked') return null
-  const reason = pane.agentState.blockedReason
-  if (reason === 'permission') return 'approval'
-  if (reason === 'question' || (pane.digest.pendingQuestions?.length ?? 0) > 0) return 'question'
-  return reason === 'login' ? 'login' : 'other'
-}
-
-/** 채널 id(pane id) → 살아 있는 Claude 채널. 에이전트 탭의 pane 이 아니면 `not_listed`, 세션 참조가 아직 없으면 `no_session`(기동 직후·trust 창). */
-export function agentTalkChannel(input: { state: TalkState | null; channelId: string }): ChannelLookup {
-  if (input.state === null) return { ok: false, reason: 'not_ready' }
-  const found = agentPaneOf({ state: input.state, paneId: input.channelId })
-  if (found === null || found.pane.agent !== 'claude') return { ok: false, reason: 'not_listed' }
-  const session = found.pane.agentSession
-  if (session === null) return { ok: false, reason: 'no_session' }
-  return { ok: true, channel: { agent: 'claude', status: 'live', session, place: { worktree: found.home, home: input.state.home } }, kind: 'claude', waiting: waitingOf(found.pane) }
-}
+// 채널 찾기(`agentTalkChannel`·`agentPaneOf`·대기 판정)는 폰 허브도 같이 쓰려고 `mobile/agent-channel.ts` 로 옮겼다(CORR-73) — 여기서 그대로 다시 내보낸다.
+export { agentPaneOf, agentTalkChannel, type TalkState } from './mobile/agent-channel.js'
 
 const TRUST_EXIT = 'No, exit'
 const TRUST_YES = 'Yes, I trust this folder'
@@ -316,12 +286,7 @@ export class AgentTalk {
     const paneId = field(input, 'paneId')
     const state = this.deps.state()
     if (typeof paneId !== 'string' || state === null || agentPaneOf({ state, paneId }) === null) return { kind: 'none' }
-    const backend = this.deps.backend()
-    if (backend === null) return { kind: 'none' }
-    const pane = await backend.locate(paneId)
-    if (pane === null) return { kind: 'none' }
-    const read = await backend.screen(pane)
-    return readTrustScreen(read.text)
+    return (await this.trustScreenOf({ paneId })) ?? { kind: 'none' }
   }
 
   /** 신뢰 카드(C6③④) — 키는 처음 고른 pane 에만 간다. `~/.claude.json` 은 건드리지 않는다(Claude 가 수락을 스스로 적는다). */
@@ -332,15 +297,39 @@ export class AgentTalk {
     const state = this.deps.state()
     if (state === null) return { ok: false, reason: 'not_ready' }
     if (agentPaneOf({ state, paneId }) === null) return { ok: false, reason: 'not_agent_pane' }
+    return this.trustOnce({ paneId, choice, logged: (result) => this.deps.log('agent_talk.trust', { choice, result }) })
+  }
+
+  /**
+   * 폰 신뢰 카드(CORR-74 K7) — 수락만. 판독·키·겹침 막기(`trusting`)는 데스크톱 `trust` 와 같은 함수다. 대상 판정(에이전트 대화 + 레포 Claude 채널 — H5)은
+   * 부르는 쪽(폰 허브 `mobile/open.ts` `trustTarget`)이 지금 목록으로 먼저 한다 — 여기서는 집 pane 으로 좁히지 않는다.
+   */
+  async trustFromPhone(input: { paneId: string }): Promise<TrustResult> {
+    return this.trustOnce({ paneId: input.paneId, choice: 'trust', logged: (result) => this.deps.log('agent_talk.trust_phone', { result }) })
+  }
+
+  /** 데스크톱·폰 신뢰 공통 — 같은 pane 겹침 막기(`trusting` 장부) 안에서 판독·키(`trustKeys`). `logged` 는 결과 글(`ok`·거절 사유)을 받는다. */
+  private async trustOnce(input: { paneId: string; choice: TrustChoice; logged: (result: string) => void }): Promise<TrustResult> {
+    const { paneId } = input
     if (this.trusting.has(paneId)) return { ok: false, reason: 'refused' }
     this.trusting.add(paneId)
     try {
-      const result = await this.trustKeys({ paneId, choice })
-      this.deps.log('agent_talk.trust', { choice, result: result.ok ? 'ok' : result.reason })
+      const result = await this.trustKeys({ paneId, choice: input.choice })
+      input.logged(result.ok ? 'ok' : result.reason)
       return result
     } finally {
       this.trusting.delete(paneId)
     }
+  }
+
+  /** 폰 신뢰 대기 표시(CORR-74 H4) — 그 pane 화면 판독(`readTrustScreen`, 데스크톱 `screen` 과 같은 판독). 대상 판정은 부르는 쪽이 한다. */
+  async trustScreenOf(input: { paneId: string }): Promise<TrustScreen | null> {
+    // null = 모름(백엔드 없음·pane 을 못 찾음) — 폰 허브는 직전 판독을 지킨다(R3-04). 데스크톱 `screen()` 은 `none` 으로 낸다(그대로).
+    const backend = this.deps.backend()
+    if (backend === null) return null
+    const pane = await backend.locate(input.paneId)
+    if (pane === null) return null
+    return readTrustScreen((await backend.screen(pane)).text)
   }
 
   private async trustKeys(input: { paneId: string; choice: TrustChoice }): Promise<TrustResult> {

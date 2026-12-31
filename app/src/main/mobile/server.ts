@@ -18,7 +18,7 @@ import type { AddressInfo, Socket } from 'node:net'
 import { WebSocketServer, type WebSocket, type RawData } from 'ws'
 import { isRecord } from '../../shared/json.js'
 import type { ChatResume, ChatSubscription } from './chat.js'
-import type { NotifySource } from './notify.js'
+import { readClientAccepts, type NotifySource } from './notify.js'
 import type { Device, PairingStore } from './pairing.js'
 import {
   AUTH_TIMEOUT_MS,
@@ -30,8 +30,10 @@ import {
   MAX_MESSAGE_BYTES,
   PROTOCOL_VERSION,
   WS_PATH,
+  OPEN_FEATURE,
   parseClientMessage,
   type ErrorCode,
+  type OpenRequest,
 } from './protocol.js'
 
 export const MOBILE_BIND_HOST = '127.0.0.1'
@@ -52,7 +54,12 @@ type Connection = {
   input: (() => void) | null
   /** 폰 알림 구독(LIFE-855) — 목록과 같은 보내기 직전 확인. 연결이 끝날 때 뗀다. */
   notify: (() => void) | null
+  /** 이 연결의 `client.accepts`(CORR-75 — hello·pair 둘 다) — 받을 수 있는 서버 → 폰 묶음. 인증 전·칸 없는 옛 폰은 빈 목록. 알림 구독에 넘긴다. */
+  accepts: ReturnType<typeof readClientAccepts>
 }
+
+/** 폰에서 열기(CORR-74 `open.ts`) — 서버는 기기 id 와 이 연결로 결과를 돌려줄 함수를 붙여 넘긴다. 목록 id 다시 찾기·기기당 1건은 공급 쪽이 한다. */
+export type OpenSource = { request(input: { device: string; message: OpenRequest; reply: (text: string) => void }): void }
 
 /** 목록 공급(LIFE-580 `feed.ts`) — 서버는 구독·해제만 안다. */
 export type ListSource = { subscribe(sink: (text: string) => void): () => void }
@@ -107,6 +114,8 @@ export type MobileServerDeps = {
   input?: InputSource
   /** 폰 알림(LIFE-855). 없으면 `notify.*` 는 `unknown_type`. */
   notify?: NotifySource
+  /** 폰에서 열기(CORR-74). 없으면 `agentchat.new`·`agentchat.close`·`session.new`·`trust.accept` 는 `unknown_type` 이고 `features` 에 `open` 이 없다. */
+  open?: OpenSource
   /** 시험만 줄인다. */
   authTimeoutMs?: number
   /** 시험만 줄인다 — 생존 확인 주기·무수신 마감(E3). */
@@ -270,7 +279,7 @@ export class MobileServer {
 
   private accept(input: { ws: WebSocket }): void {
     const { ws } = input
-    const connection: Connection = { ws, deviceId: null, timer: null, closing: false, lastSeenAt: Date.now(), unsubscribe: null, chat: null, input: null, notify: null }
+    const connection: Connection = { ws, deviceId: null, timer: null, closing: false, lastSeenAt: Date.now(), unsubscribe: null, chat: null, input: null, notify: null, accepts: new Set() }
     connection.timer = setTimeout(() => this.reject(connection, 'auth_timeout', CLOSE.authTimeout), this.deps.authTimeoutMs ?? AUTH_TIMEOUT_MS)
     this.connections.add(connection)
     ws.on('message', (data, isBinary) => {
@@ -339,6 +348,11 @@ export class MobileServer {
           const result = notify.setFilter({ device, filter: { awayOnly: message.awayOnly, inputOnly: message.inputOnly } })
           return this.send(connection.ws, { type: 'notify.filter', ok: result.ok, awayOnly: result.filter.awayOnly, inputOnly: result.filter.inputOnly })
         }
+        case 'agentchat.new':
+        case 'agentchat.close':
+        case 'session.new':
+        case 'trust.accept':
+          return this.requestOpen({ connection, device, message })
         case 'ping':
           return this.send(connection.ws, { type: 'pong', id: message.id, at: Date.now() })
         case 'list.subscribe':
@@ -370,7 +384,8 @@ export class MobileServer {
         this.deps.pairing.touch(device.id)
         this.replacePrevious(connection, device.id)
         this.admit(connection, device)
-        this.deps.log('mobile.hello', { device: device.id })
+        connection.accepts = readClientAccepts(message.client)
+        this.deps.log('mobile.hello', { device: device.id, accepts: [...connection.accepts] })
         return this.send(connection.ws, { type: 'hello', ok: true, ...this.versions(), device: { id: device.id, name: device.name } })
       }
       case 'pair': {
@@ -389,7 +404,9 @@ export class MobileServer {
           return this.reject(connection, result.reason, CLOSE.pairRejected)
         }
         this.admit(connection, result.device)
-        this.deps.log('mobile.paired', { device: result.device.id })
+        // 폰은 페어링한 이 연결을 그대로 쓴다 — `pair.client.accepts` 도 hello 와 같이 읽는다(CORR-75 H6+).
+        connection.accepts = readClientAccepts(message.client)
+        this.deps.log('mobile.paired', { device: result.device.id, accepts: [...connection.accepts] })
         return this.send(connection.ws, {
           type: 'paired',
           ...this.versions(),
@@ -410,6 +427,10 @@ export class MobileServer {
       case 'input.pending':
       case 'notify.subscribe':
       case 'notify.filter':
+      case 'agentchat.new':
+      case 'agentchat.close':
+      case 'session.new':
+      case 'trust.accept':
       case 'unknown':
         return this.reject(connection, 'not_authenticated', CLOSE.unauthorized)
     }
@@ -473,9 +494,26 @@ export class MobileServer {
     connection.notify = notify.subscribe({
       device: deviceId,
       since: input.since,
+      accepts: connection.accepts,
       sink: (text) => {
         if (connection.closing || connection.ws.readyState !== connection.ws.OPEN) return
         if (!this.deps.pairing.has(deviceId)) return this.reject(connection, 'revoked', CLOSE.revoked)
+        connection.ws.send(text)
+      },
+    })
+  }
+
+  /** 폰에서 열기(CORR-74) — 결과는 이 연결로만, 목록과 같은 보내기 직전 확인(닫는 중·기기 해지). 연결이 끊기면 결과는 버려진다. */
+  private requestOpen(input: { connection: Connection; device: string; message: OpenRequest }): void {
+    const { connection, device } = input
+    const open = this.deps.open
+    if (open === undefined) return this.send(connection.ws, { type: 'error', code: 'unknown_type', message: errorText('unknown_type') })
+    open.request({
+      device,
+      message: input.message,
+      reply: (text) => {
+        if (connection.closing || connection.ws.readyState !== connection.ws.OPEN) return
+        if (!this.deps.pairing.has(device)) return this.reject(connection, 'revoked', CLOSE.revoked)
         connection.ws.send(text)
       },
     })
@@ -535,7 +573,8 @@ export class MobileServer {
   /** 인증 뒤 응답 전용 — 맥 이름이 여기 실린다(인증 전 응답·오류에는 없다). */
   private versions(): { protocol: number; server: { app: 'corral'; version: string; macName: string; features: string[] } } {
     // `features`(LIFE-855) — 새 폰이 옛 맥에 모르는 메시지(`notify.*`)를 보내 `unknown_type` 이 다른 기능의 실패로 읽히지 않게, 받는 기능을 알린다.
-    const features = this.deps.notify === undefined ? [] : ['notify']
+    // `open`(CORR-74) — 폰에서 열기 네 메시지. 공급이 없으면 이름도 없다.
+    const features = [...(this.deps.notify === undefined ? [] : ['notify']), ...(this.deps.open === undefined ? [] : [OPEN_FEATURE])]
     return { protocol: PROTOCOL_VERSION, server: { app: 'corral', version: this.deps.appVersion, macName: this.deps.macName(), features } }
   }
 

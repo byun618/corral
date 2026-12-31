@@ -521,8 +521,8 @@ export type ChatHubDeps = {
   followMs?: number
   now?: () => number
   /**
-   * 채널 id → 그 세션(CORR-51). 없으면 폰 목록과 같은 함수(`chatChannel`) — 폰 허브는 주지 않는다(동작 그대로).
-   * 데스크톱 개인 에이전트 대화 인스턴스만 준다(에이전트 탭의 pane — 폰 목록에는 없다, B9).
+   * 채널 id → 그 세션(CORR-51). 없으면 폰 목록과 같은 함수(`chatChannel`).
+   * 데스크톱 개인 에이전트 대화 인스턴스는 에이전트 탭의 pane 만, 폰 허브는 `chatChannel` + 목록 에이전트 칸의 채널(`agent-channel.ts` `phoneChatChannel` — CORR-73).
    */
   channelOf?: (input: { list: ListInput; channelId: string }) => ChatChannelResult
 }

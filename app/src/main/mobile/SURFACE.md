@@ -59,8 +59,8 @@
 
 | 타입 | 언제 | 모양 |
 | --- | --- | --- |
-| `hello` | 인증 전 | `{type:'hello', protocol:1, token:'<기기 토큰>', client?:{name,version}}` |
-| `pair` | 인증 전 | `{type:'pair', protocol:1, code:'<8자 코드>', name:'<기기 이름, 64자까지>'}` |
+| `hello` | 인증 전 | `{type:'hello', protocol:1, token:'<기기 토큰>', client?:{name,version,accepts?}}` — `accepts` 는 아래 「폰이 받는 것 알리기」(CORR-75) |
+| `pair` | 인증 전 | `{type:'pair', protocol:1, code:'<8자 코드>', name:'<기기 이름, 64자까지>', client?:{name,version,accepts?}}` — `client` 는 `hello` 와 같은 모양(CORR-75 H6+ — 페어링한 연결을 그대로 쓰므로). 이름·버전·받을 수 있는 것의 이름만 싣는다 |
 | `ping` | 인증 뒤 | `{type:'ping', id?: string\|number}` |
 | `list.subscribe` | 인증 뒤 (LIFE-580) | `{type:'list.subscribe'}` — 대화방 목록 구독. 다시 보내면 이전 구독을 끊고 전체를 다시 받는다(재연결·포그라운드 복귀) |
 | `chat.subscribe` | 인증 뒤 (LIFE-581) | `{type:'chat.subscribe', channel:'<목록의 채널 id, 200자까지>', gen?:string, from?:number, cursor?:number}` — 대화 하나 구독(연결당 하나 — 다시 보내면 이전 대화 구독을 끊는다). `gen`·`from`·`cursor` 셋이 다 있으면 이어 받기(R1-A2 — r0 의 `after` 대신) |
@@ -74,6 +74,10 @@
 | `input.pending` | 인증 뒤 (LIFE-582 r1) | `{type:'input.pending'}` — 이 기기의 끝나지 않은(`queued`·`sending`) 요청 전부를 `input.state` 로(지시는 `text` 까지) — 앱이 다시 시작해 id 를 잊었을 때의 복구(R1-A8) |
 | `notify.subscribe` | 인증 뒤 (LIFE-855) | `{type:'notify.subscribe', since:{epoch:'<1~64자>', seq:<0 이상 정수>}\|null}` — 폰 알림 구독. `since` = 이 호스트에서 마지막으로 받은 위치(없으면 다시 보내기 없이 실시간만). 다시 보내면 이전 구독을 끊는다. 아래 「폰 알림」 |
 | `notify.filter` | 인증 뒤 (LIFE-855) | `{type:'notify.filter', awayOnly:boolean, inputOnly:boolean}` — 이 기기의 폰 알림 필터 저장(기기 등록부). 연결마다 다시 보낸다 |
+| `agentchat.new` | 인증 뒤 (CORR-74 — `features` 의 `open`) | `{type:'agentchat.new', id, agent}` — 에이전트 새 대화. 아래 「만들기」 |
+| `agentchat.close` | 인증 뒤 (CORR-74 — `open`) | `{type:'agentchat.close', id, channel}` — 에이전트 대화 닫기. 아래 「만들기」 |
+| `session.new` | 인증 뒤 (CORR-74 — `open`) | `{type:'session.new', id, worktree, tool}` — 있는 워크트리에 새 세션. 아래 「만들기」 |
+| `trust.accept` | 인증 뒤 (CORR-74 — `open`) | `{type:'trust.accept', id, channel}` — 폴더 신뢰 수락. 아래 「만들기」 |
 
 인증 전에 `hello`·`pair` 가 아닌 것(`ping`·`list.subscribe`·`chat.*`·쓰기 메시지·`notify.*` 포함)은 `not_authenticated` 로 닫는다. 노출이 `exposed` 가 아니면(Funnel·HTTPS 꺼짐·실패 등) `hello`·`pair` 도
 `unavailable` 로 닫는다(R1-A2). 서버가 거절·close 를 시작한 연결은 **그 뒤 도착한 메시지를 처리하지 않는다** — 같은 write 로 이어 온
@@ -87,7 +91,7 @@
 | `hello` | hello 성공 | `{type:'hello', ok:true, protocol:1, server:{app:'corral', version:'<app.getVersion()>', macName:'<맥 이름>', features:['notify']}, device:{id,name}}` |
 | `paired` | pair 성공 — 연결은 그대로 인증된다 | `{type:'paired', protocol:1, server:{app, version, macName, features}, token:'<기기 토큰 — 이때 한 번만>', device:{id,name}}` |
 | `pong` | ping | `{type:'pong', id, at:<ms>}` |
-| `list` | `list.subscribe` 직후 1건 + 목록 내용이 바뀔 때마다 (LIFE-580) | `{type:'list', epoch, seq, at:<ms>, changedAt:<ms>, list}` — 아래 「대화방 목록」 |
+| `list` | `list.subscribe` 직후 1건 + 목록 내용이 바뀔 때마다 (LIFE-580) | `{type:'list', epoch, seq, at:<ms>, changedAt:<ms>, list, profiles?, agents?}` — 아래 「대화방 목록」(`profiles` 는 CORR-72 「프로필 칸」, `agents` 는 CORR-73 「에이전트 칸」) |
 | `chat.page` | `chat.subscribe` 직후 1건(`reset`·`resume`) · `chat.older` 응답(`older`) · 세대가 바뀌면 구독자 모두에게 `reset` (LIFE-581) | `{type:'chat.page', channel, gen, cursor, mode, at, writtenAt, hasOlder, items[]}` — 아래 「대화」 |
 | `chat.items` | 기록에 새 말풍선이 생기거나 있던 것이 자랄 때 · 이어 받기가 프레임 하나를 넘칠 때 나머지 (LIFE-581) | `{type:'chat.items', channel, gen, cursor, at, readAt, writtenAt, items[]}` — 같은 `id` 는 새 값으로 바꾼다 |
 | `chat.unavailable` | 대화를 못 열 때 1건 · 열린 대화의 채널이 목록에서 사라질 때·기록을 잠깐 못 찾을 때 1건(R1-A1·R2-A4) (LIFE-581) | `{type:'chat.unavailable', channel, reason, retrying}` — `not_listed`(목록에 없음) · `no_session`(세션 참조 없음) · `no_file`(기록 파일 없음) · `not_ready`(맥이 herdr 상태를 아직 못 읽음 — 목록 연결 중 포함) · `unreadable`(읽다 실패). `retrying:true`(`no_session`·`no_file`·`not_ready`) = 구독은 살아 있고 찾으면 서버가 첫 페이지를 보낸다. `false` = 구독 끝 |
@@ -96,9 +100,26 @@
 | `notify.replay` | `notify.subscribe` 직후 1건(놓친 것 0건이어도) (LIFE-855) | `{type:'notify.replay', epoch, seq:<지금 마지막 seq>, events:[{seq, event}…]}` — 놓친 사건(그 기기 필터를 지난 것만) |
 | `notify.filter` | `notify.filter` 응답 (LIFE-855) | `{type:'notify.filter', ok, awayOnly, inputOnly}` — 저장된 값. 쓰기 실패면 `ok:false` 와 이전 값 |
 | `error` | 아래 표 | `{type:'error', code, message}` (`protocol_mismatch` 는 `supported:[1]` 도) |
+| `open.result` | 만들기 요청 하나에 1건 — 요청을 보낸 연결로만 (CORR-74) | `{type:'open.result', id, ok, channel?\|reason?}` — 아래 「만들기」 |
+
+**만들기(CORR-74)** — 열기가 켜진 맥의 `hello`·`paired` 는 `features` 에 `'open'` 을 더한다(위 `hello` 예시는 `['notify']` 만 쓴 맥). `'open'` = `agentchat.new`·`agentchat.close`·`session.new`·`trust.accept`.
+같은 맥의 `list` 에는 `openable?`(열 수 있는 워크트리)·`trust?`(신뢰 대기 채널 id) 칸도 실린다. 모양·거절 코드는 아래 「만들기 — 폰에서 열기」 절.
 
 **받는 기능 `server.features`(LIFE-855)** — 이 서버가 받는 선택 메시지 묶음. `'notify'` = `notify.subscribe`·`notify.filter`. 칸이 없는 옛 서버에는 폰이 그 메시지를 보내지 않는다
 (모르는 타입의 `unknown_type` 오류에는 어느 메시지인지가 없어 목록·대화 실패로 읽힐 수 있다).
+이름 규칙(CORR-72): **폰 → 맥 선택 메시지 묶음 하나 = 이름 하나**, 소문자 한 단어(점 없음). 서버 → 폰 칸(예: `list` 의 `profiles`)은 이름을 받지 않는다 — 폰은 칸이 있는지로 안다.
+
+**폰이 받는 것 알리기 — `client.accepts`(CORR-72 규칙 · CORR-75 구현)** — 맥이 새 서버 → 폰 묶음(옛 폰이 받으면 안 되는 것)을 보내기 전에 폰이 받을 수 있는지 알아야 할 때,
+폰은 `hello`·`pair` 의 `client` 에 `accepts:['<묶음 이름>', …]` 를 더한다. 새 메시지 타입으로 알리지 않는다(옛 맥 `unknown_type`). 코드 `notify.ts` `readClientAccepts`, 이름 표 `shared/phone-notify.ts` `PHONE_ACCEPTS`(폰 사본 `mobile/src/core/protocol.ts` `CLIENT_ACCEPTS`).
+
+| 이름 | 받는 것 | 보내는 폰 | 이름이 없는 연결 |
+| --- | --- | --- | --- |
+| `agents` | 개인 에이전트 대화의 폰 알림 사건(아래 「폰 알림」 — 누르면 에이전트 대화가 열린다, CORR-73 폰부터) | CORR-75 폰부터 | 그 사건을 실시간·다시 보내기 모두 받지 않는다 |
+
+- 읽는 때: `hello` 인증 성공 때, 그리고 `pair` 성공 때(폰은 페어링한 그 연결을 그대로 쓴다 — H6+). 연결마다 한 번 — 그 연결의 알림 구독이 이 값으로 거른다.
+- 모양: `client` 가 객체이고 `accepts` 가 문자열 배열(32개까지)일 때만 읽고 **아는 이름만** 남긴다. 칸 없음·배열 아님·문자열 아닌 원소 섞임·상한 넘음 = **빈 목록**(연결·인증은 그대로, 레포 사건은 그대로 받는다). 모르는 이름은 버린다.
+- 옛 맥: `hello`·`pair` 파서가 `client.accepts` 를 읽지 않는다 — 인증·페어링·응답은 칸이 없을 때와 같고, 에이전트 사건을 내지 않는다.
+- 이름 규칙: 소문자 한 단어(점 없음). 새 이름은 이 표에 줄을 더하고 폰 사본을 같이 고친다.
 
 **맥 이름 `server.macName`(R5 A5ⓓ, 표시용)** — 인증 뒤 `hello`·`paired` 응답에만 있다. 인증 전 응답·오류(`error`)에는 없다.
 출처(`mac-name.ts`): ① `/usr/sbin/scutil --get ComputerName`(macOS 「컴퓨터 이름」, 절대경로라 셸 PATH 없는 GUI 앱에서도 같다, 2초 타임아웃) →
@@ -141,9 +162,48 @@
   열린 AI 세션이 없는 작업(셸만·닫힌 세션만)은 목록에 없다. 행 수는 자르지 않는다 — 제목 120자·미리보기 160자만 자른다.
 - 프레임 크기: 수신 상한 16 KiB 는 서버가 **받는** 프레임에만 걸린다 — `list` 는 그보다 클 수 있다(F9).
 
+**프로필 칸 `profiles`**(CORR-72 — 코드 `profiles.ts`, 판정 `shared/profile-view.ts` `composeRepoView`) — `list` 메시지 최상위, `list` 옆. 데스크톱 사용자 프로필(CORR-57)·레포 그룹(CORR-58)을 폰에서 고르고 접게 한다.
+
+| 칸 | 값 |
+| --- | --- |
+| `profiles` | `{activeId, profiles[]}` — `activeId` = 맥의 활성 프로필(ui-prefs `activeUserProfileId` 를 읽기만, 없는 id 면 첫 프로필). 폰이 아직 고르지 않았거나 고른 프로필이 사라졌을 때의 첫 값 |
+| `profiles[]` | `{id, name, rows[]}` — 만든 순서. `id`·`name` = ui-prefs `userProfiles` 그대로 |
+| `rows[]` | `{kind:'repo', repo}` 그룹 밖 레포 · `{kind:'group', id, name, repos[], agents?}` 레포 그룹(`id`·`name` = ui-prefs `repoGroupList`, `repos` = 멤버, 데스크톱 순서). `repo`·`repos[]` 는 `list.repos[].id`(경로 해시) · `{kind:'agent-group', id, name, repos:[], agents[]}` 에이전트만 남은 그룹(CORR-73) |
+| `profiles[].agents` · `rows[].agents` | CORR-73 — 에이전트 칸 `agents` 가 있을 때만. 프로필의 `agents` = 그룹 밖 보이는 에이전트(「개인 에이전트」 섹션, 목록 순서), 그룹 줄의 `agents` = 그 그룹에 그려지는 에이전트(있을 때만). 값은 `agents[].id` |
+
+- **값 출처**: 프로필마다 데스크톱 사이드바와 같은 조합 함수 — 그 프로필로 거르기(기록 없는 레포·없는 프로필을 가리키는 기록은 맥 활성 프로필 소속, 그룹 멤버 아님) →
+  `buildSidebarSections`(「레포로 묶기」 보기 — 데스크톱 `groupBy`·필터·고정은 적용하지 않는다) → 그룹 배치(그룹 자리 = 첫 멤버 자리). 그 **뒤에** `list.repos` 에 없는 레포
+  (열린 AI 세션 없음)를 빼고 레포가 0 이 된 그룹을 뺀다 — 그래서 그룹 자리는 데스크톱 자리 그대로다. `list.repos` 의 레포는 정확히 한 프로필에 있다.
+- **칸이 없는 경우**(칸 자체를 싣지 않는다): ui-prefs 에 프로필 칸이 없거나 비었다(프로필을 안 씀 — 맥은 「기본」 프로필을 새로 만들지 않는다) · ui-prefs 를 못 읽었다 ·
+  `list.available:false`. 그때 폰은 프로필·그룹 없는 목록을 그린다. 옛 맥도 칸이 없다 — 새 폰은 같은 화면이다.
+- **에이전트 귀속**(CORR-73 — 에이전트 칸이 있을 때만): 데스크톱 사이드바와 같은 분기 — 보이는 에이전트 = `isAgentShown`(활성 = 그 프로필 — 지정 없음·없는 프로필 지정은 모든 프로필),
+  그룹 줄의 에이전트 = `composeRepoView` 에 `grouping.agents`(`repoGroupAgents` 를 `reconcileRepoGroupAgents` 로 정리한 소속)를 준 배치(레포 멤버가 안 그려진 그룹은 줄 끝),
+  섹션 = `placeSidebarAgents` 의 나머지. 데스크톱이 그룹 줄을 그리지 않는 분기(등록 레포 0 · 그 프로필에 보이는 레포 0)면 `rows` 가 비고 보이는 에이전트는 모두 섹션.
+  `list.repos` 에 없는 레포를 뺀 뒤 레포가 0 이 된 그룹은 에이전트가 있으면 `agent-group`, 없으면 뺀다 — `group` 줄의 `repos` 를 비우지 않는다(CORR-72 폰은 빈 `repos` 의 `group` 줄을 받으면 칸 전체를 버린다).
+- **보내지 않는 것**: 레포 경로(`repos[].id` 로만) · 맥 그룹 접힘(`collapsedRepoGroups` — 폰 접힘은 폰 장부, 기본 펼침) · 에이전트 귀속 원문(`userProfileAgents`·`repoGroupAgents` —
+  배치 결과만) · 스페이스 지정.
+- **폰 → 맥은 없다**: 폰의 프로필 고르기·그룹 접기는 폰 장부(`profiles.json`)에만 남고 맥 ui-prefs 를 바꾸지 않는다. 메시지 타입·`server.features` 이름을 더하지 않았다.
+- `waiting` 은 전체 그대로다 — 폰이 고른 프로필로 거르고 다른 프로필 수를 배지로 보인다. 폰 알림(LIFE-855)은 거르지 않는다.
+- 옛 폰은 모르는 최상위 칸을 무시한다(`list`·`repos`·`waiting` 은 칸·값·enum 그대로). 새 폰은 칸 모양이 틀리면 이 칸만 버리고 목록은 그린다 —
+  아는 줄(`repo`·`group`)의 모르는 키는 무시하고, 모르는 `kind` 의 줄은 그 줄만 건너뛴다(뒤에 줄 종류를 더해도 이 폰은 칸을 버리지 않는다).
+  **새 `kind` 줄은 `list.repos` 의 레포 id 를 싣지 않는다**(실으면 옛 폰에서 그 레포가 사라진다 — 옛 폰은 고른 프로필 `rows` 에 있는 레포만 그린다). 프로토콜 버전은 올리지 않는다.
+
+**에이전트 칸 `agents`**(CORR-73 — 코드 `agents.ts`, 대화 행 `shared/agent-chats.ts` `chatRows`) — `list` 메시지 최상위, `list` 옆. 데스크톱 「개인 에이전트」 섹션의 에이전트와 대화.
+
+| 칸 | 값 |
+| --- | --- |
+| `agents[]` | `{id, name, chats[]}` — 순서 = 맥 상태 `agentHomes` 순서(데스크톱 목록 순서, 기본 먼저). `id` = 에이전트 id 의 해시(`agentIdOf` — 프로필 칸 `agents` 가 같은 값으로 가리킨다), `name` = 데스크톱 화면 이름(`agentDisplayName`) |
+| `chats[]` | 레포 채널과 같은 모양(위 채널 표). 에이전트 workspace 의 탭마다 데스크톱 `chatRows` 행(herdr 탭 순서) 중 **보일 pane 이 Claude 로 감지된 행만** — 셸·감지 전 pane 행은 없다. `id` = 보일 pane id, `status` 늘 `live`, `kind` 늘 `claude`, `title` = `chatTitle`(경로 가림 + 한 줄 120자), `dot`·`dotUnseen` = 데스크톱 `chatDot`(안 읽음 장부 없음 — 같은 값), `preview`·`waiting` = 레포 채널과 같은 함수(가림 기준 = 에이전트 집), `model` = 지문 모델, `timeAt` 늘 null, `depth` 0 · `origin`·`group`·`spawnedBy`·`parent` 늘 null |
+
+- **칸이 없는 경우**(칸 자체를 싣지 않는다): 에이전트 0(집 목록 비었음) · `list.available:false`. 옛 맥도 칸이 없다 — 새 폰은 에이전트 자리 없이 지금 화면이다.
+- **싣지 않는 것**: 끝난 대화(보존 행 — 데스크톱에서도 열 수 없는 비활성 행이고 지우기는 맥 편집이다) · 막힘 유예(데스크톱 행의 `grace` — 목록은 상태가 바뀔 때만 오는 스냅샷이다) ·
+  에이전트 집 경로·홈 경로(제목·미리보기는 경로 가림 — 집 안이면 집 상대, 그 밖의 홈 아래면 `~`) · 에이전트 id 원문 · 실행 도구 상태.
+- `waiting`(「나를 기다리는 것」)에는 에이전트 대화를 넣지 않는다 — `list` 는 `buildMobileList` 결과 그대로다. 질문 대기는 그 대화 행의 점으로 보인다.
+- 옛 폰·CORR-72 폰은 모르는 최상위 칸을 무시한다. 새 폰은 칸 모양이 틀리면 이 칸만 버리고(에이전트 자리 없음) 목록은 그린다.
+
 ### 대화 (LIFE-581 — 코드 `chat.ts`(판독·구독) · `../chat-parse.ts`(기록 줄 → 말풍선), 서버 분기 `server.ts` `subscribeChat`)
 
-- 폰은 **채널 id 만** 준다. 서버가 목록과 같은 함수(`list.ts` `chatChannel` — `buildMobileList` + 보존 행)로 그 채널의 provider 세션 참조를 찾고 기록 파일을 고른다
+- 폰은 **채널 id 만** 준다. 서버가 목록과 같은 함수(`list.ts` `chatChannel` — `buildMobileList` + 보존 행 · 에이전트 대화는 `agent-channel.ts` `phoneChatChannel` — 아래 「쓰기」 의 에이전트 채널과 같은 찾기)로 그 채널의 provider 세션 참조를 찾고 기록 파일을 고른다
   (Claude 본 파일 · Codex rollout · Grok `updates.jsonl`). 경로·세션 id 는 폰에 가지 않고 폰에서 받지도 않는다. 닫힌 세션(보존 행 `retained:<pane id>`)도 지난 기록을 연다.
 - **열린 대화가 0 이면 기록을 읽지 않는다.** 판독자는 첫 구독에 생기고, 마지막 구독이 떠나면 **그 자리에서 stat·꼬리 읽기를 멈춘다**(R1-A3) — 첫 색인·따라잡기 도중이어도
   다음 1 MiB 조각 경계에서 멈춘다(R2-A3). 다 못 읽은 첫 색인은 공개하지 않고(ready 아님) 다시 열면 처음부터 색인한다. 색인은 15초(`CHAT_GRACE_MS`) 들고 있다가 버린다 —
@@ -298,6 +358,17 @@
   CLI `terminal prompt`·orchestration 은 이 칸을 싣지 않으므로 관리 밖 pane 에는 지금처럼 `agent_not_ready` 다.
   guard 가 이 갈래를 아는지는 handshake 의 `"unmanaged_prompt": 1` 로 안다 — 없는 guard(설치본 herdr 서버를 재기동하기 전, LIFE-582 D15)면 관리 밖 pane 지시는 **쓰지 않고** `failed/guard_outdated`
   (옛 guard 는 모르는 칸을 무시하고 `interactive_ready` 를 요구하므로 보내도 거절되지만, 기다리지 않고 바로 끝낸다). 질문 답·중단(`pane.send_text`)은 관리 여부와 무관하게 같은 seq 비교로 받는다.
+- **에이전트 대화 쓰기**(CORR-73): 채널 찾기는 아래 표 — 레포 채널은 base 그대로다.
+
+  | 쓰기 대상 | 채널 찾기 (코드 `agent-channel.ts` `phoneChannel`) |
+  | --- | --- |
+  | 레포 채널(`list.repos` 의 live 채널) | base 그대로(`input.ts` `listedChannel` — `buildMobileList` + `chatChannel`, 대기 = 목록 채널 `waiting`) |
+  | 에이전트 대화(CORR-73 — **지금 목록 에이전트 칸 `agents[].chats` 에 실린 채널만**) | 데스크톱 대화 화면과 같은 결과(`agent-channel.ts` `agentTalkChannel` — 세션 = 그 pane 의 `agentSession`, 가림 기준 = 에이전트 집, 대기 = herdr `blocked` 사유, 세션 참조가 없으면 `no_session`) |
+  | 그 밖(셸 pane · 에이전트 탭의 안 보이는 pane · 끝난 대화 · 없는 id) | `not_listed` — 쓰지 않는다 |
+
+  에이전트 대화에도 같은 메시지(`input.send`·`question.answer`·`turn.stop`)를 쓴다 — 메시지 타입·`server.features` 이름을 더하지 않았다.
+  **슬래시 명령 거절**(r1 R1-01): 에이전트 대화에 `/` 로 시작하는 글(앞 공백 무시 — 데스크톱과 같은 `shared/agent-talk.ts` `isSlashCommand`)을 보내면 넣기 전에 `failed/slash` — 백엔드 쓰기 0.
+  데스크톱 대화 화면(`AgentTalk.send` `refuse('slash')`)과 같은 거절이다(코드 `agent-channel.ts` `phoneRefusal`, 허브 주입 `refuse`). 레포 채널은 거절하지 않는다(base 그대로). 폰 문구 「슬래시 명령은 맥 터미널에서 보내 주세요」.
 - **메시지 id 당 많아야 한 번**: (기기, id) 를 기억한다(기기당 끝난 것 500개까지 상태를). 같은 id 를 다시 보내면 넣지 않고 `input.state` 로 지금 상태만. 같은 글이라도 새 id 면 새 지시다.
   500개에서 밀린 id 는 상태를 잊어도 **표지는 남긴다**(앱 기동 동안) — 다시 오면 넣지 않고 `unknown/expired`(R1-A6).
 - **접수 때 대상을 묶는다**(R1-A5·R2-A4·LIFE-598 r2): 지시를 받으면 그 pane 의 backend epoch·PTY 세대·provider 세션·**입력 revision**(접수 때 herdr 관측, R0)을 묶는다.
@@ -443,7 +514,7 @@
   Grok 입력창에 글 `mac_draft` · 관측 뒤 전이 `state_changed`. Grok 의 Ctrl+C 는 입력 줄의 글을 지우므로 **빈 입력 줄을 본 같은 guard 턴**(입력 500 ms 이상 조용 · 같은 seq)의
   입력 revision 으로 `pane.send_text` 를 울타리 친다(R3-A6) — 화면을 읽은 뒤 맥 입력이 끼면 guard 가 거절해 Ctrl+C 0회 `failed/state_changed`. Claude·Codex 의 Esc 는 그대로(seq 비교만 — LIFE-598 r2 가 울타리를 쳤다가 r3 에서 되돌림. 같은 pane 대기 지시의 사슬은 관측 revision → +1 을 쓰기 전에 건다, 위 「허브 자기 쓰기」). 멈춤 = 상태가 working·blocked 를 떠남 또는 기록의 그 턴 `interrupted`(5초 — 사슬 확정용 재관측을 했으면 그 뒤부터 잰다, LIFE-598 r5), 아니면 `unconfirmed/still_running`.
   백그라운드 작업(Bash·서브에이전트)은 멈추지 않는다(Z1ⓓ).
-- 답·중단은 채널당 한 번에 하나(겹치면 `failed/busy`). 그 밖 이유: `empty`(정리 뒤 빈 글) · `bad_answer` · `not_ready` · `backend`(guard 오류 — 넣기 전이면 failed, 뒤면 unconfirmed) ·
+- 답·중단은 채널당 한 번에 하나(겹치면 `failed/busy`). 그 밖 이유: `empty`(정리 뒤 빈 글) · `slash`(에이전트 대화의 슬래시 명령 — CORR-73, 위 「에이전트 대화 쓰기」) · `bad_answer` · `not_ready` · `backend`(guard 오류 — 넣기 전이면 failed, 뒤면 unconfirmed) ·
   `revoked` · `target_changed`(세션·세대가 바뀜) · `mac_input`(접수 뒤 맥 입력 — LIFE-709) · `guard_outdated`(입력 revision 이 없는 guard, 또는 관리 밖 pane 인데 `unmanaged_prompt` 가 없는 guard) · `record_ambiguous`(기록 후보 둘 이상) · `record_unreadable`(커서용 기록을 못 읽음 — 넣지 않았다).
 - 로그: `mobile.input_send {bytes, sha}`(정규화 본문 sha256 앞 8자) · `mobile.input_answer {questions}` · `mobile.input_stop` · `mobile.input_state {op, state, reason}` · `mobile.input_delivered {ms}` · `mobile.input_error` — 본문은 없다.
 
@@ -455,11 +526,52 @@
   값은 `devices.json` 기기 행의 `notify:{awayOnly, inputOnly}` — 칸이 없으면(옛 등록부) 기본값 `awayOnly:true, inputOnly:false`. 쓰기가 실패하면 등록부는 그대로다. 기기를 해지하면 행과 함께 지워진다.
 - **사건** `event`: `id`(= 데스크톱 `notify.decision` 로그의 id) · `kind`(`completed`·`failed`·`interrupted`·`input`) · `wait`(입력 필요 사유 — `question`·`permission`·`login`·`trust`·`update`·`other`, 아니면 null) · `at`(그 상태에 들어선 시각) ·
   `channel`(누름 대상 — 목록 `channel.id` 와 같은 값) · `worktree`(worktree 표시 이름) · `title`(사이드바 행 제목).
+- **개인 에이전트 사건**(CORR-75): 에이전트 대화 중 폰 목록 `agents[].chats` 에 실린 것(보일 pane 이 claude)의 **입력 필요만**(완료·실패·중단 없음) — 레포 pane 과 같은 판정 규칙(첫 묶음 거름·같은 `at` 한 번·재관측), 같은 IPC `corral:phoneNotify`.
+  칸 모양은 레포 사건과 같고 값만 다르다: `channel` = 그 대화의 목록 채널 id(보일 pane id) · `worktree` = 목록 `agents[].name`(에이전트 화면 이름) · `title` = 목록의 그 대화 `title` 과 같은 문자열(경로 가림·한 줄).
+  **막힘 유예**: 사유 모름 막힘(`wait:'other'` 이 될 것)은 발행 뒤 `BLOCKED_GRACE_MS`(`shared/agent-chats.ts` — 데스크톱 에이전트 행과 같은 상수, 기준 = 그 막힘 발행 자신의 시각, 이력 빈 pane 은 유예 없음) 동안 사건이 되지 않는다 — 그 안에 질문 기록이 오면 `wait:'question'`(`at` = 막힘 발행 시각) 1건, 끝까지 없으면 유예 끝에 `other` 1건(새 상태가 없어도 그 시각에 다시 판정). 레포 pane 사건·데스크톱 표면은 유예 없음.
+  집 경로·홈 경로·에이전트 id 원문은 싣지 않는다. 데스크톱 설정(전체 끔·「입력 필요」 끔)·기기 필터는 레포 사건과 같다. 데스크톱 표면(OS 알림·대체 토스트·결정 로그·Dock·받은 함)으로는 내지 않는다(게이트 ⓪ D6 A).
+  IPC 결정에만 `requires:'agents'` 가 붙고(`readPhoneDecision` — 알려진 이름이 아니면 버림), 허브는 **`accepts` 에 `agents` 를 실은 연결에만** 보낸다 — 실시간·다시 보내기 둘 다. 옛 폰에는 그 사건이 없는 것과 같다. `requires` 는 폰으로 가는 `event` 에 없다.
 - **다시 보내기**: 호스트 메모리 버퍼 — 따르는 사건을 최근 50건·1시간까지 `epoch`(앱 기동마다 새 값)+단조 `seq` 로 둔다. `notify.subscribe` 의 `since` 가 같은 epoch 면 그 뒤 것, 아니면(앱 재기동·처음) 0건.
   **연결된 채 기기 필터가 거른 사건은 다시 보내기에서 뺀다** — 그 기기의 놓친 것이 아니다(허브 메모리·기기별·그 사건이 버퍼에서 빠질 때까지 기억). 연결 중 보낸 사건은 기억하지 않는다(폰이 못 받았으면 워터마크가 그대로라 다시 간다).
   끊긴 동안 난 사건은 재접속 때 그 순간 기기 값(자리 비움은 그때 잰 값)으로 건다.
   같은 `id` 는 버퍼에 한 번만. 1건 그대로·2건 이상 요약, 이미 울린 `id` 빼기는 폰 몫이다. 폰은 받은 `epoch`·`seq` 를 호스트별로 저장한다.
-- 로그: `mobile.notify {id, kind, seq, devices}` · `mobile.notify_skip {id, reason}` · `mobile.notify_replay {device, missed, sent}` · `mobile.notify_filter_failed` · `mobile.notify_rejected` — 제목은 없다.
+- 로그: `mobile.hello {device, accepts}` · `mobile.paired {device, accepts}` · `mobile.notify {id, kind, seq, devices}` · `mobile.notify_skip {id, reason}` · `mobile.notify_replay {device, missed, sent}` · `mobile.notify_filter_failed` · `mobile.notify_rejected` — 제목은 없다.
+
+### 만들기 — 폰에서 열기 (CORR-74 — 코드 `open.ts`(다시 찾기·동작·신뢰 대기) · `openable.ts`(열 수 있는 워크트리 칸), 서버 분기 `server.ts` `requestOpen`)
+
+폰 → 맥 첫 「만들기」 권한이다. 이름 `server.features` 의 `open` 뒤에만 있고(맥이 동작 묶음을 주입했을 때 — 없으면 이름도 없고 넷 다 `unknown_type`), 폰은 이름을 본 뒤에만 보낸다.
+메시지는 **목록 id·도구 enum·요청 id 뿐**이다 — 정한 칸 밖의 칸(경로·명령·모델·키·확인 여부 등)이 하나라도 있으면 `bad_message`. 인증 전에 보내면 `not_authenticated` 로 닫는다.
+맥은 받은 id 를 **지금 목록**(같은 상태로 계산한 에이전트 칸·대화방 목록·열 수 있는 워크트리 칸)에서 다시 찾고, 없거나 다른 종류의 id 면 아무것도 부르지 않고 거절한다.
+프로필·그룹·에이전트·워크트리를 만들거나 지우거나 옮기는 메시지, 프로젝트(레포) 세션 닫기, 셸 열기, 모델 고르기, 신뢰 거절은 없다.
+
+| 타입 | 방향 | 모양 | 맥이 하는 것(데스크톱과 같은 함수) |
+| --- | --- | --- | --- |
+| `agentchat.new` | 폰 → 맥 | `{type:'agentchat.new', id:'<요청 id — [A-Za-z0-9_-]{8,64}>', agent:'<에이전트 칸 id — 16진 16자>'}` | 에이전트 새 대화 — 데스크톱 `openAgentChat` 과 같은 opener 인스턴스(직렬 줄 공유). workspace 가 있으면 새 탭(claude), 없으면 workspace 생성 |
+| `agentchat.close` | 폰 → 맥 | `{type:'agentchat.close', id, channel:'<에이전트 칸 대화 id>'}` | 에이전트 대화 닫기 — 데스크톱 탭 닫기(`closeTabsByIds`)를 확인을 마친 것으로(`confirmed`) — 확인한 pane 은 **요청한 대화 pane 하나**(폰 확인 창은 그 대화만 보인다). 쪼갠 탭에 실행 중인 다른 pane 이 있으면 데스크톱 게이트가 묻고 멈춰 닫지 않는다(`failed` — 맥에서 닫는다). 폰이 늘 확인 창을 띄운 뒤 보낸다. 레포 채널·셸·끝난 대화는 거절 |
+| `session.new` | 폰 → 맥 | `{type:'session.new', id, worktree:'<열 수 있는 워크트리 칸 id — 16진 16자>', tool:'claude'\|'codex'\|'grok'}` | 있는 워크트리에 새 세션 — workspace 있으면 `createRow`, 없으면 `openWorktreeRow`(주 체크아웃 = 레포 workspace, linked = 부모 확보 뒤 열기) 뒤 `createRow`. 새 git worktree 를 만들지 않는다. 셸 없음 |
+| `trust.accept` | 폰 → 맥 | `{type:'trust.accept', id, channel:'<Claude 채널 id>'}` | 폴더 신뢰 수락 — 데스크톱 신뢰 카드와 같은 판독·키(`readTrustScreen` → 선택이 Yes 가 아니면 ↓ · 350 ms · 다시 판독 → Yes 일 때만 Enter). 대상 = 에이전트 대화 + 레포 Claude 채널 + 이 맥에서 폰이 claude 로 연 pane(감지 전 — 10분). codex·grok 은 거절(키 0) |
+| `open.result` | 맥 → 폰 | `{type:'open.result', id, ok:true, channel:'<채널 id>'}` \| `{type:'open.result', id, ok:false, reason}` | 요청 하나에 결과 하나 — **요청을 받은 연결로만**. 그 연결이 끊기면 결과는 버려진다(폰은 「확인 못 함」 뒤 목록으로 판단 — 자동 재전송 없음). `channel` = 연 대화의 보일 pane id(새 대화·새 세션) 또는 받은 채널(닫기·신뢰) |
+
+**거절 코드 `reason`**
+
+| 코드 | 뜻 |
+| --- | --- |
+| `not_listed` | 지금 목록에 없는 id · 다른 종류의 id(에이전트 id 를 워크트리 자리에 등) · 그 동작의 대상이 아닌 채널 |
+| `not_ready` | 맥이 목록·herdr 세션을 아직 못 읽었다(재시도로 풀린다) |
+| `busy` | 이 기기의 앞 요청 결과가 아직이다(기기당 진행 중 1건) |
+| `not_trust` | 그 화면이 신뢰 창이 아니다(이미 치워졌다) |
+| `not_selected` | ↓ 뒤 다시 읽었는데 선택이 Yes 가 아니다 — 키를 더 보내지 않았다(맥 터미널에서) |
+| `failed` | 맥이 해 보았지만 실패(herdr 거절·탭을 닫지 못함 등) |
+
+**새 칸** (`list` 메시지 최상위 — 옛 폰은 모르는 칸을 읽지 않는다. 기존 `repos`·`waiting`·`profiles`·`agents` 의 모양·값·enum 은 그대로)
+
+| 칸 | 모양 | 없을 때 |
+| --- | --- | --- |
+| `openable` | `{repos:[{id, name, worktrees:[{id, name}]}], profiles?:[{id, repos:['<repos[].id>'…]}]}` — 데스크톱 사이드바가 필터를 끈 보기에서 레포마다 그리는 워크트리 행 전부·그 순서(세션 있음·없음, workspace 있음·없음, AI 세션 0 인 레포 포함). id = 경로 해시, `name` = 데스크톱 행 이름(홈 아래 경로 가림). `profiles` = 프로필마다 그 보기의 레포 순서(프로필 칸을 쓰는 맥만) | 열기가 꺼진 맥 · 목록이 아직(`available:false`) · 고를 워크트리 0 |
+| `trust` | `['<채널 id>'…]` — 신뢰 대기 채널: 위 신뢰 대상 중 pane 이 `blocked`·질문 없음이고 맥이 화면을 읽어(`readTrustScreen`) 신뢰 창인 것. 후보(`blocked`·질문 없음)인 동안 목록 구독자가 있으면 이 맥이 그 막힘을 처음 본 뒤 30초는 1초, 그 뒤는 10초 간격으로 읽는다(판독 오류·pane 못 찾음은 「모름」 — 직전 값 유지) — 신뢰 창으로 판정한 것도 10초 간격으로 다시 확인해 아니면 뺀다. 막힘이 풀리거나 다른 발행이 오거나 구독자가 0 이면 멈춘다 | 열기가 꺼진 맥 · 목록이 아직 · 0개 |
+
+- 신뢰 대기는 기존 `waiting` enum·`chat.unavailable.reason` 을 넓혀 알리지 않는다 — 옛 폰이 받는 메시지는 그대로다(그 채널은 옛 폰에 「그 밖의 대기」 로 보인다).
+- 로그: `mobile.open_result {device, op, result}` · `mobile.open_failed {op, error}`(`error` = 오류 이름만) · `agent_talk.trust_phone {result}` — id·경로·제목은 없다.
 
 ## 4. 오류 코드
 
@@ -550,6 +662,8 @@ QR 은 아래 JSON 문자열을 담는다. 같은 내용을 설정 › Mobile �
   전체 `tailscale serve reset` 은 **권하지 않는다** — 남의 serve 항목까지 지운다(00-analysis W2).
 - **노출이 막히면 로컬 서버도 닫는다(R1-A2).** Funnel·HTTPS 꺼짐·serve 제거 실패 등 `exposed` 가 아니면 새 인증을 `unavailable` 로 거절하고 열린 연결도 닫는다.
   「Funnel 이 켜져 corral 항목을 내렸다」 경고와 `removed:true` 로그는 제거를 다시 읽어 확인했을 때만 남긴다 — 못 내렸으면 `failed`, 재확인이 다시 내린다.
+- **폰 → 맥 만들기(CORR-74)** — 토큰을 가진 기기는 지금 목록에 있는 에이전트에 새 대화를, 열 수 있는 워크트리에 claude·codex·grok 세션을 열고, 에이전트 대화를 닫고, 신뢰 창에 수락 키(↓·Enter)를 보낼 수 있다.
+  경로·명령·모델·키를 싣는 칸이 없어 목록 밖 폴더·임의 명령으로 넓힐 길은 없다. 토큰을 빼앗기면 세션을 마구 여는 것은 막지 못한다 — 기기당 진행 중 1건(`busy`)으로 동시 폭주만 막고, 해지가 경계다.
 - **계측 소켓(`CORRAL_CONTROL_SOCKET`)의 `mobile-pairing`(R1-A6)** 은 소켓 폴더가 이 사용자 소유·심링크 아님·0700 이고 소켓 파일이 0600 일 때만
   코드를 돌려준다(소켓은 umask 077 아래에서 만들고 0600 으로 고정). 아니면 `control_socket_not_private` 로 거절한다. 같은 UID 의 다른 프로세스는 막지 못한다.
 
@@ -575,3 +689,4 @@ QR 은 아래 JSON 문자열을 담는다. 같은 내용을 설정 › Mobile �
 | L13 (R1) | **중단 = 지금 턴만** | 백그라운드 Bash·서브에이전트는 멈추지 않는다(Z1ⓓ 실측) — 백그라운드 정지 키는 보내지 않는다 | 중단 버튼 「이 턴 멈추기」(장전 「한 번 더 → 중단」) — 문구가 범위를 「이 턴」 으로 말한다 |
 | L14 (최종 관문 Z2ⓒ) | **탭이 든 지시 — Claude·Grok** — 두 provider 가 입력창에서 탭을 공백 4칸으로 바꿔 기록한다(Claude 2.1.296 · Grok 1.0.50 실측, Codex 는 보존). 본문 정리는 탭을 남기고 기록 대조는 앞뒤 공백만 떼므로 0건이 된다 | 실제로는 들어갔어도 「들어감」 으로 확정하지 않는다(거짓 실패 — 안전 방향). CLI `terminal prompt` 도 같은 대조(앞뒤 SPACE·TAB·CR·LF 만 떼고 길이·지문 비교 — `cli/README.md`)라 같은 0건이다(코드 읽기, 실측 안 함) | 「들어갔는지 확인하지 못했습니다」(`unconfirmed/record_missing`) — 대화에서 확인 |
 | L15 (최종 관문 Z4ⓓ · D10) | **Codex 비동기 질문(`request_user_input_async`)** — codex-cli 0.162.1 은 질문 직후 약 2초만 blocked 였다가 턴을 끝낸다(「Wait for the answer」 프롬프트여도). 턴이 끝나면 맥에도 고르는 UI 가 없다(⇧← 무반응 — `raw/claude/final/codex-ended/m4`) | 폰·맥 모두 다음 지시로 답한다. 버튼 답은 Codex 가 질문 직후 기다리는 짧은 창에서만 — 그 창에서도 접힌 표시와 입력창 사이에 쿼터 배너(`⚠ weekly limit: N% left · /status`)가 끼면 측정 밖 모양이라 답하지 않는다(L6 실물 사례, 배너 허용은 후속 후보) | 카드 잠금 「Codex 가 턴을 마쳤습니다 — 아래 입력창에 답을 지시로 보내 주세요」 · 짧은 창의 버튼 답 실패는 「그 사이 질문이 바뀌어 답하지 않았습니다」 |
+| L16 (CORR-74) | **폰 → 맥 만들기** — 기기당 진행 중 1건, 결과는 요청한 연결로만 | 결과 전에 연결이 끊기면 결과를 모른다(맥은 했을 수 있다) — 다시 보내지 않는다. 같은 기기의 둘째 요청은 `busy`. 신뢰 대기 표시는 맥이 화면을 읽어 정하는 대략의 값이다 — 이 맥이 그 막힘을 처음 본 뒤 30초 안에 뜬 창은 대략 1초(+ 판독 호출·목록 합치기), 그 뒤에 뜬 창은 최대 10초 늦게 보인다. 창이 같은 막힘 안에서 다른 창으로 바뀌면 다음 확인(최대 10초)까지 카드가 남을 수 있다 — 누르면 맥이 다시 읽어 `not_trust` 로 거절하고(키 0) 칸에서 뺀다 | 「확인하지 못했습니다 — 목록에서 확인해 주세요」 · 결과 전 버튼 잠김 |

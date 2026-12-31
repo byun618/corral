@@ -22,7 +22,8 @@ import type { ChatMessage } from './chat'
 import type { InputStateMessage } from './input'
 import type { ListMessage } from './list'
 import type { NotifyMessage } from './notify'
-import { CLOSE, PROTOCOL_VERSION, parseServerMessage, serverPairFailure, type PairFailure, type ServerInfo } from './protocol'
+import type { OpenResult } from './open'
+import { CLIENT_ACCEPTS, CLOSE, PROTOCOL_VERSION, parseServerMessage, serverPairFailure, type HelloClient, type PairFailure, type ServerInfo } from './protocol'
 
 // --- 주입 ---------------------------------------------------------------------------------------------
 
@@ -152,6 +153,8 @@ export type SessionEvent =
   | { kind: 'input'; attempt: number; message: InputStateMessage }
   /** 폰 알림(LIFE-855) — 지금 시도의 소켓으로 온 `notify`·`notify.replay`·`notify.filter`. */
   | { kind: 'notify'; attempt: number; message: NotifyMessage }
+  /** 폰에서 열기 결과(CORR-74) — 지금 시도의 소켓으로 온 `open.result`. */
+  | { kind: 'open'; attempt: number; message: OpenResult }
   /** 인증 뒤 서버 오류 — 대화가 「서버가 대화를 모른다(`unknown_type`)」 를 알 수 있게(목록 신호 `list_failed` 는 그대로). */
   | { kind: 'server_error'; attempt: number; code: string }
 
@@ -509,13 +512,13 @@ export class ConnectionManager {
     attempt.phase = 'authing'
     if (attempt.purpose === 'pair' && attempt.pairTarget !== null) {
       this.log('pair_send', { attempt: attempt.seq })
-      this.write(attempt, { type: 'pair', protocol: PROTOCOL_VERSION, code: attempt.pairTarget.code, name: this.deps.deviceName.slice(0, 64) })
+      this.write(attempt, { type: 'pair', protocol: PROTOCOL_VERSION, code: attempt.pairTarget.code, name: this.deps.deviceName.slice(0, 64), client: helloClient(this.deps.appVersion) })
       return
     }
     const record = this.record
     if (record === null) return this.endAttempt(attempt)
     this.log('hello_send', { attempt: attempt.seq })
-    this.write(attempt, { type: 'hello', protocol: PROTOCOL_VERSION, token: record.token, client: { name: 'corral-mobile', version: this.deps.appVersion } })
+    this.write(attempt, { type: 'hello', protocol: PROTOCOL_VERSION, token: record.token, client: helloClient(this.deps.appVersion) })
   }
 
   private onMessage(attempt: Attempt, data: unknown): void {
@@ -597,6 +600,10 @@ export class ConnectionManager {
       case 'notify':
         if (attempt.phase !== 'live') return
         this.emitSession({ kind: 'notify', attempt: attempt.seq, message: message.message })
+        return
+      case 'open':
+        if (attempt.phase !== 'live') return
+        this.emitSession({ kind: 'open', attempt: attempt.seq, message: message.message })
         return
       case 'error':
         attempt.lastError = message.code
@@ -941,6 +948,11 @@ export class ConnectionManager {
 }
 
 const OPEN = 1
+
+/** `hello`·`pair` 의 `client` — 이름·앱 버전·받을 수 있는 서버 → 앱 묶음(`accepts`, CORR-75 — 페어링한 연결을 그대로 쓰므로 pair 에도 싣는다, H6+). */
+export function helloClient(appVersion: string): HelloClient {
+  return { name: 'corral-mobile', version: appVersion, accepts: [...CLIENT_ACCEPTS] }
+}
 
 function infoOf(record: PairingRecord): PairingInfo {
   return {

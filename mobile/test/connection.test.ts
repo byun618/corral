@@ -341,7 +341,8 @@ describe('페어링 (P3·P4)', () => {
     expect(t.manager.getSnapshot().pair.kind).toBe('pairing')
     const socket = t.last()
     socket.serverOpen()
-    expect(socket.lastSent()).toEqual({ type: 'pair', protocol: 1, code: CODE, name: 'Z Flip7' })
+    // CORR-75 H6+ — pair 에도 client(이름·버전·accepts)를 싣는다(페어링한 그 연결로 알림을 받는다).
+    expect(socket.lastSent()).toEqual({ type: 'pair', protocol: 1, code: CODE, name: 'Z Flip7', client: { name: 'corral-mobile', version: '0.1.0', accepts: ['agents'] } })
     socket.serverSend({ type: 'paired', protocol: 1, server: SERVER, token: TOKEN, device: { id: 'd9', name: 'Z Flip7' } })
     await flush()
     expect(t.vault.record).toMatchObject({ token: TOKEN, url: URL, macName: '시험 맥', deviceId: 'd9' })

@@ -88,6 +88,8 @@ class FakeBackend implements InputBackend {
   readonly prompts: { paneId: string; text: string }[] = []
   readonly keys: { paneId: string; text: string }[] = []
   readonly located: string[] = []
+  /** true 면 `locate` 가 pane 을 못 찾는다(null). */
+  lost = false
   /** 키를 넣을 때 기록에 쓰는 줄 — 없으면 쓰지 않는다. */
   keyLine: ((key: string) => string | null) | null = null
   readonly file: string
@@ -98,6 +100,7 @@ class FakeBackend implements InputBackend {
 
   async locate(paneId: string): Promise<TerminalIdentity | null> {
     this.located.push(paneId)
+    if (this.lost) return null
     return { epoch: 'e', ptyId: 't', paneId, tabId: 'tab', workspaceId: 'wa', path: AGENT_HOME, repo: AGENT_HOME, title: 'x' }
   }
 
@@ -153,7 +156,7 @@ function talkState(input: { paPane?: Partial<PaneRow> } = {}): { talk: TalkState
   return { talk: { agentHomes: [home], home: USER_HOME }, list }
 }
 
-function setup(input: { paPane?: Partial<PaneRow> } = {}) {
+function setup(input: { paPane?: Partial<PaneRow>; noBackend?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'c51t-'))
   cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }))
   const file = path.join(dir, `${SESSION}.jsonl`)
@@ -169,7 +172,7 @@ function setup(input: { paPane?: Partial<PaneRow> } = {}) {
   const talk = new AgentTalk({
     state: () => state.talk,
     read: () => ({ state: state.list, prefs: null }),
-    backend: () => backend,
+    backend: () => (input.noBackend === true ? null : backend),
     pushEvent: (event) => events.push(event),
     pushInput: (pushed) => inputs.push(pushed),
     log: (tag, fields) => {
@@ -600,5 +603,78 @@ describe('CORR-52 C8 보내기 진단 기록', () => {
     const lines = t.logLines.filter((line) => line.tag.startsWith('agent_talk.send_'))
     expect(lines).toHaveLength(1)
     expect(JSON.stringify(lines)).not.toContain(MARK)
+  })
+})
+
+// CORR-74 K7·K12 — 폰 신뢰 카드는 데스크톱 신뢰 카드와 같은 판독·키 함수(`trustKeys`)다. 같은 화면 차례 → 같은 결과·같은 키(데스크톱 결과 불변).
+// 대상 판정은 폰 허브가 하므로 여기서는 집 pane 으로 좁히지 않는다(레포 Claude pane `r1` — H5). 거절(`exit`)은 폰 길에 없다.
+describe('CORR-74 폰 신뢰 — 데스크톱과 같은 판독·키', () => {
+  const scenes: { name: string; status: string; screens: string[] }[] = [
+    { name: 'No 선택 → ↓·재판독 Yes·Enter', status: 'blocked', screens: [trustScreen('exit'), trustScreen('trust')] },
+    { name: '이미 Yes → Enter', status: 'blocked', screens: [trustScreen('trust'), trustScreen('trust')] },
+    { name: '↓ 뒤에도 Yes 아님 → Enter 0', status: 'blocked', screens: [trustScreen('exit')] },
+    { name: '첫 판독 Yes·재판독 No → Enter 0', status: 'blocked', screens: [trustScreen('trust'), trustScreen('exit')] },
+    { name: '신뢰 창 아님', status: 'blocked', screens: [EMPTY] },
+    { name: '그 사이 막힘이 풀림 → 키 0', status: 'idle', screens: [trustScreen('trust')] },
+  ]
+  for (const scene of scenes) {
+    it(`S7 ${scene.name} — 폰 결과·키 = 데스크톱 결과·키`, async () => {
+      const desk = setup()
+      desk.backend.status = scene.status
+      desk.backend.screens = [...scene.screens]
+      const deskResult = await desk.talk.trust({ paneId: 'pb1', choice: 'trust' })
+      const phone = setup()
+      phone.backend.status = scene.status
+      phone.backend.screens = [...scene.screens]
+      expect(await phone.talk.trustFromPhone({ paneId: 'pb1' })).toEqual(deskResult)
+      expect(phone.backend.keys).toEqual(desk.backend.keys)
+    })
+  }
+
+  it('H5 — 레포 Claude pane 에도 같은 함수(데스크톱 `trust` 는 집 pane 만 — 그대로)', async () => {
+    const t = setup()
+    t.backend.status = 'blocked'
+    t.backend.screens = [trustScreen('exit'), trustScreen('trust')]
+    expect(await t.talk.trust({ paneId: 'r1', choice: 'trust' })).toEqual({ ok: false, reason: 'not_agent_pane' })
+    expect(await t.talk.trustFromPhone({ paneId: 'r1' })).toEqual({ ok: true })
+    expect(t.backend.keys).toEqual([
+      { paneId: 'r1', text: KEY.down },
+      { paneId: 'r1', text: KEY.enter },
+    ])
+  })
+
+  it('겹침 막기는 데스크톱과 같은 장부 — 데스크톱 신뢰가 키를 보내는 동안 폰 신뢰는 refused', async () => {
+    const t = setup()
+    t.backend.status = 'blocked'
+    t.backend.screens = [trustScreen('trust'), trustScreen('trust')]
+    let release: () => void = () => {}
+    t.backend.sendGate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const desk = t.talk.trust({ paneId: 'pb1', choice: 'trust' })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(await t.talk.trustFromPhone({ paneId: 'pb1' })).toEqual({ ok: false, reason: 'refused' })
+    release()
+    expect(await desk).toEqual({ ok: true })
+  })
+
+  it('신뢰 대기 판독(trustScreenOf) = readTrustScreen 결과', async () => {
+    const t = setup()
+    t.backend.screens = [trustScreen('exit')]
+    expect(await t.talk.trustScreenOf({ paneId: 'r1' })).toEqual({ kind: 'trust', selected: 'exit' })
+    t.backend.screens = [EMPTY]
+    expect(await t.talk.trustScreenOf({ paneId: 'r1' })).toEqual({ kind: 'none' })
+  })
+
+  it('R4-01 — 백엔드 없음·pane 못 찾음이면 trustScreenOf 는 null(모름 — 폰 허브가 직전 값 유지), 같은 상황의 데스크톱 screen() 은 none(K12 불변)', async () => {
+    const gone = setup({ noBackend: true })
+    expect(await gone.talk.trustScreenOf({ paneId: 'pb1' })).toBeNull()
+    expect(await gone.talk.screen({ paneId: 'pb1' })).toEqual({ kind: 'none' })
+    const lost = setup()
+    lost.backend.lost = true
+    lost.backend.screens = [trustScreen('exit'), trustScreen('exit')]
+    expect(await lost.talk.trustScreenOf({ paneId: 'pb1' })).toBeNull()
+    expect(await lost.talk.screen({ paneId: 'pb1' })).toEqual({ kind: 'none' })
+    expect(lost.backend.located).toEqual(['pb1', 'pb1'])
   })
 })

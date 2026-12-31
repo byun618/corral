@@ -5,6 +5,7 @@ import { parseChatMessage, type ChatMessage } from './chat'
 import { parseInputState, type InputStateMessage } from './input'
 import { parseListMessage, type ListMessage } from './list'
 import { parseNotifyMessage, type NotifyMessage } from './notify'
+import { parseOpenResult, type OpenResult } from './open'
 
 export const PROTOCOL_VERSION = 1
 
@@ -62,6 +63,8 @@ export type ServerMessage =
   | { type: 'input'; message: InputStateMessage }
   /** 폰 알림(LIFE-855) — `notify`·`notify.replay`·`notify.filter`. 모양이 틀리면 `other`(무시). */
   | { type: 'notify'; message: NotifyMessage }
+  /** 폰에서 열기 결과(CORR-74). 모양이 틀리면 `other`(무시 — 답 없음 마감이 닫는다). */
+  | { type: 'open'; message: OpenResult }
   | { type: 'error'; code: string; supported: number[] }
   | { type: 'other' }
 
@@ -128,6 +131,10 @@ export function parseServerMessage(text: string): ServerMessage {
       const message = parseNotifyMessage(parsed)
       return message === null ? { type: 'other' } : { type: 'notify', message }
     }
+    case 'open.result': {
+      const message = parseOpenResult(parsed)
+      return message === null ? { type: 'other' } : { type: 'open', message }
+    }
     case 'error': {
       const supported = Array.isArray(parsed.supported) ? parsed.supported.filter((v): v is number => typeof v === 'number') : []
       return { type: 'error', code: typeof parsed.code === 'string' ? parsed.code : 'unknown', supported }
@@ -136,3 +143,12 @@ export function parseServerMessage(text: string): ServerMessage {
       return { type: 'other' }
   }
 }
+
+/**
+ * 앱이 `hello.client.accepts` 로 맥에 알리는 「서버 → 앱 묶음」 이름(CORR-72 규칙 · CORR-75) — 정본 표 `SURFACE.md` 「폰이 받는 것 알리기」(맥 `shared/phone-notify.ts` `PHONE_ACCEPTS`).
+ * `agents` = 개인 에이전트 대화의 폰 알림 — 이 앱은 그 알림을 눌러 에이전트 대화를 연다(`findChannel` — CORR-73). 옛 맥은 `client` 를 읽지 않아 무시한다.
+ */
+export const CLIENT_ACCEPTS = ['agents'] as const
+
+/** `hello`·`pair` 의 `client` 칸. */
+export type HelloClient = { name: string; version: string; accepts: readonly string[] }
